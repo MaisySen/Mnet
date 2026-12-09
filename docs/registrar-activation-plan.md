@@ -64,3 +64,8 @@ Client side:
 No push without Bidur's explicit say-so. No deployment. No spending. Multies
 side stays branch-only. Public-relay fallback, if ever added, is visible and
 opt-in (Bidur guardrail, 2026-12-09).
+
+## Progress log
+
+- 2026-12-09 (registrar-mvp): Step 1 done. Routes POST /api/registrar/enrollment/begin and /submit added in internal/control/registrar_http.go, registered in server.go behind registrarLim (30/min, burst 10), native-only (Cookie/Origin refused), POST only, 16KB body ceiling, all-zero MAC refused pre-store, secrets only in X-Registrar-Bootstrap header (never audited). Route tests in registrar_http_test.go: off-without-config 404, browser shapes refused, full native journey through the real mux (begin/wrong-proof/commit/exact-retry), restart no-double-enroll. Full control package green.
+- Correction to step 2 below: the state constructor and single-publication commit ALREADY exist inside submitRegistrarEnrollment (candidate registrarState v2 + guarded publish + rollback + freeze-on-uncertain, registrar_workflow.go ~303-425). registrar_state.go's "no constructor" comment refers to standalone record construction, which stays absent by design. Step 2 narrows to: confirm no other path constructs records (verified: grep for registrarRecord{ outside workflow/tests) and keep it that way.
