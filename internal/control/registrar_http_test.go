@@ -367,3 +367,139 @@ func TestRegistrarNativeJourney(t *testing.T) {
 		t.Fatal("a second enrollment mutated authority state after restart")
 	}
 }
+
+// Revocation through the native surface: enroll, operator-revoke, then every
+// access path must fail closed while the immutable receipt stays readable,
+// across a restart. The same device can never enroll again.
+func TestRegistrarNativeRevocation(t *testing.T) {
+	if os.Getenv("MNET_REVOKE_CHILD") != "1" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestRegistrarNativeRevocation$", "-test.v", "-test.timeout=90s")
+		cmd.Env = append(os.Environ(), "MNET_REVOKE_CHILD=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("revocation child: %v\n%s", err, out)
+		}
+		return
+	}
+	var active atomic.Value
+	source := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { active.Load().(http.HandlerFunc)(w, r) }))
+	defer source.Close()
+	root := filepath.Join(t.TempDir(), "fixture.pem")
+	if err := os.WriteFile(root, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: source.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSL_CERT_FILE", root)
+	t.Setenv("SSL_CERT_DIR", t.TempDir())
+
+	f := newWorkflowFixture(t, source.URL)
+	active.Store(f.handler(t))
+	server, client := nativeServer(t, f.s, true)
+
+	post := func(target *httptest.Server, c *http.Client, url, scheme string, body any) (*http.Response, []byte) {
+		resp := nativePost(t, c, url, scheme, f.secret, body)
+		defer resp.Body.Close()
+		var buf bytes.Buffer
+		buf.ReadFrom(resp.Body)
+		return resp, buf.Bytes()
+	}
+
+	resp, raw := post(server, client, server.URL+registrar.WorkflowPrefix+"begin", registrar.WorkflowScheme, contract.WorkflowBeginWire{Version: 1, Request: f.request})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatal("begin answered", resp.StatusCode)
+	}
+	c, err := contract.DecodeChallengeWire(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, response := f.respond(t, c)
+	submitWire := contract.WorkflowSubmitWire{Version: 1, AttemptID: c.Binding.AttemptID, ChallengeID: c.ID, ResponseMAC: base64.RawURLEncoding.EncodeToString(response[:])}
+	resp, raw = post(server, client, server.URL+registrar.WorkflowPrefix+"submit", registrar.WorkflowScheme, submitWire)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatal("submit answered", resp.StatusCode)
+	}
+	receipt, err := contract.DecodeWorkflowReceiptWire(raw, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeBody := nativeNodeRequest{Version: 1, Receipt: receipt.Receipt, ReceiptDigest: receipt.ReceiptDigest}
+
+	// Access works before revocation.
+	resp, _ = post(server, client, server.URL+"/api/mnet-node-experimental-v1/map", nativeNodeCredentialScheme, nodeBody)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatal("map before revocation answered", resp.StatusCode)
+	}
+
+	// Operator revocation.
+	if err := f.s.ExpireNode(receipt.Receipt.NodeID); err != nil {
+		t.Fatal("revoke", err)
+	}
+	if r := f.s.registrarNodeLocked(receipt.Receipt.NodeID); r == nil || r.Phase != "revoked" {
+		t.Fatal("claim not revoked")
+	}
+
+	// Map and endpoints are denied; history stays a readable immutable receipt.
+	resp, _ = post(server, client, server.URL+"/api/mnet-node-experimental-v1/map", nativeNodeCredentialScheme, nodeBody)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatal("map after revocation answered", resp.StatusCode)
+	}
+	resp, _ = post(server, client, server.URL+"/api/mnet-node-experimental-v1/endpoints", nativeNodeCredentialScheme, nodeBody)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatal("endpoints after revocation answered", resp.StatusCode)
+	}
+	resp, raw = post(server, client, server.URL+registrar.HistoryPath, registrar.HistoryScheme, contract.HistoryRequestWire{Version: 1, Challenge: c})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatal("history after revocation answered", resp.StatusCode)
+	}
+	if hist, err := contract.DecodeHistoryReceiptWire(raw, c); err != nil || hist.Receipt != receipt.Receipt {
+		t.Fatal("revocation changed the immutable receipt")
+	}
+
+	// The same device cannot enroll again: begin may refuse outright or the
+	// submit must; either way no authority changes.
+	resp, raw = post(server, client, server.URL+registrar.WorkflowPrefix+"begin", registrar.WorkflowScheme, contract.WorkflowBeginWire{Version: 1, Request: f.request})
+	if resp.StatusCode == http.StatusOK {
+		c2, err := contract.DecodeChallengeWire(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, response2 := f.respond(t, c2)
+		resp2, _ := post(server, client, server.URL+registrar.WorkflowPrefix+"submit", registrar.WorkflowScheme, contract.WorkflowSubmitWire{Version: 1, AttemptID: c2.Binding.AttemptID, ChallengeID: c2.ID, ResponseMAC: base64.RawURLEncoding.EncodeToString(response2[:])})
+		if resp2.StatusCode != http.StatusNotFound {
+			t.Fatal("second enrollment after revocation answered", resp2.StatusCode)
+		}
+	}
+	if len(f.s.data.Nodes) != 1 || len(f.s.data.Registrar.Records) != 1 {
+		t.Fatal("revocation retry mutated authority state")
+	}
+
+	// Deleting the node keeps the revoked claim and denies everything.
+	if err := f.s.DeleteNode(receipt.Receipt.NodeID); err != nil {
+		t.Fatal("delete", err)
+	}
+	resp, _ = post(server, client, server.URL+"/api/mnet-node-experimental-v1/map", nativeNodeCredentialScheme, nodeBody)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatal("map after delete answered", resp.StatusCode)
+	}
+
+	// Restart: revocation persists, history still exact, still denied.
+	server.Close()
+	f.s = reopenRegistrarFixture(t, f.s)
+	if r := f.s.registrarNodeLocked(receipt.Receipt.NodeID); r == nil || r.Phase != "revoked" {
+		t.Fatal("revocation did not survive restart")
+	}
+	server2, client2 := nativeServer(t, f.s, true)
+	resp, _ = post(server2, client2, server2.URL+"/api/mnet-node-experimental-v1/map", nativeNodeCredentialScheme, nodeBody)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatal("map after restart answered", resp.StatusCode)
+	}
+	resp, raw = post(server2, client2, server2.URL+registrar.HistoryPath, registrar.HistoryScheme, contract.HistoryRequestWire{Version: 1, Challenge: c})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatal("history after restart answered", resp.StatusCode)
+	}
+	if hist, err := contract.DecodeHistoryReceiptWire(raw, c); err != nil || hist.Receipt != receipt.Receipt {
+		t.Fatal("restart changed the immutable receipt")
+	}
+	if len(f.s.data.Nodes) != 0 || len(f.s.data.Registrar.Records) != 1 || len(f.s.data.Registrar.ConsumedProofs) != 1 {
+		t.Fatal("restart mutated revoked authority state")
+	}
+}
