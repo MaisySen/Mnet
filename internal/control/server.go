@@ -42,6 +42,7 @@ type Server struct {
 
 	loginLim      *ipLimiters // admin login brute-force protection
 	joinLim       *ipLimiters // join flood protection
+	registrarLim  *ipLimiters // registrar enrollment flood protection
 	auditPath     string      // append-only audit log, <store>.audit.jsonl
 	auditMu       sync.Mutex
 	clientAddress func(*http.Request) string
@@ -96,15 +97,18 @@ func NewServerWithOptions(store *Store, hub *relay.Hub, publicBase, adminPasswor
 		adminPassword: adminPassword,
 		loginLim:      newIPLimiters(10, 5),
 		joinLim:       newIPLimiters(60, 20),
+		registrarLim:  newIPLimiters(30, 10),
 		auditPath:     store.Path() + ".audit.jsonl",
 		metrics:       &metrics{StartedAt: time.Now().UTC()},
 	}
 	s.clientAddress = func(r *http.Request) string { return proxyAddress(r, trusted) }
 	s.loginLim.address = s.clientAddress
 	s.joinLim.address = s.clientAddress
+	s.registrarLim.address = s.clientAddress
 	onLimited := func() { s.metrics.bump(&s.metrics.RateLimited) }
 	s.loginLim.onLimit = onLimited
 	s.joinLim.onLimit = onLimited
+	s.registrarLim.onLimit = onLimited
 	return s, generated, nil
 }
 
@@ -126,6 +130,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/oidc/start", s.handleOIDCStart)
 	mux.HandleFunc("/oidc/callback", s.handleOIDCCallback)
 	mux.HandleFunc("/api/join", s.joinLim.limit(s.handleJoin))
+	mux.HandleFunc("/api/registrar/enrollment/begin", s.registrarLim.limit(s.handleRegistrarEnrollmentBegin))
+	mux.HandleFunc("/api/registrar/enrollment/submit", s.registrarLim.limit(s.handleRegistrarEnrollmentSubmit))
 	mux.HandleFunc("/api/join/status", s.handleJoinStatus)
 	mux.HandleFunc("/api/map", s.handleMap)
 	mux.HandleFunc("/api/endpoints", s.handleEndpoints)
