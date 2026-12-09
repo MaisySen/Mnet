@@ -27,6 +27,8 @@ func main() {
 		oidcSubjects = flag.String("oidc-allowed-subjects", os.Getenv("MNET_OIDC_ALLOWED_SUBJECTS"), "comma-separated allowed OIDC subjects (exact issuer-local IDs)")
 		oidcDomains  = flag.String("oidc-allowed-email-domains", os.Getenv("MNET_OIDC_ALLOWED_EMAIL_DOMAINS"), "comma-separated allowed OIDC email domains; requires verified email")
 		proxies      = flag.String("trusted-proxies", os.Getenv("MNET_TRUSTED_PROXIES"), "comma-separated trusted reverse-proxy CIDRs; empty ignores X-Forwarded-For (or MNET_TRUSTED_PROXIES)")
+		tlsCert      = flag.String("tls-cert", os.Getenv("MNET_TLS_CERT"), "TLS certificate file; with -tls-key the server listens over TLS (or MNET_TLS_CERT)")
+		tlsKey       = flag.String("tls-key", os.Getenv("MNET_TLS_KEY"), "TLS private key file; with -tls-cert the server listens over TLS (or MNET_TLS_KEY)")
 		showVer      = flag.Bool("version", false, "print version and exit")
 		defNet       = flag.String("default-network", os.Getenv("MNET_DEFAULT_NETWORK"), "create this network when the store starts empty (or MNET_DEFAULT_NETWORK); survives hosts with ephemeral disks")
 	)
@@ -77,7 +79,14 @@ func main() {
 	}
 	log.Printf("mnet-control %s listening on %s", version.Version, *listen)
 	log.Printf("dashboard: %s/admin", publicBase)
-	log.Fatal(control.NewHTTPServer(*listen, srv.Handler()).ListenAndServe())
+	server := control.NewHTTPServer(*listen, srv.Handler())
+	if *tlsCert != "" || *tlsKey != "" {
+		if *tlsCert == "" || *tlsKey == "" {
+			log.Fatalf("tls: -tls-cert and -tls-key must be given together")
+		}
+		log.Fatal(server.ListenAndServeTLS(*tlsCert, *tlsKey))
+	}
+	log.Fatal(server.ListenAndServe())
 }
 
 func splitList(raw string) []string {
