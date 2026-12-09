@@ -15,17 +15,25 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
+
 	contract "fintex.au/mnet/internal/enrollmentcontract"
 	registrar "fintex.au/mnet/internal/enrollmentregistrar"
+	"fintex.au/mnet/internal/relay"
 )
 
 func nativeServer(t *testing.T, s *Store, tls bool) (*httptest.Server, *http.Client) {
+	return nativeServerHub(t, s, tls, nil)
+}
+
+func nativeServerHub(t *testing.T, s *Store, tls bool, hub *relay.Hub) (*httptest.Server, *http.Client) {
 	t.Helper()
-	app, _, err := NewServer(s, nil, "http://control.invalid", "fixture")
+	app, _, err := NewServer(s, hub, "http://control.invalid", "fixture")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +401,7 @@ func TestRegistrarNativeRevocation(t *testing.T) {
 
 	f := newWorkflowFixture(t, source.URL)
 	active.Store(f.handler(t))
-	server, client := nativeServer(t, f.s, true)
+	server, client := nativeServerHub(t, f.s, true, relay.NewHub())
 
 	post := func(target *httptest.Server, c *http.Client, url, scheme string, body any) (*http.Response, []byte) {
 		resp := nativePost(t, c, url, scheme, f.secret, body)
@@ -423,6 +431,26 @@ func TestRegistrarNativeRevocation(t *testing.T) {
 	}
 	nodeBody := nativeNodeRequest{Version: 1, Receipt: receipt.Receipt, ReceiptDigest: receipt.ReceiptDigest}
 
+	// The bounded native relay accepts the exact credential and reference.
+	relayDial := func(target *httptest.Server, secret string) (*websocket.Conn, *http.Response, error) {
+		refRaw, _ := json.Marshal(contract.HistoryReceiptWire{Version: 1, Receipt: receipt.Receipt, ReceiptDigest: receipt.ReceiptDigest})
+		header := http.Header{}
+		header.Set("Authorization", registrarRelayScheme+secret)
+		header.Set(registrarRelayReferenceHeader, base64.RawURLEncoding.EncodeToString(refRaw))
+		dialer := websocket.Dialer{TLSClientConfig: target.Client().Transport.(*http.Transport).TLSClientConfig}
+		return dialer.Dial("wss"+strings.TrimPrefix(target.URL, "https")+registrarRelayPath, header)
+	}
+	ws, _, err := relayDial(server, f.secret)
+	if err != nil {
+		t.Fatal("relay before revocation refused the credential", err)
+	}
+	ws.Close()
+	if _, badResp, err := relayDial(server, registrarContractDigest(58)); err == nil {
+		t.Fatal("relay accepted a wrong secret")
+	} else if badResp != nil && badResp.StatusCode != http.StatusForbidden {
+		t.Fatal("wrong secret answered", badResp.StatusCode)
+	}
+
 	// Access works before revocation.
 	resp, _ = post(server, client, server.URL+"/api/mnet-node-experimental-v1/map", nativeNodeCredentialScheme, nodeBody)
 	if resp.StatusCode != http.StatusOK {
@@ -437,7 +465,12 @@ func TestRegistrarNativeRevocation(t *testing.T) {
 		t.Fatal("claim not revoked")
 	}
 
-	// Map and endpoints are denied; history stays a readable immutable receipt.
+	// Relay, map and endpoints are denied; history stays a readable immutable receipt.
+	if _, badResp, err := relayDial(server, f.secret); err == nil {
+		t.Fatal("relay accepted a revoked credential")
+	} else if badResp != nil && badResp.StatusCode != http.StatusForbidden {
+		t.Fatal("revoked relay answered", badResp.StatusCode)
+	}
 	resp, _ = post(server, client, server.URL+"/api/mnet-node-experimental-v1/map", nativeNodeCredentialScheme, nodeBody)
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatal("map after revocation answered", resp.StatusCode)

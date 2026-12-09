@@ -43,8 +43,9 @@ type Server struct {
 	loginLim      *ipLimiters // admin login brute-force protection
 	joinLim       *ipLimiters // join flood protection
 
-	registrarNativeOnce sync.Once
-	registrarNative     http.Handler
+	registrarNativeOnce  sync.Once
+	registrarNative      http.Handler
+	registrarNativeRelay http.Handler
 	auditPath     string      // append-only audit log, <store>.audit.jsonl
 	auditMu       sync.Mutex
 	clientAddress func(*http.Request) string
@@ -138,6 +139,7 @@ func (s *Server) Handler() http.Handler {
 	} {
 		mux.HandleFunc(path, s.serveRegistrarNative)
 	}
+	mux.HandleFunc("/api/mnet-node-relay-experimental-v1/ws", s.serveRegistrarNativeRelay)
 	mux.HandleFunc("/api/join/status", s.handleJoinStatus)
 	mux.HandleFunc("/api/map", s.handleMap)
 	mux.HandleFunc("/api/endpoints", s.handleEndpoints)

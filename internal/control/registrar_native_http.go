@@ -274,6 +274,12 @@ func (s *Server) registrarNativeHandler() http.Handler {
 			return
 		}
 		s.registrarNative = g
+		if s.hub != nil {
+			// Bounded native relay on the same finite ingress budget.
+			if relayHandler, err := s.store.newRegistrarDevelopmentRelayIngress(g, s.hub, 256); err == nil {
+				s.registrarNativeRelay = relayHandler
+			}
+		}
 	})
 	return s.registrarNative
 }
@@ -281,6 +287,14 @@ func (s *Server) registrarNativeHandler() http.Handler {
 func (s *Server) serveRegistrarNative(w http.ResponseWriter, r *http.Request) {
 	if h := s.registrarNativeHandler(); h != nil {
 		h.ServeHTTP(w, r)
+		return
+	}
+	writeNativeRefusal(w, http.StatusNotFound)
+}
+
+func (s *Server) serveRegistrarNativeRelay(w http.ResponseWriter, r *http.Request) {
+	if s.registrarNativeHandler() != nil && s.registrarNativeRelay != nil {
+		s.registrarNativeRelay.ServeHTTP(w, r)
 		return
 	}
 	writeNativeRefusal(w, http.StatusNotFound)
