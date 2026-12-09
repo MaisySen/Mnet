@@ -298,6 +298,18 @@ func TestRegistrarNativeJourney(t *testing.T) {
 		t.Fatal("retry re-enrolled")
 	}
 
+	// A tampered retry (same attempt, different MAC) is refused and the
+	// enrollment stays untouched.
+	tampered := response
+	tampered[1] ^= 1
+	resp, _ = post(server.URL+registrar.WorkflowPrefix+"submit", registrar.WorkflowScheme, submitWire(tampered))
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatal("tampered retry answered", resp.StatusCode)
+	}
+	if len(f.s.data.Nodes) != 1 || len(f.s.data.Registrar.Records) != 1 {
+		t.Fatal("tampered retry changed the enrollment")
+	}
+
 	// History returns the same committed receipt through its own scheme.
 	resp, raw = post(server.URL+registrar.HistoryPath, registrar.HistoryScheme, contract.HistoryRequestWire{Version: 1, Challenge: c})
 	if resp.StatusCode != http.StatusOK {
@@ -534,5 +546,124 @@ func TestRegistrarNativeRevocation(t *testing.T) {
 	}
 	if len(f.s.data.Nodes) != 0 || len(f.s.data.Registrar.Records) != 1 || len(f.s.data.Registrar.ConsumedProofs) != 1 {
 		t.Fatal("restart mutated revoked authority state")
+	}
+}
+
+// Adversarial refusals against the native surface: cross-path scheme
+// confusion, malformed wire versions, unknown JSON fields, bad digest
+// grammar, unknown digests and unknown attempts. Nothing may mutate the
+// store. Runs in a child process for the source TLS root, exactly like
+// TestRegistrarNativeJourney.
+func TestRegistrarNativeAdversarialRefusals(t *testing.T) {
+	if os.Getenv("MNET_NATIVE_CHILD") != "1" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestRegistrarNativeAdversarialRefusals$", "-test.v", "-test.timeout=90s")
+		cmd.Env = append(os.Environ(), "MNET_NATIVE_CHILD=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("native child: %v\n%s", err, out)
+		}
+		return
+	}
+	var active atomic.Value
+	source := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { active.Load().(http.HandlerFunc)(w, r) }))
+	defer source.Close()
+	root := filepath.Join(t.TempDir(), "fixture.pem")
+	if err := os.WriteFile(root, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: source.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSL_CERT_FILE", root)
+	t.Setenv("SSL_CERT_DIR", t.TempDir())
+
+	f := newWorkflowFixture(t, source.URL)
+	active.Store(f.handler(t))
+	server, client := nativeServer(t, f.s, true)
+	beginURL := server.URL + registrar.WorkflowPrefix + "begin"
+	submitURL := server.URL + registrar.WorkflowPrefix + "submit"
+	historyURL := server.URL + registrar.HistoryPath
+	mapURL := server.URL + "/api/mnet-node-experimental-v1/map"
+	endpointsURL := server.URL + "/api/mnet-node-experimental-v1/endpoints"
+
+	post := func(url, scheme, secret string, raw []byte) int {
+		req, _ := http.NewRequest(http.MethodPost, url, bytes.NewReader(raw))
+		req.Header.Set("Authorization", scheme+secret)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	marshal := func(v any) []byte {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	validBegin := marshal(contract.WorkflowBeginWire{Version: 1, Request: f.request})
+	// A valid begin body with an injected unknown top-level field.
+	var beginMap map[string]json.RawMessage
+	if json.Unmarshal(validBegin, &beginMap) != nil {
+		t.Fatal("begin wire does not round-trip")
+	}
+	beginMap["bogus"] = json.RawMessage("1")
+	unknownFieldBegin := marshal(beginMap)
+
+	unknownDigest := registrarContractDigest(99)
+	cases := []struct {
+		name   string
+		url    string
+		scheme string
+		secret string
+		body   []byte
+		want   int
+	}{
+		// Cross-path scheme confusion: each endpoint refuses a credential
+		// scheme that is not its own before any store operation.
+		{"begin with history scheme", beginURL, registrar.HistoryScheme, validSecret(), validBegin, http.StatusForbidden},
+		{"begin with node credential scheme", beginURL, nativeNodeCredentialScheme, validSecret(), validBegin, http.StatusForbidden},
+		{"submit with history scheme", submitURL, registrar.HistoryScheme, validSecret(), marshal(contract.WorkflowSubmitWire{Version: 1}), http.StatusForbidden},
+		{"history with workflow scheme", historyURL, registrar.WorkflowScheme, validSecret(), marshal(contract.HistoryRequestWire{Version: 1}), http.StatusForbidden},
+		{"history with node credential scheme", historyURL, nativeNodeCredentialScheme, validSecret(), marshal(contract.HistoryRequestWire{Version: 1}), http.StatusForbidden},
+		{"map with workflow scheme", mapURL, registrar.WorkflowScheme, validSecret(), marshal(nativeNodeRequest{Version: 1, ReceiptDigest: validSecret()}), http.StatusForbidden},
+		{"endpoints with history scheme", endpointsURL, registrar.HistoryScheme, validSecret(), marshal(nativeNodeRequest{Version: 1, ReceiptDigest: validSecret()}), http.StatusForbidden},
+		// Well-formed but wrong secret on the right scheme: the workflow
+		// surface refuses with 404 (as for wrong proofs), never confirming
+		// the endpoint exists.
+		{"begin with wrong secret", beginURL, registrar.WorkflowScheme, registrarContractDigest(58), validBegin, http.StatusNotFound},
+		// Wire version confusion (right scheme and secret, so the version
+		// grammar is what refuses).
+		{"begin version 2", beginURL, registrar.WorkflowScheme, f.secret, marshal(contract.WorkflowBeginWire{Version: 2, Request: f.request}), http.StatusBadRequest},
+		{"submit version 2", submitURL, registrar.WorkflowScheme, f.secret, marshal(contract.WorkflowSubmitWire{Version: 2}), http.StatusBadRequest},
+		{"history version 2", historyURL, registrar.HistoryScheme, f.secret, marshal(contract.HistoryRequestWire{Version: 2}), http.StatusBadRequest},
+		{"map version 2", mapURL, nativeNodeCredentialScheme, validSecret(), marshal(nativeNodeRequest{Version: 2, ReceiptDigest: validSecret()}), http.StatusBadRequest},
+		// Unknown JSON fields and truncated JSON.
+		{"begin unknown field", beginURL, registrar.WorkflowScheme, f.secret, unknownFieldBegin, http.StatusBadRequest},
+		{"begin truncated json", beginURL, registrar.WorkflowScheme, f.secret, []byte("{\"version\":1,"), http.StatusBadRequest},
+		// Digest grammar and unknown digests on the node credential paths.
+		{"map bad digest grammar", mapURL, nativeNodeCredentialScheme, validSecret(), marshal(nativeNodeRequest{Version: 1, ReceiptDigest: "not-a-digest"}), http.StatusBadRequest},
+		{"map unknown digest", mapURL, nativeNodeCredentialScheme, validSecret(), marshal(nativeNodeRequest{Version: 1, ReceiptDigest: unknownDigest}), http.StatusForbidden},
+		{"endpoints unknown digest", endpointsURL, nativeNodeCredentialScheme, validSecret(), marshal(nativeNodeRequest{Version: 1, ReceiptDigest: unknownDigest, Endpoints: []string{"tcp://127.0.0.1:1"}}), http.StatusForbidden},
+		// Unknown submit attempt (digest-shaped IDs, never issued).
+		{"submit unknown attempt", submitURL, registrar.WorkflowScheme, f.secret, marshal(contract.WorkflowSubmitWire{Version: 1, AttemptID: registrarContractDigest(70), ChallengeID: registrarContractDigest(71), ResponseMAC: validSecret()}), http.StatusNotFound},
+	}
+
+	// Sanity: a valid begin succeeds, so refusals below are attributable to
+	// the mutated field, not a broken fixture.
+	if got := post(beginURL, registrar.WorkflowScheme, f.secret, validBegin); got != http.StatusOK {
+		t.Fatal("valid begin answered", got)
+	}
+	for _, c := range cases {
+		if got := post(c.url, c.scheme, c.secret, c.body); got != c.want {
+			t.Fatalf("%s answered %d, want %d", c.name, got, c.want)
+		}
+	}
+
+	// No refusal may have created a registrar record or node: the one valid
+	// begin leaves at most a live attempt, never a commitment.
+	if len(f.s.data.Nodes) != 0 || (f.s.data.Registrar != nil && len(f.s.data.Registrar.Records) != 0) {
+		t.Fatal("refused requests mutated the store")
 	}
 }
