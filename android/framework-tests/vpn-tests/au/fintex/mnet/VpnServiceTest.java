@@ -339,6 +339,22 @@ public class VpnServiceTest {
   service.onStartCommand(null,0,2);awaitWorker();
   assertTrue("a run ended from outside left no trace",prefs().getBoolean(MnetVpnService.INTERRUPTED_KEY,false));
  }
+ // The status notification is the one thing on screen while Mnet is in the background.
+ @Test public void tappingTheStatusNotificationOpensMnet()throws Exception{
+  for(boolean managed:new boolean[]{false,true}){
+   Mode.managed=managed;Notification n=notification();
+   assertNotNull("tapping the connection notification does nothing",n.contentIntent);
+   org.robolectric.shadows.ShadowPendingIntent open=Shadows.shadowOf(n.contentIntent);
+   assertTrue(open.isActivityIntent());assertTrue("mutable PendingIntent",open.isImmutable());
+   assertEquals(new android.content.ComponentName(service,MainActivity.class),open.getSavedIntent().getComponent());
+   // The same as tapping the app's icon: Mnet comes forward as it was. A page
+   // open above the home page, such as a viewing session, must not be closed.
+   Intent launch=open.getSavedIntent();
+   assertEquals(Intent.ACTION_MAIN,launch.getAction());assertTrue(launch.hasCategory(Intent.CATEGORY_LAUNCHER));
+   assertTrue((launch.getFlags()&Intent.FLAG_ACTIVITY_NEW_TASK)!=0);
+   assertEquals("tapping the notification would close the page in use",0,launch.getFlags()&(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_CLEAR_TASK));
+  }
+ }
  @Test public void manualNotificationHasDisconnectAndActionStops()throws Exception{
   Notification n=notification();assertNotNull(n.actions);assertEquals(1,n.actions.length);
   Intent action=Shadows.shadowOf(n.actions[0].actionIntent).getSavedIntent();assertEquals("disconnect",action.getAction());

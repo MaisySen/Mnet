@@ -336,6 +336,12 @@ public class MnetVpnService extends VpnService {
                 .setContentTitle(getString(R.string.app_name))
                 .setContentText(text)
                 .setSmallIcon(R.drawable.multies_notification)
+                // Tapping it brings Mnet forward as it was, like the app's icon does.
+                // A viewing or sharing page open above the home page stays open.
+                .setContentIntent(android.app.PendingIntent.getActivity(this, 0,
+                        new Intent(this, MainActivity.class).setAction(Intent.ACTION_MAIN)
+                                .addCategory(Intent.CATEGORY_LAUNCHER).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT))
                 .setOngoing(true);
         if (!VpnAlwaysOn.managed(this)) {
             Intent stop = new Intent(this, MnetVpnService.class).setAction("disconnect");
