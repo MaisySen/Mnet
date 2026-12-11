@@ -167,6 +167,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/admin/api/networks", s.adminOnly(s.handleAdminNetworks))
 	mux.HandleFunc("/admin/api/authkeys", s.adminOnly(s.handleAdminAuthKeys))
 	mux.HandleFunc("/admin/api/authkeys/delete", s.adminOnly(s.handleAdminAuthKeyDelete))
+	mux.HandleFunc("/admin/api/invites", s.adminOnly(s.handleAdminInvite))
 	mux.HandleFunc("/admin/api/nodes/approve", s.adminOnly(s.handleAdminNodeApprove))
 	mux.HandleFunc("/admin/api/nodes/deny", s.adminOnly(s.handleAdminNodeDeny))
 	mux.HandleFunc("/admin/api/nodes/delete", s.adminOnly(s.handleAdminNodeDelete))
@@ -562,13 +563,22 @@ func (s *Server) handleAdminAuthKeys(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "ttl_hours must be 0 (no expiry) or a positive number of hours")
 		return
 	}
-	k, err := s.store.CreateAuthKey(body.NetworkID, body.Note, body.Reusable, time.Duration(body.TTLHours)*time.Hour)
+	if k, ok := s.createAuthKey(w, r, "authkey_create", body.NetworkID, body.Note, body.Reusable, time.Duration(body.TTLHours)*time.Hour); ok {
+		writeJSON(w, http.StatusOK, k)
+	}
+}
+
+// createAuthKey mints a join key for an operator request and records it in
+// the audit log under event, with the network and never the key. On refusal
+// it has already answered and returns false.
+func (s *Server) createAuthKey(w http.ResponseWriter, r *http.Request, event, networkID, note string, reusable bool, ttl time.Duration) (*netmap.AuthKey, bool) {
+	k, err := s.store.CreateAuthKey(networkID, note, reusable, ttl)
 	if err != nil {
 		writeStoreErr(w, "create auth key", err, http.StatusBadRequest)
-		return
+		return nil, false
 	}
-	s.audit(r, "authkey_create", "admin", body.NetworkID, true)
-	writeJSON(w, http.StatusOK, k)
+	s.audit(r, event, "admin", networkID, true)
+	return k, true
 }
 
 func (s *Server) handleAdminAuthKeyDelete(w http.ResponseWriter, r *http.Request) {
