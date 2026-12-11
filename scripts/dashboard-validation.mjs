@@ -543,5 +543,35 @@ try{
  await until(()=>js(`document.querySelector('code')?.textContent==='Not supplied'`),'missing device ID');
  if(!await js(`document.querySelector('a.button').getAttribute('href')==='/admin'`))throw new Error('missing device ID fabricated target');
 
+ // The approval link printed by a waiting client must land on that request.
+ // The row is rendered after the page loads, so the browser's own fragment
+ // scroll cannot find it. Several earlier requests push it below the fold.
+ const requested=[];
+ for(const name of ['fixture-earlier-a','fixture-earlier-b','fixture-earlier-c','fixture-requested']){
+  const joined=await fetch(base+'/api/join',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({network:'fixture',name,pubkey:Buffer.from(name.padEnd(32,'.')).toString('base64')})});
+  if(!joined.ok)throw new Error('fixture join failed');
+  requested.push((await joined.json()).node_id);
+ }
+ const requestedID=requested.at(-1);
+ await cdp('Emulation.setDeviceMetricsOverride',{width:360,height:640,deviceScaleFactor:1,mobile:true});
+ await cdp('Page.navigate',{url:base+'/join/approve?node_id='+encodeURIComponent(requestedID)});
+ await until(()=>js(`document.querySelector('a.button')?.getAttribute('href')===${JSON.stringify('/admin#pending-'+requestedID)}`),'real request link');
+ await js(`document.querySelector('a.button').click()`);
+ await until(()=>js(`document.querySelector('#loginBtn') && getComputedStyle(document.querySelector('#login')).display!=='none'`),'request link sign-in');
+ await js(`document.querySelector('#pw').value='local-browser-fixture';document.querySelector('#loginBtn').click()`);
+ await until(()=>js(`!document.querySelector('#app').classList.contains('hidden') && !!document.getElementById(${JSON.stringify('pending-'+requestedID)})`),'requested device listed after sign-in');
+ const revealed=await js(`(()=>{const row=document.getElementById(${JSON.stringify('pending-'+requestedID)}),r=row.getBoundingClientRect();return {top:Math.round(r.top),bottom:Math.round(r.bottom),height:innerHeight,focus:document.activeElement.getAttribute('aria-label')||document.activeElement.id||document.activeElement.tagName,inRow:row.contains(document.activeElement)};})()`);
+ if(!(revealed.top>=0 && revealed.top<revealed.height && revealed.inRow && revealed.focus.startsWith('Approve fixture-requested')))throw new Error('approval link did not reveal the requested device: '+JSON.stringify(revealed));
+ // Rows show no node ID, so the linked request must be visibly marked.
+ const marked=`(()=>{const rows=Array.from(document.querySelectorAll('#pending tbody tr')).filter(row=>getComputedStyle(row).outlineStyle==='solid' && parseFloat(getComputedStyle(row).outlineWidth)>=2);return rows.length===1 && rows[0].id===${JSON.stringify('pending-'+requestedID)};})()`;
+ if(!await js(marked))throw new Error('linked request is not distinguishable from other pending devices');
+ await shot('approval-link-revealed-360',true);
+ await js(`(async()=>{await load();})()`);
+ if(!await js(`document.getElementById(${JSON.stringify('pending-'+requestedID)}).contains(document.activeElement)`))throw new Error('refresh dropped focus from the requested device');
+ if(!await js(marked))throw new Error('refresh dropped the linked request marker');
+ await js(`window.scrollTo(0,0);document.querySelector('#netName').focus({preventScroll:true});window.requestScroll=scrollY;`);
+ if(!await js(`(async()=>{await load();return scrollY===requestScroll && document.activeElement.id==='netName';})()`))throw new Error('later refresh scrolled back to the requested device');
+ await cdp('Emulation.clearDeviceMetricsOverride');
+
  console.log('PASS real Chrome dashboard: persistent operator sign-out/retry, pending duplicate guard, no backend-detail feedback and actual committed-logout/lost-response inactive-session recovery, membership pending duplicate/read/refresh locks, rejected-draft recovery, failed inspection and failed-sign-out/late-write guard, mobile labeled device/pending/key records and desktop table/AX-role preservation, literal ID listeners, failed-sign-out action recovery, initial read recovery, stale/malformed latest-state locking with draft retention and explicit retry, older-failure suppression, reviewed/cancelled/stale device-key actions, pending/rerender/duplicate guards, rejected and uncertain states, failed and explicit inspection, real committed-key-deletion lost-response inspection without repeat, guarded creation/rejection/uncertain-outcome inspection and draft cleanup, key draft-target retention, contextual accessibility-tree action names, row refresh/removal focus retention, actual malformed-rule refusal with prior-policy and rejected-draft retention, policy read/edit/refresh/target/reload/save-uncertainty/logout guards, keyboard/focus transitions, pending-submit guard, rejected-password versus unavailable-service recovery, enlarged retry button, refresh focus retention, login visibility, same-origin sign-in, network/key render, actual scoped membership reads, reviewed manual grant/cancel/unchecked rejection, cancel/confirmed removal and refresh, lost-committed-response inspection, stale row/confirmation guard, HTML-as-text, empty grants, failed-read clear/retry, invalid-response handling, same-network out-of-order reads, network-switch/logout late-result suppression, expiry boundaries, sign-out, cleared populated private UI, delayed-refresh suppression and logged-out token replay and non-authorizing device-request guidance');
 }finally{ws?.close();await Promise.all([stopChild(chrome),stopChild(control)]);rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100});}

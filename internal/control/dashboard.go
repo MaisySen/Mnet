@@ -102,6 +102,7 @@ const dashboardHTML = `<!doctype html>
 <style>
 :root{color-scheme:light;font:100% -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,Inter,system-ui,sans-serif;color:#1d1d1f;background:#f5f5f7}*{box-sizing:border-box}h1,h2,p,label{overflow-wrap:anywhere}input,select{min-width:0}body{margin:0}header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:24px max(24px,calc((100vw - 1160px)/2));border-bottom:1px solid rgb(0 0 0 / 0.09);background:white}h1{font-size:1.438rem;letter-spacing:-.03em;margin:0}main{padding:28px;max-width:1216px;margin:auto}section{margin-bottom:24px;background:white;border:1px solid rgb(0 0 0 / 0.09);border-radius:16px;padding:24px;min-width:0}h2{font-size:1.438rem;margin:0 0 16px;letter-spacing:-.025em}p{line-height:1.65}a{color:#0066cc;text-underline-offset:4px}table{scroll-padding-inline:8px;display:block;width:100%;max-width:100%;overflow-x:auto;border-collapse:collapse;font-size:0.875rem;margin:20px 0;scrollbar-color:#a1a1a6 #f5f5f7}th,td{text-align:left;padding:14px 12px;border-bottom:1px solid rgb(0 0 0 / 0.09);vertical-align:middle;min-width:90px;max-width:320px;overflow-wrap:anywhere}th{color:#5a5a5f;font-size:0.8125rem;font-weight:650;white-space:nowrap}code{background:#e8e8ed;padding:3px 6px;border-radius:6px;font-size:0.8125rem;overflow-wrap:anywhere}button{background:#0066cc;border:0;color:white;padding:12px 16px;border-radius:10px;cursor:pointer;font:600 .875rem system-ui;min-height:46px}button:hover{background:#0058b0}.row-actions{white-space:nowrap;min-width:180px}.row-actions button{white-space:nowrap;margin:4px 6px 4px 0}button.danger{background:#b00017}button.ghost{background:#e8e8ed;color:#1d1d1f}button:disabled{background:#e8e8ed;color:#5a5a5f;cursor:wait}input,select,textarea{background:white;border:1px solid rgb(0 0 0 / 0.16);color:#1d1d1f;padding:12px;border-radius:10px;font:inherit;min-height:46px;max-width:100%}input[type=checkbox]{min-height:0;accent-color:#0066cc;width:18px;height:18px}form.inline{display:flex;gap:12px;flex-wrap:wrap;align-items:center}form.inline>label{line-height:1.6;font-size:.875rem}form.inline>label>input:not([type=checkbox]),form.inline>label>select{display:block;width:100%;margin-top:6px}textarea{resize:vertical}.badge{display:inline-block;padding:4px 10px;border-radius:999px;font-size:0.75rem;white-space:nowrap}.badge.on{background:#e5f1e8;color:#17692c}.badge.off{background:#e8e8ed;color:#5a5a5f}.badge.wait{background:#fff0d8;color:#8a4b00}.hidden,#login.hidden{display:none!important}#login{max-width:440px;margin:60px auto;padding:28px;border:1px solid rgb(0 0 0 / 0.09);border-radius:16px;background:white;display:flex;flex-direction:column;gap:14px}#login label{font-size:0.875rem;font-weight:650}.key{font-family:ui-monospace,monospace;word-break:break-all}.muted{color:#5a5a5f;font-size:0.875rem;line-height:1.65}footer{padding:24px 28px;color:#5a5a5f;font-size:0.875rem;line-height:1.65;max-width:1216px;margin:auto}details{background:#f5f5f7;border-radius:10px;padding:16px}summary{cursor:pointer;font-weight:600;color:#0066cc;min-height:28px}.admin-nav{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:24px}.admin-nav a{background:#e8e8ed;padding:10px 14px;border-radius:10px;text-decoration:none}.overview{padding:4px 0 20px}.overview h2{font-size:1.875rem}.overview p{max-width:760px;margin:8px 0}.eyebrow{font-size:0.75rem;letter-spacing:.08em;text-transform:uppercase;color:#0066cc;font-weight:700}:focus-visible{outline:3px solid #0066cc;outline-offset:4px}@media(max-width:600px){header{padding:18px;align-items:flex-start;flex-wrap:wrap}main{padding:20px 14px}section{padding:20px 16px}h2{font-size:1.375rem}#login{margin:30px 18px}.overview h2{font-size:1.75rem}form.inline{align-items:stretch}.policy-actions>button{width:100%;min-width:0;overflow-wrap:anywhere}form.inline>input:not([type=checkbox]),form.inline>select,form.inline>button,form.inline>label{width:100%}th,td{padding:12px 10px}.admin-nav a{font-size:0.875rem}footer{padding:20px 18px}}
 #memberRead{scroll-margin-block:16px}
+#pending tbody tr.requested{outline:3px solid #0066cc;outline-offset:-3px}
 .record-label{display:none}
 @media(max-width:600px){
   #pending,#nodes,#keys,#members{overflow:visible}
@@ -247,9 +248,24 @@ async function load(){
     return false;
   }
   if(generation!==viewGeneration || request!==stateRequest) return;
-  const retryFocused=document.activeElement.id==='stateReadRetry';state=next;stateFresh=true;$('#dashboardControls').disabled=false;$('#stateReadFeedback').classList.add('hidden');$('#stateReadMsg').textContent='';showApp();render();if(retryFocused)$('#overviewHeading').focus();return true;
+  const retryFocused=document.activeElement.id==='stateReadRetry';state=next;stateFresh=true;$('#dashboardControls').disabled=false;$('#stateReadFeedback').classList.add('hidden');$('#stateReadMsg').textContent='';showApp();render();revealRequested();if(retryFocused)$('#overviewHeading').focus();return true;
 }
 $('#stateReadRetry').addEventListener('click',load);
+// The approval link ends in #pending-<node id>. That row only exists after the
+// first render, so the browser's own fragment scroll finds nothing. Reveal it
+// once; later refreshes must not move the page or the focus again.
+// Pending rows show no node ID, so the linked row also keeps a visible marker.
+let requestRevealed=false;
+function requestedRow(){
+  if(!location.hash.startsWith('#pending-'))return null;
+  try{return document.getElementById(decodeURIComponent(location.hash.slice(1)));}catch{return null;}
+}
+function revealRequested(){
+  if(requestRevealed || !location.hash.startsWith('#pending-'))return;
+  requestRevealed=true;
+  const row=requestedRow();if(!row)return;
+  row.scrollIntoView({block:'center'});row.querySelector('button')?.focus({preventScroll:true});
+}
 function netName(id){ const n=(state.networks||[]).find(n=>n.id===id); return n?n.name:id; }
 function render(){
   const focusedAction=document.activeElement?.dataset?.mnetAction;
@@ -303,6 +319,7 @@ function render(){
   lockMembership();
   if($('#aclNet').value!==aclReadFor) loadACL();
   lockRowActions();
+  requestedRow()?.classList.add('requested');
   if(focusedAction){
     const replacement=Array.from(document.querySelectorAll('[data-mnet-action]')).find(button=>button.dataset.mnetAction===focusedAction);
     (replacement||focusedTable)?.focus({preventScroll:true});
