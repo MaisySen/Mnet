@@ -181,3 +181,35 @@ func TestAuditBoundsCallerSuppliedJoinFields(t *testing.T) {
 		t.Fatalf("one refused join wrote %d audit bytes", len(data))
 	}
 }
+
+// One IPv6 subscriber or host normally holds a whole /64. Separate buckets
+// for each of its addresses would give it an unbounded login/join budget
+// and let it fill the bounded bucket table for everyone else.
+func TestIPv6RateLimitSharesSubscriberPrefix(t *testing.T) {
+	l := newIPLimiters(60, 2)
+	h := l.limit(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
+	call := func(remote string) int {
+		r := httptest.NewRequest("POST", "/admin/api/login", nil)
+		r.RemoteAddr = remote
+		rec := httptest.NewRecorder()
+		h(rec, r)
+		return rec.Code
+	}
+	for _, remote := range []string{"[2001:db8:1:2::1]:4000", "[2001:db8:1:2:aaaa:bbbb:cccc:dddd]:4001"} {
+		if code := call(remote); code != 200 {
+			t.Fatalf("%s within burst: %d", remote, code)
+		}
+	}
+	if code := call("[2001:db8:1:2:ffff::9]:4002"); code != 429 {
+		t.Fatalf("fresh address in an exhausted /64 admitted: %d", code)
+	}
+	if len(l.m) != 1 {
+		t.Fatalf("one /64 holds %d buckets", len(l.m))
+	}
+	// A neighbouring /64 and individual IPv4 addresses keep their own budgets.
+	for _, remote := range []string{"[2001:db8:1:3::1]:4000", "198.51.100.7:4000", "198.51.100.8:4000", "[::ffff:198.51.100.9]:4000"} {
+		if code := call(remote); code != 200 {
+			t.Fatalf("%s shares an unrelated bucket: %d", remote, code)
+		}
+	}
+}

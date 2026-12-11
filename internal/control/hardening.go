@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -96,7 +97,7 @@ func (l *ipLimiters) limit(h http.HandlerFunc) http.HandlerFunc {
 		if l.address != nil {
 			address = l.address
 		}
-		if !l.allow(address(r)) {
+		if !l.allow(limiterKey(address(r))) {
 			if l.onLimit != nil {
 				l.onLimit()
 			}
@@ -106,6 +107,22 @@ func (l *ipLimiters) limit(h http.HandlerFunc) http.HandlerFunc {
 		}
 		h(w, r)
 	}
+}
+
+// limiterKey groups an IPv6 client by its /64: one subscriber or host
+// normally holds that whole prefix, so a bucket per address would not bound
+// it and would let it fill the bucket table. IPv4 keeps one bucket per
+// address. Audit records still carry the full address.
+func limiterKey(address string) string {
+	ip, err := netip.ParseAddr(address)
+	if err != nil || ip.Unmap().Is4() {
+		return address
+	}
+	prefix, err := ip.WithZone("").Prefix(64)
+	if err != nil {
+		return address
+	}
+	return prefix.String()
 }
 
 // A bounded table and amortized expiry scan keep unique-address floods
