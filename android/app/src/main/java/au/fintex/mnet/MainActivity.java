@@ -40,7 +40,7 @@ public class MainActivity extends Activity {
     private LinearLayout invitePanel;
     private EditText inviteLink;
     private boolean inviteOpen;
-    private LinearLayout devicesCard, deviceRows;
+    private LinearLayout detailsCard, devicesCard, deviceRows;
     private TextView devicesEmpty;
     private android.widget.ScrollView page;
     private boolean connected;
@@ -113,12 +113,26 @@ public class MainActivity extends Activity {
             // Asked for, so it is not a nag: what can end this connection unseen.
             if (!batteryRestricted()) showBatteryNote(BATTERY_NONE);
             else if (batteryNote == BATTERY_NONE && !batteryDismissed) showBatteryNote(BATTERY_DETAILS);
+            boolean opening = detailsCard.getVisibility() != android.view.View.VISIBLE;
+            detailsCard.setVisibility(android.view.View.VISIBLE);
             detailsHeading.requestFocus();
-            page.post(() -> {
+            Runnable reveal = () -> {
                 android.graphics.Rect bounds = new android.graphics.Rect();
                 detailsHeading.getDrawingRect(bounds);
                 page.offsetDescendantRectToMyCoords(detailsHeading, bounds);
                 page.scrollTo(0, Math.max(0, bounds.top - dp(16)));
+            };
+            if (!opening) {
+                page.post(reveal);
+                return;
+            }
+            // A card that was closed has no place on the page until the next
+            // layout. Scroll to it once it has one.
+            detailsCard.addOnLayoutChangeListener(new android.view.View.OnLayoutChangeListener() {
+                @Override public void onLayoutChange(android.view.View card, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                    card.removeOnLayoutChangeListener(this);
+                    page.post(reveal);
+                }
             });
         });
         batteryTop = connection;
@@ -135,6 +149,30 @@ public class MainActivity extends Activity {
         });
         batteryCard.setVisibility(android.view.View.GONE);
         connection.addView(batteryCard);
+
+        // Addresses, connection paths and the engine's wording are for
+        // support. They wait under the status until the person asks for them.
+        detailsCard = AppUi.card(root);
+        ((LinearLayout.LayoutParams) detailsCard.getLayoutParams()).topMargin = dp(16);
+        detailsCard.setVisibility(android.view.View.GONE);
+        detailsHeading = AppUi.text(detailsCard, "Connection details", 18, AppUi.INK, true);
+        detailsHeading.setFocusableInTouchMode(true);
+        status = AppUi.text(detailsCard, "No active connection. Your connection details will appear here.", 14, AppUi.MUTED, false);
+        status.setTextIsSelectable(true);
+        technicalDetail = AppUi.text(detailsCard, "", 13, AppUi.MUTED, false);
+        technicalDetail.setTextIsSelectable(true);
+        technicalDetail.setVisibility(android.view.View.GONE);
+        batteryInDetails = AppUi.column(this);
+        detailsCard.addView(batteryInDetails, new LinearLayout.LayoutParams(-1, -2));
+        Button hideDetails = AppUi.button(detailsCard, "Hide details", false);
+        hideDetails.setOnClickListener(v -> {
+            detailsCard.setVisibility(android.view.View.GONE);
+            if (batteryNote == BATTERY_DETAILS) showBatteryNote(BATTERY_NONE);
+            // The button that was under the finger or the screen reader is gone.
+            // Put both back on the one that opens the details again.
+            detailsAction.requestFocus();
+            detailsAction.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED);
+        });
 
         // The other devices, once this one is connected. Tapping one replaces
         // typing its name or address.
@@ -210,22 +248,13 @@ public class MainActivity extends Activity {
         manualConnect = AppUi.button(setupFields, "Connect with these details", true);
         manualConnect.setOnClickListener(v -> onManualConnect());
 
-        AppUi.gap(root, 16);
-        LinearLayout details = AppUi.card(root);
-        detailsHeading = AppUi.text(details, "Connection details", 18, AppUi.INK, true);
-        detailsHeading.setFocusableInTouchMode(true);
-        status = AppUi.text(details, "No active connection. Your connection details will appear here.", 14, AppUi.MUTED, false);
-        status.setTextIsSelectable(true);
-        technicalDetail = AppUi.text(details, "", 13, AppUi.MUTED, false);
-        technicalDetail.setTextIsSelectable(true);
-        technicalDetail.setVisibility(android.view.View.GONE);
-        batteryInDetails = details;
         Button privacy = AppUi.button(root, "Privacy and support", false);
         privacy.setId(R.id.privacy_support_button);
         privacy.setOnClickListener(v -> showPrivacySupport());
         // Android restores the typed field text itself. Keep the form that holds
         // it open too, or a rotation mid-entry looks like the details were lost.
         if (saved != null && saved.getBoolean(STATE_SETUP_OPEN)) setSetupOpen(true);
+        if (saved != null && saved.getBoolean(STATE_DETAILS_OPEN)) detailsCard.setVisibility(android.view.View.VISIBLE);
         inviteOpen = saved != null && saved.getBoolean(STATE_INVITE_OPEN);
         refreshActions();
         // A page put back after rotation still holds the intent that first
@@ -315,7 +344,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    private static final String STATE_SETUP_OPEN = "setup_open", STATE_INVITE_OPEN = "invite_open";
+    private static final String STATE_SETUP_OPEN = "setup_open", STATE_INVITE_OPEN = "invite_open", STATE_DETAILS_OPEN = "details_open";
     private static final String STATE_DIALOG = "open_dialog";
     private static final String STATE_PEER_TEXT = "peer_text", STATE_INVITE = "invite_asked";
     private static final String DIALOG_PEER = "peer", DIALOG_PRIVACY = "privacy", DIALOG_DISCLOSURE = "disclosure", DIALOG_INVITE = "invite";
@@ -339,6 +368,7 @@ public class MainActivity extends Activity {
         super.onSaveInstanceState(out);
         out.putBoolean(STATE_SETUP_OPEN, setupCard.getVisibility() == android.view.View.VISIBLE);
         out.putBoolean(STATE_INVITE_OPEN, inviteOpen);
+        out.putBoolean(STATE_DETAILS_OPEN, detailsCard.getVisibility() == android.view.View.VISIBLE);
         out.putInt(STATE_BATTERY_NOTE, batteryNote);
         out.putBoolean(STATE_BATTERY_DISMISSED, batteryDismissed);
         if (openDialog != null && openDialog.isShowing()) {
@@ -1040,7 +1070,7 @@ public class MainActivity extends Activity {
                     expired ? "This device's access to the network has expired. Ask your network administrator to renew it, or disconnect." :
                     up ? "This device is on your private network." :
                     starting ? "Joining your private network..." :
-                    waiting ? "See connection details below to approve this device." :
+                    waiting ? "Tap View approval details to approve this device." :
                     problem.isEmpty() ? (ready() ? CONNECT_HINT : JOIN_HINT) : problem);
             refreshActions();
             toggle.setEnabled(!connected || !alwaysOn);

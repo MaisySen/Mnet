@@ -649,6 +649,53 @@ public class MainActivityTest {
   assertTrue(rowText(rowOf("outside")).contains("Online"));
  }
  private android.app.AlertDialog latestDialog(){return org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();}
+ private String pageWords(){StringBuilder out=new StringBuilder();collectShownText(activity.findViewById(android.R.id.content),out);return out.toString();}
+ // The page a person meets first holds one thing to do, and nothing about how the network works.
+ @Test public void firstPageSaysOnlyWhatIsNeededToStart(){
+  notSetUp();
+  assertEquals("Mnet\nYour devices. Within reach.\nTHIS DEVICE\nNot connected\nJoin with an invite to get started.\nJoin with an invite\n"
+   +"Share this screen\nAdvanced: set up manually\nPrivacy and support\n",pageWords());
+ }
+ // Addresses, connection paths and the engine's wording are for support. They wait behind one button.
+ @Test public void connectionDetailsStayClosedUntilAskedFor()throws Exception{
+  android.view.View details=(android.view.View)field("detailsCard");
+  assertFalse(visible(details));
+  connectedWith(LAPTOP,TABLET);
+  assertFalse("details opened by themselves",visible(details));
+  String words=pageWords();
+  assertEquals("Mnet\nYour devices. Within reach.\nTHIS DEVICE\nConnected\nThis device is on your private network.\nDisconnect\nView connection details\n"
+   +"Devices on your network\noffice-laptop\nOnline\nView screen\ntablet\nOnline\nView screen\nEnter an address instead\n"
+   +"Share this screen\nAdvanced: set up manually\nPrivacy and support\n",words);
+  openDetails();
+  assertTrue(visible(details));assertTrue(((TextView)field("detailsHeading")).hasFocus());
+  assertTrue(pageWords(),pageWords().contains("This device's Mnet address: 100.64.0.2"));assertTrue(pageWords().contains("tablet, 100.64.0.8, relayed connection"));
+  // The next status, a second later, leaves what was opened open.
+  connectedWith(LAPTOP,TABLET);assertTrue(visible(details));
+  Button hide=null;for(android.view.View v:all(details))if(v instanceof Button&&"Hide details".contentEquals(((Button)v).getText()))hide=(Button)v;
+  assertNotNull("opened details cannot be put away",hide);assertTrue(visible(hide));
+  hide.performClick();
+  assertFalse(visible(details));assertEquals(words,pageWords());
+  connectedWith(LAPTOP,TABLET);assertFalse("closed details came back by themselves",visible(details));
+  assertNull(Shadows.shadowOf(activity).getNextStartedService());assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
+ }
+ @Test public void openConnectionDetailsSurviveRecreation()throws Exception{
+  MnetVpnService.lastStatus="{\"status\":\"up\",\"ipv4\":\"100.64.0.2\",\"peers\":["+LAPTOP+"]}";
+  try{
+   connectedWith(LAPTOP);recreate();
+   assertFalse("details that were closed opened on rotation",visible((android.view.View)field("detailsCard")));
+   openDetails();recreate();
+   assertTrue("details in use closed on rotation",visible((android.view.View)field("detailsCard")));
+   assertTrue(pageWords(),pageWords().contains("This device's Mnet address: 100.64.0.2"));
+  }finally{MnetVpnService.lastStatus=null;}
+ }
+ // The way to approve this device is named by the button that leads to it.
+ @Test public void approvalNeededPointsAtTheButtonThatShowsHow()throws Exception{
+  statusJson("{\"status\":\"waiting-approval\",\"approval_url\":\"https://example.invalid/device/fixture\"}");
+  assertEquals("Tap View approval details to approve this device.",text("connectionHint"));
+  assertEquals("View approval details",((Button)field("detailsAction")).getText().toString());assertTrue(visible((android.view.View)field("detailsAction")));
+  assertFalse(pageWords(),pageWords().contains("example.invalid"));
+  openDetails();assertTrue(pageWords(),pageWords().contains("Approve this device:\nhttps://example.invalid/device/fixture"));
+ }
  private void recreate(){controller.recreate();activity=controller.get();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();}
  // Rotation, a fold or a font-size change recreates the page. A dialog in use must come back.
  @Test public void openPeerDialogAndItsTextSurviveRecreation(){
