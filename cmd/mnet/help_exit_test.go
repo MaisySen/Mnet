@@ -47,3 +47,29 @@ func TestCLIHelpExitStatus(t *testing.T) {
 		t.Errorf("mistyped command: exit %d output %q", code, output)
 	}
 }
+
+// Joining with an invite is the form most people need, so it is the first
+// thing the usage text shows; the flags follow on the next line. The link
+// holds '#' and '&', which a shell acts on unless the link is quoted.
+func TestUsageLeadsWithTheInviteForm(t *testing.T) {
+	for _, args := range []string{"", "help"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCLIHelpProcess$")
+		command.Env = append(os.Environ(), "MNET_HELP_TEST_PROCESS=1", "MNET_HELP_TEST_STATE="+t.TempDir(), "MNET_HELP_TEST_ARGS="+args)
+		output, err := command.CombinedOutput()
+		cancel()
+		if err != nil {
+			t.Fatalf("mnet %q: %v", args, err)
+		}
+		lines := strings.Split(string(output), "\n")
+		if len(lines) < 4 || lines[0] != "mnet - the Mnet command line" || lines[1] != "" {
+			t.Fatalf("mnet %q: unexpected start of usage: %q", args, lines)
+		}
+		if !strings.HasPrefix(lines[2], `  mnet up "INVITE-LINK" [--name NAME]`) || !strings.Contains(lines[2], "quotes") {
+			t.Errorf("mnet %q: first usage line is not the quoted invite form: %q", args, lines[2])
+		}
+		if !strings.HasPrefix(lines[3], "  mnet up --server https://control.example.com --network mynet [--auth-key KEY] [--name NAME]") {
+			t.Errorf("mnet %q: second usage line is not the flag form: %q", args, lines[3])
+		}
+	}
+}

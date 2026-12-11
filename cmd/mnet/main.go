@@ -162,6 +162,7 @@ func main() {
 func usage() {
 	fmt.Print(`mnet - the Mnet command line
 
+  mnet up "INVITE-LINK" [--name NAME]  (join with the link you were sent; keep the quotes, it contains # and &)
   mnet up --server https://control.example.com --network mynet [--auth-key KEY] [--name NAME]
           [--advertise-routes CIDR,...] [--reset-routing]
           Exit routing is unsupported. --reset-routing clears saved routing roles while down.
