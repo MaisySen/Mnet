@@ -326,9 +326,7 @@ func (d *Daemon) discoverEndpoints(ctx context.Context) {
 
 	req, txid := stun.NewRequest()
 	d.startStunProbe(txid, time.Now())
-	for _, srv := range stun.DefaultServers {
-		_ = d.bind.WriteStun(req, srv)
-	}
+	d.sendStunProbes(ctx, req)
 	// Give responses a moment, the handler fills stunResult.
 	waitContext(ctx, 1200*time.Millisecond)
 	if ctx.Err() != nil {
@@ -368,6 +366,29 @@ func (d *Daemon) discoverEndpoints(ctx context.Context) {
 	}
 	if err := d.client().ReportEndpoints(ctx, out); err != nil {
 		d.setErr(fmt.Errorf("report endpoints: %w", err))
+	}
+}
+
+// stunLookupBudget bounds name resolution for one discovery round.
+const stunLookupBudget = 2 * time.Second
+
+// sendStunProbes resolves server names under the loop context before writing
+// from the WireGuard socket. The socket write's own resolution cannot be
+// canceled: with DNS silently dropped it held this loop, and so Down or a
+// service stop, for the system resolver's whole retry budget per server.
+func (d *Daemon) sendStunProbes(ctx context.Context, req []byte) {
+	lookup, cancel := context.WithTimeout(ctx, stunLookupBudget)
+	defer cancel()
+	for _, srv := range stun.DefaultServers {
+		host, port, err := net.SplitHostPort(srv)
+		if err != nil {
+			continue
+		}
+		addrs, err := net.DefaultResolver.LookupNetIP(lookup, "ip4", host)
+		if err != nil || len(addrs) == 0 {
+			continue
+		}
+		_ = d.bind.WriteStun(req, net.JoinHostPort(addrs[0].Unmap().String(), port))
 	}
 }
 
