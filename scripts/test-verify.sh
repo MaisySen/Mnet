@@ -107,6 +107,15 @@ has 'gamma'
 has 'delta'
 lacks '^RESULT'
 [ ! -e "$scratch/mark/delta" ] || fail '--list ran a step'
+# Listing, or refusing a selection, leaves no log directory behind.
+mkdir "$scratch/tmp"
+status=0
+env TMPDIR="$scratch/tmp" MNET_VERIFY_PLAN="$scratch/mixed" sh scripts/verify.sh --list >"$scratch/out" 2>"$scratch/err" || status=$?
+exits 0
+status=0
+env TMPDIR="$scratch/tmp" MNET_VERIFY_PLAN="$scratch/mixed" sh scripts/verify.sh --only no-such-step >"$scratch/out" 2>"$scratch/err" || status=$?
+exits 2
+[ -z "$(ls -A "$scratch/tmp")" ] || fail 'a run that verified nothing left a log directory'
 verify sh scripts/verify.sh --no-such-option
 exits 2
 verify sh scripts/verify.sh --only

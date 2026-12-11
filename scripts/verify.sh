@@ -40,8 +40,16 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 
-LOG_DIR=${LOG_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/mnet-verify.XXXXXX")}
+OWN_LOG_DIR=0
+if [ -z "${LOG_DIR:-}" ]; then
+    LOG_DIR=$(mktemp -d "${TMPDIR:-/tmp}/mnet-verify.XXXXXX")
+    OWN_LOG_DIR=1
+fi
 mkdir -p "$LOG_DIR"
+# A run that verifies nothing (--list, a refused selection) keeps no logs.
+discard_logs() {
+    if [ "$OWN_LOG_DIR" = 1 ]; then rm -rf "$LOG_DIR"; fi
+}
 RESULTS=$LOG_DIR/results.tsv
 SEEN=$LOG_DIR/steps.txt
 : >"$RESULTS"
@@ -263,6 +271,7 @@ run_plan() {
 if [ "$LIST" = 1 ]; then
     run_plan
     cat "$SEEN"
+    discard_logs
     exit 0
 fi
 
@@ -285,6 +294,7 @@ if [ -n "$ONLY" ]; then
     IFS=$old_ifs
     if [ -n "$unknown" ]; then
         printf 'unknown --only name:%s. Names: sh scripts/verify.sh --list\n' "$unknown" >&2
+        discard_logs
         exit 2
     fi
     : >"$SEEN"
