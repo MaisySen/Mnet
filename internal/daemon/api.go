@@ -197,6 +197,17 @@ func (d *Daemon) localAPIHandler(token string) http.Handler {
 	return localapi.RequireToken(token, mux)
 }
 
+// UpReported runs one startup like a local API Up request: a failure is
+// logged and published in Status.LastError rather than returned, so local
+// status and `mnet wait` can observe a failed unattended start. A Down that
+// arrives first retires it.
+func (d *Daemon) UpReported(server, network, nodeName, authKey string) {
+	d.mu.Lock()
+	generation := d.stopGeneration
+	d.mu.Unlock()
+	d.runLocalUp(localUpRequest{Server: server, Network: network, Name: nodeName, AuthKey: authKey}, generation)
+}
+
 // runLocalUp owns routing plus startup as one lifecycle operation. Down
 // invalidates an acknowledged but unstarted worker before waiting for it.
 func (d *Daemon) runLocalUp(req localUpRequest, generation uint64) {

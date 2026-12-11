@@ -214,11 +214,9 @@ func runDaemon(o options, stop <-chan struct{}) error {
 		}
 	}
 	if o.up {
-		go func() {
-			if err := d.Up(o.server, o.network, o.name, o.authKey); err != nil {
-				log.Printf("mnetd: up: %v", err)
-			}
-		}()
+		// A failed unattended start must be visible to `mnet status` and
+		// `mnet wait`, not only in this process's log.
+		go d.UpReported(o.server, o.network, o.name, o.authKey)
 	}
 
 	apiCtx, cancelAPI := context.WithCancel(context.Background())
