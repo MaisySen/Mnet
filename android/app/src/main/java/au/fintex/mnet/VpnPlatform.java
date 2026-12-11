@@ -41,6 +41,13 @@ final class VpnPlatform {
         return text == null ? null : text.replaceAll("[A-Za-z][A-Za-z0-9+.-]*://[^\\s\"']+", "[address withheld]");
     }
 
+    // Android counts its own starts. A connection marked under an earlier count
+    // ended with the phone. Zero means this phone does not say.
+    static int bootCount(Context context) {
+        return android.provider.Settings.Global.getInt(context.getContentResolver(),
+                android.provider.Settings.Global.BOOT_COUNT, 0);
+    }
+
     static void registerPrivateReceiver(Context context, BroadcastReceiver receiver, IntentFilter filter) {
         String permission = context.getPackageName() + ".permission.PRIVATE_STATUS";
         if (Build.VERSION.SDK_INT >= 33) {

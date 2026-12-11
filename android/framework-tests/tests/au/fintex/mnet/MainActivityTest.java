@@ -369,6 +369,82 @@ public class MainActivityTest {
    toggle.performClick();assertNotNull("a later try must still be able to ask",Shadows.shadowOf(activity).getNextStartedActivityForResult());
   }finally{Shadows.shadowOf(RuntimeEnvironment.getApplication()).checkActivities(false);}
  }
+ private void optimised(boolean yes){
+  Shadows.shadowOf((android.os.PowerManager)activity.getSystemService(Context.POWER_SERVICE)).setIgnoringBatteryOptimizations(activity.getPackageName(),!yes);
+ }
+ private void boot(int count){android.provider.Settings.Global.putInt(activity.getContentResolver(),android.provider.Settings.Global.BOOT_COUNT,count);}
+ private void returnToPage(){controller.pause();controller.resume();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();}
+ private android.view.View batteryCard()throws Exception{return (android.view.View)field("batteryCard");}
+ // One UI can put an app to sleep and end its VPN service. The service marks each run and clears the mark on every stop it makes.
+ @Test public void batteryGuidanceFollowsARunThatEndedWithoutAStop()throws Exception{
+  assertNotEquals("guidance shown with nothing to explain",android.view.View.VISIBLE,batteryCard().getVisibility());
+  boot(7);optimised(true);MnetVpnService.alive=false;
+  activity.getSharedPreferences("mnet",0).edit().putInt(MnetVpnService.RUN_MARK_KEY,7).commit();
+  try{
+   returnToPage();
+   assertEquals("a connection that ended in the background was not explained",android.view.View.VISIBLE,batteryCard().getVisibility());
+   assertTrue(text("batteryText"),text("batteryText").contains("ended without being disconnected"));assertTrue(text("batteryText").contains("battery"));
+   assertFalse("the app must not claim to know the cause",text("batteryText").contains("Android stopped Mnet"));
+   // Remembered: the explanation is still there after the page is recreated.
+   recreate();assertEquals(android.view.View.VISIBLE,batteryCard().getVisibility());
+   ((Button)field("batterySettings")).performClick();
+   Intent settings=Shadows.shadowOf(activity).getNextStartedActivity();assertNotNull(settings);
+   assertEquals(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,settings.getAction());
+   assertEquals("package:"+activity.getPackageName(),settings.getDataString());
+   assertNull("battery guidance must not touch the connection",Shadows.shadowOf(activity).getNextStartedService());
+   // The person allowed background use in Settings and came back.
+   optimised(false);returnToPage();
+   assertNotEquals(android.view.View.VISIBLE,batteryCard().getVisibility());
+   optimised(true);returnToPage();
+   assertNotEquals("an explained stop came back later",android.view.View.VISIBLE,batteryCard().getVisibility());
+  }finally{MnetVpnService.alive=false;}
+ }
+ @Test public void batteryGuidanceIsNotShownWithoutAnUnexpectedStop()throws Exception{
+  boot(7);optimised(true);
+  try{
+   // The service is running in this process: the mark is its own.
+   MnetVpnService.alive=true;activity.getSharedPreferences("mnet",0).edit().putInt(MnetVpnService.RUN_MARK_KEY,7).commit();
+   returnToPage();assertNotEquals(android.view.View.VISIBLE,batteryCard().getVisibility());
+   // A restart of the phone ends a run too. That is not battery management.
+   MnetVpnService.alive=false;activity.getSharedPreferences("mnet",0).edit().putInt(MnetVpnService.RUN_MARK_KEY,6).commit();
+   returnToPage();assertNotEquals(android.view.View.VISIBLE,batteryCard().getVisibility());
+   // Battery use is already unrestricted, so the cause lies elsewhere.
+   optimised(false);activity.getSharedPreferences("mnet",0).edit().putInt(MnetVpnService.RUN_MARK_KEY,7).commit();
+   returnToPage();assertNotEquals(android.view.View.VISIBLE,batteryCard().getVisibility());
+  }finally{MnetVpnService.alive=false;}
+ }
+ @Test public void connectionDetailsOfferBatterySettingsWhileBackgroundUseIsRestricted()throws Exception{
+  optimised(true);status("up",false);
+  assertNotEquals(android.view.View.VISIBLE,batteryCard().getVisibility());
+  openDetails();
+  assertEquals(android.view.View.VISIBLE,batteryCard().getVisibility());
+  assertTrue(text("batteryText"),text("batteryText").contains("can stop Mnet in the background"));
+  assertFalse(text("batteryText").contains("ended without being disconnected"));
+  ((Button)field("batteryDismiss")).performClick();assertNotEquals(android.view.View.VISIBLE,batteryCard().getVisibility());
+  status("up",false);assertNotEquals("a dismissed note came back by itself",android.view.View.VISIBLE,batteryCard().getVisibility());
+  optimised(false);openDetails();assertNotEquals(android.view.View.VISIBLE,batteryCard().getVisibility());
+ }
+ // One UI keeps its own list of apps it puts to sleep, apart from the per-app battery choice.
+ @Test public void samsungPhonesAreAlsoPointedAtTheSleepingAppsList()throws Exception{
+  optimised(true);status("up",false);openDetails();
+  assertFalse("Samsung steps shown on another maker's phone",text("batteryText").contains("Samsung"));
+  String maker=android.os.Build.MANUFACTURER;
+  org.robolectric.util.ReflectionHelpers.setStaticField(android.os.Build.class,"MANUFACTURER","samsung");
+  try{
+   // The note the person had open is still open after the page is recreated.
+   recreate();assertEquals(android.view.View.VISIBLE,batteryCard().getVisibility());
+   assertTrue(text("batteryText"),text("batteryText").contains("Sleeping apps"));assertTrue(text("batteryText").contains("Background usage limits"));
+  }finally{org.robolectric.util.ReflectionHelpers.setStaticField(android.os.Build.class,"MANUFACTURER",maker);}
+ }
+ @Test public void missingBatterySettingsScreenIsExplained()throws Exception{
+  optimised(true);status("up",false);openDetails();
+  Shadows.shadowOf(RuntimeEnvironment.getApplication()).checkActivities(true);
+  try{
+   ((Button)field("batterySettings")).performClick();
+   assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
+   assertTrue(text("batteryText"),text("batteryText").contains("Settings"));assertTrue(text("batteryText").contains("Apps"));
+  }finally{Shadows.shadowOf(RuntimeEnvironment.getApplication()).checkActivities(false);}
+ }
  @Test public void privacySupportRequiresUserActionAndDoesNotAttachSecrets() {
   ((Button)activity.findViewById(R.id.privacy_support_button)).performClick();
   android.app.AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();

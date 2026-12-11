@@ -309,6 +309,36 @@ public class VpnServiceTest {
   assertFalse("a denied request kept its dead approval link",last.has("approval_url"));
   assertFalse(last.getString("last_error"),last.getString("last_error").contains("not approved in time"));
  }
+ private android.content.SharedPreferences prefs(){return service.getSharedPreferences("mnet",0);}
+ private void boot(int count){android.provider.Settings.Global.putInt(service.getContentResolver(),android.provider.Settings.Global.BOOT_COUNT,count);}
+ // The home page explains a connection that ended in the background. It can only tell if every stop made here clears the mark.
+ @Test public void runIsMarkedWhileItLastsAndEveryStopMadeHereClearsTheMark()throws Exception{
+  configure();boot(7);java.util.concurrent.CountDownLatch started=new java.util.concurrent.CountDownLatch(1);
+  mobile.Mobile.factory=()->new mobile.Node(){@Override public void start(long fd,String a,String b,String c,String d){started.countDown();}};
+  assertFalse(MnetVpnService.alive());
+  service.onStartCommand(null,0,1);assertTrue(started.await(5,java.util.concurrent.TimeUnit.SECONDS));
+  assertEquals(7,prefs().getInt(MnetVpnService.RUN_MARK_KEY,-1));assertTrue(MnetVpnService.alive());
+  service.onStartCommand(new Intent().setAction("disconnect"),0,2);awaitWorker();
+  assertFalse("Disconnect left the run marked",prefs().contains(MnetVpnService.RUN_MARK_KEY));assertFalse(MnetVpnService.alive());
+  // A run that fails stops itself, and that is explained on the page already.
+  mobile.Mobile.factory=()->new mobile.Node(){@Override public String prepare(String a,String b,String c,String d){throw new IllegalStateException("fixture join refused");}};
+  service.onStartCommand(null,0,3);awaitWorker();
+  assertFalse("a failed run left its mark",prefs().contains(MnetVpnService.RUN_MARK_KEY));
+  mobile.Mobile.factory=mobile.Node::new;service.onStartCommand(null,0,4);assertTrue(awaitPublished("\"status\":\"up\""));
+  service.onRevoke();awaitWorker();assertFalse("a revoked run left its mark",prefs().contains(MnetVpnService.RUN_MARK_KEY));
+  assertFalse(prefs().getBoolean(MnetVpnService.INTERRUPTED_KEY,false));
+ }
+ @Test public void runThatEndedWithoutAStopIsRememberedUnlessThePhoneRestarted()throws Exception{
+  configure();boot(7);mobile.Mobile.factory=()->new mobile.Node(){@Override public String prepare(String a,String b,String c,String d){throw new IllegalStateException("fixture join refused");}};
+  // A mark from before a restart of the phone.
+  prefs().edit().putInt(MnetVpnService.RUN_MARK_KEY,6).commit();
+  service.onStartCommand(null,0,1);awaitWorker();
+  assertFalse("a phone restart was counted as an unexpected stop",prefs().getBoolean(MnetVpnService.INTERRUPTED_KEY,false));
+  // A mark from this boot that no stop cleared: the process was ended from outside.
+  prefs().edit().putInt(MnetVpnService.RUN_MARK_KEY,7).commit();
+  service.onStartCommand(null,0,2);awaitWorker();
+  assertTrue("a run ended from outside left no trace",prefs().getBoolean(MnetVpnService.INTERRUPTED_KEY,false));
+ }
  @Test public void manualNotificationHasDisconnectAndActionStops()throws Exception{
   Notification n=notification();assertNotNull(n.actions);assertEquals(1,n.actions.length);
   Intent action=Shadows.shadowOf(n.actions[0].actionIntent).getSavedIntent();assertEquals("disconnect",action.getAction());

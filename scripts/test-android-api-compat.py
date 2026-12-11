@@ -48,6 +48,8 @@ public class Context {
  public int oldCalls, newCalls; public String permission; public int flags;
  public final NotificationManager manager = new NotificationManager();
  public String getPackageName() { return "au.fintex.mnet"; }
+ public final ContentResolver resolver = new ContentResolver();
+ public ContentResolver getContentResolver() { return resolver; }
  public <T> T getSystemService(Class<T> kind) { return kind.cast(manager); }
  public Intent registerReceiver(BroadcastReceiver r, IntentFilter f, String p, Handler h) {
   if (Build.VERSION.SDK_INT >= 33) throw new AssertionError("modern receiver missing flags");
@@ -56,6 +58,17 @@ public class Context {
  public Intent registerReceiver(BroadcastReceiver r, IntentFilter f, String p, Handler h, int g) {
   if (Build.VERSION.SDK_INT < 33) throw new AssertionError("modern receiver on legacy API");
   newCalls++; permission=p; flags=g; return null;
+ }
+}''',
+'android/content/ContentResolver.java': 'package android.content; public class ContentResolver { public int boots; }',
+'android/provider/Settings.java': '''package android.provider; import android.content.ContentResolver;
+public final class Settings {
+ public static final class Global {
+  public static final String BOOT_COUNT = "boot_count";
+  public static int getInt(ContentResolver r, String name, int missing) {
+   if (!BOOT_COUNT.equals(name)) throw new AssertionError("unexpected setting " + name);
+   return r.boots == 0 ? missing : r.boots;
+  }
  }
 }''',
 'android/app/NotificationChannel.java': '''package android.app; import android.os.Build;
@@ -113,6 +126,8 @@ public class VpnPlatformTest {
    if (!"au.fintex.mnet.permission.PRIVATE_STATUS".equals(c.permission)) throw new AssertionError("receiver permission");
    if (c.oldCalls!=(sdk<33?1:0) || c.newCalls!=(sdk>=33?1:0)) throw new AssertionError("receiver branch");
    if (sdk>=33 && c.flags!=Context.RECEIVER_NOT_EXPORTED) throw new AssertionError("export flag");
+   if (VpnPlatform.bootCount(c) != 0) throw new AssertionError("a phone that does not count its starts must read as unknown");
+   c.resolver.boots=7; if (VpnPlatform.bootCount(c) != 7) throw new AssertionError("boot count");
   }
   System.out.println("PASS Android API24-36 branch matrix, channel reuse, receiver signature permission/modern non-export flag; JVM fakes only");
  }

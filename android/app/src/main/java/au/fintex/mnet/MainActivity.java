@@ -30,6 +30,11 @@ public class MainActivity extends Activity {
     private TextView detailsHeading;
     private TextView status, connectionTitle, connectionHint, technicalDetail;
     private String openedDetail;
+    private LinearLayout batteryCard, batteryTop, batteryInDetails;
+    private TextView batteryText;
+    private Button batterySettings, batteryDismiss;
+    private int batteryNote;
+    private boolean batteryDismissed;
     private LinearLayout setupFields;
     private Button setupToggle;
     private android.widget.ScrollView page;
@@ -74,6 +79,9 @@ public class MainActivity extends Activity {
                 technicalDetail.setVisibility(android.view.View.VISIBLE);
                 openedDetail = technicalDetail.getText().toString();
             }
+            // Asked for, so it is not a nag: what can end this connection unseen.
+            if (!batteryRestricted()) showBatteryNote(BATTERY_NONE);
+            else if (batteryNote == BATTERY_NONE && !batteryDismissed) showBatteryNote(BATTERY_DETAILS);
             detailsHeading.requestFocus();
             page.post(() -> {
                 android.graphics.Rect bounds = new android.graphics.Rect();
@@ -82,6 +90,20 @@ public class MainActivity extends Activity {
                 page.scrollTo(0, Math.max(0, bounds.top - dp(16)));
             });
         });
+        batteryTop = connection;
+        batteryCard = AppUi.column(this);
+        AppUi.gap(batteryCard, 14);
+        batteryText = AppUi.text(batteryCard, "", 14, AppUi.INK, false);
+        batterySettings = AppUi.button(batteryCard, "Open battery settings", false);
+        batterySettings.setOnClickListener(v -> openBatterySettings());
+        batteryDismiss = AppUi.button(batteryCard, "Not now", false);
+        batteryDismiss.setOnClickListener(v -> {
+            batteryDismissed = true;
+            forgetInterruptedRun();
+            showBatteryNote(BATTERY_NONE);
+        });
+        batteryCard.setVisibility(android.view.View.GONE);
+        connection.addView(batteryCard);
         AppUi.gap(root, 24);
 
         AppUi.text(root, "Screen sessions", 21, AppUi.INK, true);
@@ -159,12 +181,95 @@ public class MainActivity extends Activity {
         technicalDetail = AppUi.text(details, "", 13, AppUi.MUTED, false);
         technicalDetail.setTextIsSelectable(true);
         technicalDetail.setVisibility(android.view.View.GONE);
+        batteryInDetails = details;
         Button privacy = AppUi.button(root, "Privacy and support", false);
         privacy.setId(R.id.privacy_support_button);
         privacy.setOnClickListener(v -> showPrivacySupport());
         // Android restores the typed field text itself. Keep the form that holds
         // it open too, or a rotation mid-entry looks like the details were lost.
         if (saved != null && saved.getBoolean(STATE_SETUP_OPEN)) setSetupOpen(true);
+        if (saved != null) {
+            batteryDismissed = saved.getBoolean(STATE_BATTERY_DISMISSED);
+            if (saved.getInt(STATE_BATTERY_NOTE) == BATTERY_DETAILS && batteryRestricted()) showBatteryNote(BATTERY_DETAILS);
+        }
+    }
+
+    // One UI and other Android builds end a background app to save battery,
+    // and the VPN goes with it. Mnet asks for no exemption. It reads whether
+    // battery use is restricted, says what that can do, and shows the person
+    // where the setting is. The choice stays theirs.
+    private static final int BATTERY_NONE = 0, BATTERY_INTERRUPTED = 1, BATTERY_DETAILS = 2;
+    private static final String STATE_BATTERY_NOTE = "battery_note", STATE_BATTERY_DISMISSED = "battery_dismissed";
+
+    private boolean batteryRestricted() {
+        android.os.PowerManager power = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+        return power != null && !power.isIgnoringBatteryOptimizations(getPackageName());
+    }
+
+    private static String batteryAdvice() {
+        String steps = "To keep the connection running, open Mnet's battery settings and choose Unrestricted.";
+        // One UI has a second list that overrides the choice above.
+        if ("samsung".equalsIgnoreCase(android.os.Build.MANUFACTURER)) {
+            steps += " On a Samsung phone, also open Settings, then Battery, then Background usage limits, and remove Mnet from Sleeping apps and Deep sleeping apps if it is listed.";
+        }
+        return steps;
+    }
+
+    private void showBatteryNote(int note) {
+        batteryNote = note;
+        if (note == BATTERY_NONE) {
+            batteryCard.setVisibility(android.view.View.GONE);
+            return;
+        }
+        // Beside what it explains: the connection at the top, or the details asked for.
+        LinearLayout place = note == BATTERY_INTERRUPTED ? batteryTop : batteryInDetails;
+        if (batteryCard.getParent() != place) {
+            ((ViewGroup) batteryCard.getParent()).removeView(batteryCard);
+            place.addView(batteryCard);
+        }
+        // Mnet cannot see why its process ended, so it does not say Android did it.
+        batteryText.setText((note == BATTERY_INTERRUPTED
+                ? "The last connection ended without being disconnected in Mnet. Android can close an app in the background to save battery, and battery use is restricted for Mnet on this phone. "
+                : "Battery saving on this phone can stop Mnet in the background, which ends the connection. ")
+                + batteryAdvice());
+        batteryCard.setVisibility(android.view.View.VISIBLE);
+    }
+
+    private void forgetInterruptedRun() {
+        SharedPreferences prefs = getSharedPreferences("mnet", MODE_PRIVATE);
+        if (prefs.contains(MnetVpnService.INTERRUPTED_KEY)) prefs.edit().remove(MnetVpnService.INTERRUPTED_KEY).apply();
+    }
+
+    private void openBatterySettings() {
+        // Seen and acted on. It is not raised again for the same run.
+        forgetInterruptedRun();
+        Intent settings = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                android.net.Uri.parse("package:" + getPackageName()));
+        try {
+            startActivity(settings);
+        } catch (android.content.ActivityNotFoundException missing) {
+            batteryText.setText("Mnet could not open that screen on this device. Open Android Settings, then Apps, then Mnet, then Battery.");
+        }
+    }
+
+    // Runs each time the page comes to the front, including back from Settings.
+    private void checkBattery() {
+        SharedPreferences prefs = getSharedPreferences("mnet", MODE_PRIVATE);
+        if (!MnetVpnService.alive() && prefs.contains(MnetVpnService.RUN_MARK_KEY)) {
+            // No run of this process holds the mark, so no stop of ours cleared it.
+            // A mark from before a restart of the phone ended with the phone.
+            int boot = VpnPlatform.bootCount(this);
+            SharedPreferences.Editor edit = prefs.edit().remove(MnetVpnService.RUN_MARK_KEY);
+            if (boot > 0 && prefs.getInt(MnetVpnService.RUN_MARK_KEY, 0) == boot) edit.putBoolean(MnetVpnService.INTERRUPTED_KEY, true);
+            edit.apply();
+        }
+        if (!batteryRestricted()) {
+            // Background use is allowed, so the cause lies elsewhere and there is nothing to advise.
+            forgetInterruptedRun();
+            showBatteryNote(BATTERY_NONE);
+        } else if (prefs.getBoolean(MnetVpnService.INTERRUPTED_KEY, false)) {
+            showBatteryNote(BATTERY_INTERRUPTED);
+        }
     }
 
     private static final String STATE_SETUP_OPEN = "setup_open";
@@ -190,6 +295,8 @@ public class MainActivity extends Activity {
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         out.putBoolean(STATE_SETUP_OPEN, setupFields.getVisibility() == android.view.View.VISIBLE);
+        out.putInt(STATE_BATTERY_NOTE, batteryNote);
+        out.putBoolean(STATE_BATTERY_DISMISSED, batteryDismissed);
         if (openDialog != null && openDialog.isShowing()) {
             out.putString(STATE_DIALOG, openDialogKind);
             if (DIALOG_PEER.equals(openDialogKind) && peerInput != null) out.putString(STATE_PEER_TEXT, peerInput.getText().toString());
@@ -592,6 +699,7 @@ public class MainActivity extends Activity {
             alwaysOn = MnetVpnService.lastAlwaysOn();
             render(latest);
         }
+        checkBattery();
     }
 
     // Set by a connect this page just sent, or a VPN prompt that was just

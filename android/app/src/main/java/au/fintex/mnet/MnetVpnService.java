@@ -42,6 +42,30 @@ public class MnetVpnService extends VpnService {
     static String lastStatus() { return lastStatus; }
     static boolean lastAlwaysOn() { return lastAlwaysOn; }
 
+    // Battery management can end this app's process without a word, and the VPN
+    // with it. Each run is marked with the phone's boot count, and every stop
+    // made here clears the mark. A mark from this boot that nothing cleared is a
+    // run ended from outside, which the home page explains (MainActivity).
+    static final String RUN_MARK_KEY = "vpn_run_boot";
+    static final String INTERRUPTED_KEY = "vpn_interrupted";
+    private static volatile boolean alive;
+    // True while a run of this process holds the mark.
+    static boolean alive() { return alive; }
+
+    private void markRun() {
+        SharedPreferences prefs = getSharedPreferences("mnet", MODE_PRIVATE);
+        int boot = VpnPlatform.bootCount(this);
+        SharedPreferences.Editor edit = prefs.edit();
+        if (boot > 0 && prefs.getInt(RUN_MARK_KEY, 0) == boot) edit.putBoolean(INTERRUPTED_KEY, true);
+        edit.putInt(RUN_MARK_KEY, boot).apply();
+        alive = true;
+    }
+
+    private void clearRunMark() {
+        alive = false;
+        getSharedPreferences("mnet", MODE_PRIVATE).edit().remove(RUN_MARK_KEY).apply();
+    }
+
     private static final VpnWorkerGate WORKERS = new VpnWorkerGate();
     private VpnWorkerGate.Ticket ticket;
     private volatile Node node;
@@ -74,6 +98,7 @@ public class MnetVpnService extends VpnService {
         dnsFailureCategory = "none";
         ticket = acquired;
         running = true;
+        markRun();
         try {
             // Nothing is connected yet: the join may still fail or wait for approval.
             notificationText = CONNECTING;
@@ -84,6 +109,7 @@ public class MnetVpnService extends VpnService {
             WORKERS.cancel(acquired);
             WORKERS.finish(acquired);
             running = false;
+            clearRunMark();
             stopForeground(true);
             stopSelf();
             Log.e(TAG, "VPN foreground startup failed; details withheld from general logs");
@@ -342,6 +368,7 @@ public class MnetVpnService extends VpnService {
         // its status interval instead of leaving that refusal up for a second.
         if (stopped != null && stopped != Thread.currentThread()) stopped.interrupt();
         if (stopping != null) stopping.close();
+        clearRunMark();
         stopForeground(true);
         stopSelf();
         if (lastError != null) {
