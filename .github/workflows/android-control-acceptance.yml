@@ -11,6 +11,11 @@ concurrency:
   group: android-control-acceptance
   cancel-in-progress: false
 
+# bash enables pipefail: a failed left side of a pipeline fails the step.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   attended-control:
     runs-on: ubuntu-latest

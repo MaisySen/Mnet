@@ -24,6 +24,11 @@ concurrency:
   group: android-emulator-fixture
   cancel-in-progress: false
 
+# bash enables pipefail: a failed left side of a pipeline fails the step.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   actual-vpn-peer:
     runs-on: ubuntu-latest
