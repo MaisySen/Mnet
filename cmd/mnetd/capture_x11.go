@@ -37,10 +37,12 @@ type x11Host struct {
 	lastRGBA  *image.RGBA
 	jpegQ     atomic.Int32
 	textMode  string
-	remapKC   byte
-	remapUsed time.Time // last key typed from remapKC
+	textKeys  []textKey   // spare keycodes bound for out-of-layout text
+	closing   atomic.Bool // Close was called: stop pacing text
 }
 
+// remapSettle is how long clients get to read a key typed from a spare
+// keycode before that keycode is rebound or handed back.
 const remapSettle = 150 * time.Millisecond
 
 func newX11Capturer() (session.Capturer, error) {
@@ -301,6 +303,7 @@ func keycodeFor(c *xgb.Conn, sym xproto.Keysym) byte {
 // closes its dedicated X connection. It is safe for repeated host Stop calls.
 // A running platform action is serialized, not forcibly interrupted.
 func (x *x11Host) Close() error {
+	x.closing.Store(true)
 	x.closeOnce.Do(func() {
 		x.inputMu.Lock()
 		defer x.inputMu.Unlock()
@@ -317,22 +320,32 @@ func (x *x11Host) Close() error {
 			}
 			x.pressed[btn] = false
 		}
-		// Hand back the spare keycode text typing bound, or every session
-		// would cost this display one until none is left. Clients translate
+		// Hand back the spare keycodes text typing bound, or every session
+		// would cost this display some until none is left. Clients translate
 		// a key event with the map they hold when they read it, so give text
 		// typed just before this Close a moment to be read first.
-		if x.remapKC != 0 {
-			if wait := remapSettle - time.Since(x.remapUsed); wait > 0 {
-				x.conn.Sync()
-				time.Sleep(wait)
+		var wait time.Duration
+		for _, key := range x.textKeys {
+			if key.sym != 0 {
+				wait = max(wait, remapSettle-time.Since(key.used))
 			}
-			if mapping, err := xproto.GetKeyboardMapping(x.conn, xproto.Keycode(x.remapKC), 1).Reply(); err != nil {
-				x.closeErr = errors.Join(x.closeErr, err)
-			} else if err = xproto.ChangeKeyboardMappingChecked(x.conn, 1, xproto.Keycode(x.remapKC), mapping.KeysymsPerKeycode, make([]xproto.Keysym, mapping.KeysymsPerKeycode)).Check(); err != nil {
-				x.closeErr = errors.Join(x.closeErr, err)
-			}
-			x.remapKC = 0
 		}
+		if wait > 0 {
+			x.conn.Sync()
+			time.Sleep(wait)
+		}
+		for i, key := range x.textKeys {
+			if key.sym == 0 {
+				continue // taken but never bound
+			}
+			if mapping, err := xproto.GetKeyboardMapping(x.conn, xproto.Keycode(key.code), 1).Reply(); err != nil {
+				x.closeErr = errors.Join(x.closeErr, err)
+			} else if err = xproto.ChangeKeyboardMappingChecked(x.conn, 1, xproto.Keycode(key.code), mapping.KeysymsPerKeycode, make([]xproto.Keysym, mapping.KeysymsPerKeycode)).Check(); err != nil {
+				x.closeErr = errors.Join(x.closeErr, err)
+			}
+			x.textKeys[i].sym = 0
+		}
+		x.textKeys = nil
 		x.conn.Sync()
 		x.conn.Close()
 	})

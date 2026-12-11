@@ -3,12 +3,13 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os/exec"
+	"sort"
 	"strings"
 	"time"
 
-	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
 	"github.com/jezek/xgb/xtest"
 )
@@ -60,6 +61,127 @@ func keysymForRune(r rune) xproto.Keysym {
 	return xproto.Keysym(0x01000000) | xproto.Keysym(r)
 }
 
+// Characters missing from the keyboard layout are typed from spare keycodes
+// (all-NoSymbol slots) bound to them, the technique xdotool uses with one
+// slot. Clients translate a key event with the keyboard map they fetch some
+// time after the change that made theirs stale, so a slot rebound while a key
+// typed from it is still unread turns that key into the newer character. A
+// session therefore keeps a few slots, gives every distinct character an
+// event needs its own, and rebinds a slot only remapSettle after the last key
+// typed from it.
+const (
+	// Spare keycodes one session may hold. They return to the display on Close.
+	maxTextKeys = 8
+	// Rebinding rounds one text event may need. Each can wait remapSettle, so
+	// this bounds the time an event holds the input lock: about five seconds,
+	// and at least maxTextKeys*maxTextWaves distinct out-of-layout characters
+	// on a display with enough spare keycodes.
+	maxTextWaves = 32
+)
+
+// textKey is a spare keycode this session bound for out-of-layout text.
+type textKey struct {
+	code byte
+	sym  xproto.Keysym
+	used time.Time // when the last key typed from it reached the server
+}
+
+// textStroke is one key to press: a layout key, or (key >= 0) the session's
+// spare key with that index.
+type textStroke struct {
+	code    byte
+	shifted bool
+	key     int
+}
+
+type textBind struct {
+	key int
+	sym xproto.Keysym
+}
+
+// textWave is a run of strokes typed under one set of spare-key bindings.
+// Its binds are made before its first stroke and stay until its last.
+type textWave struct {
+	binds   []textBind
+	strokes []textStroke
+}
+
+var (
+	errTextTooVaried   = fmt.Errorf("text has more characters outside the keyboard layout than one event may bind (%d rounds); nothing typed", maxTextWaves)
+	errTextInterrupted = errors.New("text interrupted: injector closing")
+)
+
+// planText turns the symbols of one text event into waves. layout holds the
+// strokes the keyboard layout itself offers. held is the symbol each usable
+// spare key is bound to now (zero for one not bound yet) and order lists
+// those keys from the one to rebind first to the one to rebind last. Within
+// a wave no spare key is bound twice, and none is rebound after a stroke of
+// that wave used it. Nothing is planned for a text that needs more than
+// maxTextWaves waves.
+func planText(syms []xproto.Keysym, layout map[xproto.Keysym]textStroke, held []xproto.Keysym, order []int) ([]textWave, error) {
+	held = append([]xproto.Keysym(nil), held...)
+	order = append([]int(nil), order...)
+	bound := make(map[xproto.Keysym]int, len(held))
+	for key, sym := range held {
+		if sym != 0 {
+			bound[sym] = key
+		}
+	}
+	var (
+		waves  []textWave
+		wave   textWave
+		needed = make([]bool, len(held))
+	)
+	for _, sym := range syms {
+		if stroke, ok := layout[sym]; ok {
+			stroke.key = -1
+			wave.strokes = append(wave.strokes, stroke)
+			continue
+		}
+		key, ok := bound[sym]
+		if !ok {
+			if len(held) == 0 {
+				return nil, fmt.Errorf("no spare keycode for keysym %#x", uint32(sym))
+			}
+			key = -1
+			for _, candidate := range order {
+				if !needed[candidate] {
+					key = candidate
+					break
+				}
+			}
+			if key < 0 {
+				// Every spare key carries a character this wave types.
+				if len(waves)+1 >= maxTextWaves {
+					return nil, errTextTooVaried
+				}
+				waves = append(waves, wave)
+				wave = textWave{}
+				clear(needed)
+				key = order[0]
+			}
+			if held[key] != 0 {
+				delete(bound, held[key])
+			}
+			held[key], bound[sym] = sym, key
+			wave.binds = append(wave.binds, textBind{key, sym})
+		}
+		needed[key] = true
+		for i, other := range order {
+			if other == key {
+				copy(order[i:], order[i+1:])
+				order[len(order)-1] = key
+				break
+			}
+		}
+		wave.strokes = append(wave.strokes, textStroke{key: key})
+	}
+	if len(wave.strokes) > 0 {
+		waves = append(waves, wave)
+	}
+	return waves, nil
+}
+
 // TypeText types a whole string on X11: clipboard paste in clipboard
 // mode, per-rune keysym typing otherwise.
 func (x *x11Host) TypeText(s string) error {
@@ -72,112 +194,162 @@ func (x *x11Host) TypeText(s string) error {
 		}
 		// Fall through to keysym typing if the clipboard path failed.
 	}
-	for _, r := range s {
-		if err := x.typeRune(r); err != nil {
-			return err
-		}
-	}
-	x.conn.Sync()
-	return nil
+	return x.typeKeysyms(s)
 }
 
-// typeRune presses one rune. A symbol on a key's shifted level is typed with
-// Shift held, since a bare keycode selects the unshifted symbol. Line break
-// and tab are the Return and Tab keys. Characters missing from the current
-// keyboard layout are produced by remapping a spare keycode, the same
-// technique xdotool uses: the remapped keycode is kept and reused for
-// later unmapped characters.
-func (x *x11Host) typeRune(r rune) error {
-	sym := keysymForRune(r)
-	switch r {
-	case '\n':
-		sym = 0xff0d // Return
-	case '\t':
-		sym = 0xff09 // Tab
-	}
-	kc, shifted := keycodeLevelFor(x.conn, sym)
-	if kc == 0 {
-		var err error
-		kc, err = x.remapKeycode(sym)
-		if err != nil {
-			return err
-		}
-	}
-	var shift byte
-	if shifted {
-		if shift = keycodeFor(x.conn, 0xffe1); shift == 0 { // Shift_L
-			return fmt.Errorf("no Shift keycode in layout")
-		}
-		xtest.FakeInput(x.conn, xproto.KeyPress, shift, 0, x.root, 0, 0, 0)
-	}
-	xtest.FakeInput(x.conn, xproto.KeyPress, kc, 0, x.root, 0, 0, 0)
-	xtest.FakeInput(x.conn, xproto.KeyRelease, kc, 0, x.root, 0, 0, 0)
-	if kc == x.remapKC {
-		x.remapUsed = time.Now()
-	}
-	if shifted {
-		xtest.FakeInput(x.conn, xproto.KeyRelease, shift, 0, x.root, 0, 0, 0)
-	}
-	return nil
-}
-
-// keycodeLevelFor finds a key that produces a keysym on its own or with Shift
-// alone. Symbols that exist only on deeper levels count as missing.
-func keycodeLevelFor(c *xgb.Conn, sym xproto.Keysym) (code byte, shifted bool) {
-	setup := xproto.Setup(c)
-	min, max := setup.MinKeycode, setup.MaxKeycode
-	mapping, err := xproto.GetKeyboardMapping(c, min, byte(max-min+1)).Reply()
+// typeKeysyms presses the keys for a text. A symbol on a key's shifted level
+// is typed with Shift held, since a bare keycode selects the unshifted
+// symbol. Line break and tab are the Return and Tab keys. Symbols that exist
+// only on deeper levels count as missing from the layout, like symbols it
+// does not have at all, and are typed from the session's spare keys.
+func (x *x11Host) typeKeysyms(s string) error {
+	setup := xproto.Setup(x.conn)
+	first, last := int(setup.MinKeycode), int(setup.MaxKeycode)
+	mapping, err := xproto.GetKeyboardMapping(x.conn, setup.MinKeycode, byte(last-first+1)).Reply()
 	if err != nil {
-		return 0, false
+		return fmt.Errorf("keyboard mapping: %w", err)
 	}
 	per := int(mapping.KeysymsPerKeycode)
+	if per < 1 {
+		return errors.New("keyboard mapping has no symbols")
+	}
+	own := make(map[byte]bool, len(x.textKeys))
+	for _, key := range x.textKeys {
+		own[key.code] = true
+	}
+	layout := make(map[xproto.Keysym]textStroke)
+	var shift byte
+	var spare []byte // keycodes this session could still take
 	for level := 0; level < 2 && level < per; level++ {
-		for kc := int(min); kc <= int(max); kc++ {
-			if mapping.Keysyms[(kc-int(min))*per+level] == sym {
-				return byte(kc), level == 1
+		for code := first; code <= last; code++ {
+			sym := mapping.Keysyms[(code-first)*per+level]
+			if _, known := layout[sym]; sym == 0 || known || own[byte(code)] {
+				continue
+			}
+			layout[sym] = textStroke{code: byte(code), shifted: level == 1}
+		}
+	}
+	for code := first; code <= last; code++ {
+		free := !own[byte(code)]
+		for _, sym := range mapping.Keysyms[(code-first)*per : (code-first+1)*per] {
+			free = free && sym == 0
+			if sym == 0xffe1 && shift == 0 { // Shift_L
+				shift = byte(code)
 			}
 		}
+		if free && len(x.textKeys)+len(spare) < maxTextKeys {
+			spare = append(spare, byte(code))
+		}
 	}
-	return 0, false
-}
-
-// remapKeycode binds a keysym to a spare keycode (all-NoSymbol slot),
-// reusing the previously remapped slot when there is one.
-func (x *x11Host) remapKeycode(sym xproto.Keysym) (byte, error) {
-	setup := xproto.Setup(x.conn)
-	min, max := setup.MinKeycode, setup.MaxKeycode
-	mapping, err := xproto.GetKeyboardMapping(x.conn, min, byte(max-min+1)).Reply()
+	syms := make([]xproto.Keysym, 0, len(s))
+	for _, r := range s {
+		switch r {
+		case '\n':
+			syms = append(syms, 0xff0d) // Return
+		case '\t':
+			syms = append(syms, 0xff09) // Tab
+		default:
+			syms = append(syms, keysymForRune(r))
+		}
+	}
+	// Keys not taken yet are bound first: that needs no wait. Then the
+	// session's own, least recently typed first.
+	held := make([]xproto.Keysym, len(x.textKeys)+len(spare))
+	order := make([]int, 0, len(held))
+	for i := range spare {
+		order = append(order, len(x.textKeys)+i)
+	}
+	for i, key := range x.textKeys {
+		held[i] = key.sym
+		order = append(order, i)
+	}
+	sort.SliceStable(order[len(spare):], func(a, b int) bool {
+		return x.textKeys[order[len(spare)+a]].used.Before(x.textKeys[order[len(spare)+b]].used)
+	})
+	waves, err := planText(syms, layout, held, order)
 	if err != nil {
-		return 0, fmt.Errorf("keyboard mapping: %w", err)
+		return err
 	}
-	per := int(mapping.KeysymsPerKeycode)
-	kc := x.remapKC
-	if kc == 0 {
-		for k := int(min); k <= int(max); k++ {
-			free := true
-			for i := 0; i < per; i++ {
-				if mapping.Keysyms[(k-int(min))*per+i] != 0 {
-					free = false
-					break
+	base := len(x.textKeys)
+	for _, wave := range waves {
+		if err := x.bindTextKeys(wave.binds, spare, base, per); err != nil {
+			return err
+		}
+		typed := false
+		for _, stroke := range wave.strokes {
+			if x.closing.Load() {
+				return errTextInterrupted
+			}
+			code := stroke.code
+			if stroke.key >= 0 {
+				code, typed = x.textKeys[stroke.key].code, true
+			}
+			if stroke.shifted {
+				if shift == 0 {
+					return fmt.Errorf("no Shift keycode in layout")
+				}
+				xtest.FakeInput(x.conn, xproto.KeyPress, shift, 0, x.root, 0, 0, 0)
+			}
+			xtest.FakeInput(x.conn, xproto.KeyPress, code, 0, x.root, 0, 0, 0)
+			xtest.FakeInput(x.conn, xproto.KeyRelease, code, 0, x.root, 0, 0, 0)
+			if stroke.shifted {
+				xtest.FakeInput(x.conn, xproto.KeyRelease, shift, 0, x.root, 0, 0, 0)
+			}
+		}
+		x.conn.Sync()
+		if typed {
+			// The server has the wave's keys now; clients read them later.
+			now := time.Now()
+			for _, stroke := range wave.strokes {
+				if stroke.key >= 0 {
+					x.textKeys[stroke.key].used = now
 				}
 			}
-			if free {
-				kc = byte(k)
-				break
-			}
-		}
-		if kc == 0 {
-			return 0, fmt.Errorf("no spare keycode for keysym %#x", uint32(sym))
 		}
 	}
-	syms := make([]xproto.Keysym, per)
-	syms[0] = sym
-	if err := xproto.ChangeKeyboardMappingChecked(x.conn, 1, xproto.Keycode(kc), byte(per), syms).Check(); err != nil {
-		return 0, fmt.Errorf("remap keycode %d: %w", kc, err)
+	return nil
+}
+
+// bindTextKeys makes one wave's bindings. A key typed from recently is left
+// alone until clients have had remapSettle to read what was typed. A key the
+// session does not hold yet (index base and up) is taken from spare.
+func (x *x11Host) bindTextKeys(binds []textBind, spare []byte, base, per int) error {
+	if len(binds) == 0 {
+		return nil
+	}
+	var wait time.Duration
+	for _, bind := range binds {
+		if bind.key < len(x.textKeys) {
+			wait = max(wait, remapSettle-time.Since(x.textKeys[bind.key].used))
+		}
+	}
+	for deadline := time.Now().Add(wait); ; {
+		if x.closing.Load() {
+			return errTextInterrupted
+		}
+		left := time.Until(deadline)
+		if left <= 0 {
+			break
+		}
+		time.Sleep(min(left, 10*time.Millisecond))
+	}
+	for _, bind := range binds {
+		if bind.key == len(x.textKeys) && bind.key-base < len(spare) {
+			x.textKeys = append(x.textKeys, textKey{code: spare[bind.key-base]})
+		}
+		if bind.key >= len(x.textKeys) {
+			return fmt.Errorf("spare keycode %d was planned out of order", bind.key)
+		}
+		key := &x.textKeys[bind.key]
+		syms := make([]xproto.Keysym, per)
+		syms[0] = bind.sym
+		if err := xproto.ChangeKeyboardMappingChecked(x.conn, 1, xproto.Keycode(key.code), byte(per), syms).Check(); err != nil {
+			return fmt.Errorf("remap keycode %d: %w", key.code, err)
+		}
+		key.sym = bind.sym
 	}
 	x.conn.Sync()
-	x.remapKC = kc
-	return kc, nil
+	return nil
 }
 
 // pasteText sets the clipboard with xclip or xsel and injects Ctrl+V.
