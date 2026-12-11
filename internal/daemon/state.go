@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -149,7 +150,20 @@ func (s *State) validateJoinTarget(server, network string) error {
 		return nil
 	}
 	if (server != "" && strings.TrimRight(server, "/") != strings.TrimRight(s.Server, "/")) || (network != "" && network != s.Network) {
-		return fmt.Errorf("device is already enrolled with a different server or network; use its saved target or a separate state directory for a new identity")
+		// The person may hold only an invite link: say where the device
+		// belongs, not that some "target" differs.
+		if s.Server == "" || s.Network == "" {
+			return fmt.Errorf("this device is already enrolled with a different server or network; use a separate state directory to join as a new device")
+		}
+		return fmt.Errorf("this device is already enrolled in network %q on %s, and was asked to join a different one; reconnect to %q with a plain `mnet up`, or use a separate state directory to join the other network as a new device", s.Network, serverHost(s.Server), s.Network)
 	}
 	return nil
+}
+
+// serverHost is the part of a control server address a person recognises.
+func serverHost(server string) string {
+	if u, err := url.Parse(server); err == nil && u.Host != "" {
+		return u.Host
+	}
+	return strings.TrimRight(server, "/")
 }
