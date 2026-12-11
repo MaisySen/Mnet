@@ -143,9 +143,9 @@ public final class InviteTest {
         };
         for (String link : alsoNotInvites) refuses(link);
 
-        // Stricter than the Go parser on purpose. The app shows the server's
-        // host to the person as the thing to trust, so a host is plain ASCII
-        // and nothing rides along with it.
+        // The app shows the server's host to the person as the thing to
+        // trust, so a host is plain ASCII and nothing rides along with it.
+        // internal/invite refuses the same links.
         String[] refusedHere = {
             "https://contr\u043el.example.com/invite#n=home&k=" + KEY,
             "https://control.example.com\u202e/invite#n=home&k=" + KEY,

@@ -682,7 +682,7 @@ public class MainActivity extends Activity {
             connectionHint.setText("Waiting for the network service to stop.");
             return;
         }
-        if (!ready()) {
+        if (!canConnect()) {
             // Nothing to connect to yet. An invite carries all of it.
             inviteOpen = true;
             refreshActions();
@@ -697,6 +697,20 @@ public class MainActivity extends Activity {
         return !server.getText().toString().trim().isEmpty() && !network.getText().toString().trim().isEmpty();
     }
 
+    // Saved when the server refused the invite or key of a device that has
+    // never joined. Nothing saved is worth trying again then.
+    private static final String NEEDS_INVITE_KEY = "needs_invite";
+
+    private boolean joinedOnce() {
+        return getSharedPreferences("mnet", MODE_PRIVATE).getBoolean(MnetVpnService.JOINED_KEY, false);
+    }
+
+    // Whether the main button should offer Connect: there are details to
+    // connect with, and they were not just refused for good.
+    private boolean canConnect() {
+        return ready() && (joinedOnce() || !getSharedPreferences("mnet", MODE_PRIVATE).getBoolean(NEEDS_INVITE_KEY, false));
+    }
+
     private static final String JOIN_HINT = "Join with an invite to get started.", CONNECT_HINT = "Connect when you are ready.";
 
     private static void say(TextView view, String words) {
@@ -706,7 +720,7 @@ public class MainActivity extends Activity {
     // One primary action at the top: Disconnect, Connect, Join with an invite,
     // or the Continue of the invite field once that is open.
     private void refreshActions() {
-        boolean ready = ready();
+        boolean ready = canConnect();
         boolean asking = inviteOpen && !connected && !ready;
         invitePanel.setVisibility(asking ? android.view.View.VISIBLE : android.view.View.GONE);
         toggle.setVisibility(asking ? android.view.View.GONE : android.view.View.VISIBLE);
@@ -809,7 +823,9 @@ public class MainActivity extends Activity {
     // answer does, and the key it carries is never put on screen.
     private void showInvite(Invite invite, String link) {
         SharedPreferences prefs = getSharedPreferences("mnet", MODE_PRIVATE);
-        String joined = prefs.getString("network", "").trim();
+        // Details left by a first join that never worked are not a network
+        // this device is on.
+        String joined = joinedOnce() || connected ? prefs.getString("network", "").trim() : "";
         android.app.AlertDialog.Builder ask = new android.app.AlertDialog.Builder(this);
         if (invite == null) {
             ask.setMessage(Invite.REFUSAL).setPositiveButton("OK", null);
@@ -822,7 +838,7 @@ public class MainActivity extends Activity {
                     .setNegativeButton("Not now", null);
         } else if (!joined.equals(invite.network) || !sameServer(prefs.getString("server", ""), invite.server)) {
             // The engine keeps one identity for one network. Nothing is written over it.
-            ask.setMessage("This device is already on " + joined + ". Disconnect and remove that connection before joining another.")
+            ask.setMessage("This device is already on " + joined + ". A device can be on one network at a time. To move this one, clear Mnet's storage in Android Settings, then open the invite again.")
                     .setPositiveButton("OK", null);
         } else if (connected) {
             ask.setMessage("This device is already on " + joined + ".").setPositiveButton("OK", null);
@@ -921,6 +937,7 @@ public class MainActivity extends Activity {
         // Sending internet traffic through another device does not exist yet, and
         // the VPN service refuses to start while a value is saved for it.
         ed.putString("exitnode", "");
+        ed.remove(NEEDS_INVITE_KEY);
         ed.apply();
 
         Intent consent = VpnService.prepare(this);
@@ -990,7 +1007,7 @@ public class MainActivity extends Activity {
             case "server-unreachable": return "Mnet could not reach your network's server. Check this phone's internet connection, then tap Connect.";
             case "timeout": return "The server took too long to answer. Check this phone's internet connection, then tap Connect.";
             case "device-refused": return "The server refused this device. Ask your network administrator to check that it is still allowed, then tap Connect.";
-            case "key-rejected": return "The invite or key was not accepted. It may have been used already or have expired. Ask whoever invited you for a new invite link, open it on this phone, then tap Connect.";
+            case "key-rejected": return "The invite or key was not accepted. It may have been used already or have expired. Ask whoever invited you for a new invite link, then open it on this phone.";
             case "network-not-found": return "The server has no network with that name. Check the network name under Advanced: set up manually, then tap Connect.";
             case "approval-denied": return "The request to add this device was declined or removed. Ask your network administrator, then tap Connect to ask again.";
             case "server-busy": return "The server is busy. Wait a minute, then tap Connect.";
@@ -1069,13 +1086,17 @@ public class MainActivity extends Activity {
                     raw.isEmpty() ? "View connection details" : "View error details");
             detailsAction.setVisibility(android.view.View.VISIBLE);
             connected = up || starting || waiting || expired;
+            if (!connected && "key-rejected".equals(code) && !joinedOnce()) {
+                SharedPreferences prefs = getSharedPreferences("mnet", MODE_PRIVATE);
+                if (!prefs.getBoolean(NEEDS_INVITE_KEY, false)) prefs.edit().putBoolean(NEEDS_INVITE_KEY, true).apply();
+            }
             connectionTitle.setText(stateWords);
             connectionHint.setText(alwaysOn && connected ? "Android Settings controls this always-on connection." :
                     expired ? "This device's access to the network has expired. Ask your network administrator to renew it, or disconnect." :
                     up ? "This device is on your private network." :
                     starting ? "Joining your private network..." :
                     waiting ? "Tap View approval details to approve this device." :
-                    problem.isEmpty() ? (ready() ? CONNECT_HINT : JOIN_HINT) : problem);
+                    problem.isEmpty() ? (canConnect() ? CONNECT_HINT : JOIN_HINT) : problem);
             refreshActions();
             toggle.setEnabled(!connected || !alwaysOn);
         } catch (Exception e) {

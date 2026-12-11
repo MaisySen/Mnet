@@ -202,6 +202,25 @@ public class VpnServiceTest {
    assertEquals("Waiting for approval. Open Mnet for the link.",postedText());
   }finally{release.countDown();awaitWorker();}
  }
+ // The page refuses an invite to another network only on a device that has
+ // really joined one. A join the server refused leaves no such mark.
+ @Test public void aDeviceIsMarkedAsJoinedOnlyOnceTheEngineHasAnIdentity()throws Exception{
+  configure();
+  mobile.Mobile.factory=()->new mobile.Node(){@Override public String prepare(String a,String b,String c,String d){throw new IllegalStateException("fixture join refused");}};
+  service.onStartCommand(null,0,1);awaitWorker();
+  assertFalse(prefs().getBoolean(MnetVpnService.JOINED_KEY,false));
+  java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(1),release=new java.util.concurrent.CountDownLatch(1);
+  mobile.Node waiting=new mobile.Node(){
+   @Override public String prepare(String a,String b,String c,String d){entered.countDown();heldLikeNative(release);throw new IllegalStateException("fixture ends");}
+   @Override public String status(){return "{\"status\":\"waiting-approval\",\"approval_url\":\"https://control.invalid/approve/fixture\"}";}
+  };
+  mobile.Mobile.factory=()->waiting;
+  try{
+   service.onStartCommand(null,0,2);assertTrue(entered.await(5,java.util.concurrent.TimeUnit.SECONDS));assertTrue(awaitPublished("approve/fixture"));
+   long end=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);while(System.nanoTime()<end&&!prefs().getBoolean(MnetVpnService.JOINED_KEY,false))Thread.sleep(5);
+   assertTrue(prefs().getBoolean(MnetVpnService.JOINED_KEY,false));
+  }finally{release.countDown();awaitWorker();}
+ }
  @Test public void notificationSaysConnectingUntilTheEngineIsUp()throws Exception{
   configure();java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(1),release=new java.util.concurrent.CountDownLatch(1),started=new java.util.concurrent.CountDownLatch(1);
   mobile.Node node=new mobile.Node(){

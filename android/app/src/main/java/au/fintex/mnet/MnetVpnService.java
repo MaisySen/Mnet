@@ -22,6 +22,10 @@ public class MnetVpnService extends VpnService {
     public static final String EXTRA_STATUS = "status_json";
     public static final String EXTRA_ALWAYS_ON = "always_on";
     static final String VPN_DISCLOSURE_KEY = "vpn_disclosure_v1";
+    // Set once the engine has reported a state that only a device with an
+    // identity on its network can reach. A first join the server refused
+    // never sets it, so the page can tell "never joined" from "joined".
+    static final String JOINED_KEY = "joined_once";
 
     private static final String TAG = "MnetVPN";
     private static final String CHANNEL = "mesh";
@@ -328,6 +332,10 @@ public class MnetVpnService extends VpnService {
         try {
             JSONObject st = new JSONObject(json);
             String state = st.optString("status");
+            if ("up".equals(state) || "waiting-approval".equals(state) || "key-expired".equals(state)) {
+                SharedPreferences prefs = getSharedPreferences("mnet", MODE_PRIVATE);
+                if (!prefs.getBoolean(JOINED_KEY, false)) prefs.edit().putBoolean(JOINED_KEY, true).apply();
+            }
             // The notification says what the engine reports, not more.
             String text = "up".equals(state) ? getString(R.string.notification_title) + ": " + st.optString("ipv4")
                     : "waiting-approval".equals(state) ? "Waiting for approval. Open Mnet for the link."

@@ -220,15 +220,29 @@ public class MainActivityTest {
   asked.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
   assertEquals("maisys-phone",activity.getSharedPreferences("mnet",0).getString("name",null));
  }
+ // Details kept by a device that has joined its network at least once.
  private void saved(String server,String network,String key){
-  activity.getSharedPreferences("mnet",0).edit().putString("server",server).putString("network",network).putString("authkey",key).commit();
+  activity.getSharedPreferences("mnet",0).edit().putString("server",server).putString("network",network).putString("authkey",key).putBoolean(MnetVpnService.JOINED_KEY,true).commit();
+ }
+ // A first join that never worked, for example with a used invite, leaves
+ // its details behind. The next invite is a plain new join, to any network.
+ @Test public void inviteAfterAFirstJoinThatNeverWorkedIsAskedAsANewJoin()throws Exception{
+  activity.getSharedPreferences("mnet",0).edit().putString("server","https://other.example.com").putString("network","work").putString("authkey","fixture-used-key").commit();
+  acceptDisclosure();vpnAlreadyPermitted();
+  android.app.AlertDialog asked=continueWith(LINK);
+  assertEquals("Join home?",Shadows.shadowOf(asked).getTitle().toString());
+  assertEquals("Join",label(asked,android.app.AlertDialog.BUTTON_POSITIVE));
+  asked.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  android.content.SharedPreferences prefs=activity.getSharedPreferences("mnet",0);
+  assertEquals("https://control.example.com",prefs.getString("server",null));assertEquals("home",prefs.getString("network",null));
+  assertNotNull(Shadows.shadowOf(activity).getNextStartedService());
  }
  // The engine keeps one identity for one network. An invite to another must not write over it.
  @Test public void inviteToAnotherNetworkChangesNothingOnADeviceAlreadySetUp()throws Exception{
   for(String[] other:new String[][]{{"https://fixture.invalid","fixture-network"},{"https://control.example.com","work"},{"https://other.example.com","home"}}){
    saved(other[0],other[1],"fixture-saved-key");
    android.app.AlertDialog told=continueWith(LINK);
-   assertEquals("This device is already on "+other[1]+". Disconnect and remove that connection before joining another.",Shadows.shadowOf(told).getMessage().toString());
+   assertEquals("This device is already on "+other[1]+". A device can be on one network at a time. To move this one, clear Mnet's storage in Android Settings, then open the invite again.",Shadows.shadowOf(told).getMessage().toString());
    assertEquals("OK",label(told,android.app.AlertDialog.BUTTON_POSITIVE));assertEquals("",label(told,android.app.AlertDialog.BUTTON_NEGATIVE));
    told.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
    android.content.SharedPreferences prefs=activity.getSharedPreferences("mnet",0);
@@ -236,6 +250,47 @@ public class MainActivityTest {
    assertEquals("",((EditText)activity.findViewById(R.id.network_name)).getText().toString());
    assertNull(Shadows.shadowOf(activity).getNextStartedService());assertNull(Shadows.shadowOf(activity).getNextStartedActivityForResult());
   }
+ }
+ // A used or expired invite leaves nothing worth trying again. The way in is
+ // a new invite, so the main button offers that, also after the app restarts.
+ @Test public void aRefusedInviteOnADeviceThatNeverJoinedOffersTheInviteAgain()throws Exception{
+  android.content.SharedPreferences prefs=activity.getSharedPreferences("mnet",0);
+  prefs.edit().putString("server","https://control.example.com").putString("network","home").putString("authkey","fixture-used-key").commit();
+  controller.pause().stop().destroy();
+  controller=Robolectric.buildActivity(MainActivity.class).create().start().resume();activity=controller.get();
+  Button main=activity.findViewById(R.id.connect_button);
+  status("down",false);assertEquals("Connect",main.getText().toString());
+  statusJson("{\"status\":\"down\",\"failure\":\"server-unreachable\",\"last_error\":\"join: control: fixture\"}");
+  assertEquals("Connect",main.getText().toString());
+  statusJson("{\"status\":\"down\",\"failure\":\"key-rejected\",\"last_error\":\"join: control: fixture\"}");
+  assertEquals("Join with an invite",main.getText().toString());
+  assertTrue(text("connectionHint"),text("connectionHint").contains("new invite link"));
+  assertFalse(text("connectionHint"),text("connectionHint").contains("tap Connect"));
+  main.performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  assertEquals(android.view.View.VISIBLE,inviteField().getVisibility());
+  assertNull(Shadows.shadowOf(activity).getNextStartedService());assertNull(Shadows.shadowOf(activity).getNextStartedActivityForResult());
+  controller.pause().stop().destroy();
+  controller=Robolectric.buildActivity(MainActivity.class).create().start().resume();activity=controller.get();
+  assertEquals("Join with an invite",((Button)activity.findViewById(R.id.connect_button)).getText().toString());
+  // A new invite is then a plain join, and joining clears the mark.
+  acceptDisclosure();vpnAlreadyPermitted();
+  activity.findViewById(R.id.connect_button).performClick();inviteField().setText(LINK);
+  activity.findViewById(R.id.invite_continue_button).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  assertEquals("Join home?",Shadows.shadowOf(latestDialog()).getTitle().toString());
+  latestDialog().getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  assertNotNull(Shadows.shadowOf(activity).getNextStartedService());
+  status("down",false);
+  assertEquals("Connect",((Button)activity.findViewById(R.id.connect_button)).getText().toString());
+ }
+ // A device that has joined before keeps its identity. A refused key there
+ // does not take Connect away.
+ @Test public void aRefusedKeyOnADeviceThatHasJoinedKeepsConnect()throws Exception{
+  android.content.SharedPreferences prefs=activity.getSharedPreferences("mnet",0);
+  prefs.edit().putString("server","https://control.example.com").putString("network","home").putBoolean(MnetVpnService.JOINED_KEY,true).commit();
+  controller.pause().stop().destroy();
+  controller=Robolectric.buildActivity(MainActivity.class).create().start().resume();activity=controller.get();
+  statusJson("{\"status\":\"down\",\"failure\":\"key-rejected\",\"last_error\":\"join: control: fixture\"}");
+  assertEquals("Connect",((Button)activity.findViewById(R.id.connect_button)).getText().toString());
  }
  // A new invite to the same network is how a used or expired key is replaced.
  @Test public void inviteToTheSameNetworkOffersConnectWithItsKey()throws Exception{
@@ -352,7 +407,7 @@ public class MainActivityTest {
   same.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
   controller.newIntent(opening("mnet://invite?s=https%3A%2F%2Fcontrol.example.com&n=work&k="+KEY));Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
   android.app.AlertDialog other=latestDialog();assertNotSame(same,other);
-  assertEquals("This device is already on home. Disconnect and remove that connection before joining another.",Shadows.shadowOf(other).getMessage().toString());
+  assertEquals("This device is already on home. A device can be on one network at a time. To move this one, clear Mnet's storage in Android Settings, then open the invite again.",Shadows.shadowOf(other).getMessage().toString());
   other.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
   android.content.SharedPreferences prefs=activity.getSharedPreferences("mnet",0);
   assertEquals("home",prefs.getString("network",null));assertEquals("fixture-saved-key",prefs.getString("authkey",null));
@@ -911,6 +966,8 @@ public class MainActivityTest {
  private void openDetails()throws Exception{((Button)field("detailsAction")).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();}
  // The engine reports why it failed with a code (mobile/failure.go). Its own wording is for support.
  @Test public void engineFailuresAreExplainedInPlainWordsWithANextStep()throws Exception{
+  // This device has joined before, so every failure leaves Connect in place.
+  activity.getSharedPreferences("mnet",0).edit().putBoolean(MnetVpnService.JOINED_KEY,true).commit();
   String[][] cases={{"server-unreachable","could not reach"},{"timeout","too long"},{"device-refused","refused this device"},
    {"key-rejected","invite or key was not accepted"},{"network-not-found","network with that name"},{"approval-denied","declined or removed"},
    {"server-busy","busy"},{"server-error","had a problem"},{"request-rejected","device name"},{"other","could not connect"},{"a-code-from-a-newer-engine","could not connect"}};
@@ -918,7 +975,7 @@ public class MainActivityTest {
    statusJson("{\"status\":\"down\",\"failure\":\""+c[0]+"\",\"last_error\":\"join: control: fixture engine wording\"}");
    assertEquals("Not connected",text("connectionTitle"));
    assertTrue(c[0]+" is explained as: "+text("connectionHint"),text("connectionHint").contains(c[1]));
-   assertTrue("no next step for "+c[0],text("connectionHint").contains("Connect"));
+   assertTrue("no next step for "+c[0],text("connectionHint").contains(c[0].equals("key-rejected")?"new invite link":"Connect"));
    assertTrue("details do not repeat the explanation for "+c[0],text("status").contains(c[1]));
    assertFalse("engine wording shown for "+c[0],text("status").contains("join:")||text("connectionHint").contains("join:"));
    assertNotEquals("engine wording open by default for "+c[0],android.view.View.VISIBLE,((TextView)field("technicalDetail")).getVisibility());
@@ -1084,6 +1141,8 @@ public class MainActivityTest {
   }
  }
  @Test public void homePageAndItsDialogsUsePlainWords()throws Exception{
+  // This device has joined before, so every failure leaves Connect in place.
+  activity.getSharedPreferences("mnet",0).edit().putBoolean(MnetVpnService.JOINED_KEY,true).commit();
   ((Button)field("setupToggle")).performClick();
   assertPlain("home page",activity.findViewById(android.R.id.content));
   for(String code:new String[]{"server-unreachable","timeout","device-refused","key-rejected","network-not-found","approval-denied","server-busy","server-error","request-rejected","other"}){
