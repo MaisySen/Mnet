@@ -192,6 +192,29 @@ public class MainActivityTest {
   assertTrue(activity.getSharedPreferences("mnet",0).getBoolean(MnetVpnService.VPN_DISCLOSURE_KEY,false));
   assertTrue(activity.getSharedPreferences("mnet",0).contains("server"));
  }
+ // Found on an emulator against a real control plane: the phone's model was offered as the
+ // device name, and the first join was refused for its spaces and capitals.
+ @Test public void deviceNameIsOfferedAndSavedInTheFormTheNetworkAccepts() {
+  String model=android.os.Build.MODEL;
+  org.robolectric.util.ReflectionHelpers.setStaticField(android.os.Build.class,"MODEL","Pixel 8 Pro");
+  ActivityController<MainActivity> fresh=Robolectric.buildActivity(MainActivity.class).create().start().resume();
+  try{
+   MainActivity opened=fresh.get();
+   EditText name=(EditText)opened.findViewById(R.id.device_name);
+   assertEquals("pixel-8-pro",name.getText().toString());
+   ((EditText)opened.findViewById(R.id.server_url)).setText("https://fixture.invalid");
+   ((EditText)opened.findViewById(R.id.network_name)).setText("fixture-network");
+   name.setText("Maisy's Galaxy S24");
+   ((Button)opened.findViewById(R.id.connect_button)).performClick();
+   org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+   Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertEquals("maisy-s-galaxy-s24",opened.getSharedPreferences("mnet",0).getString("name",null));
+   assertEquals("maisy-s-galaxy-s24",name.getText().toString());
+  }finally{
+   fresh.pause().stop().destroy();
+   org.robolectric.util.ReflectionHelpers.setStaticField(android.os.Build.class,"MODEL",model);
+  }
+ }
  @Test public void unsolicitedVpnPermissionResultCannotStartWithoutDisclosure() {
   activity.onActivityResult(1,android.app.Activity.RESULT_OK,null);
   assertNull(Shadows.shadowOf(activity).getNextStartedService());

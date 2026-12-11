@@ -131,7 +131,7 @@ public class MnetVpnService extends VpnService {
             try {
                 config = new VpnStartupConfig(
                         prefs.getString("server", ""), prefs.getString("network", ""),
-                        prefs.getString("authkey", ""), prefs.getString("name", android.os.Build.MODEL),
+                        prefs.getString("authkey", ""), DeviceName.fit(prefs.getString("name", android.os.Build.MODEL)),
                         prefs.getString("exitnode", ""));
             } catch (IllegalArgumentException incomplete) {
                 throw new Refusal("setup", incomplete.getMessage());

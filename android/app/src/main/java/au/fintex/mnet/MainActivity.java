@@ -171,7 +171,7 @@ public class MainActivity extends Activity {
         server.setText(prefs.getString("server", getString(R.string.server_default)));
         network.setText(prefs.getString("network", ""));
         authKey.setText(prefs.getString("authkey", ""));
-        name.setText(prefs.getString("name", android.os.Build.MODEL));
+        name.setText(DeviceName.fit(prefs.getString("name", android.os.Build.MODEL)));
         exitNode.setText(prefs.getString("exitnode", ""));
         if (network.getText().toString().trim().isEmpty() || server.getText().toString().trim().isEmpty()) {
             toggle.setText("Set up connection");
@@ -525,7 +525,10 @@ public class MainActivity extends Activity {
         ed.putString("server", server.getText().toString().trim());
         ed.putString("network", network.getText().toString().trim());
         ed.putString("authkey", authKey.getText().toString().trim());
-        ed.putString("name", name.getText().toString().trim());
+        // Show and save the name this device will join with.
+        String joinAs = DeviceName.fit(name.getText().toString());
+        if (!joinAs.equals(name.getText().toString())) name.setText(joinAs);
+        ed.putString("name", joinAs);
         ed.putString("exitnode", exitNode.getText().toString().trim());
         ed.apply();
 
