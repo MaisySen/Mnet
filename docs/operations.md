@@ -7,6 +7,7 @@ Development only. These setup examples are not production certification. Check [
 | Need | Start here |
 | --- | --- |
 | Check what is actually shipped or verified | [Current status](STATUS.md) |
+| Add a device without typing a server, network or key | [Invite links](#invite-links) |
 | Run the control service or a node | [Control plane](#control-plane), [nodes](#nodes) |
 | Recover enrollment or inspect startup | [Saved enrollment](#incomplete-saved-enrollment), [save recovery](#enrollment-response-and-local-save-recovery), [readiness wait](#bounded-cli-readiness-wait), [private JSON status](#machine-readable-private-status) |
 | Set up read-only member sign-in | [OIDC setup](#sso-login-oidc), [account flow](#account-http-flow), [explicit grants](#operator-membership-management-verified-source) |
@@ -14,6 +15,36 @@ Development only. These setup examples are not production certification. Check [
 | Understand routes or network limits | [Subnet/exit scope](#exit-nodes-and-subnet-routes), [ingress limits](#reverse-proxies-and-admission-limits) |
 | Use Android hosting/control safely | [Current Android session limits](#android-session-operation-and-recovery), [framework coverage](../android/framework-tests/README.md) |
 | Check test methods and historical results | [Native/kernel validation](native-platform-validation.md), [release history](RELEASES.md) |
+
+## Invite links
+
+An invite link carries everything a device needs to join one network: the server, the network name and a one-time key. The operator creates it with **Add a device** on the dashboard and sends the link or shows its QR code. Nobody types a server, network or key.
+
+- The link works once and for 24 hours. A second device needs its own invite.
+- The key sits after the `#` in the link. Browsers do not send that part to the server, so it stays out of access logs and Referer headers. Treat the whole link as a secret until it is used all the same.
+- Links are `https`. Plain `http` is accepted only for a control plane on the same computer (`localhost` or a loopback address), which is what a local trial uses.
+- A link never joins by itself. The phone app shows the network and the server and waits for a tap. The command line prints `Joining NETWORK on HOST` before it asks the daemon.
+
+On a computer, with `mnetd` already running:
+
+```bash
+mnet --state /var/lib/mnet up "https://control.example.com/invite#n=home&k=mnet_..."
+```
+
+Keep the double quotes: the link contains `#` and `&`, which a shell would otherwise cut or run. Add `--name NAME` to choose the device name. The link cannot be combined with `--server`, `--network` or `--auth-key`; it already answers them. This quoting was exercised on Linux only.
+
+The command follows its request for up to eight seconds and says how it ended:
+
+- `Connected to home as laptop (100.64.0.2)`, exit status 0.
+- An approval link, when the network wants an operator to approve the device, exit status 0.
+- A reason on standard error and a non-zero exit status when the join was refused. A used or expired invite says so: `this invite has already been used or has expired; ask for a new invite link`.
+- `Still connecting. Check mnet status in a moment.` when nothing was decided in that time, exit status 0. `mnet wait` is the bounded way to wait longer.
+
+For an unattended first start, `mnetd -state /var/lib/mnet -up -invite "LINK"` joins with the link (`-invite` implies `-up`). Prefer `mnet up` whenever a daemon is already running: a link given to `mnetd` stays in that process's command line for as long as it runs. Service definitions never take an invite; after the first join the saved identity is enough and the unit keeps a plain `-up`.
+
+A device that already belongs to a network refuses an invite for a different one and changes nothing. The message names the network and server it belongs to. Reconnect with a plain `mnet up`, or use a separate state directory to join the other network as a new device.
+
+The older form, `mnet up --server URL --network NAME [--auth-key KEY]`, still works and is described under [nodes](#nodes).
 
 ## Android session operation and recovery
 
@@ -67,7 +98,7 @@ New source refuses every HTTP redirect from the daemon control API, including sa
 
 ## Enrolled target changes
 
-New source binds a saved node credential to its saved server and network selector. Up and mobile Prepare reject a different non-empty server or network before saving configuration or making a request. A trailing server slash is ignored; network names/IDs are compared exactly, so use the same selector used for enrollment rather than switching aliases. Omitted flags reuse the saved target. Renaming a node at that target is separate. For a different target, use a separate private state directory and enroll a new identity; do not delete the existing identity as a workaround. This is not account switching, automatic migration or remote device removal.
+New source binds a saved node credential to its saved server and network selector. Up and mobile Prepare reject a different non-empty server or network before saving configuration or making a request. The refusal names the network and server host the device is enrolled in, so a person holding only an invite link for another network can tell what happened. A trailing server slash and the letter case of the scheme and host are ignored; network names/IDs are compared exactly, so use the same selector used for enrollment rather than switching aliases. Omitted flags reuse the saved target. Renaming a node at that target is separate. For a different target, use a separate private state directory and enroll a new identity; do not delete the existing identity as a workaround. This is not account switching, automatic migration or remote device removal.
 
 ## Enrollment response and local save recovery
 
@@ -97,7 +128,7 @@ New source withdraws the previous peer map when a map/relay request returns 403 
 
 New source adds `mnet wait [--timeout 60s]` for scripts that need a daemon Up observation rather than the asynchronous `mnet up` acknowledgement. Timeout must be positive and at most 30 minutes. Example: `mnet up ...` followed by `mnet wait --timeout 90s` (use the same global `--state DIR` on both if set). Wait only reads authenticated local status. It succeeds with a mesh address when current status is Up; startup failure, expiry, invalid status or unreadable status exits nonzero. Approval/pending/Down without an error waits until the deadline. So does a failed service start that the daemon is still retrying (`start_retry` in JSON status, a `retry:` line in human status): `mnetd -up` tries again, with a wait that doubles from one second to at most one minute, while the only failure is that the control plane was not reached or answered that it cannot serve the request now (a server error or HTTP 429). When that answer carries `Retry-After`, the daemon waits that long instead, up to ten minutes. A refused join shows the control plane's one-line reason in `mnet status`, for example a network whose approval waiting list is full. A refusal, a denied approval or unusable configuration ends it at once, and `mnet down` or an explicit `mnet up` stops the retrying; an explicit `mnet up` is still a single attempt. Timeout does not stop or roll back startup. Inspect `mnet status` for the private approval action.
 
-This observes current state, not completion of a particular Up request: concurrent callers can change the daemon, and an already Up daemon satisfies it. It does not prove peer reachability, a physical boot or background service installation. Default `mnet up` behavior is unchanged.
+This observes current state, not completion of a particular Up request: concurrent callers can change the daemon, and an already Up daemon satisfies it. It does not prove peer reachability, a physical boot or background service installation. `mnet up` itself now follows its own request for up to eight seconds and reports a join that connected, needs approval or was refused (see [invite links](#invite-links)); use `mnet wait` when a script needs a longer bound.
 
 ## Machine-readable private status
 
@@ -133,7 +164,7 @@ RestartSec=5
 WantedBy=multi-user.target
 ```
 
-Join once with an auth key:
+Join once with an [invite link](#invite-links), or with an auth key:
 
 ```bash
 mnet --state /var/lib/mnet up --server https://control.example.com \
