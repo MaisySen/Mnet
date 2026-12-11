@@ -342,6 +342,12 @@ function revealRequested(){
 function goToSection(id){
   const target=document.getElementById(id),advanced=$('#advancedSettings');
   if(!target || !$('#app').contains(target))return false;
+  // Before the first network exists there is nothing to add a device to and
+  // no device list. Those chips lead to the one step that comes first.
+  if(target.classList.contains('hidden') && !$('#noNetworks').classList.contains('hidden')){
+    $('#noNetworks').scrollIntoView({block:'start'});$('#firstNetName').focus({preventScroll:true});
+    return true;
+  }
   if(target===advanced || advanced.contains(target))advanced.open=true;
   target.scrollIntoView({block:'start'});
   (target===advanced?advanced.querySelector('summary'):target.querySelector('h2[tabindex]')||target).focus({preventScroll:true});
