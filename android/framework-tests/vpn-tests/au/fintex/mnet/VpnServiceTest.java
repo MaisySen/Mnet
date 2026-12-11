@@ -173,6 +173,35 @@ public class VpnServiceTest {
   }finally{release.countDown();awaitWorker();}
   assertEquals("{\"status\":\"down\"}",lastPublished());
  }
+ @Test public void notificationPointsToTheApprovalLinkWhileWaiting()throws Exception{
+  configure();java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(1),release=new java.util.concurrent.CountDownLatch(1);
+  mobile.Node waiting=new mobile.Node(){
+   @Override public String prepare(String a,String b,String c,String d){entered.countDown();try{release.await(5,java.util.concurrent.TimeUnit.SECONDS);}catch(InterruptedException e){throw new AssertionError(e);}throw new IllegalStateException("fixture ends");}
+   @Override public String status(){return "{\"status\":\"waiting-approval\",\"approval_url\":\"https://control.invalid/approve/fixture\"}";}
+  };
+  mobile.Mobile.factory=()->waiting;
+  try{
+   service.onStartCommand(null,0,1);assertTrue(entered.await(5,java.util.concurrent.TimeUnit.SECONDS));assertTrue(awaitPublished("approve/fixture"));
+   long end=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);while(System.nanoTime()<end&&!postedText().startsWith("Waiting"))Thread.sleep(5);
+   assertEquals("Waiting for approval. Open Mnet for the link.",postedText());
+  }finally{release.countDown();awaitWorker();}
+ }
+ @Test public void notificationSaysConnectingUntilTheEngineIsUp()throws Exception{
+  configure();java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(1),release=new java.util.concurrent.CountDownLatch(1),started=new java.util.concurrent.CountDownLatch(1);
+  mobile.Node node=new mobile.Node(){
+   volatile boolean up;
+   @Override public String prepare(String a,String b,String c,String d){entered.countDown();try{release.await(5,java.util.concurrent.TimeUnit.SECONDS);}catch(InterruptedException e){throw new AssertionError(e);}return "100.64.0.2";}
+   @Override public void start(long fd,String a,String b,String c,String d){up=true;started.countDown();}
+   @Override public String status(){return up?"{\"status\":\"up\",\"dns_ready\":true,\"ipv4\":\"100.64.0.2\"}":"{\"status\":\"preparing\",\"dns_ready\":false}";}
+  };
+  mobile.Mobile.factory=()->node;
+  service.onStartCommand(null,0,1);assertTrue(entered.await(5,java.util.concurrent.TimeUnit.SECONDS));
+  assertEquals("claimed a connection before one exists","Connecting to your private network",foregroundText());
+  assertTrue(awaitPublished("preparing"));assertEquals("Connecting to your private network",postedText());
+  release.countDown();assertTrue(started.await(5,java.util.concurrent.TimeUnit.SECONDS));assertTrue(awaitPublished("\"status\":\"up\""));
+  long end=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);while(System.nanoTime()<end&&!postedText().contains("100.64.0.2"))Thread.sleep(5);
+  assertTrue(postedText(),postedText().contains("100.64.0.2"));
+ }
  @Test public void manualNotificationHasDisconnectAndActionStops()throws Exception{
   Notification n=notification();assertNotNull(n.actions);assertEquals(1,n.actions.length);
   Intent action=Shadows.shadowOf(n.actions[0].actionIntent).getSavedIntent();assertEquals("disconnect",action.getAction());

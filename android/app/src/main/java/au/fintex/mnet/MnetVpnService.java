@@ -75,7 +75,9 @@ public class MnetVpnService extends VpnService {
         ticket = acquired;
         running = true;
         try {
-            startForeground(NOTIF_ID, buildNotification(getString(R.string.notification_title)));
+            // Nothing is connected yet: the join may still fail or wait for approval.
+            notificationText = CONNECTING;
+            startForeground(NOTIF_ID, buildNotification(CONNECTING));
             worker = new Thread(() -> runMesh(acquired), "mnet-vpn");
             worker.start();
         } catch (RuntimeException failure) {
@@ -238,14 +240,23 @@ public class MnetVpnService extends VpnService {
         sendBroadcast(i);
         try {
             JSONObject st = new JSONObject(json);
-            if ("up".equals(st.optString("status"))) {
-                String ip = st.optString("ipv4");
+            String state = st.optString("status");
+            // The notification says what the engine reports, not more.
+            String text = "up".equals(state) ? getString(R.string.notification_title) + ": " + st.optString("ipv4")
+                    : "waiting-approval".equals(state) ? "Waiting for approval. Open Mnet for the link."
+                    : "key-expired".equals(state) ? "Access expired. Open Mnet."
+                    : "down".equals(state) ? null : CONNECTING;
+            if (text != null && !text.equals(notificationText)) {
+                notificationText = text;
                 NotificationManager nm = getSystemService(NotificationManager.class);
-                nm.notify(NOTIF_ID, buildNotification("Mnet: " + ip));
+                nm.notify(NOTIF_ID, buildNotification(text));
             }
         } catch (Exception ignored) {
         }
     }
+
+    private static final String CONNECTING = "Connecting to your private network";
+    private volatile String notificationText;
 
     private Notification buildNotification(String text) {
         Notification.Builder builder = VpnPlatform.notification(this, CHANNEL,
