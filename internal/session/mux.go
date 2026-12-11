@@ -118,6 +118,13 @@ func DialWithControl(conn net.Conn, nodeName string, verify func(HelloReply, net
 func DialAttendedView(conn net.Conn, nodeName string, verify func(HelloReply, net.Addr) error) (*Mux, error) {
 	return dialCapabilities(conn, nodeName, verify, false, true)
 }
+
+// DialAttendedControl is DialAttendedView for a client that also implements
+// the dedicated control stream. Advertising it requests and grants nothing: it
+// only lets the attended host open that stream and publish its status.
+func DialAttendedControl(conn net.Conn, nodeName string, verify func(HelloReply, net.Addr) error) (*Mux, error) {
+	return dialCapabilities(conn, nodeName, verify, true, true)
+}
 func dialCapabilities(conn net.Conn, nodeName string, verify func(HelloReply, net.Addr) error, control, attended bool) (*Mux, error) {
 	success := false
 	defer func() {

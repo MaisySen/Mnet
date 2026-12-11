@@ -79,9 +79,9 @@ func runSession(args []string) {
 var errCLISessionIdentity = errors.New("session host identity unavailable or changed")
 
 func dialAuthorizedCLI(conn net.Conn, name string, budget time.Duration, peer daemon.SessionPeer, lookup func() ([]daemon.SessionPeer, error)) (*session.Mux, error) {
-	return dialAuthorizedCLIMode(conn, name, budget, peer, lookup, false)
+	return dialAuthorizedCLIMode(conn, name, budget, peer, lookup, false, false)
 }
-func dialAuthorizedCLIMode(conn net.Conn, name string, budget time.Duration, peer daemon.SessionPeer, lookup func() ([]daemon.SessionPeer, error), attended bool) (*session.Mux, error) {
+func dialAuthorizedCLIMode(conn net.Conn, name string, budget time.Duration, peer daemon.SessionPeer, lookup func() ([]daemon.SessionPeer, error), attended, control bool) (*session.Mux, error) {
 	if lookup == nil {
 		conn.Close()
 		return nil, fmt.Errorf("session authorization unavailable")
@@ -107,6 +107,9 @@ func dialAuthorizedCLIMode(conn net.Conn, name string, budget time.Duration, pee
 	dial := session.DialWithPeerVerifier
 	if attended {
 		dial = session.DialAttendedView
+		if control {
+			dial = session.DialAttendedControl
+		}
 	}
 	mux, err := dial(conn, name, func(reply session.HelloReply, from net.Addr) error {
 		if !check(reply.NodeName, from) {
@@ -129,6 +132,9 @@ type cliSessionAuthorization struct {
 	lookup          func() ([]daemon.SessionPeer, error)
 	denied          atomic.Bool
 	requireAttended bool
+	// pointerControl advertises the control stream for the attended pointer
+	// entry only. It is a capability, not a request or a grant.
+	pointerControl bool
 }
 
 func (a *cliSessionAuthorization) check() bool {
@@ -234,7 +240,7 @@ func dialSessionTryAuthorizedContext(ctx context.Context, a *cliSessionAuthoriza
 	if err != nil {
 		return nil, err
 	}
-	m, err := dialAuthorizedCLIContextMode(ctx, conn, name, 70*time.Second, a.peer, a.lookup, a.requireAttended)
+	m, err := dialAuthorizedCLIContextMode(ctx, conn, name, 70*time.Second, a.peer, a.lookup, a.requireAttended, a.pointerControl)
 	if err != nil {
 		if errors.Is(err, errCLISessionIdentity) {
 			a.denied.Store(true)
@@ -251,15 +257,15 @@ func dialSessionTryAuthorizedContext(ctx context.Context, a *cliSessionAuthoriza
 
 // The run owns its socket through pending hello and active mux lifetime.
 func dialAuthorizedCLIContext(ctx context.Context, conn net.Conn, name string, budget time.Duration, peer daemon.SessionPeer, lookup func() ([]daemon.SessionPeer, error)) (*session.Mux, error) {
-	return dialAuthorizedCLIContextMode(ctx, conn, name, budget, peer, lookup, false)
+	return dialAuthorizedCLIContextMode(ctx, conn, name, budget, peer, lookup, false, false)
 }
-func dialAuthorizedCLIContextMode(ctx context.Context, conn net.Conn, name string, budget time.Duration, peer daemon.SessionPeer, lookup func() ([]daemon.SessionPeer, error), attended bool) (*session.Mux, error) {
+func dialAuthorizedCLIContextMode(ctx context.Context, conn net.Conn, name string, budget time.Duration, peer daemon.SessionPeer, lookup func() ([]daemon.SessionPeer, error), attended, control bool) (*session.Mux, error) {
 	if err := ctx.Err(); err != nil {
 		conn.Close()
 		return nil, err
 	}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	mux, err := dialAuthorizedCLIMode(conn, name, budget, peer, lookup, attended)
+	mux, err := dialAuthorizedCLIMode(conn, name, budget, peer, lookup, attended, control)
 	if err != nil {
 		stop()
 		conn.Close()
