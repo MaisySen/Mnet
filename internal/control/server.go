@@ -52,6 +52,8 @@ type Server struct {
 	auditMu       sync.Mutex
 	clientAddress func(*http.Request) string
 	metrics       *metrics
+
+	relayAttaching func() // tests only: runs between relay authorization and attach
 }
 
 // ServerOptions configures control-plane request trust.
@@ -374,7 +376,14 @@ func (s *Server) handleRelayWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.store.Touch(node.ID)
-	s.hub.AttachScoped(node.ID, node.NetworkID, node.PubKey, ws, func(src, dst string, payload []byte) {
+	if s.relayAttaching != nil {
+		s.relayAttaching()
+	}
+	// The device was authorized before the upgrade round trip. Ask again
+	// once the hub can see the connection, so a removal or expiry in
+	// between cannot leave an idle socket that reads as a connected device.
+	admitted := func() bool { return s.store.RelayAdmitted(node.ID, node.NetworkID, node.PubKey) }
+	s.hub.AttachScopedChecked(node.ID, node.NetworkID, node.PubKey, ws, admitted, func(src, dst string, payload []byte) {
 		if s.store.RelayAllowed(node.ID, dst) {
 			s.hub.ForwardScopedChecked(node.NetworkID, src, dst, payload, func() bool { return s.store.RelayAllowed(node.ID, dst) })
 		}

@@ -415,6 +415,9 @@ rechecks both nodes' current approval/expiry and the current pair-level ACL.
 The destination index is rebuilt after identity changes; routine packet
 checks do not scan the whole fleet. Admin expiration detaches the node's
 current relay connection. Expired peers are omitted from subsequent maps.
+The relay route authorizes a device before the WebSocket upgrade and checks
+it again once the connection is registered, so a device removed or expired
+during the upgrade is disconnected instead of staying listed as connected.
 
 Updated daemons remove missing peers from both WireGuard and the path
 selection table, and clear peers before waiting for reauthorization after

@@ -942,6 +942,15 @@ func (s *Store) Snapshot() *Snapshot {
 	return snap
 }
 
+// RelayAdmitted reports whether this exact identity may still hold a relay
+// connection: the same device record, approved and not expired.
+func (s *Store) RelayAdmitted(nodeID, networkID, pubKey string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := s.data.Nodes[nodeID]
+	return n != nil && n.NetworkID == networkID && n.PubKey == pubKey && n.Approved && !n.KeyExpired()
+}
+
 // RelayAllowed revalidates both identities and current ACL on each packet.
 // A scoped key index avoids a fleet-wide scan on every datagram.
 func (s *Store) RelayAllowed(sourceID, dstKey string) bool {
