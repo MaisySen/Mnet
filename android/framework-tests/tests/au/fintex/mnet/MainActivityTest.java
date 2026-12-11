@@ -160,6 +160,32 @@ public class MainActivityTest {
   toggle.performClick();Intent stop=Shadows.shadowOf(activity).getNextStartedService();
   assertNotNull(stop);assertEquals("disconnect",stop.getAction());
  }
+ // Status broadcasts are not delivered while another app or a system dialog is in front.
+ @Test public void statusMissedWhilePausedIsReadAgainOnReturn()throws Exception{
+  status("up",false);assertEquals("Connected",text("connectionTitle"));
+  try{
+   controller.pause();
+   MnetVpnService.lastStatus="{\"status\":\"down\",\"last_error\":\"Fixture stopped while away\"}";MnetVpnService.lastAlwaysOn=false;
+   controller.resume();
+   assertEquals("stale success shown after returning","Not connected",text("connectionTitle"));
+   assertFalse((Boolean)field("connected"));assertEquals("Connect",((Button)activity.findViewById(R.id.connect_button)).getText().toString());
+   assertTrue(text("status").contains("Fixture stopped while away"));
+   controller.pause();MnetVpnService.lastStatus="{\"status\":\"up\"}";MnetVpnService.lastAlwaysOn=true;controller.resume();
+   assertEquals("Connected",text("connectionTitle"));assertFalse(activity.findViewById(R.id.connect_button).isEnabled());
+  }finally{MnetVpnService.lastStatus=null;MnetVpnService.lastAlwaysOn=false;}
+ }
+ // Returning from Android's VPN prompt resumes before the service has reported anything new.
+ @Test public void olderCachedStatusDoesNotOverwriteAConnectJustRequested()throws Exception{
+  acceptDisclosure();
+  try{
+   MnetVpnService.lastStatus="{\"status\":\"down\",\"last_error\":\"Earlier fixture failure\"}";
+   controller.pause();activity.onActivityResult(1,android.app.Activity.RESULT_OK,null);controller.resume();
+   assertEquals("Connecting",text("connectionTitle"));assertTrue((Boolean)field("connected"));
+   status("joining",false);controller.pause();
+   MnetVpnService.lastStatus="{\"status\":\"down\",\"last_error\":\"Join refused while away\"}";controller.resume();
+   assertEquals("Not connected",text("connectionTitle"));assertTrue(text("status").contains("Join refused while away"));
+  }finally{MnetVpnService.lastStatus=null;}
+ }
  @Test public void privacySupportRequiresUserActionAndDoesNotAttachSecrets() {
   ((Button)activity.findViewById(R.id.privacy_support_button)).performClick();
   android.app.AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();

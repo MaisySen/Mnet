@@ -35,6 +35,13 @@ public class MnetVpnService extends VpnService {
         return sharedNode;
     }
 
+    // Status broadcasts only reach a page that is in front. Keep the latest one
+    // readable so a returning page does not keep showing an earlier state.
+    private static volatile String lastStatus;
+    private static volatile boolean lastAlwaysOn;
+    static String lastStatus() { return lastStatus; }
+    static boolean lastAlwaysOn() { return lastAlwaysOn; }
+
     private static final VpnWorkerGate WORKERS = new VpnWorkerGate();
     private VpnWorkerGate.Ticket ticket;
     private volatile Node node;
@@ -175,6 +182,8 @@ public class MnetVpnService extends VpnService {
         i.setPackage(getPackageName());
         i.putExtra(EXTRA_STATUS, json);
         i.putExtra(EXTRA_ALWAYS_ON, VpnAlwaysOn.managed(this));
+        lastAlwaysOn = i.getBooleanExtra(EXTRA_ALWAYS_ON, false);
+        lastStatus = json;
         sendBroadcast(i);
         try {
             JSONObject st = new JSONObject(json);

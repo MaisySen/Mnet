@@ -40,6 +40,7 @@ public class MainActivity extends Activity {
         public void onReceive(Context ctx, Intent intent) {
             String json = intent.getStringExtra(MnetVpnService.EXTRA_STATUS);
             if (json != null) {
+                awaitingService = false;
                 alwaysOn = intent.getBooleanExtra(MnetVpnService.EXTRA_ALWAYS_ON, false);
                 render(json);
             }
@@ -304,6 +305,7 @@ public class MainActivity extends Activity {
         if (req == 1) vpnPromptOpen = false;
         if (req == 1 && res == RESULT_OK && getSharedPreferences("mnet", MODE_PRIVATE).getBoolean(MnetVpnService.VPN_DISCLOSURE_KEY, false)) {
             lastSwitchAt = android.os.SystemClock.uptimeMillis();
+            awaitingService = true;
             connected = true;
             toggle.setText("Disconnect");
             connectionTitle.setText("Connecting");
@@ -369,11 +371,24 @@ public class MainActivity extends Activity {
         super.onResume();
         IntentFilter f = new IntentFilter(MnetVpnService.ACTION_STATUS);
         VpnPlatform.registerPrivateReceiver(this, statusReceiver, f);
+        // Nothing is delivered while this page is paused behind another app or a
+        // system prompt. Re-read the service's latest status instead of keeping
+        // an earlier "Connected" or "Connecting" on screen.
+        String latest = MnetVpnService.lastStatus();
+        if (latest != null && !awaitingService) {
+            alwaysOn = MnetVpnService.lastAlwaysOn();
+            render(latest);
+        }
     }
+
+    // Set by a connect this page just sent: the cached status is older than it
+    // until the service reports again or this page has been away.
+    private boolean awaitingService;
 
     @Override
     protected void onPause() {
         unregisterReceiver(statusReceiver);
+        awaitingService = false;
         super.onPause();
     }
 

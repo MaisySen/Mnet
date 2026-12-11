@@ -104,6 +104,28 @@ public class VpnServiceTest {
    assertEquals(2,creates.get());assertTrue(next.closed);assertNull(MnetVpnService.currentNode());errorContains("replacement accepted after exit");
   }finally{release.countDown();awaitWorker();replacement.onDestroy();}
  }
+ private boolean published(String text){
+  for(int attempt=0;attempt<5;attempt++){
+   try{for(Intent i:new java.util.ArrayList<>(broadcasts())){String j=i.getStringExtra(MnetVpnService.EXTRA_STATUS);if(j!=null&&j.contains(text))return true;}return false;}
+   catch(java.util.ConcurrentModificationException retry){}
+  }
+  return false;
+ }
+ private boolean awaitPublished(String text)throws Exception{
+  long end=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+  while(System.nanoTime()<end){if(published(text))return true;Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();Thread.sleep(5);}
+  return false;
+ }
+ private String lastPublished(){java.util.List<Intent> all=new java.util.ArrayList<>(broadcasts());return all.get(all.size()-1).getStringExtra(MnetVpnService.EXTRA_STATUS);}
+ private String foregroundText(){Notification n=Shadows.shadowOf(service).getLastForegroundNotification();assertNotNull(n);return String.valueOf(n.extras.getCharSequence(Notification.EXTRA_TEXT));}
+ private String postedText(){Notification n=Shadows.shadowOf(service.getSystemService(NotificationManager.class)).getNotification(1);assertNotNull(n);return String.valueOf(n.extras.getCharSequence(Notification.EXTRA_TEXT));}
+ // The home page is not registered for broadcasts while another app or a system dialog is in front.
+ @Test public void finalStatusStaysReadableForAPageThatMissedTheBroadcast()throws Exception{
+  configure();mobile.Mobile.factory=()->new mobile.Node(){@Override public String prepare(String a,String b,String c,String d){throw new IllegalStateException("fixture join refused");}};
+  service.onStartCommand(null,0,1);awaitWorker();
+  String last=MnetVpnService.lastStatus();assertNotNull("no status kept for a returning page",last);
+  assertTrue(last.contains("\"status\":\"down\""));assertTrue(last.contains("fixture join refused"));assertFalse(MnetVpnService.lastAlwaysOn());
+ }
  @Test public void manualNotificationHasDisconnectAndActionStops()throws Exception{
   Notification n=notification();assertNotNull(n.actions);assertEquals(1,n.actions.length);
   Intent action=Shadows.shadowOf(n.actions[0].actionIntent).getSavedIntent();assertEquals("disconnect",action.getAction());
