@@ -96,6 +96,9 @@ public class MnetVpnService extends VpnService {
         Node localNode = null;
         // Set while the join is waiting for an administrator to approve this device.
         java.util.concurrent.atomic.AtomicReference<String> approval = new java.util.concurrent.atomic.AtomicReference<>();
+        // A progress read that was in flight when approval arrived can still
+        // store the old link. Once the join has returned, the link is history.
+        boolean joined = false;
         try {
             SharedPreferences prefs = getSharedPreferences("mnet", MODE_PRIVATE);
             VpnStartupConfig config = new VpnStartupConfig(
@@ -118,6 +121,7 @@ public class MnetVpnService extends VpnService {
             }
             Log.i(TAG, "preparing private mesh connection");
             String ipv4 = prepareWithStatus(run, localNode, server, network, name, authKey, approval);
+            joined = true;
             if (!WORKERS.active(run)) return;
             Log.i(TAG, "mesh preparation complete");
 
@@ -143,7 +147,7 @@ public class MnetVpnService extends VpnService {
             if (WORKERS.active(run)) broadcastLoop(run, localNode);
         } catch (Exception e) {
             String msg = e.getMessage() == null ? e.toString() : e.getMessage();
-            String link = approval.get();
+            String link = joined ? null : approval.get();
             // The engine gives up waiting after 90 seconds. Say so, and keep the link.
             if (link != null) msg = "This device was not approved in time. Ask your network administrator to approve it, then connect again.";
             Log.e(TAG, "mesh failed; details stay in private app status");
@@ -162,9 +166,21 @@ public class MnetVpnService extends VpnService {
         }
     }
 
+    // How often the engine's status is read. Tests shorten it.
+    static volatile long statusPollMillis = 1000;
+
+    // The states a join passes through before a tunnel exists. "down" is this
+    // service's own final word. "up" is published only by the connected loop,
+    // which first checks private DNS and runs only once the interface exists.
+    private static boolean joinProgress(String state) {
+        return "preparing".equals(state) || "joining".equals(state) || "waiting-approval".equals(state);
+    }
+
+    private volatile Thread progress;
+
     // Prepare blocks until the control server answers, and for up to 90 seconds
     // while an administrator approves this device. Publish the engine's own
-    // state meanwhile, or "approval needed" and its link never reach the page.
+    // join progress meanwhile, or "approval needed" and its link never reach the page.
     private String prepareWithStatus(VpnWorkerGate.Ticket run, Node preparing, String server, String network,
             String name, String authKey, java.util.concurrent.atomic.AtomicReference<String> approval) throws Exception {
         java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean();
@@ -175,18 +191,17 @@ public class MnetVpnService extends VpnService {
                     JSONObject st = new JSONObject(json);
                     String link = st.optString("approval_url");
                     if (!link.isEmpty()) approval.set(link);
-                    // "down" is this service's own final word, never an interim one.
-                    if (!"down".equals(st.optString("status")) && !publishActive(run, done, json)) return;
-                    Thread.sleep(1000);
+                    if (joinProgress(st.optString("status")) && !publishActive(run, done, json)) return;
+                    if (!WORKERS.active(run)) return;
+                    Thread.sleep(statusPollMillis);
                 }
             } catch (Exception stopped) {
             }
         }, "mnet-vpn-status");
+        progress = status;
         status.start();
         try {
-            String ipv4 = preparing.prepare(server, network, name, authKey);
-            approval.set(null);
-            return ipv4;
+            return preparing.prepare(server, network, name, authKey);
         } finally {
             done.set(true);
             status.interrupt();
@@ -223,7 +238,7 @@ public class MnetVpnService extends VpnService {
         while (WORKERS.active(run)) {
             if (!publishActive(run, null, checkedConnectionStatus(localNode.status()))) return;
             try {
-                Thread.sleep(1000);
+                Thread.sleep(statusPollMillis);
             } catch (InterruptedException ignored) {
                 return;
             }

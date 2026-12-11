@@ -32,9 +32,10 @@ public class VpnServiceTest {
   @Implementation protected void close(){}
  }
  private MnetVpnService service;
- @Before public void create(){FakeBuilder.addresses.clear();FakeBuilder.routes.clear();FakeBuilder.resolvers.clear();Mode.managed=false;service=Robolectric.buildService(MnetVpnService.class).create().get();}
- @After public void destroy()throws Exception{service.onDestroy();awaitWorker();mobile.Mobile.factory=mobile.Node::new;Mode.managed=false;}
+ @Before public void create(){MnetVpnService.statusPollMillis=20;FakeBuilder.addresses.clear();FakeBuilder.routes.clear();FakeBuilder.resolvers.clear();Mode.managed=false;service=Robolectric.buildService(MnetVpnService.class).create().get();}
+ @After public void destroy()throws Exception{service.onDestroy();awaitWorker();mobile.Mobile.factory=mobile.Node::new;Mode.managed=false;MnetVpnService.statusPollMillis=1000;}
  private Thread worker()throws Exception{java.lang.reflect.Field f=MnetVpnService.class.getDeclaredField("worker");f.setAccessible(true);return(Thread)f.get(service);}
+ private Thread progress()throws Exception{java.lang.reflect.Field f=MnetVpnService.class.getDeclaredField("progress");f.setAccessible(true);return(Thread)f.get(service);}
  private void awaitWorker()throws Exception{Thread w=worker();if(w!=null){long end=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);while(w.isAlive()&&System.nanoTime()<end){Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();w.join(5);}assertFalse("worker must exit",w.isAlive());}}
  private void configure(){service.getSharedPreferences("mnet",0).edit().putBoolean(MnetVpnService.VPN_DISCLOSURE_KEY,true).putString("server","https://test.invalid").putString("network","test").apply();}
  private boolean running()throws Exception{java.lang.reflect.Field f=MnetVpnService.class.getDeclaredField("running");f.setAccessible(true);return f.getBoolean(service);}
@@ -168,7 +169,8 @@ public class VpnServiceTest {
   try{
    service.onStartCommand(null,0,1);assertTrue(entered.await(5,java.util.concurrent.TimeUnit.SECONDS));assertTrue(awaitPublished("approve/fixture"));
    service.onStartCommand(new Intent().setAction("disconnect"),0,2);
-   Thread.sleep(1200);
+   // The join-progress reader has to finish before "nothing followed the final status" means anything.
+   Thread reader=progress();assertNotNull(reader);reader.join(5000);assertFalse("join progress kept running after disconnect",reader.isAlive());
    assertEquals("{\"status\":\"down\"}",lastPublished());assertEquals("{\"status\":\"down\"}",MnetVpnService.lastStatus());
   }finally{release.countDown();awaitWorker();}
   assertEquals("{\"status\":\"down\"}",lastPublished());
@@ -201,6 +203,44 @@ public class VpnServiceTest {
   release.countDown();assertTrue(started.await(5,java.util.concurrent.TimeUnit.SECONDS));assertTrue(awaitPublished("\"status\":\"up\""));
   long end=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);while(System.nanoTime()<end&&!postedText().contains("100.64.0.2"))Thread.sleep(5);
   assertTrue(postedText(),postedText().contains("100.64.0.2"));
+ }
+ // The join-progress reader runs before any interface exists and has no DNS check of its own.
+ @Test public void joinProgressNeverPublishesUpBeforeTheTunnelIsChecked()throws Exception{
+  configure();java.util.concurrent.CountDownLatch polled=new java.util.concurrent.CountDownLatch(2);
+  java.util.concurrent.atomic.AtomicInteger starts=new java.util.concurrent.atomic.AtomicInteger();
+  mobile.Node early=new mobile.Node(){
+   // Hold the join until a whole progress cycle has finished: the second read follows the first publication.
+   @Override public String prepare(String a,String b,String c,String d){try{if(!polled.await(5,java.util.concurrent.TimeUnit.SECONDS))throw new IllegalStateException("fixture: join progress was not read twice");}catch(InterruptedException e){throw new IllegalStateException(e);}return "100.64.0.2";}
+   @Override public void start(long fd,String a,String b,String c,String d){starts.incrementAndGet();}
+   @Override public String status(){polled.countDown();return "{\"status\":\"up\",\"dns_ready\":false}";}
+  };
+  mobile.Mobile.factory=()->early;
+  service.onStartCommand(null,0,1);awaitWorker();
+  assertEquals(1,starts.get());errorContains("Private DNS is unavailable");
+  assertFalse("join progress claimed a connection before the tunnel and its DNS were checked",published("\"status\":\"up\""));
+  assertTrue(lastPublished().contains("\"status\":\"down\""));
+ }
+ // Approval can arrive while a progress read is in flight. That read must not bring the link back.
+ @Test public void failureAfterAnApprovedJoinIsNotReportedAsAnApprovalTimeout()throws Exception{
+  configure();java.util.concurrent.CountDownLatch release=new java.util.concurrent.CountDownLatch(1);
+  java.util.concurrent.atomic.AtomicInteger reads=new java.util.concurrent.atomic.AtomicInteger();
+  mobile.Node approved=new mobile.Node(){
+   @Override public String prepare(String a,String b,String c,String d){try{if(!release.await(5,java.util.concurrent.TimeUnit.SECONDS))throw new IllegalStateException("fixture: approval never arrived");}catch(InterruptedException e){throw new IllegalStateException(e);}return "100.64.0.2";}
+   @Override public String status(){
+    if(reads.incrementAndGet()==2){
+     // Approve now, and return this older answer only after the service has moved on.
+     release.countDown();try{Thread.sleep(5000);}catch(InterruptedException serviceMovedOn){}
+    }
+    return "{\"status\":\"waiting-approval\",\"approval_url\":\"https://control.invalid/approve/fixture\"}";
+   }
+   @Override public void start(long fd,String a,String b,String c,String d){throw new IllegalStateException("fixture ends after preparation");}
+  };
+  mobile.Mobile.factory=()->approved;
+  service.onStartCommand(null,0,1);awaitWorker();
+  org.json.JSONObject last=new org.json.JSONObject(lastPublished());
+  assertEquals("down",last.getString("status"));
+  assertTrue(last.getString("last_error"),last.getString("last_error").contains("fixture ends after preparation"));
+  assertFalse("an approved join was reported with its old approval link",last.has("approval_url"));
  }
  @Test public void manualNotificationHasDisconnectAndActionStops()throws Exception{
   Notification n=notification();assertNotNull(n.actions);assertEquals(1,n.actions.length);
