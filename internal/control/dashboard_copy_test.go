@@ -123,3 +123,34 @@ func TestDashboardInviteCardMatchesTheServer(t *testing.T) {
 		}
 	}
 }
+
+// The landing page tells a newcomer how a device joins. That is now one invite
+// link from the operator, not server and network details typed by hand, and
+// the lifetime it states has to be the one the server gives an invite.
+func TestLandingExplainsJoiningByInvite(t *testing.T) {
+	if inviteLifetime != 24*time.Hour {
+		t.Fatalf("landing page says 24 hours but an invite lasts %s", inviteLifetime)
+	}
+	for _, want := range []string{
+		"<h2>Adding a device</h2>",
+		"Ask the person who runs this network for an invite link.",
+		"An invite link works once, for 24 hours.",
+		"choose Add a device",
+		"Signing into this website does not connect a device.",
+		// The member card's limits stay as they were.
+		"Signing in does not enroll a device or grant membership; device approval is not live connectivity.",
+	} {
+		if !strings.Contains(landingHTML, want) {
+			t.Errorf("landing page is missing %q", want)
+		}
+	}
+	for _, gone := range []string{
+		"still needs the control-server and network details",
+		"Connecting the Mnet app",
+		"--server",
+	} {
+		if strings.Contains(landingHTML, gone) {
+			t.Errorf("landing page still says %q", gone)
+		}
+	}
+}

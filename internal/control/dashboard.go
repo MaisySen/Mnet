@@ -62,7 +62,7 @@ const landingHTML = `<!doctype html>
 <section class="card"><p class="eyebrow">For network members</p><h2>Your approved devices</h2><p>Use the network ID from your operator. Signing in does not enroll a device or grant membership; device approval is not live connectivity.</p><a class="button" href="/account/">View your approved devices</a><p class="note">Read-only account view. This is not Multies sign-in.</p></section>
 <section class="card"><p class="eyebrow">For network operators</p><h2>Manage this network</h2><p>Review device approvals, network configuration and explicit account grants. Operator sign-in is separate from member access.</p><a class="button secondary" href="/admin">Open operator dashboard</a><p class="note">Only use operator access assigned to you.</p></section>
 </div>
-<section class="technical"><h2>Connecting the Mnet app</h2><p>This development build still needs the control-server and network details from your operator. The command-line client uses <code>mnet up</code>. Signing into this website does not connect a VPN device.</p></section>
+<section class="technical"><h2>Adding a device</h2><p>Ask the person who runs this network for an invite link. Open it on the phone or computer you want to add and follow the steps on that page. An invite link works once, for 24 hours.</p><p>If you run this network, open the operator dashboard and choose Add a device. Signing into this website does not connect a device.</p></section>
 </main>
 <footer>Mnet is provided by <a href="https://fintex.au">Fintex Australia Pty Ltd</a> (ABN 60 688 406 108), New South Wales, Australia. Contact: contact@fintex.au.</footer>
 </div></body>
