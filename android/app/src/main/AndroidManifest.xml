@@ -29,12 +29,23 @@
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         tools:ignore="MissingClass">
 
+        <!-- singleTop: an invite opened while the page is in front reaches that
+             page instead of stacking a second one. -->
         <activity
             android:name=".MainActivity"
+            android:launchMode="singleTop"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- The link a network's invite page opens. Any app or web page
+                 can send it, so the page only ever asks about it. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="mnet" android:host="invite" />
             </intent-filter>
         </activity>
 

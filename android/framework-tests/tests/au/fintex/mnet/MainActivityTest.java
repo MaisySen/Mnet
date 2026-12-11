@@ -268,6 +268,102 @@ public class MainActivityTest {
   assertEquals("VPN data disclosure",Shadows.shadowOf(latestDialog()).getTitle().toString());
   assertEquals("home",((EditText)activity.findViewById(R.id.network_name)).getText().toString());
  }
+ private static final String APP_LINK="mnet://invite?s=https%3A%2F%2Fcontrol.example.com&n=home&k="+KEY;
+ private static Intent opening(String link){return new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(link));}
+ // Replaces the page with one Android started for this intent, as a tap on a link does.
+ private void startedBy(Intent intent){
+  controller.pause().stop().destroy();
+  controller=Robolectric.buildActivity(MainActivity.class,intent).create().start().resume();activity=controller.get();
+  Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+ }
+ // Any app or web page can open the page with a link. All a link can do is ask.
+ @Test public void inviteOpenedFromALinkGoesStraightToTheQuestionAndNeverJoinsByItself()throws Exception{
+  acceptDisclosure();vpnAlreadyPermitted();android.app.AlertDialog before=latestDialog();
+  startedBy(opening(APP_LINK));
+  android.app.AlertDialog asked=latestDialog();assertNotSame("the link was not asked about",before,asked);assertTrue(asked.isShowing());
+  assertEquals("Join home?",Shadows.shadowOf(asked).getTitle().toString());
+  String body=Shadows.shadowOf(asked).getMessage().toString();
+  assertTrue(body,body.contains("control.example.com"));assertTrue(body,body.contains(TRUST));assertFalse(body.contains("mnet_"));
+  assertEquals("Join",label(asked,android.app.AlertDialog.BUTTON_POSITIVE));assertEquals("Not now",label(asked,android.app.AlertDialog.BUTTON_NEGATIVE));
+  android.content.SharedPreferences prefs=activity.getSharedPreferences("mnet",0);
+  for(String saved:new String[]{"server","network","authkey","name"})assertFalse(saved+" was saved by opening a link",prefs.contains(saved));
+  assertNull("opening a link started the VPN",Shadows.shadowOf(activity).getNextStartedService());assertNull(Shadows.shadowOf(activity).getNextStartedActivityForResult());
+  assertEquals("",((EditText)activity.findViewById(R.id.network_name)).getText().toString());assertEquals("",((EditText)activity.findViewById(R.id.auth_key)).getText().toString());
+  assertFalse("the key is on screen",everythingOnScreen(asked).contains("mnet_"));
+  asked.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  for(String saved:new String[]{"server","network","authkey","name"})assertFalse(prefs.contains(saved));
+  assertNull(Shadows.shadowOf(activity).getNextStartedService());
+  // Rotation hands the page the same intent again. The answer already given stands.
+  recreate();assertSame("the same link was asked about twice",asked,latestDialog());
+  controller.pause();controller.resume();assertSame(asked,latestDialog());
+  // The same intent again when Android reopens the page from Recents.
+  startedBy(opening(APP_LINK).addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY));
+  assertSame("a link from Recents was asked about again",asked,latestDialog());
+  // The person's own Join is what joins.
+  startedBy(opening(APP_LINK));latestDialog().getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  assertNotNull(Shadows.shadowOf(activity).getNextStartedService());assertEquals("home",prefs.getString("network",null));assertEquals(KEY,prefs.getString("authkey",null));
+ }
+ @Test public void linkArrivingWhileThePageIsOpenIsAskedAboutOnce()throws Exception{
+  notSetUp();android.app.AlertDialog before=latestDialog();
+  controller.newIntent(opening(APP_LINK));Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  android.app.AlertDialog asked=latestDialog();assertNotSame(before,asked);assertEquals("Join home?",Shadows.shadowOf(asked).getTitle().toString());nothingSavedOrStarted();
+  // A second link takes the place of the first question. Two are never stacked.
+  controller.newIntent(opening("mnet://invite?s=https%3A%2F%2Fcontrol.example.com&n=work&k="+KEY));Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  android.app.AlertDialog second=latestDialog();assertNotSame(asked,second);assertFalse("two questions are open at once",asked.isShowing());
+  assertEquals("Join work?",Shadows.shadowOf(second).getTitle().toString());second.dismiss();
+  // Android pauses the page, delivers the link, then resumes it.
+  controller.pause();controller.newIntent(opening(APP_LINK));assertSame("asked while the page was not in front",second,latestDialog());
+  controller.resume();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  android.app.AlertDialog third=latestDialog();assertNotSame(second,third);assertTrue(third.isShowing());
+  third.dismiss();controller.pause();controller.resume();assertSame("asked again on the next return",third,latestDialog());
+  nothingSavedOrStarted();
+ }
+ @Test public void linkThatIsNotAnInviteIsRefusedInOneSentence()throws Exception{
+  notSetUp();
+  for(String link:new String[]{"mnet://invite?n=home&k="+KEY,"mnet://join?s=https%3A%2F%2Fcontrol.example.com&n=home&k="+KEY,"mnet://invite?s=http%3A%2F%2Fcontrol.example.com&n=home&k="+KEY,"https://fixture-shown-nowhere.example/","mnet://invite"}){
+   android.app.AlertDialog before=latestDialog();
+   controller.newIntent(opening(link));Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   android.app.AlertDialog told=latestDialog();assertNotSame("no answer to "+link,before,told);
+   assertEquals("That is not a Mnet invite link. Ask whoever invited you to send it again.",Shadows.shadowOf(told).getMessage().toString());
+   assertEquals("OK",label(told,android.app.AlertDialog.BUTTON_POSITIVE));assertEquals("",label(told,android.app.AlertDialog.BUTTON_NEGATIVE));
+   String screen=everythingOnScreen(told);assertFalse("what the link carried is on screen",screen.contains("mnet_")||screen.contains("fixture-shown-nowhere"));
+   nothingSavedOrStarted();
+   recreate();android.app.AlertDialog restored=latestDialog();assertNotSame(told,restored);assertTrue(restored.isShowing());
+   assertEquals("That is not a Mnet invite link. Ask whoever invited you to send it again.",Shadows.shadowOf(restored).getMessage().toString());
+   restored.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();nothingSavedOrStarted();
+  }
+ }
+ @Test public void intentsThatCarryNoLinkToOpenAreIgnored()throws Exception{
+  notSetUp();android.app.AlertDialog before=latestDialog();
+  controller.newIntent(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER));
+  controller.newIntent(new Intent(Intent.ACTION_VIEW));
+  controller.newIntent(new Intent(Intent.ACTION_SEND,android.net.Uri.parse(APP_LINK)));
+  controller.newIntent(new Intent("fixture.other.action").putExtra("link",APP_LINK));
+  Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  assertSame(before,latestDialog());nothingSavedOrStarted();
+ }
+ @Test public void linkOnADeviceAlreadyConnectedChangesNothing()throws Exception{
+  acceptDisclosure();vpnAlreadyPermitted();
+  saved("https://control.example.com","home","fixture-saved-key");status("up",false);
+  controller.newIntent(opening(APP_LINK));Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  android.app.AlertDialog same=latestDialog();
+  assertEquals("This device is already on home.",Shadows.shadowOf(same).getMessage().toString());
+  assertEquals("OK",label(same,android.app.AlertDialog.BUTTON_POSITIVE));assertEquals("",label(same,android.app.AlertDialog.BUTTON_NEGATIVE));
+  same.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  controller.newIntent(opening("mnet://invite?s=https%3A%2F%2Fcontrol.example.com&n=work&k="+KEY));Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  android.app.AlertDialog other=latestDialog();assertNotSame(same,other);
+  assertEquals("This device is already on home. Disconnect and remove that connection before joining another.",Shadows.shadowOf(other).getMessage().toString());
+  other.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  android.content.SharedPreferences prefs=activity.getSharedPreferences("mnet",0);
+  assertEquals("home",prefs.getString("network",null));assertEquals("fixture-saved-key",prefs.getString("authkey",null));
+  assertNull("a link disconnected or reconnected the device",Shadows.shadowOf(activity).getNextStartedService());assertTrue((Boolean)field("connected"));
+  assertEquals("Connected",text("connectionTitle"));
+  // The question was open when the device connected: its Connect must not write over a live connection.
+  status("down",false);controller.newIntent(opening(APP_LINK));Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  android.app.AlertDialog offered=latestDialog();assertEquals("Connect",label(offered,android.app.AlertDialog.BUTTON_POSITIVE));
+  status("up",false);offered.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  assertEquals("fixture-saved-key",prefs.getString("authkey",null));assertNull(Shadows.shadowOf(activity).getNextStartedService());
+ }
  // The keyboard must not learn or suggest a link that carries a key.
  @Test public void inviteFieldIsNotLearnedByTheKeyboard()throws Exception{
   int type=inviteField().getInputType();

@@ -142,6 +142,15 @@ public class LayoutRenderTest {
         }
         home("390-system-dark",390,844,1f);
     }
+    // The packaged manifest, as Android reads it to decide what a tapped link opens.
+    @Test public void onlyMnetInviteLinksOpenTheHomePage()throws Exception{
+        android.content.pm.PackageManager packages=RuntimeEnvironment.getApplication().getPackageManager();
+        java.util.List<android.content.pm.ResolveInfo> opens=packages.queryIntentActivities(
+            new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("mnet://invite?s=https%3A%2F%2Fcontrol.example.com&n=home&k=fixture")).addCategory(Intent.CATEGORY_BROWSABLE),0);
+        assertEquals(1,opens.size());assertEquals(MainActivity.class.getName(),opens.get(0).activityInfo.name);
+        for(String other:new String[]{"mnet://join?n=home","mnet://other/invite","https://control.example.com/invite","http://control.example.com/invite","mnets://invite"})
+            assertTrue(other+" opens the app",packages.queryIntentActivities(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(other)).addCategory(Intent.CATEGORY_BROWSABLE),0).isEmpty());
+    }
     @Test public void standardHome()throws Exception{home("390",390,844,1f);}
     @Test @Config(qualifiers="w320dp-h720dp-mdpi") public void compactLargeTextHome()throws Exception{home("320-large",320,720,1.6f);}
     @Test @Config(qualifiers="w740dp-h360dp-land-mdpi") public void landscapeHome()throws Exception{home("740-land",740,360,1f);}

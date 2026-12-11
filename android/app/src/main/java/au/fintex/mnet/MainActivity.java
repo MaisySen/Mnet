@@ -218,6 +218,9 @@ public class MainActivity extends Activity {
         if (saved != null && saved.getBoolean(STATE_SETUP_OPEN)) setSetupOpen(true);
         inviteOpen = saved != null && saved.getBoolean(STATE_INVITE_OPEN);
         refreshActions();
+        // A page put back after rotation still holds the intent that first
+        // opened it. Its link was asked about then, and is not asked about again.
+        if (saved == null) openedLink = linkIn(getIntent());
         if (saved != null) {
             batteryDismissed = saved.getBoolean(STATE_BATTERY_DISMISSED);
             if (saved.getInt(STATE_BATTERY_NOTE) == BATTERY_DETAILS && batteryRestricted()) showBatteryNote(BATTERY_DETAILS);
@@ -346,11 +349,13 @@ public class MainActivity extends Activity {
         else if (DIALOG_DISCLOSURE.equals(kind)) showVpnDisclosure();
         else if (DIALOG_INVITE.equals(kind)) {
             String link = saved.getString(STATE_INVITE, "");
+            Invite invite = null;
             try {
-                showInvite(Invite.parse(link), link);
-            } catch (IllegalArgumentException unreadable) {
-                // Nothing to ask about.
+                invite = Invite.parse(link);
+            } catch (IllegalArgumentException refused) {
+                // It was the refusal that was open.
             }
+            showInvite(invite, link);
         }
     }
 
@@ -598,6 +603,40 @@ public class MainActivity extends Activity {
     // The link behind the open invite dialog, kept only to show that dialog again.
     private String askedInvite;
 
+    // A link this page was opened with and has not asked about yet.
+    private String openedLink;
+    private boolean inFront;
+
+    // Any app or web page can open this page with a link. Whatever it holds,
+    // all it leads to is a question for the person.
+    private static String linkIn(Intent intent) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction()) || intent.getData() == null) return null;
+        // Reopened from Recents with the intent of a visit that is over.
+        if ((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return null;
+        return intent.getDataString();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        openedLink = linkIn(intent);
+        if (inFront) askAboutOpenedLink();
+    }
+
+    private void askAboutOpenedLink() {
+        String link = openedLink;
+        openedLink = null;
+        if (link == null) return;
+        Invite invite = null;
+        try {
+            invite = Invite.parse(link);
+        } catch (IllegalArgumentException refused) {
+            // Told below, without repeating what the link held.
+        }
+        showInvite(invite, invite == null ? "" : link);
+    }
+
     private String joinName() {
         return DeviceName.fit(name.getText().toString());
     }
@@ -612,7 +651,9 @@ public class MainActivity extends Activity {
         SharedPreferences prefs = getSharedPreferences("mnet", MODE_PRIVATE);
         String joined = prefs.getString("network", "").trim();
         android.app.AlertDialog.Builder ask = new android.app.AlertDialog.Builder(this);
-        if (joined.isEmpty()) {
+        if (invite == null) {
+            ask.setMessage(Invite.REFUSAL).setPositiveButton("OK", null);
+        } else if (joined.isEmpty()) {
             ask.setTitle("Join " + invite.network + "?")
                     .setMessage("This link is for the network " + invite.network + " on " + invite.host() + ". "
                             + "This device will join as " + joinName() + ".\n\n"
@@ -623,6 +664,8 @@ public class MainActivity extends Activity {
             // The engine keeps one identity for one network. Nothing is written over it.
             ask.setMessage("This device is already on " + joined + ". Disconnect and remove that connection before joining another.")
                     .setPositiveButton("OK", null);
+        } else if (connected) {
+            ask.setMessage("This device is already on " + joined + ".").setPositiveButton("OK", null);
         } else {
             // The same network again: a new invite is how a used or expired key is replaced.
             ask.setMessage("This device is already set up for " + joined + ".")
@@ -630,6 +673,9 @@ public class MainActivity extends Activity {
                     .setNegativeButton("Not now", null);
         }
         android.app.AlertDialog dialog = ask.create();
+        // One dialog at a time. A link that arrives over an open one takes its
+        // place, which answers nothing for the person.
+        if (openDialog != null) openDialog.dismiss();
         askedInvite = link;
         track(dialog, DIALOG_INVITE);
         dialog.show();
@@ -893,6 +939,9 @@ public class MainActivity extends Activity {
             render(latest);
         }
         checkBattery();
+        // After the status above, so the question fits what the device is doing.
+        inFront = true;
+        askAboutOpenedLink();
     }
 
     // Set by a connect this page just sent, or a VPN prompt that was just
@@ -904,6 +953,7 @@ public class MainActivity extends Activity {
     protected void onPause() {
         unregisterReceiver(statusReceiver);
         awaitingService = false;
+        inFront = false;
         super.onPause();
     }
 

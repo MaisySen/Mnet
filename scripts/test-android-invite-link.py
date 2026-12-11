@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""Manifest source checks for the invite app link. Not an installed-app or browser test."""
+from pathlib import Path
+import unittest
+import xml.etree.ElementTree as ET
+ROOT=Path(__file__).resolve().parents[1]
+A='{http://schemas.android.com/apk/res/android}'
+PERMISSIONS={'android.permission.INTERNET','android.permission.FOREGROUND_SERVICE','android.permission.FOREGROUND_SERVICE_SPECIAL_USE',
+    'android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION','android.permission.POST_NOTIFICATIONS','au.fintex.mnet.permission.PRIVATE_STATUS'}
+class InviteLink(unittest.TestCase):
+    def setUp(self):
+        self.manifest=ET.parse(ROOT/'android/app/src/main/AndroidManifest.xml').getroot()
+        self.activities={a.get(A+'name'):a for a in self.manifest.find('application').findall('activity')}
+        self.main=self.activities['.MainActivity']
+    def filters(self,action):
+        return [f for f in self.main.findall('intent-filter') if action in {a.get(A+'name') for a in f.findall('action')}]
+    def test_home_page_opens_mnet_invite_links_from_a_browser(self):
+        views=self.filters('android.intent.action.VIEW')
+        self.assertEqual(1,len(views),'exactly one VIEW filter')
+        view=views[0]
+        self.assertEqual({'android.intent.category.DEFAULT','android.intent.category.BROWSABLE'},{c.get(A+'name') for c in view.findall('category')})
+        data=view.findall('data')
+        self.assertEqual(1,len(data))
+        self.assertEqual({A+'scheme':'mnet',A+'host':'invite'},data[0].attrib)
+        # The https form of an invite is a web page. The app claims no web address.
+        self.assertIsNone(view.get(A+'autoVerify'))
+    def test_a_second_invite_reaches_the_open_page_instead_of_stacking_another(self):
+        self.assertEqual('singleTop',self.main.get(A+'launchMode'))
+        self.assertEqual('true',self.main.get(A+'exported'))
+    def test_launcher_entry_is_unchanged(self):
+        launch=self.filters('android.intent.action.MAIN')
+        self.assertEqual(1,len(launch))
+        self.assertEqual({'android.intent.category.LAUNCHER'},{c.get(A+'name') for c in launch[0].findall('category')})
+    def test_nothing_else_is_opened_to_other_apps_and_no_permission_is_added(self):
+        for name,activity in self.activities.items():
+            if name!='.MainActivity':self.assertEqual('false',activity.get(A+'exported'),name)
+        self.assertEqual(PERMISSIONS,{p.get(A+'name') for p in self.manifest.findall('uses-permission')})
+    def test_page_reads_the_link_when_created_and_when_already_open(self):
+        source=(ROOT/'android/app/src/main/java/au/fintex/mnet/MainActivity.java').read_text()
+        self.assertTrue('protected void onNewIntent(Intent' in source,'a link opened while the page is open is not read')
+        self.assertTrue('Invite.parse(' in source,'the page does not read invite links')
+if __name__=='__main__':unittest.main()
