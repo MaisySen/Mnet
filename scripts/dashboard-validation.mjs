@@ -83,6 +83,12 @@ try{
  if(!await js(`document.activeElement.id==='overviewHeading'`))throw new Error('signed-in focus remained in hidden login');
  await until(()=>js(`document.querySelector('#nets tbody').textContent.includes('fixture')`),'real network rendered');if(!await js(`document.querySelector('#app').textContent.includes('Exit-node selection and internet routing are unsupported') && !document.querySelector('#app').textContent.includes('0.0.0.0/0 for exit-node internet access')`))throw new Error('ACL help implies unsupported exit routing');await shot('dashboard-signed-in');
 
+ // Devices is one card in plain words. With nothing in it, it says what
+ // will be here and where to start, without an empty table.
+ const jargon=/\b(nodes?|auth keys?|ACL|relay|endpoints?|pubkey|IP|control service|mesh)\b/i;
+ const noDevices=await js(`(()=>{const shown=e=>!!e && e.getBoundingClientRect().height>0;const empty=document.querySelector('#noDevices');return {card:shown(document.querySelector('#deviceSection')),heading:document.querySelector('#devicesHeading')?.textContent,empty:shown(empty)?empty.textContent:'',weight:empty?getComputedStyle(empty).fontWeight:'',size:empty?getComputedStyle(empty).fontSize:'',table:shown(document.querySelector('#nodes')),waiting:shown(document.querySelector('#approvalSection')),text:document.querySelector('#deviceSection')?.innerText||''};})()`);
+ if(!(noDevices.card && noDevices.heading==='Devices' && /No devices/.test(noDevices.empty) && /Add a device/.test(noDevices.empty) && Number(noDevices.weight)<=400 && noDevices.size==='14px' && !noDevices.table && !noDevices.waiting && !jargon.test(noDevices.text)))throw new Error('empty device list is not a plain next step: '+JSON.stringify(noDevices));
+
  // Add a device is the first thing on the page: one button, no questions
  // while there is one network. It answers with a link, the QR code for that
  // link and how long it works. The POST is sent by the real page, so this
@@ -136,7 +142,10 @@ try{
  await realClick('#inviteCopy');
  await until(()=>js(`/select/i.test(document.querySelector('#inviteCopyMsg').textContent)`),'refused invite copy explained');
  if(!await js(`document.activeElement.id==='inviteLink' && document.activeElement.selectionStart===0 && document.activeElement.selectionEnd===document.activeElement.value.length`))throw new Error('refused copy did not leave the link selected');
- await js(`navigator.clipboard.writeText=addClipboard;getSelection().removeAllRanges();document.activeElement.blur()`);
+ await js(`navigator.clipboard.writeText=addClipboard`);
+ await realClick('#inviteCopy');
+ await until(()=>js(`/copied/i.test(document.querySelector('#inviteCopyMsg').textContent)`),'copy works again after a refusal');
+ await js(`getSelection().removeAllRanges();document.activeElement.blur()`);
  // The invite joins one real device without approval, then never again, and
  // the device shows up in the list.
  const inviteJoin=name=>fetch(base+'/api/join',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({network:madeParts.network,name,auth_key:madeParts.key,pubkey:Buffer.from(name.padEnd(32,'.')).toString('base64')})});
@@ -145,6 +154,43 @@ try{
  if((await inviteJoin('second-phone')).status!==403)throw new Error('invite key worked twice');
  await js(`document.querySelector('#refresh').click()`);
  await until(()=>js(`document.querySelector('#nodes tbody').textContent.includes('invited-phone') && !document.querySelector('#pending tbody').textContent.includes('invited-phone')`),'invited device listed as approved');
+ // The device list leads with what an owner reads: name, status, last seen.
+ // Addresses and keys stay one press away, per device.
+ const deviceRow=await js(`(()=>{const shown=e=>!!e && e.checkVisibility() && e.getBoundingClientRect().height>0;const row=document.querySelector('#nodes tbody tr'),more=row.querySelector('details');return {headers:Array.from(document.querySelectorAll('#nodes thead th'),h=>h.textContent),cells:Array.from(row.cells,c=>c.innerText.trim()),closed:!more.open,summary:more.querySelector('summary').textContent,summaryHeight:Math.round(more.querySelector('summary').getBoundingClientRect().height),buttons:Array.from(row.querySelectorAll('button')).filter(shown).map(b=>b.textContent),empty:shown(document.querySelector('#noDevices')),waiting:shown(document.querySelector('#approvalSection')),text:document.querySelector('#deviceSection').innerText};})()`);
+ if(!(deviceRow.headers.join()==='Name,Status,Last seen,More,Actions' && deviceRow.cells[0]==='invited-phone' && deviceRow.cells[1]==='Not connected to server' && /ago|Not recorded/.test(deviceRow.cells[2]) && deviceRow.closed && deviceRow.summary==='Details' && deviceRow.summaryHeight>=44 && deviceRow.buttons.join()==='Remove' && !deviceRow.empty && !deviceRow.waiting && !jargon.test(deviceRow.text) && !/100\.\d+\.\d+\.\d+/.test(deviceRow.text)))throw new Error('device list is not plain by default: '+JSON.stringify(deviceRow));
+ await realClick('#nodes tbody tr summary');
+ await until(()=>js(`document.querySelector('#nodes tbody tr details').open`),'device details opened');
+ const deviceMore=await js(`(()=>{const d=document.querySelector('#nodes tbody tr details');return {text:d.innerText,name:d.querySelector('summary').getAttribute('aria-label'),expire:Array.from(d.querySelectorAll('button')).filter(b=>b.checkVisibility() && b.getBoundingClientRect().height>=44).map(b=>b.textContent).join()};})()`);
+ if(!(/Network\s+fixture/.test(deviceMore.text) && /Address\s+100\.\d+\.\d+\.\d+/.test(deviceMore.text) && /Key expiry/.test(deviceMore.text) && /Relay connection/.test(deviceMore.text) && deviceMore.name==='Details for invited-phone' && deviceMore.expire==='Expire key'))throw new Error('device details do not hold the technical fields: '+JSON.stringify(deviceMore));
+ // The 10-second refresh rebuilds the rows. It must not fold the details or move the keyboard.
+ await js(`(async()=>{document.querySelector('#nodes tbody tr summary').focus();await load();})()`);
+ if(!await js(`document.querySelector('#nodes tbody tr details').open && document.activeElement===document.querySelector('#nodes tbody tr summary')`))throw new Error('background refresh closed the device details or dropped focus');
+ // A device that asks to join without an invite waits, and is listed first.
+ const waitingJoin=await fetch(base+'/api/join',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({network:'fixture',name:'waiting-tablet',pubkey:Buffer.from('waiting-tablet'.padEnd(32,'.')).toString('base64')})});
+ const waitingNode=await waitingJoin.json();
+ if(!waitingJoin.ok || waitingNode.approved)throw new Error('keyless join fixture did not wait for approval');
+ await js(`document.querySelector('#refresh').click()`);
+ await until(()=>js(`document.querySelector('#approvalSection').getBoundingClientRect().height>0 && document.querySelector('#pending tbody').textContent.includes('waiting-tablet')`),'waiting device listed');
+ const grouped=await js(`(()=>{const shown=e=>!!e && e.checkVisibility() && e.getBoundingClientRect().height>0;const top=s=>Math.round(document.querySelector(s).getBoundingClientRect().top+scrollY),row=document.querySelector('#pending tbody tr');return {order:top('#devicesHeading')<top('#pendingHeading') && top('#pendingHeading')<top('#pending') && top('#pending')<top('#approvedHeading') && top('#approvedHeading')<top('#nodes'),waitingHeading:document.querySelector('#pendingHeading').textContent,approvedHeading:shown(document.querySelector('#approvedHeading'))?document.querySelector('#approvedHeading').textContent:'',headers:Array.from(document.querySelectorAll('#pending thead th'),h=>h.textContent),buttons:Array.from(row.querySelectorAll('button')).filter(shown).map(b=>b.textContent),closed:!row.querySelector('details').open,cards:document.querySelector('#deviceSection').querySelectorAll('section').length,text:document.querySelector('#deviceSection').innerText};})()`);
+ if(!(grouped.order && /waiting/i.test(grouped.waitingHeading) && grouped.approvedHeading && grouped.headers.join()==='Name,Asked,More,Actions' && grouped.buttons.join()==='Approve,Deny' && grouped.closed && grouped.cards===0 && !jargon.test(grouped.text.replace(/Relay connection[^]*?Key expiry/,''))))throw new Error('waiting devices are not listed first in plain words: '+JSON.stringify(grouped));
+ await js(`document.querySelector('#pending tbody tr details').open=true`);
+ if(!await js(`(()=>{const t=document.querySelector('#pending tbody tr details').innerText;return /Network\\s+fixture/.test(t) && /Address\\s+100\\./.test(t) && /Key\\s+\\S+\\.\\.\\./.test(t);})()`))throw new Error('waiting device details do not hold its address and key');
+ await js(`document.querySelector('#pending tbody tr details').open=false;window.scrollTo(0,0)`);
+ await shot('dashboard-simple-desktop');
+ for(const [width,height,scale] of [[320,720,''],[360,800,''],[412,915,''],[320,720,'200%']]){
+  await cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:true});
+  await js(`document.documentElement.style.fontSize=${JSON.stringify(scale)};document.querySelector('#deviceSection').scrollIntoView({block:'start'})`);
+  const fit=await js(`({page:document.documentElement.scrollWidth,tables:Array.from(document.querySelectorAll('#pending,#nodes')).every(t=>t.scrollWidth<=t.clientWidth),targets:Array.from(document.querySelectorAll('#deviceSection summary,#deviceSection button')).filter(e=>e.checkVisibility() && e.getBoundingClientRect().height>0).map(e=>{const r=e.getBoundingClientRect();return {text:e.textContent,left:Math.round(r.left),right:Math.round(r.right),height:Math.round(r.height)};})})`);
+  if(!(fit.page<=width && fit.tables && fit.targets.length>=5 && fit.targets.every(t=>t.left>=0 && t.right<=width && t.height>=44)))throw new Error('device list does not fit '+width+'px'+(scale?' at '+scale+' text':'')+': '+JSON.stringify(fit));
+  await shot('dashboard-simple-devices-'+width+(scale?'-large':''),true);
+ }
+ await js(`document.documentElement.style.fontSize=''`);
+ await desktop();
+ // Denied through the page's own request so later fixtures start clean.
+ await js(`(async()=>{await api('/admin/api/nodes/deny',{node_id:state.nodes.find(n=>n.name==='waiting-tablet').id});await load();})()`);
+ if(!await js(`document.querySelector('#approvalSection').getBoundingClientRect().height===0 && document.querySelector('#approvedHeading').getBoundingClientRect().height===0 && !state.nodes.some(n=>!n.approved)`))throw new Error('waiting group stayed after its only request was denied');
+ await js(`document.querySelector('#nodes tbody tr details').open=false;document.activeElement.blur();window.scrollTo(0,0)`);
+
  // Each press makes a new invite. A second press while one is on its way is ignored.
  await js(`window.addFetch=window.fetch;window.addCalls=0;window.fetch=(input,options)=>input==='/admin/api/invites'?(addCalls++,new Promise(resolve=>window.releaseAdd=async()=>resolve(await addFetch(input,options)))):addFetch(input,options);document.querySelector('#addDeviceBtn').click();document.querySelector('#addDeviceBtn').click()`);
  if(!await js(`addCalls===1 && document.querySelector('#addDeviceBtn').disabled && /getting/i.test(document.querySelector('#addDeviceMsg').textContent)`))throw new Error('pending invite request duplicated or not shown as pending');
@@ -286,7 +332,9 @@ try{
  await until(()=>js(`!document.querySelector('#aclText').disabled && !aclDirty`),'policy clean after cancel fixture');
 
  await js(`window.priorRenderState=state;state={...state,nodes:[{id:'a11y-approved',name:'Example laptop',ipv4:'100.64.0.11',network_id:policyNet,approved:true},{id:'a11y-pending',name:'<img src=x onerror=alert(1)>',ipv4:'100.64.0.12',pubkey:'fixture-public-key',network_id:policyNet,approved:false}],auth_keys:[{id:'a11y-key',key:'synthetic-fixture-only',network_id:policyNet,note:'test note',uses:0}]};render()`);
+ await js(`document.querySelectorAll('#nodes details,#pending details').forEach(d=>d.open=true)`);
  const rowAX=await cdp('Accessibility.getFullAXTree');
+ await js(`document.querySelectorAll('#nodes details,#pending details').forEach(d=>d.open=false)`);
  for(const name of ['Remove Example laptop, 100.64.0.11','Expire key Example laptop, 100.64.0.11','Approve <img src=x onerror=alert(1)>, 100.64.0.12','Delete test note, network fixture']){
   if(!rowAX.nodes.some(n=>n.role?.value==='button' && n.name?.value===name))throw new Error('contextual action name missing: '+name);
  }
@@ -299,7 +347,7 @@ try{
  await js(`document.activeElement.scrollIntoView({block:'center',inline:'end'})`);
  if(!await js(`Array.from(document.querySelectorAll('#nodes .row-actions button')).every(button=>button.getBoundingClientRect().width<=document.querySelector('#nodes').clientWidth && button.getBoundingClientRect().height>=44)`))throw new Error('table actions fragment words on narrow screens');
  await shot('operator-device-action-focus',true);
- if(!await js(`document.querySelector('#nodes').scrollWidth<=document.querySelector('#nodes').clientWidth && Array.from(document.querySelectorAll('#nodes tbody td')).every(cell=>cell.classList.contains('row-actions')||getComputedStyle(cell.querySelector('.record-label')).display==='block')`))throw new Error('mobile records retain hidden side columns or lose field labels');
+ if(!await js(`document.querySelector('#nodes').scrollWidth<=document.querySelector('#nodes').clientWidth && Array.from(document.querySelectorAll('#nodes tbody td')).every(cell=>cell.classList.contains('row-actions')||cell.classList.contains('row-more')||getComputedStyle(cell.querySelector('.record-label')).display==='block')`))throw new Error('mobile records retain hidden side columns or lose field labels');
  for(const table of ['pending','keys']){
   if(process.env.MNET_DASHBOARD_SHOTS){const clip=await js(`(()=>{const r=document.querySelector('#${table} tbody tr').getBoundingClientRect();return {x:r.x+scrollX,y:r.y+scrollY,width:r.width,height:r.height,scale:1};})()`);const image=await cdp('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,clip});writeFileSync(join(process.env.MNET_DASHBOARD_SHOTS,'operator-'+table+'-record-390.png'),Buffer.from(image.data,'base64'));}
  }
@@ -315,8 +363,11 @@ try{
 
  await cdp('Emulation.clearDeviceMetricsOverride');
  await until(()=>js(`innerWidth>600 && getComputedStyle(document.querySelector('#nodes tbody tr')).display==='table-row' && getComputedStyle(document.querySelector('#nodes .record-label')).display==='none'`),'desktop records restored after viewport resize');
- await js(`state={...state,nodes:state.nodes.filter(node=>!node.approved)};render()`);
+ await js(`window.twoDevices=state;state={...state,nodes:[...state.nodes,{id:'a11y-second',name:'Example desktop',ipv4:'100.64.0.13',network_id:policyNet,approved:true}]};render();document.querySelector('#nodes tbody button.danger').focus();state={...state,nodes:state.nodes.filter(node=>node.id!=='a11y-approved')};render()`);
  if(!await js(`document.activeElement.id==='nodes'`))throw new Error('removed row left keyboard focus in detached action');
+ // With no device left the table is gone too, so focus goes to the card heading.
+ await js(`state=twoDevices;render();document.querySelector('#nodes tbody button.danger').focus();state={...state,nodes:state.nodes.filter(node=>!node.approved)};render()`);
+ if(!await js(`document.activeElement.id==='devicesHeading' && document.querySelector('#nodes').getBoundingClientRect().height===0 && document.querySelector('#noDevices').getBoundingClientRect().height>0`))throw new Error('last removed device left keyboard focus in a hidden table');
 
  // IDs remain data in row IDs, option values and action listeners, including quote/markup-like strings.
  await js(`window.idRenderState=state;window.idAction=runRowAction;window.idInjected=false;window.idCalls=[];window.oddID="fixture');window.idInjected=true;//\\\" data-id-break=\\\"1";runRowAction=(kind,id)=>{idCalls.push({kind,id});};state={...state,networks:[...state.networks,{id:oddID,name:'Literal option'}],nodes:[{id:oddID,name:'Literal device',ipv4:'100.64.0.19',pubkey:'fixture-public-key',network_id:policyNet,approved:false},{id:oddID+'-approved',name:'Literal laptop',ipv4:'100.64.0.20',network_id:policyNet,approved:true}],auth_keys:[{id:oddID+'-key',key:'synthetic-fixture-only',note:'Literal key',network_id:policyNet,uses:0}]};render();document.querySelectorAll('#pending button,#nodes button,#keys button').forEach(button=>button.click());`);
@@ -580,7 +631,9 @@ try{
  }
 
  if(!await js(`(()=>{const now=Date.now();return expires('',now)==='never' && expires('invalid',now)==='unknown' && expires(new Date(now).toISOString(),now)==='expired' && expires(new Date(now-1000).toISOString(),now)==='expired' && expires(new Date(now+30000).toISOString(),now)==='30s left' && expires(new Date(now+120000).toISOString(),now)==='2m left' && expires(new Date(now+7200000).toISOString(),now)==='2h left' && expires(new Date(now+172800000).toISOString(),now)==='2d left';})()`))throw new Error('expiry formatting boundary failed');
- if(!await js(`document.querySelector('#nodes thead').textContent.includes('Relay connection')`))throw new Error('presence label implies whole-device health');
+ // The status says what the device is connected to. It is this server's relay,
+ // never a claim that the device or its links to other devices are healthy.
+ if(!await js(`(()=>{const prior=state,net=state.networks[0].id;state={...state,nodes:[{id:'presence-a',name:'presence-a',ipv4:'100.64.0.21',network_id:net,pubkey:'fixture-public-key',approved:true,endpoints:null},{id:'presence-b',name:'presence-b',ipv4:'100.64.0.22',network_id:net,pubkey:'fixture-public-key',approved:true,endpoints:null}],online_by_node:{'presence-a':true}};render();const badges=Array.from(document.querySelectorAll('#nodes tbody .badge'),b=>b.textContent),facts=document.querySelector('#nodes tbody').textContent;state=prior;render();return badges.join()==='Connected to server,Not connected to server' && facts.includes('Relay connection') && !/online|offline|healthy/i.test(facts);})()`))throw new Error('presence label implies whole-device health');
  const cookies=(await cdp('Network.getCookies',{urls:[base]})).cookies;const token=cookies.find(c=>c.name==='mnet_admin')?.value;if(!token)throw new Error('session cookie missing');
  // Key creation can commit even if only its response is lost.
  await js(`window.keyLostFetch=fetch;window.fetch=async(input,options)=>{if(input==='/admin/api/authkeys' && options?.method==='POST'){const response=await keyLostFetch(input,options);if(!response.ok)throw new Error('fixture key creation failed');throw new Error('fixture dropped key response');}return keyLostFetch(input,options);};document.querySelector('#keyNote').value='lost-key-fixture';document.querySelector('#keyTTL').value='1';document.querySelector('#newKey').requestSubmit()`);
@@ -719,7 +772,7 @@ try{
  await js(`window.stickyFetch=fetch;fetch=(input,options)=>input==='/admin/api/state'?Promise.resolve(new Response('{}',{status:503})):stickyFetch(input,options);document.querySelector('#refresh').click()`);
  await until(()=>js(`!document.querySelector('#stateReadFeedback').classList.contains('hidden') && document.querySelector('#stateReadMsg').textContent.includes('out of date')`),'stale notice shown');
  await cdp('Emulation.setDeviceMetricsOverride',{width:320,height:658,deviceScaleFactor:1,mobile:true});
- await js(`document.documentElement.style.fontSize='200%';document.querySelector('#approvalSection').scrollIntoView({block:'start'})`);
+ await js(`document.documentElement.style.fontSize='200%';document.querySelector('#deviceSection').scrollIntoView({block:'start'})`);
  const sticky=await js(`(()=>{const r=document.querySelector('#stateReadFeedback').getBoundingClientRect();return {top:Math.round(r.top),height:Math.round(r.height),viewport:innerHeight};})()`);
  if(!(sticky.top<=1 && sticky.height>0 && sticky.height<=sticky.viewport/2))throw new Error('sticky stale notice covers the enlarged phone view: '+JSON.stringify(sticky));
  await shot('operator-stale-notice-320-large',true);
@@ -805,9 +858,8 @@ try{
   await shot('dashboard-simple-first-run-'+width+(scale?'-large':''),true);
   await js(`document.querySelector('#policySection').scrollIntoView({block:'start'})`);
   await shot('dashboard-no-networks-policy-'+width+(scale?'-large':''),true);
-  // "No approved nodes." is an empty-state line, not a device record title.
-  if(!scale){const weights=await js(`({empty:getComputedStyle(document.querySelector('#nodes tbody td')).fontWeight,size:getComputedStyle(document.querySelector('#nodes tbody td')).fontSize,text:document.querySelector('#nodes tbody td').textContent})`);
-   if(!(weights.text==='No approved nodes.' && Number(weights.empty)<=400 && weights.size==='14px'))throw new Error('empty device list is styled as a record title at '+width+'px: '+JSON.stringify(weights));}
+  // With no network there are no devices to list, so the card is not shown.
+  if(!scale && await js(`document.querySelector('#deviceSection').getBoundingClientRect().height>0`))throw new Error('device list shown with no network at '+width+'px');
  }
  await cdp('Emulation.clearDeviceMetricsOverride');
  await js(`document.documentElement.style.fontSize='';window.scrollTo(0,0)`);
@@ -858,8 +910,8 @@ try{
  requests.length=0;
  await realClick('#noNetworksGo');
  await until(()=>js(`state.networks.length===1 && document.querySelector('#addDeviceSection').getBoundingClientRect().height>0`),'first network created from the first-run step');
- const firstRun=await js(`({name:state.networks[0].name,gone:document.querySelector('#noNetworks').getBoundingClientRect().height===0,focus:document.activeElement.id,said:document.querySelector('#addDeviceMsg').textContent,picker:document.querySelector('#inviteNetRow').getBoundingClientRect().height>0,first:Array.from(document.querySelectorAll('#dashboardControls section')).find(e=>e.getBoundingClientRect().height>0)?.id,table:document.querySelector('#nets tbody').textContent.includes('home')})`);
- if(!(firstRun.name==='home' && firstRun.gone && firstRun.focus==='addDeviceBtn' && /home/.test(firstRun.said) && /created/i.test(firstRun.said) && !firstRun.picker && firstRun.first==='addDeviceSection' && firstRun.table))throw new Error('first network did not lead straight to Add a device: '+JSON.stringify(firstRun));
+ const firstRun=await js(`({devices:/No devices/.test(document.querySelector('#noDevices').innerText) && document.querySelector('#noDevices').getBoundingClientRect().height>0,name:state.networks[0].name,gone:document.querySelector('#noNetworks').getBoundingClientRect().height===0,focus:document.activeElement.id,said:document.querySelector('#addDeviceMsg').textContent,picker:document.querySelector('#inviteNetRow').getBoundingClientRect().height>0,first:Array.from(document.querySelectorAll('#dashboardControls section')).find(e=>e.getBoundingClientRect().height>0)?.id,table:document.querySelector('#nets tbody').textContent.includes('home')})`);
+ if(!(firstRun.devices && firstRun.name==='home' && firstRun.gone && firstRun.focus==='addDeviceBtn' && /home/.test(firstRun.said) && /created/i.test(firstRun.said) && !firstRun.picker && firstRun.first==='addDeviceSection' && firstRun.table))throw new Error('first network did not lead straight to Add a device: '+JSON.stringify(firstRun));
  if(requests.filter(r=>r.url===secondBase+'/admin/api/networks' && r.method==='POST').length!==1)throw new Error('first network was not created by exactly one request');
  await cdp('Emulation.setDeviceMetricsOverride',{width:360,height:800,deviceScaleFactor:1,mobile:true});
  await shot('dashboard-simple-network-created-360',true);
@@ -895,7 +947,7 @@ try{
  await js(`document.querySelector('#refresh').click()`);
  await until(()=>js(`!document.querySelector('#pendingFull').classList.contains('hidden')`),'full approval queue explained');
  const fullNote=await js(`document.querySelector('#pendingFull').textContent`);
- if(!(/network home\b/.test(fullNote) && /at most 2 requests/.test(fullNote) && /auth key/.test(fullNote) && /approve or deny/.test(fullNote)))throw new Error('full approval queue note is unclear: '+fullNote);
+ if(!(/network home\b/.test(fullNote) && /at most 2 requests/.test(fullNote) && /without an invite/.test(fullNote) && !/auth key/.test(fullNote) && /approve or deny/.test(fullNote)))throw new Error('full approval queue note is unclear: '+fullNote);
  if(!await js(`document.querySelector('#pendingFull').getAttribute('aria-live')==='polite' && document.querySelectorAll('#pending tbody tr').length===2`))throw new Error('full approval queue note is not announced or the queue is not listed');
  for(const [width,height,scale] of [[360,800,''],[412,915,''],[320,720,'200%']]){
   await cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:true});

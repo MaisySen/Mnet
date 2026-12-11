@@ -122,6 +122,14 @@ label[for=inviteLink],label[for=inviteNet]{font-size:.875rem;font-weight:650}
 #inviteQR{margin:20px 0 12px;forced-color-adjust:none}
 #inviteQR svg{display:block;width:240px;max-width:100%;height:auto;border:1px solid rgb(0 0 0 / .16);border-radius:10px}
 #inviteNote{font-weight:650;margin:0}
+h3{font-size:1.0625rem;letter-spacing:-.01em;margin:24px 0 4px;overflow-wrap:anywhere}
+#devicesHeading{margin-bottom:0}
+details.row-details{background:none;border-radius:0;padding:0}
+details.row-details dl{display:grid;gap:10px;margin:4px 0 12px}
+details.row-details dt{font-size:.75rem;font-weight:650;color:#5a5a5f}
+details.row-details dd{margin:2px 0 0;overflow-wrap:anywhere}
+.row-more{min-width:130px}
+@media(min-width:601px){#pending td,#nodes td{vertical-align:top}#pending td:not(.row-more):not(.row-actions),#nodes td:not(.row-more):not(.row-actions){padding-top:27px}}
 #pending tbody tr.requested{outline:3px solid #0066cc;outline-offset:-3px}
 .record-label{display:none}
 @media(max-width:600px){
@@ -132,6 +140,8 @@ label[for=inviteLink],label[for=inviteNet]{font-size:.875rem;font-weight:650}
   #pending td,#nodes td,#keys td,#members td{display:block;min-width:0;max-width:none;border:0;padding:0 0 16px;overflow-wrap:anywhere}
   #pending td:last-child,#nodes td:last-child,#keys td:last-child,#members td:last-child{padding-bottom:0}
   #pending td:first-child:not([colspan]),#nodes td:first-child:not([colspan]){font-size:1rem;font-weight:650}
+  .row-more{min-width:0}
+  .badge{white-space:normal;border-radius:12px}
   .record-label{display:block;font-size:.75rem;font-weight:650;color:#5a5a5f;margin-bottom:6px;line-height:1.5}
   #pending .row-actions,#nodes .row-actions,#keys .row-actions,#members .row-actions{display:flex;flex-wrap:wrap;gap:8px;min-width:0;white-space:normal}
   .row-actions button{flex:1 1 120px;min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;margin:0}
@@ -176,6 +186,21 @@ label[for=inviteLink],label[for=inviteNet]{font-size:.875rem;font-weight:650}
 <p class="muted">Send the link to the device, or point its camera at the code.</p>
 </div>
 </section>
+<section id="deviceSection" aria-labelledby="devicesHeading">
+<h2 id="devicesHeading" tabindex="-1">Devices</h2>
+<div id="approvalSection" class="hidden">
+<h3 id="pendingHeading">Waiting for your approval</h3>
+<p class="muted">These devices asked to join without an invite. Approve only the ones you recognise.</p>
+<table id="pending" tabindex="0" role="table" aria-label="Pending device approvals"><thead><tr><th>Name</th><th>Asked</th><th>More</th><th>Actions</th></tr></thead><tbody></tbody></table>
+<p class="muted" id="pendingPolicy"></p>
+<p class="muted hidden" id="pendingFull" role="status" aria-live="polite"></p>
+</div>
+<div id="nodeSection">
+<h3 id="approvedHeading" class="hidden">On your network</h3>
+<table id="nodes" tabindex="0" role="table" aria-label="Devices"><thead><tr><th>Name</th><th>Status</th><th>Last seen</th><th>More</th><th>Actions</th></tr></thead><tbody></tbody></table>
+<p class="muted hidden" id="noDevices">No devices on your network yet. Use Add a device above and it will appear here.</p>
+</div>
+</section>
 <section id="networkSection">
 <h2>Networks</h2>
 <table id="nets" tabindex="0" aria-label="Networks, scroll horizontally for all columns"><thead><tr><th>Name</th><th>ID</th><th>Created</th></tr></thead><tbody></tbody></table>
@@ -183,17 +208,6 @@ label[for=inviteLink],label[for=inviteNet]{font-size:.875rem;font-weight:650}
 <label for="netName">Network name<input aria-describedby="newNetMsg" id="netName" placeholder="new network name" required></label>
 <button>Create network</button>
 </form><p id="newNetMsg" tabindex="-1" class="muted" role="status" aria-live="polite"></p><button id="newNetInspect" class="ghost hidden" type="button">Inspect creation result</button>
-</section>
-<section id="approvalSection">
-<h2>Pending approvals</h2>
-<table id="pending" tabindex="0" role="table" aria-label="Pending device approvals"><thead><tr><th>Name</th><th>IP</th><th>Key</th><th>Asked</th><th></th></tr></thead><tbody></tbody></table>
-<div class="muted" id="noPending">Nothing waiting.</div>
-<p class="muted" id="pendingPolicy"></p>
-<p class="muted hidden" id="pendingFull" role="status" aria-live="polite"></p>
-</section>
-<section id="nodeSection">
-<h2>Devices</h2>
-<table id="nodes" tabindex="0" role="table" aria-label="Devices"><thead><tr><th>Name</th><th>Network</th><th>IP</th><th>User</th><th>Relay connection</th><th>Endpoints</th><th>Last seen</th><th>Key expiry</th><th></th></tr></thead><tbody></tbody></table>
 </section>
 <section id="keySection">
 <h2>Auth keys</h2>
@@ -321,32 +335,51 @@ function render(){
   const nets = state.networks||[], nodes=state.nodes||[], keys=state.auth_keys||[], online=state.online_by_node||{};
   $('#nets tbody').innerHTML = nets.map(n=>'<tr><td>'+esc(n.name)+'</td><td><code>'+esc(n.id)+'</code></td><td>'+ago(n.created_at)+'</td></tr>').join('') || '<tr><td colspan="3" class="muted">No networks yet.</td></tr>';
   const pending = nodes.filter(n=>!n.approved);
-  $('#noPending').style.display = pending.length? 'none':'block';
-  $('#pending tbody').innerHTML = pending.map(n=>'<tr><td>'+esc(n.name)+'</td><td><code>'+esc(n.ipv4)+'</code></td><td><code>'+esc(n.pubkey.slice(0,12))+'...</code></td><td>'+ago(n.created_at)+'</td><td class="row-actions"><button>Approve</button> <button class="danger">Deny</button></td></tr>').join('');
+  // The rows are rebuilt on every refresh. Remember which devices have their
+  // details open so a refresh does not fold them under the reader.
+  const openDetails=new Set(Array.from(document.querySelectorAll('details.row-details[open]'),more=>more.dataset.device));
+  const fact=(label,value)=>'<div><dt>'+label+'</dt><dd>'+value+'</dd></div>';
+  $('#pending tbody').innerHTML = pending.map(n=>'<tr><td>'+esc(n.name)+'</td><td>'+ago(n.created_at)+'</td><td class="row-more"><details class="row-details"><summary>Details</summary><dl>'+fact('Network',esc(netName(n.network_id)))+fact('Address','<code>'+esc(n.ipv4)+'</code>')+fact('Key','<code>'+esc(n.pubkey.slice(0,12))+'...</code>')+'</dl></details></td><td class="row-actions"><button>Approve</button> <button class="danger">Deny</button></td></tr>').join('');
   // Say why a join was refused or a waiting request disappeared. A live
   // region is only rewritten when its text changes, so refreshes stay quiet.
   const bounds=state.pending||{}, fullNets=(Array.isArray(bounds.full_networks)?bounds.full_networks:[]).map(netName);
   const maxAge=bounds.max_age_seconds>0?span(bounds.max_age_seconds):'';
   const policyText=maxAge?'A request nobody approves is removed after '+maxAge+'. The device can ask again.':'';
   if($('#pendingPolicy').textContent!==policyText)$('#pendingPolicy').textContent=policyText;
-  const fullText=fullNets.length?'Waiting list full for '+(fullNets.length>1?'networks ':'network ')+fullNets.join(', ')+'. A network keeps at most '+bounds.max_per_network+' requests that were never approved. New devices without an auth key are refused there until you approve or deny some'+(maxAge?', or older requests are removed':'')+'.':'';
+  const fullText=fullNets.length?'Waiting list full for '+(fullNets.length>1?'networks ':'network ')+fullNets.join(', ')+'. A network keeps at most '+bounds.max_per_network+' requests that were never approved. New devices that ask to join without an invite are refused there until you approve or deny some'+(maxAge?', or older requests are removed':'')+'.':'';
   if($('#pendingFull').textContent!==fullText)$('#pendingFull').textContent=fullText;
   $('#pendingFull').classList.toggle('hidden',!fullText);
   const approved = nodes.filter(n=>n.approved);
-  $('#nodes tbody').innerHTML = approved.map(n=>'<tr><td>'+esc(n.name)+'</td><td>'+esc(netName(n.network_id))+'</td><td><code>'+esc(n.ipv4)+'</code></td><td>'+esc(n.user||'Not recorded')+'</td><td>'+(online[n.id]===true?'<span class="badge on">connected</span>':'<span class="badge off">not connected</span>')+'</td><td class="muted">'+esc((n.endpoints||[]).join(', ')||'None reported')+'</td><td>'+ago(n.last_seen)+'</td><td>'+expires(n.key_expiry)+'</td><td class="row-actions"><button>Expire key</button> <button class="danger">Remove</button></td></tr>').join('') || '<tr><td colspan="9" class="muted">No approved nodes.</td></tr>';
+  // Name, status and last seen are what an owner reads. The status is this
+  // server's relay socket and says so: it is not a test of the device or of
+  // its links to other devices. The address, the relay state by name and
+  // the key sit in each device's own details.
+  $('#nodes tbody').innerHTML = approved.map(n=>'<tr><td>'+esc(n.name)+'</td><td>'+(online[n.id]===true?'<span class="badge on">Connected to server</span>':'<span class="badge off">Not connected to server</span>')+'</td><td>'+ago(n.last_seen)+'</td><td class="row-more"><details class="row-details"><summary>Details</summary><dl>'+fact('Network',esc(netName(n.network_id)))+fact('Address','<code>'+esc(n.ipv4)+'</code>')+fact('Signed in as',esc(n.user||'Not recorded'))+fact('Relay connection',online[n.id]===true?'connected':'not connected')+fact('Reported addresses',esc((n.endpoints||[]).join(', ')||'None reported'))+fact('Key expiry',expires(n.key_expiry))+'</dl><button class="ghost">Expire key</button></details></td><td class="row-actions"><button class="danger">Remove</button></td></tr>').join('');
+  $('#approvalSection').classList.toggle('hidden',!pending.length && !fullText);
+  $('#approvedHeading').classList.toggle('hidden',!pending.length);
+  $('#nodes').classList.toggle('hidden',!approved.length);
+  $('#noDevices').classList.toggle('hidden',!!approved.length);
+  $('#deviceSection').classList.toggle('hidden',!nets.length);
   $('#keys tbody').innerHTML = keys.map(k=>'<tr><td class="key"><code>'+esc(k.key)+'</code></td><td>'+esc(netName(k.network_id))+'</td><td>'+esc(k.note)+'</td><td>'+(k.reusable?'yes':'no')+'</td><td>'+k.uses+'</td><td>'+expires(k.expires_at)+'</td><td class="row-actions"><button class="danger">Delete</button></td></tr>').join('') || '<tr><td colspan="7" class="muted">No keys.</td></tr>';
   // Set contextual names through DOM attributes, never interpolate names into HTML.
-  for(const [selector,items,label,actions] of [
-    ['#pending tbody tr',pending,n=>n.name+', '+n.ipv4,['approve','deny']],
-    ['#nodes tbody tr',approved,n=>n.name+', '+n.ipv4,['expire','remove']],
-    ['#keys tbody tr',keys,k=>(k.note||'auth key')+', network '+netName(k.network_id),['deleteKey']]
+  const rowActions={Approve:'approve',Deny:'deny','Expire key':'expire',Remove:'remove',Delete:'deleteKey'};
+  for(const [selector,items,label] of [
+    ['#pending tbody tr',pending,n=>n.name+', '+n.ipv4],
+    ['#nodes tbody tr',approved,n=>n.name+', '+n.ipv4],
+    ['#keys tbody tr',keys,k=>(k.note||'auth key')+', network '+netName(k.network_id)]
   ]) document.querySelectorAll(selector).forEach((row,index)=>{
     if(items[index]){
       if(selector==='#pending tbody tr')row.id='pending-'+items[index].id;
-      row.querySelectorAll('button').forEach((button,buttonIndex)=>{
+      row.querySelectorAll('button').forEach(button=>{
+        const kind=rowActions[button.textContent];
         button.setAttribute('aria-label',button.textContent+' '+label(items[index]));button.dataset.mnetAction=selector+':'+items[index].id+':'+button.textContent;
-        button.addEventListener('click',()=>runRowAction(actions[buttonIndex],items[index].id));
+        button.addEventListener('click',()=>runRowAction(kind,items[index].id));
       });
+      const more=row.querySelector('details.row-details');
+      if(more){
+        more.dataset.device=selector+':'+items[index].id;more.open=openDetails.has(more.dataset.device);
+        more.firstElementChild.setAttribute('aria-label','Details for '+items[index].name);more.firstElementChild.dataset.mnetAction=more.dataset.device+':details';
+      }
     }
   });
   for(const table of document.querySelectorAll('#pending,#nodes,#keys')){
@@ -356,7 +389,7 @@ function render(){
     for(const row of table.rows){row.setAttribute('role','row');}
     for(const row of table.tBodies[0].rows){for(const [index,cell] of Array.from(row.cells).entries()){
       cell.setAttribute('role','cell');
-      if(cell.colSpan>1 || cell.classList.contains('row-actions'))continue;
+      if(cell.colSpan>1 || cell.classList.contains('row-actions') || cell.classList.contains('row-more'))continue;
       const label=document.createElement('span');label.className='record-label';label.setAttribute('aria-hidden','true');label.textContent=headers[index];cell.prepend(label);
     }}
   }
@@ -397,7 +430,8 @@ function render(){
   requestedRow()?.classList.add('requested');
   if(focusedAction){
     const replacement=Array.from(document.querySelectorAll('[data-mnet-action]')).find(button=>button.dataset.mnetAction===focusedAction);
-    (replacement||focusedTable)?.focus({preventScroll:true});
+    // A table with no rows left is hidden; the card heading takes the focus then.
+    (replacement||(focusedTable?.getClientRects().length?focusedTable:$('#devicesHeading')))?.focus({preventScroll:true});
   }
 }
 async function loadMembers(){
