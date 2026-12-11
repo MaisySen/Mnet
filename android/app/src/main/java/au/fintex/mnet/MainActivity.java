@@ -223,9 +223,21 @@ public class MainActivity extends Activity {
         return e;
     }
 
+    // One button is Connect and then Disconnect. The second tap of a double tap
+    // must not undo the first, and one tap asks Android for VPN permission once.
+    private static final long SWITCH_GUARD_MS = 700;
+    private long lastSwitchAt = Long.MIN_VALUE / 2;
+    private boolean vpnPromptOpen;
+
+    private boolean switchedJustNow() {
+        return android.os.SystemClock.uptimeMillis() - lastSwitchAt < SWITCH_GUARD_MS;
+    }
+
     private void onToggle() {
         if (connected) {
             if (alwaysOn) return;
+            if (switchedJustNow()) return;
+            lastSwitchAt = android.os.SystemClock.uptimeMillis();
             startService(new Intent(this, MnetVpnService.class).setAction("disconnect"));
             connected = false;
             toggle.setText("Connect");
@@ -269,6 +281,7 @@ public class MainActivity extends Activity {
     }
 
     private void connectAfterDisclosure() {
+        if (switchedJustNow() || vpnPromptOpen) return;
         SharedPreferences.Editor ed = getSharedPreferences("mnet", MODE_PRIVATE).edit();
         ed.putString("server", server.getText().toString().trim());
         ed.putString("network", network.getText().toString().trim());
@@ -279,6 +292,7 @@ public class MainActivity extends Activity {
 
         Intent consent = VpnService.prepare(this);
         if (consent != null) {
+            vpnPromptOpen = true;
             startActivityForResult(consent, 1);
         } else {
             onActivityResult(1, RESULT_OK, null);
@@ -287,7 +301,9 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
+        if (req == 1) vpnPromptOpen = false;
         if (req == 1 && res == RESULT_OK && getSharedPreferences("mnet", MODE_PRIVATE).getBoolean(MnetVpnService.VPN_DISCLOSURE_KEY, false)) {
+            lastSwitchAt = android.os.SystemClock.uptimeMillis();
             connected = true;
             toggle.setText("Disconnect");
             connectionTitle.setText("Connecting");

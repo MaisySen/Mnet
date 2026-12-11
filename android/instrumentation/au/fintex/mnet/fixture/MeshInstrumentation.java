@@ -456,6 +456,8 @@ public class MeshInstrumentation extends Instrumentation {
             // A new actual worker/Node must recover saved identity after stop.
             await(() -> { for (Thread thread : Thread.getAllStackTraces().keySet()) if ("mnet-vpn".equals(thread.getName()) && thread.isAlive()) return false; return true; }, "worker-exit-before-reconnect");
             waitForIdleSync();
+            // The app ignores a second toggle tap within its double-tap guard.
+            SystemClock.sleep(1000);
             click(R.id.connect_button);
             vpnConsent();
             await(this::up, "reconnect-vpn-up");

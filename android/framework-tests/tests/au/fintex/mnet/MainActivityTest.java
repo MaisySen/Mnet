@@ -14,7 +14,9 @@ public class MainActivityTest {
  private ActivityController<MainActivity> controller;
  private MainActivity activity;
  @Before public void create(){controller=Robolectric.buildActivity(MainActivity.class).create().start().resume();activity=controller.get();((EditText)activity.findViewById(R.id.server_url)).setText("https://fixture.invalid");((EditText)activity.findViewById(R.id.network_name)).setText("fixture-network");}
- @After public void destroy(){controller.pause().stop().destroy();}
+ @After public void destroy(){controller.pause().stop().destroy();org.robolectric.shadows.ShadowVpnService.setPrepareResult(new Intent());}
+ // Android returns no consent Intent once this app already holds VPN permission.
+ private void vpnAlreadyPermitted(){org.robolectric.shadows.ShadowVpnService.setPrepareResult(null);}
  private Object field(String name)throws Exception{java.lang.reflect.Field f=MainActivity.class.getDeclaredField(name);f.setAccessible(true);return f.get(activity);}
  private void status(String state,boolean always)throws Exception{
   BroadcastReceiver receiver=(BroadcastReceiver)field("statusReceiver");
@@ -122,6 +124,33 @@ public class MainActivityTest {
  @Test public void unsolicitedVpnPermissionResultCannotStartWithoutDisclosure() {
   activity.onActivityResult(1,android.app.Activity.RESULT_OK,null);
   assertNull(Shadows.shadowOf(activity).getNextStartedService());
+ }
+ private void acceptDisclosure(){activity.getSharedPreferences("mnet",0).edit().putBoolean(MnetVpnService.VPN_DISCLOSURE_KEY,true).commit();}
+ private String text(String name)throws Exception{return ((TextView)field(name)).getText().toString();}
+ // The same button becomes Disconnect as soon as a connect is sent.
+ @Test public void doubleTapOnConnectDoesNotImmediatelyDisconnect()throws Exception{
+  acceptDisclosure();vpnAlreadyPermitted();Button toggle=activity.findViewById(R.id.connect_button);
+  toggle.performClick();toggle.performClick();
+  Intent first=Shadows.shadowOf(activity).getNextStartedService();assertNotNull(first);assertNull(first.getAction());
+  assertNull("second tap of a double tap undid the connect",Shadows.shadowOf(activity).getNextStartedService());
+  assertTrue((Boolean)field("connected"));
+  android.os.SystemClock.sleep(1500);
+  toggle.performClick();Intent stop=Shadows.shadowOf(activity).getNextStartedService();
+  assertNotNull("a later deliberate tap must still disconnect",stop);assertEquals("disconnect",stop.getAction());
+ }
+ @Test public void doubleTapOnDisconnectDoesNotImmediatelyReconnect()throws Exception{
+  acceptDisclosure();vpnAlreadyPermitted();status("up",false);Button toggle=activity.findViewById(R.id.connect_button);
+  toggle.performClick();toggle.performClick();
+  Intent stop=Shadows.shadowOf(activity).getNextStartedService();assertNotNull(stop);assertEquals("disconnect",stop.getAction());
+  assertNull("second tap of a double tap restarted the VPN",Shadows.shadowOf(activity).getNextStartedService());
+ }
+ @Test public void doubleTapOpensOnlyOneAndroidVpnPrompt()throws Exception{
+  acceptDisclosure();Button toggle=activity.findViewById(R.id.connect_button);
+  toggle.performClick();toggle.performClick();
+  assertNotNull(Shadows.shadowOf(activity).getNextStartedActivityForResult());
+  assertNull("second tap stacked another VPN permission prompt",Shadows.shadowOf(activity).getNextStartedActivityForResult());
+  activity.onActivityResult(1,android.app.Activity.RESULT_CANCELED,null);
+  toggle.performClick();assertNotNull("retry after refusal must ask again",Shadows.shadowOf(activity).getNextStartedActivityForResult());
  }
  @Test public void privacySupportRequiresUserActionAndDoesNotAttachSecrets() {
   ((Button)activity.findViewById(R.id.privacy_support_button)).performClick();
