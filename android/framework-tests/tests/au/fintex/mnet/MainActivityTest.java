@@ -492,6 +492,7 @@ public class MainActivityTest {
   android.widget.EditText input=findInput(dialog.getWindow().getDecorView());assertNotNull(input);input.setText("100.64.0.3");
   dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
   Intent view=Shadows.shadowOf(activity).getNextStartedActivity();assertEquals("100.64.0.3",view.getStringExtra("peer_ip"));
+  assertFalse("a typed address has no name to show",view.hasExtra("peer_name"));
   assertEquals(ViewerActivity.class.getName(),view.getComponent().getClassName());
   assertNull(Shadows.shadowOf(activity).getNextStartedService());
  }
@@ -527,7 +528,125 @@ public class MainActivityTest {
    input.setText("Office-Laptop ");dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
    Intent view=Shadows.shadowOf(activity).getNextStartedActivity();assertNotNull("a device on the network could not be chosen by name",view);
    assertEquals("100.64.0.7",view.getStringExtra("peer_ip"));assertEquals(ViewerActivity.class.getName(),view.getComponent().getClassName());
+   assertEquals("the viewer was not told the name that was typed","office-laptop",view.getStringExtra("peer_name"));
   }finally{MnetVpnService.lastStatus=null;}
+ }
+ private static final String LAPTOP="{\"name\":\"office-laptop\",\"ipv4\":\"100.64.0.7\",\"online\":true}",
+  TABLET="{\"name\":\"tablet\",\"ipv4\":\"100.64.0.8\",\"online\":true,\"relay\":true}",OLD_PHONE="{\"name\":\"old-phone\",\"ipv4\":\"100.64.0.9\",\"online\":false}";
+ private void connectedWith(String... devices)throws Exception{
+  statusJson("{\"status\":\"up\",\"ipv4\":\"100.64.0.2\",\"peers\":["+String.join(",",devices)+"]}");Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+ }
+ private android.view.ViewGroup deviceRows()throws Exception{return (android.view.ViewGroup)field("deviceRows");}
+ private static String rowText(android.view.View row){StringBuilder out=new StringBuilder();collectShownText(row,out);return out.toString();}
+ private android.view.View rowOf(String name)throws Exception{
+  for(int i=0;i<deviceRows().getChildCount();i++)if(rowText(deviceRows().getChildAt(i)).startsWith(name+"\n"))return deviceRows().getChildAt(i);
+  return null;
+ }
+ // The View screen button of a device's row, or null when the row offers none.
+ private Button viewButton(String name)throws Exception{
+  android.view.View row=rowOf(name);assertNotNull(name+" is not listed",row);
+  for(android.view.View v:all(row))if(v instanceof Button&&visible(v)&&"View screen".contentEquals(((Button)v).getText()))return (Button)v;
+  return null;
+ }
+ // Tapping a device replaces typing its name or address.
+ @Test public void connectedPageListsTheOtherDevicesAndOpensTheOnesThatAreOnline()throws Exception{
+  android.view.View card=(android.view.View)field("devicesCard");
+  assertNotEquals("a device list with nothing to list",android.view.View.VISIBLE,card.getVisibility());
+  connectedWith(TABLET,OLD_PHONE,LAPTOP);
+  assertTrue(visible(card));
+  StringBuilder shown=new StringBuilder();collectShownText(card,shown);String words=shown.toString();
+  assertTrue(words,words.startsWith("Devices on your network\n"));
+  // In name order, whatever order the engine reported them in.
+  assertTrue(words,words.indexOf("office-laptop\nOnline\n")>0&&words.indexOf("office-laptop\n")<words.indexOf("old-phone\nOffline\n")&&words.indexOf("old-phone\n")<words.indexOf("tablet\nOnline\n"));
+  assertFalse("addresses and connection paths belong behind View connection details: "+words,words.contains("100.64")||words.contains("relay")||words.contains("direct"));
+  assertFalse(words,words.contains("No other devices"));
+  assertEquals(3,deviceRows().getChildCount());
+  assertNull("a device that is offline cannot be viewed",viewButton("old-phone"));
+  Button open=viewButton("office-laptop");assertNotNull(open);
+  assertEquals("View the screen of office-laptop",String.valueOf(open.getContentDescription()));
+  assertEquals("View the screen of tablet",String.valueOf(viewButton("tablet").getContentDescription()));
+  assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
+  open.performClick();open.performClick();
+  Intent view=Shadows.shadowOf(activity).getNextStartedActivity();assertNotNull(view);
+  assertEquals(ViewerActivity.class.getName(),view.getComponent().getClassName());
+  assertEquals("100.64.0.7",view.getStringExtra("peer_ip"));assertEquals("office-laptop",view.getStringExtra("peer_name"));
+  assertNull("the second tap of a double tap opened a second session",Shadows.shadowOf(activity).getNextStartedActivity());
+  assertNull(Shadows.shadowOf(activity).getNextStartedService());
+  android.os.SystemClock.sleep(1500);viewButton("tablet").performClick();
+  assertEquals("100.64.0.8",Shadows.shadowOf(activity).getNextStartedActivity().getStringExtra("peer_ip"));
+  assertPlain("device list",card);
+ }
+ @Test public void deviceListAppearsOnlyWhileConnectedAndSaysWhenItIsEmpty()throws Exception{
+  android.view.View card=(android.view.View)field("devicesCard");
+  for(String state:new String[]{"down","preparing","joining","waiting-approval","key-expired"}){
+   statusJson("{\"status\":\""+state+"\",\"peers\":["+LAPTOP+"]}");
+   assertFalse("devices listed while "+state,visible(card));assertFalse(visible(activity.findViewById(R.id.view_peer_button)));
+  }
+  connectedWith();
+  assertTrue(visible(card));assertEquals(0,deviceRows().getChildCount());
+  StringBuilder shown=new StringBuilder();collectShownText(card,shown);
+  assertEquals("Devices on your network\nNo other devices yet. Add one from your network's dashboard.\nEnter an address instead\n",shown.toString());
+  statusJson("{\"status\":\"up\",\"ipv4\":\"100.64.0.2\"}");assertTrue(visible(card));assertTrue(visible((android.view.View)field("devicesEmpty")));
+  connectedWith(LAPTOP);
+  assertFalse(visible((android.view.View)field("devicesEmpty")));assertNotNull(viewButton("office-laptop"));
+  // The dialog for typing a name or address is still there, as the quieter way in.
+  Button typed=activity.findViewById(R.id.view_peer_button);assertTrue(visible(typed));assertEquals("Enter an address instead",typed.getText().toString());
+  typed.performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  assertEquals("View another device",Shadows.shadowOf(latestDialog()).getTitle().toString());latestDialog().dismiss();
+  status("down",false);assertFalse(visible(card));
+  connectedWith(LAPTOP);assertTrue(visible(card));assertNotNull(viewButton("office-laptop"));
+ }
+ // A status arrives every second. Rows that have not changed are left alone, so focus and a screen reader's place stay put.
+ @Test public void statusUpdatesDoNotRebuildTheDeviceList()throws Exception{
+  Shadows.shadowOf((android.view.accessibility.AccessibilityManager)activity.getSystemService(Context.ACCESSIBILITY_SERVICE)).setEnabled(true);
+  connectedWith(LAPTOP,OLD_PHONE,TABLET);
+  Button open=viewButton("office-laptop");open.setFocusableInTouchMode(true);assertTrue(open.requestFocus());
+  android.view.View[] rows={rowOf("office-laptop"),rowOf("old-phone"),rowOf("tablet")};
+  java.util.List<String> events=new java.util.ArrayList<>();
+  ((android.view.View)field("devicesCard")).setAccessibilityDelegate(new android.view.View.AccessibilityDelegate(){
+   @Override public boolean onRequestSendAccessibilityEvent(android.view.ViewGroup host,android.view.View child,android.view.accessibility.AccessibilityEvent event){
+    events.add(android.view.accessibility.AccessibilityEvent.eventTypeToString(event.getEventType()));return true;
+   }
+  });
+  deviceRows().setOnHierarchyChangeListener(new android.view.ViewGroup.OnHierarchyChangeListener(){
+   @Override public void onChildViewAdded(android.view.View parent,android.view.View child){events.add("row added");}
+   @Override public void onChildViewRemoved(android.view.View parent,android.view.View child){events.add("row removed");}
+  });
+  android.text.TextWatcher watcher=new android.text.TextWatcher(){
+   @Override public void beforeTextChanged(CharSequence text,int start,int count,int after){}
+   @Override public void onTextChanged(CharSequence text,int start,int before,int count){events.add("text set");}
+   @Override public void afterTextChanged(android.text.Editable text){}
+  };
+  for(android.view.View v:all((android.view.View)field("devicesCard")))if(v instanceof TextView)((TextView)v).addTextChangedListener(watcher);
+  for(int i=0;i<3;i++){
+   connectedWith(LAPTOP,OLD_PHONE,TABLET);
+   // The same devices in another order, and with a connection path that changed.
+   connectedWith(TABLET.replace(",\"relay\":true",""),LAPTOP.replace("}",",\"relay\":true}"),OLD_PHONE);
+  }
+  assertEquals("a status that changed nothing disturbed the list: "+events,0,events.size());
+  assertSame(rows[0],deviceRows().getChildAt(0));assertSame(rows[1],deviceRows().getChildAt(1));assertSame(rows[2],deviceRows().getChildAt(2));
+  assertSame(open,viewButton("office-laptop"));assertTrue("focus was taken from the button in use",open.hasFocus());
+  events.clear();
+  // One device goes offline, one comes online, one joins, one leaves: the rest are the same views.
+  String newDevice="{\"name\":\"kitchen-tv\",\"ipv4\":\"100.64.0.12\",\"online\":true}";
+  connectedWith(LAPTOP,OLD_PHONE.replace("false","true"),TABLET.replace("\"online\":true","\"online\":false"),newDevice);
+  assertEquals("only what changed is touched","[row added, text set, text set]",events.toString());
+  assertEquals(4,deviceRows().getChildCount());
+  assertSame(rows[0],rowOf("office-laptop"));assertSame(rows[1],rowOf("old-phone"));assertSame(rows[2],rowOf("tablet"));
+  assertSame(rowOf("kitchen-tv"),deviceRows().getChildAt(0));
+  assertTrue(rowText(rows[1]),rowText(rows[1]).contains("Online"));assertNotNull(viewButton("old-phone"));
+  assertTrue(rowText(rows[2]).contains("Offline"));assertNull(viewButton("tablet"));
+  assertSame(open,viewButton("office-laptop"));assertTrue(open.hasFocus());
+  connectedWith(LAPTOP,newDevice);
+  assertEquals(2,deviceRows().getChildCount());assertSame(rows[0],rowOf("office-laptop"));assertNull(rowOf("tablet"));assertTrue(open.hasFocus());
+  viewButton("kitchen-tv").performClick();assertEquals("100.64.0.12",Shadows.shadowOf(activity).getNextStartedActivity().getStringExtra("peer_ip"));
+ }
+ // What the engine reports is data. A device that cannot be dialled gets no button, and one without a name is not listed.
+ @Test public void devicesThatCannotBeViewedOfferNoButton()throws Exception{
+  connectedWith("{\"name\":\"no-address\",\"online\":true}","{\"name\":\"outside\",\"ipv4\":\"192.168.1.9\",\"online\":true}","{\"ipv4\":\"100.64.0.30\",\"online\":true}",LAPTOP);
+  assertEquals(3,deviceRows().getChildCount());
+  assertNull(viewButton("no-address"));assertNull(viewButton("outside"));assertNotNull(viewButton("office-laptop"));
+  assertTrue(rowText(rowOf("outside")).contains("Online"));
  }
  private android.app.AlertDialog latestDialog(){return org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();}
  private void recreate(){controller.recreate();activity=controller.get();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();}

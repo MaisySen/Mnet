@@ -49,9 +49,16 @@ public class ViewerActivity extends Activity {
         LinearLayout footer = AppUi.column(this);
         LinearLayout root = AppUi.screen(this, footer);
         AppUi.text(root, "Screen session", 26, AppUi.INK, true);
-        TextView peer = AppUi.text(root, peerIp, 14, AppUi.MUTED, false);
-        peer.setMaxLines(1);
-        peer.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        // A device chosen from the list is shown by its name. The name is
+        // checked like any other text handed to this page.
+        String named = getIntent().getStringExtra("peer_name");
+        if (named != null && named.matches("[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")) peerLabel = named;
+        else peerLabel = peerIp;
+        TextView peer = AppUi.text(root, peerLabel, 14, AppUi.MUTED, false);
+        if (peerLabel.equals(peerIp)) {
+            peer.setMaxLines(1);
+            peer.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        }
         AppUi.gap(root, 8);
         sessionStatus = AppUi.text(root, "Connecting...", 16, AppUi.ACCENT, true);
         sessionStatus.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -222,7 +229,7 @@ public class ViewerActivity extends Activity {
     // Reconnect state: a dropped session redials with capped backoff
     // until the user leaves; the host's fresh keyframe restores the
     // picture without any viewer state.
-    private String peerIp;
+    private String peerIp, peerLabel;
     private final android.os.Handler reconnects = new android.os.Handler(android.os.Looper.getMainLooper());
     private volatile boolean userClosed;
     private int retryMs = 1000;
@@ -266,7 +273,7 @@ public class ViewerActivity extends Activity {
                     sendChat.setEnabled(!chatSending);
                     try{applyControl(new JSONObject(connected.controlStatus()).optString("state"));}
                     catch(Exception unavailable){applyControl("unavailable");}
-                    appendChat("connected to " + peerIp);
+                    appendChat("connected to " + peerLabel);
                 });
             } catch (Exception e) {
                 reconnects.post(() -> failed(attempt, "connection failed"));

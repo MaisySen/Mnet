@@ -40,6 +40,8 @@ public class MainActivity extends Activity {
     private LinearLayout invitePanel;
     private EditText inviteLink;
     private boolean inviteOpen;
+    private LinearLayout devicesCard, deviceRows;
+    private TextView devicesEmpty;
     private android.widget.ScrollView page;
     private boolean connected;
     private boolean alwaysOn;
@@ -133,17 +135,25 @@ public class MainActivity extends Activity {
         });
         batteryCard.setVisibility(android.view.View.GONE);
         connection.addView(batteryCard);
-        AppUi.gap(root, 24);
 
-        AppUi.text(root, "Screen sessions", 21, AppUi.INK, true);
-        AppUi.text(root, "Connect to the same network before starting a session.", 14, AppUi.MUTED, false);
-        Button viewBtn = AppUi.button(root, "View another device", false);
+        // The other devices, once this one is connected. Tapping one replaces
+        // typing its name or address.
+        devicesCard = AppUi.card(root);
+        ((LinearLayout.LayoutParams) devicesCard.getLayoutParams()).topMargin = dp(16);
+        devicesCard.setVisibility(android.view.View.GONE);
+        TextView devicesHeading = AppUi.text(devicesCard, "Devices on your network", 18, AppUi.INK, true);
+        if (android.os.Build.VERSION.SDK_INT >= 28) devicesHeading.setAccessibilityHeading(true);
+        devicesEmpty = AppUi.text(devicesCard, "No other devices yet. Add one from your network's dashboard.", 15, AppUi.MUTED, false);
+        deviceRows = AppUi.column(this);
+        devicesCard.addView(deviceRows, new LinearLayout.LayoutParams(-1, -2));
+        Button viewBtn = AppUi.button(devicesCard, "Enter an address instead", false);
         viewBtn.setId(R.id.view_peer_button);
         viewBtn.setOnClickListener(v -> showPeerDialog(""));
+        AppUi.gap(root, 14);
+
         Button hostBtn = AppUi.button(root, "Share this screen", false);
         hostBtn.setId(R.id.host_session_button);
         hostBtn.setOnClickListener(v -> startActivity(new Intent(this, HostingActivity.class)));
-        AppUi.gap(root, 24);
 
         // Typing a server, a network and a key by hand is for people who run
         // their own network. It waits behind one quiet button.
@@ -427,7 +437,9 @@ public class MainActivity extends Activity {
             String typed = in.getText().toString().trim();
             String name = typed.toLowerCase(java.util.Locale.ROOT);
             String address = networkAddress(typed);
+            Intent view = new Intent(this, ViewerActivity.class);
             if (address == null && deviceName(name)) {
+                view.putExtra("peer_name", name);
                 address = addressOfDevice(name, MnetVpnService.lastStatus());
                 if (address == null) {
                     in.setError("No device named \"" + typed + "\" is on your network right now. Check the name, or enter its address.");
@@ -439,11 +451,125 @@ public class MainActivity extends Activity {
                         : "Enter the device's Mnet address, such as 100.64.0.3, or its name. Mnet addresses start with 100.64 to 100.127.");
                 return;
             }
-            startActivity(new Intent(this, ViewerActivity.class).putExtra("peer_ip", address));
+            startActivity(view.putExtra("peer_ip", address));
             dialog.dismiss();
         }));
         track(dialog, DIALOG_PEER);
         dialog.show();
+    }
+
+    // One listed device: what the list says about it, and the views that say it.
+    private static final class Device {
+        final String name, address;
+        final boolean online;
+        android.view.View row;
+        TextView state;
+        Button view;
+
+        Device(String name, String address, boolean online) {
+            this.name = name;
+            this.address = address;
+            this.online = online;
+        }
+
+        // Two reports of the same device share a key, and so share a row.
+        String key() { return name + '\n' + address; }
+        boolean viewable() { return online && networkAddress(address) != null; }
+    }
+
+    private final java.util.Map<String, Device> listed = new java.util.HashMap<>();
+    private String devicesShown;
+    private long lastViewAt = Long.MIN_VALUE / 2;
+
+    // The engine reports every second. A report that says what the list
+    // already shows touches no view, so focus and a screen reader's place stay
+    // where the person left them. A change touches only the rows it changes.
+    private void showDevices(boolean up, JSONArray peers) {
+        if (!up) {
+            if (devicesCard.getVisibility() != android.view.View.GONE) devicesCard.setVisibility(android.view.View.GONE);
+            return;
+        }
+        java.util.List<Device> wanted = new java.util.ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (int i = 0; peers != null && i < peers.length(); i++) {
+            JSONObject peer = peers.optJSONObject(i);
+            if (peer == null) continue;
+            // A name is what the person taps. Without one that follows the
+            // server's rule there is nothing honest to show in a list.
+            Device device = new Device(peer.optString("name"), peer.optString("ipv4"), peer.optBoolean("online"));
+            if (deviceName(device.name) && seen.add(device.key())) wanted.add(device);
+        }
+        java.util.Collections.sort(wanted, (a, b) -> a.key().compareTo(b.key()));
+        StringBuilder signature = new StringBuilder();
+        for (Device device : wanted) signature.append(device.key()).append('\n').append(device.online).append('\n');
+        if (!signature.toString().equals(devicesShown)) {
+            devicesShown = signature.toString();
+            for (java.util.Iterator<Device> old = listed.values().iterator(); old.hasNext();) {
+                Device gone = old.next();
+                if (seen.contains(gone.key())) continue;
+                deviceRows.removeView(gone.row);
+                old.remove();
+            }
+            // Both lists are in the same order, so a row that stays never moves.
+            for (int i = 0; i < wanted.size(); i++) {
+                Device now = wanted.get(i), shown = listed.get(now.key());
+                if (shown == null) {
+                    addDeviceRow(now, i);
+                    listed.put(now.key(), now);
+                } else if (shown.online != now.online) {
+                    now.row = shown.row; now.state = shown.state; now.view = shown.view;
+                    now.state.setText(now.online ? "Online" : "Offline");
+                    now.view.setVisibility(now.viewable() ? android.view.View.VISIBLE : android.view.View.GONE);
+                    listed.put(now.key(), now);
+                }
+            }
+            devicesEmpty.setVisibility(wanted.isEmpty() ? android.view.View.VISIBLE : android.view.View.GONE);
+        }
+        if (devicesCard.getVisibility() != android.view.View.VISIBLE) devicesCard.setVisibility(android.view.View.VISIBLE);
+    }
+
+    private void addDeviceRow(Device device, int at) {
+        LinearLayout row = AppUi.column(this);
+        android.view.View line = new android.view.View(this);
+        line.setBackgroundColor(AppUi.LINE);
+        line.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams lineSize = new LinearLayout.LayoutParams(-1, dp(1));
+        lineSize.topMargin = dp(12);
+        row.addView(line, lineSize);
+        // Beside the name where there is room. Under it on a narrow screen or
+        // with large text, where a button beside it would squeeze the name.
+        android.content.res.Configuration screen = getResources().getConfiguration();
+        boolean beside = screen.screenWidthDp / Math.max(1f, screen.fontScale) >= 360;
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(beside ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        content.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.addView(content, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout words = AppUi.column(this);
+        LinearLayout.LayoutParams wordsSize = beside ? new LinearLayout.LayoutParams(0, -2, 1) : new LinearLayout.LayoutParams(-1, -2);
+        wordsSize.topMargin = dp(10);
+        content.addView(words, wordsSize);
+        AppUi.text(words, device.name, 16, AppUi.INK, true);
+        device.state = AppUi.text(words, device.online ? "Online" : "Offline", 14, AppUi.MUTED, false);
+        device.view = AppUi.button(content, "View screen", false);
+        device.view.setContentDescription("View the screen of " + device.name);
+        if (beside) {
+            LinearLayout.LayoutParams size = (LinearLayout.LayoutParams) device.view.getLayoutParams();
+            size.width = -2;
+            size.setMarginStart(dp(12));
+        }
+        device.view.setVisibility(device.viewable() ? android.view.View.VISIBLE : android.view.View.GONE);
+        device.view.setOnClickListener(v -> {
+            // The second tap of a double tap would open a second session.
+            long now = android.os.SystemClock.uptimeMillis();
+            if (now - lastViewAt < SWITCH_GUARD_MS) return;
+            Device current = listed.get(device.key());
+            if (current == null || !current.viewable()) return;
+            lastViewAt = now;
+            startActivity(new Intent(this, ViewerActivity.class)
+                    .putExtra("peer_ip", networkAddress(current.address)).putExtra("peer_name", current.name));
+        });
+        device.row = row;
+        deviceRows.addView(row, at, new LinearLayout.LayoutParams(-1, -2));
     }
 
     // Development notice, not a replacement for the final hosted policy.
@@ -897,6 +1023,7 @@ public class MainActivity extends Activity {
                 }
             }
             status.setText(sb.toString());
+            showDevices(up, peers);
             String detailText = detail.isEmpty() ? "" : "Technical detail for support:\n" + detail;
             technicalDetail.setText(detailText);
             // A status arrives every second while connected. Keep what the person

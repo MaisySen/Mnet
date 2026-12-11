@@ -75,6 +75,9 @@ public class AccessibilityTest {
   for(View v:shown(a))if(v instanceof TextView&&!(v instanceof EditText)&&label.contentEquals(((TextView)v).getText()))return v.getLabelFor();
   return View.NO_ID;
  }
+ private static int count(Activity a,String text){
+  int n=0;for(View v:shown(a))if(v instanceof TextView&&text.contentEquals(((TextView)v).getText()))n++;return n;
+ }
  private static void check(String where,Activity a,int width,int height){
   layout(a,width,height);
   int controls=0,texts=0;
@@ -111,7 +114,14 @@ public class AccessibilityTest {
   assertNotNull(((EditText)home.findViewById(R.id.invite_link)).getError());
   ((Button)field(home,"setupToggle")).performClick();check(size+" home, manual setup open",home,width,height);
   ((Button)field(home,"setupToggle")).performClick();
-  status(home,"{\"status\":\"up\",\"ipv4\":\"100.64.0.2\",\"peers\":[{\"name\":\"office-laptop\",\"ipv4\":\"100.64.0.3\",\"online\":true},{\"name\":\"a-device-with-quite-a-long-name-on-this-network\",\"ipv4\":\"100.127.255.254\",\"online\":true,\"relay\":true}]}");
+  status(home,"{\"status\":\"up\",\"ipv4\":\"100.64.0.2\"}");check(size+" home, connected with no other devices",home,width,height);
+  assertEquals(0,count(home,"View screen"));assertEquals(1,count(home,"No other devices yet. Add one from your network's dashboard."));
+  status(home,"{\"status\":\"up\",\"ipv4\":\"100.64.0.2\",\"peers\":[{\"name\":\"office-laptop\",\"ipv4\":\"100.64.0.3\",\"online\":true},{\"name\":\"a-device-with-quite-a-long-name-on-this-network\",\"ipv4\":\"100.127.255.254\",\"online\":true,\"relay\":true},{\"name\":\"old-phone\",\"ipv4\":\"100.64.0.9\",\"online\":false}]}");
+  check(size+" home, connected with a device list",home,width,height);
+  assertEquals("one View screen button for each device that is online",2,count(home,"View screen"));assertEquals(1,count(home,"Offline"));
+  for(View v:shown(home))if(v instanceof Button&&"View screen".contentEquals(((Button)v).getText()))
+   assertTrue("a screen reader hears the same words for every device",String.valueOf(v.getContentDescription()).startsWith("View the screen of "));
+
   ((Button)field(home,"detailsAction")).performClick();idle();check(size+" home, connected with details",home,width,height);
   status(home,"{\"status\":\"down\",\"failure\":\"key-rejected\",\"last_error\":\"join: control: fixture engine wording\"}");
   ((Button)field(home,"detailsAction")).performClick();idle();check(size+" home, failed with details",home,width,height);
@@ -121,6 +131,7 @@ public class AccessibilityTest {
 
   MnetVpnService.node=null;
   check(size+" viewer, not connected",start(ViewerActivity.class,new Intent().putExtra("peer_ip","100.64.0.3")),width,height);
+  check(size+" viewer, device chosen by name",start(ViewerActivity.class,new Intent().putExtra("peer_ip","100.127.255.254").putExtra("peer_name","a-device-with-quite-a-long-name-on-this-network")),width,height);
   mobile.SessionViewer session=new mobile.SessionViewer();
   MnetVpnService.node=new mobile.Node(){@Override public mobile.SessionViewer connectSessionWithControl(String peer,mobile.ViewerCallbacks callback,mobile.ControlCallbacks control){return session;}};
   ViewerActivity viewer=start(ViewerActivity.class,new Intent().putExtra("peer_ip","100.127.255.254"));

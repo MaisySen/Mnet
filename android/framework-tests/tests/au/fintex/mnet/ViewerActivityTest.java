@@ -24,6 +24,27 @@ public class ViewerActivityTest {
   android.view.MotionEvent e=android.view.MotionEvent.obtain(1,2,action,x,y,0);
   screen.dispatchTouchEvent(e);e.recycle();
  }
+ private static String pageText(android.app.Activity a){
+  StringBuilder out=new StringBuilder();collect(a.findViewById(android.R.id.content),out);return out.toString();
+ }
+ private static void collect(View v,StringBuilder out){
+  if(v instanceof android.widget.TextView)out.append(((android.widget.TextView)v).getText()).append('\n');
+  if(v instanceof android.view.ViewGroup){android.view.ViewGroup g=(android.view.ViewGroup)v;for(int i=0;i<g.getChildCount();i++)collect(g.getChildAt(i),out);}
+ }
+ // People know a device by its name. The address is shown only when no name came with it.
+ @Test public void viewerNamesTheDeviceWhenItWasChosenFromTheList() throws Exception {
+  MnetVpnService.node=null;
+  ActivityController<ViewerActivity> named=Robolectric.buildActivity(ViewerActivity.class,new Intent().putExtra("peer_ip","100.64.0.7").putExtra("peer_name","office-laptop")).create().start().resume();
+  try{
+   String page=pageText(named.get());
+   assertTrue(page,page.contains("office-laptop\n"));assertFalse("the address is shown beside the name: "+page,page.contains("100.64.0.7"));
+  }finally{named.pause().stop().destroy();}
+  for(String noName:new String[]{null,""," "}){
+   Intent intent=new Intent().putExtra("peer_ip","100.64.0.7");if(noName!=null)intent.putExtra("peer_name",noName);
+   ActivityController<ViewerActivity> typed=Robolectric.buildActivity(ViewerActivity.class,intent).create().start().resume();
+   try{assertTrue(pageText(typed.get()),pageText(typed.get()).contains("100.64.0.7\n"));}finally{typed.pause().stop().destroy();}
+  }
+ }
  // The manifest keeps this Activity across rotation and window resizing (source-checked by
  // check-android-viewer-lifecycle.py). Recreating it would end the session and ask the host again.
  @Test public void rotationKeepsTheSessionAndRefitsThePicture() throws Exception {
