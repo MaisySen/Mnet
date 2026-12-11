@@ -76,6 +76,10 @@ type Daemon struct {
 	serving  *ifacectl.Serving
 	cancel   context.CancelFunc
 
+	// rejoinDenied: this running node's own approval request was denied.
+	// Protected by joinMu.
+	rejoinDenied bool
+
 	mapChanged  chan struct{} // wake local authorization-expiry guard
 	lastMap     *netmap.Map
 	approvalURL string
@@ -384,6 +388,7 @@ func (d *Daemon) postJoin(ctx context.Context, authKey string) (*netmap.JoinResp
 func (d *Daemon) join(ctx context.Context, authKey string) error {
 	d.joinMu.Lock()
 	defer d.joinMu.Unlock()
+	d.rejoinDenied = false // a new start may ask for approval again
 	return d.joinLocked(ctx, authKey)
 }
 
@@ -457,20 +462,29 @@ func (d *Daemon) client() *controlclient.Client {
 	return d.cc
 }
 
-// rejoin registers the node again after the control plane forgot it
-// (state wipe on the server, deleted node). Uses the saved auth key.
+// rejoin registers the node again after the control plane stopped
+// authorizing it: forgotten (state wipe on the server, deleted node) or
+// expired. A saved auth key renews by itself. Without one, the saved node
+// credential still submits a fresh approval request, which is the only way an
+// expired dashboard-approved device can be approved again.
 func (d *Daemon) rejoin(ctx context.Context) {
 	d.joinMu.Lock()
 	defer d.joinMu.Unlock()
-	if d.state.AuthKey == "" {
-		log.Printf("mnetd: control plane no longer knows this node and no auth key is saved; re-run `mnetd -up -auth-key ...`")
+	if d.rejoinDenied {
+		// The request this running node submitted was denied. Do not submit
+		// another on every unauthorized poll; the next Up starts over.
 		waitContext(ctx, 30*time.Second)
 		return
 	}
-	log.Printf("mnetd: control plane no longer knows this node; re-joining")
+	log.Printf("mnetd: control plane no longer authorizes this node; re-joining")
 	// Keep the credential for an expired but still-known identity.
 	// A deleted identity can enroll anew using the saved valid auth key.
 	if err := d.joinLocked(ctx, d.state.AuthKey); err != nil {
+		if errors.Is(err, errApprovalDenied) {
+			d.rejoinDenied = true
+			d.setErr(fmt.Errorf("rejoin: %w", err))
+			return
+		}
 		log.Printf("mnetd: rejoin: %v", err)
 		waitContext(ctx, 10*time.Second)
 	}
