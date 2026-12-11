@@ -193,7 +193,7 @@ const api = async (path, body) => {
   const r = await fetch(path, body === undefined ? {} : {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   if (r.status === 401) { showLogin(); throw new Error('auth'); }
   const j = await r.json().catch(()=>({}));
-  if (!r.ok) {const error=new Error(j.error || r.statusText);error.responseReceived=r.status>=400 && r.status<500;throw error;}
+  if (!r.ok) {const error=new Error(j.error || r.statusText);error.status=r.status;error.responseReceived=r.status>=400 && r.status<500;throw error;}
   return j;
 };
 let viewGeneration=0, stateRequest=0, signingOut=false, memberRequest=0;
@@ -505,7 +505,7 @@ $('#loginBtn').onclick = async ()=>{
   if(!$('#pw').value){ $('#loginMsg').textContent='Enter your operator password.'; $('#pw').setAttribute('aria-invalid','true'); $('#pw').focus(); return; }
   signingIn=true; $('#pw').removeAttribute('aria-invalid'); $('#loginBtn').disabled=true; $('#loginMsg').textContent='Signing in...';
   try{ await api('/admin/api/login',{password:$('#pw').value}); $('#pw').value=''; $('#pw').removeAttribute('aria-invalid'); $('#loginMsg').textContent=''; await load(); }
-  catch(e){ $('#loginMsg').textContent=e.message==='auth'?'Password was not accepted. Try again.':'Could not sign in. Check your connection and try again.'; if(e.message==='auth')$('#pw').setAttribute('aria-invalid','true'); $('#pw').focus(); }
+  catch(e){ $('#loginMsg').textContent=e.message==='auth'?'Password was not accepted. Try again.':e.status===429?'Too many sign-in attempts. Wait a minute, then try again.':'Could not sign in. Check your connection and try again.'; if(e.message==='auth')$('#pw').setAttribute('aria-invalid','true'); $('#pw').focus(); }
   finally{ signingIn=false; $('#loginBtn').disabled=false; }
 };
 $('#pw').addEventListener('input',()=>$('#pw').removeAttribute('aria-invalid'));

@@ -61,6 +61,10 @@ try{
  await js(`releaseLogin()`);
  await until(()=>js(`!document.querySelector('#loginBtn').disabled && document.querySelector('#loginMsg').textContent.includes('connection')`),'network failure recovery');
  if(!await js(`document.activeElement.id==='pw' && document.querySelector('#pw').getAttribute('aria-invalid')!=='true'`))throw new Error('network failure mislabelled as rejected password');
+ // The login limiter answers 429. That is not a connection fault and must say to wait.
+ await js(`window.fetch=(input,options)=>input==='/admin/api/login'?Promise.resolve(new Response(JSON.stringify({error:'rate limited; retry later'}),{status:429,headers:{'Retry-After':'60'}})):loginFetch(input,options);document.querySelector('#loginBtn').click()`);
+ await until(()=>js(`!document.querySelector('#loginBtn').disabled && document.querySelector('#loginMsg').textContent && !document.querySelector('#loginMsg').textContent.startsWith('Signing in')`),'rate-limited login settled');
+ if(!await js(`(()=>{const text=document.querySelector('#loginMsg').textContent;return /too many/i.test(text) && /wait/i.test(text) && !/connection|not accepted/i.test(text) && document.activeElement.id==='pw' && document.querySelector('#pw').value==='local-browser-fixture' && document.querySelector('#pw').getAttribute('aria-invalid')!=='true';})()`))throw new Error('rate-limited login mislabelled: '+await js(`document.querySelector('#loginMsg').textContent`));
  await js(`window.fetch=loginFetch;document.querySelector('#pw').dispatchEvent(new Event('input'));document.querySelector('#loginBtn').click()`);
  await until(()=>js(`getComputedStyle(document.querySelector('#app')).display!=='none' && getComputedStyle(document.querySelector('#login')).display==='none'`),'signed-in app only');
  if(!await js(`document.activeElement.id==='overviewHeading'`))throw new Error('signed-in focus remained in hidden login');
