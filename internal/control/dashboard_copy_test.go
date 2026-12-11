@@ -1,7 +1,9 @@
 package control
 
 import (
+	"crypto/sha256"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
@@ -41,12 +43,14 @@ func TestDeviceSignInFailureIsAReadablePage(t *testing.T) {
 	}
 	provider := &OIDCProvider{authURL: "https://issuer.invalid/auth"}
 	app.SetOIDC(provider)
-	app.oidcStates["denied"] = oidcState{NodeID: "node-000000", Exp: time.Now().Add(time.Hour), Provider: provider}
+	// The callback is accepted only from the browser that confirmed the
+	// approval, so the refusal case carries that browser's cookie.
+	app.oidcStates["denied"] = oidcState{NodeID: "node-000000", Exp: time.Now().Add(time.Hour), Provider: provider, BrowserHash: sha256.Sum256([]byte("confirming-browser"))}
 	for _, tc := range []struct {
 		name, query, reason string
 		status              int
 	}{
-		{"unknown state", "/oidc/callback?state=never-issued&code=unused", "login state unknown or expired; try connecting again", 400},
+		{"unknown state", "/oidc/callback?state=never-issued&code=unused", "login state unknown, expired or started in another browser; open the approval link again in this browser", 400},
 		{"provider refusal", "/oidc/callback?state=denied&error=" + url.QueryEscape(`<img src=x onerror="alert(1)">`), "identity provider refused: &lt;img src=x onerror=&#34;alert(1)&#34;&gt;", 403},
 		// The approval link itself is opened in a browser and goes stale when
 		// the device is denied, removed or joins again.
@@ -54,7 +58,9 @@ func TestDeviceSignInFailureIsAReadablePage(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			app.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "http://localhost"+tc.query, nil))
+			req := httptest.NewRequest("GET", "http://localhost"+tc.query, nil)
+			req.AddCookie(&http.Cookie{Name: "mnet_oidc_login", Value: "confirming-browser"})
+			app.Handler().ServeHTTP(rec, req)
 			page := rec.Body.String()
 			if rec.Code != tc.status {
 				t.Fatalf("status %d, want %d", rec.Code, tc.status)
@@ -78,8 +84,12 @@ func TestDeviceSignInFailureIsAReadablePage(t *testing.T) {
 	for i := len(app.oidcStates); i < maxPendingOIDCStates; i++ {
 		app.oidcStates[fmt.Sprint("full-", i)] = oidcState{NodeID: "node-000000", Exp: time.Now().Add(time.Hour), Provider: provider}
 	}
+	// Opening the link only asks for confirmation; the login state is
+	// reserved by that page's same-origin POST.
 	rec := httptest.NewRecorder()
-	app.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "http://localhost/oidc/start?node_id=node-000000&token=synthetic-benchmark-token", nil))
+	busy := httptest.NewRequest("POST", "http://localhost/oidc/start?node_id=node-000000&token=synthetic-benchmark-token", nil)
+	busy.Header.Set("Origin", "http://localhost")
+	app.Handler().ServeHTTP(rec, busy)
 	if rec.Code != 429 || rec.Header().Get("Retry-After") == "" || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") || !strings.Contains(rec.Body.String(), "too many pending logins; try again later") {
 		t.Errorf("busy approval link is not a readable retry page: %d %q %s", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
 	}
