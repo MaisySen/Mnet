@@ -77,9 +77,12 @@ The daemon rejects exit-node selection and advertisement before enrollment or in
 ## Validation
 
 ```sh
-sh scripts/local-gates.sh           # uncached race tests, builds, vet, scans, fuzzing and mesh stress
+sh scripts/verify.sh                # everything this machine can run, with PASS/FAIL/SKIPPED per step
+sh scripts/local-gates.sh           # the Go core alone: race tests, builds, vet, scans, fuzzing and mesh stress
 sh scripts/session-validation.sh    # isolated X11 userspace proof, not a physical desktop
 ```
+
+`verify.sh` ends with `RESULT: PASS` only when nothing failed and nothing was skipped. The [verification workflow](docs/workflow.md) gives the whole audit, failing test, fix, local verify, hosted CI, device acceptance and release path, and what each stage does not prove.
 
 Native Windows/macOS CI covers private state, local API, expiry and loopback sessions. Windows also has a disposable SCM lifecycle check. Linux CI uses actual kernel TUN interfaces and OS TCP with controlled loss, including a direct-path check with the control/relay process stopped. [Native validation](docs/native-platform-validation.md) defines exactly what these checks prove and what remains untested. [Scale measurements](docs/scale-testing.md) are synthetic engineering measurements, not supported fleet capacity.
 

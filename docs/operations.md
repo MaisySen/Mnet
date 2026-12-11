@@ -201,12 +201,22 @@ policy. Matching CLI flags are `-oidc-allowed-subjects` and
 `-oidc-allowed-email-domains`. Domain entries do not grant subdomains.
 With valid configuration, joins switch from manual approval to SSO.
 Register <public base>/oidc/callback as the redirect URL at the provider.
+Opening an approval link only shows which device is asking and for which
+network. The person must press Continue on that page; sign-in starts from
+that same-origin request and the callback is accepted only from the browser
+that confirmed, so the browser must accept a cookie for `/oidc/`. A
+signed-in person who is merely sent the link does not approve the device.
+A refused, expired or busy sign-in is answered with a page naming the next
+step, not a JSON body. SSO settings given without an issuer are named in
+the start-up log and SSO stays off.
 The verifier currently supports RS256 ID tokens only.
 The current test evidence is a local signed fake provider,
 not a live Google, Microsoft Entra, Okta or Keycloak certification. Auth keys
 still bypass SSO, so keep issuing them for servers. The identity from
 the login (email, else subject) lands in the node's User field and the
 dashboard. Set `-base-url` to the externally reachable HTTP(S) origin.
+Without it the default follows `-listen` (an empty or wildcard host becomes
+`localhost`), which suits loopback testing only.
 Approval links and OIDC callbacks always use that configured origin, never
 request Host or forwarding headers. Paths, queries, fragments and URL
 credentials are rejected in the base URL. Changing a proxy does not change
@@ -229,6 +239,7 @@ The CLI and maps carry `--advertise-exit-node`, `--advertise-routes` and `--exit
 
 Current limitations from source review:
 
+- Advertised routes that overlap the mesh range `100.64.0.0/10`, including `0.0.0.0/0`, are dropped: by the control plane at join, and again by each device before a peer's routes become WireGuard allowed IPs. A device also drops an unparseable route rather than refusing the whole map. One device may self-report at most 256 routes and 64 endpoints. Routes a control plane persisted before this filter stay in its state until that device joins again; the device-side filter covers that interval. Any approved device can still advertise any other route and peers install it without operator approval of the route itself.
 - Both daemon Up and mobile Prepare reject selected or advertised exit routing, and unsupported subnet serving, before generating identity, enrolling or creating a device. Clear a saved exit selection to start in mesh-only mode. Ownership-safe full-tunnel routing remains future work. The earlier daemon Up regression passed in [fcbddd1 CI](https://github.com/MaisySen/Mnet/actions/runs/43771745649).
 - Newer Linux source installs owned RFC1918 IPv4 subnet routes from permitted peer maps. It refuses overlap with existing non-default routes, uses add rather than replace, tags its own routes with protocol 242 and a per-instance metric, caps owned routes at 256 and input entries at 1024, bounds each command to five seconds, rolls back failed additions, and removes owned routes on map withdrawal/expiry/Down. The bounded kernel fixture passes installation, peer-loopback reachability, saved lifecycle and unrelated-route preservation; no general routing-readiness claim. Non-Linux and public/IPv6 subnet OS routes remain unsupported. An allowed IP alone is not OS routing.
 - New source removes the broad unowned MASQUERADE setup. Managed Linux subnet serving accepts at most 256 RFC1918 IPv4 routes, requires operator-enabled IPv4 forwarding, adds uniquely tagged source/destination-scoped MASQUERADE rules that exclude output back into its TUN, and removes only its own exact rules on Down or setup rollback. Shared forwarding settings and unrelated firewall/NAT policy are never changed. Setup failure now fails Up rather than silently leaving an advertised-but-unconfigured node. Local ownership/rollback tests and three fresh separate-LAN kernel fixtures passed in [6735500 CI](https://github.com/MaisySen/Mnet/actions/runs/43770289687). The disabled-forwarding failure path passed three fresh [fcbddd1 fixtures](https://github.com/MaisySen/Mnet/actions/runs/43771745649), including retry after the fixture enables forwarding. Automatic exit serving and non-managed/mobile serving are rejected; macOS/Windows serving is unsupported without modifying their forwarding settings. Existing broad rules from older binaries are not adopted or deleted automatically.

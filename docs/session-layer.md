@@ -110,9 +110,14 @@ passwords on top of the mesh.
   Apple account work
 
 Text injection on Linux hosts is selectable with MNET_TEXT_MODE:
-auto (default) types per rune via keysyms on X11 (remapping a spare
-keycode for characters outside the current layout, so Unicode works)
-and via ydotool type on Wayland. MNET_TEXT_MODE=clipboard instead
+auto (default) types per rune via keysyms on X11 and via ydotool type on
+Wayland. On X11 it presses the layout's own key with the Shift level a
+symbol needs, presses Return and Tab for line break and tab, and remaps one
+spare keycode for a character outside the current layout. One such
+character per burst is reliable; several different ones in one text event
+can still arrive garbled, because clients refresh their keymap more slowly
+than the single keycode is rebound. The spare keycode is returned when the
+session closes. MNET_TEXT_MODE=clipboard instead
 sets the clipboard (xclip/xsel on X11, wl-copy on Wayland) and
 injects Ctrl+V, which pastes any text the tool accepts but clobbers
 the user's clipboard. Frames stream as dirty-tile deltas (64x64 JPEG
