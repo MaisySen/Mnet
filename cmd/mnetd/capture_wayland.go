@@ -47,7 +47,12 @@ func grimSize() (int, int, error) {
 	return cfg.Width, cfg.Height, nil
 }
 
-func (c *waylandCapturer) Geometry() (int, int) { return c.w, c.h }
+// Geometry is the size of the frames Capture sends, like the other
+// backends: the desktop capped on its long edge.
+func (c *waylandCapturer) Geometry() (int, int) {
+	scale := capScale(c.w, c.h)
+	return c.w / scale, c.h / scale
+}
 
 func (c *waylandCapturer) Capture() ([]byte, bool, error) {
 	out, err := exec.Command("grim", "-t", "png", "-").Output()
@@ -59,14 +64,7 @@ func (c *waylandCapturer) Capture() ([]byte, bool, error) {
 		return nil, false, err
 	}
 	// Cap the long edge like the X11 backend.
-	long := c.w
-	if c.h > long {
-		long = c.h
-	}
-	scale := 1
-	for long/scale > 1280 {
-		scale++
-	}
+	scale := capScale(c.w, c.h)
 	var enc image.Image = img
 	if scale > 1 {
 		if rgba, ok := img.(*image.RGBA); ok {
