@@ -124,6 +124,8 @@ jobs:
         run: |
           python3 scripts/test-android-app-correlation.py
           python3 scripts/test-android-btf-layout.py
+      - name: attached-phone acceptance runner refusals (fake adb, no device)
+        run: python3 scripts/test-samsung-device-acceptance.py
       - name: Multies brand provenance and token checks (source only)
         run: python3 scripts/test-multies-brand.py
       - uses: actions/setup-node@v4
