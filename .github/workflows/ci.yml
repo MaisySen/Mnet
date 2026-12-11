@@ -266,6 +266,8 @@ jobs:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    # Steps that also run on Windows use PowerShell, where only the last
+    # command's exit status decides the step. Keep one command per step.
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -275,10 +277,10 @@ jobs:
         run: go build ./...
       - name: native private state and local API lifecycle
         run: go test -race -count=1 -timeout=5m ./internal/privatefs ./internal/localapi
-      - name: native CLI bounded readiness wait and owned EOF cancellation
-        run: |
-          go test -race -count=3 -timeout=5m ./cmd/mnet
-          go test -race -count=30 -timeout=3m ./cmd/mnet -run '^TestCLIRun'
+      - name: native CLI package (three repetitions)
+        run: go test -race -count=3 -timeout=5m ./cmd/mnet
+      - name: native CLI bounded readiness wait and owned EOF cancellation (30 repetitions)
+        run: go test -race -count=30 -timeout=3m ./cmd/mnet -run '^TestCLIRun'
       - name: native account-session scope and revocation boundary
         run: go test -race -count=3 -timeout=5m ./internal/control -run 'TestAccountSession|TestAccountHTTP|TestAccountLoginState|TestAdminMembership|TestAccountLogout|TestAccountNewLogin|TestAccountCallbackSession|TestOIDCProviderReplacementRetires|TestOIDCApprovalRequires|TestOIDCStateBounds'
       - name: native exact local Up request and lifecycle admission
@@ -296,13 +298,13 @@ jobs:
       - name: native permanent node disposal and startup cancellation
         run: go test -race -count=10 -timeout=3m ./internal/daemon -run '^TestClosedNode|^TestClose|^TestPendingTunnel|^TestDownReleasesPending'
       - name: native OS TCP session and file transfer
-        run: |
-          go test -race -count=3 -timeout=5m ./internal/session -run 'TestImageToRGBA|TestKeepalive|TestViewerControlCallback|TestSessionOverTCP|TestQueuedFileSeesStartupOptions|TestRepeatedFileTransfersReleaseStreams|TestFrameTraceBoundedMetadataOnly|TestTrace|TestOwnedFile|TestSendFileSource|TestSafeFileReception|TestFileExportStagingBudgetAndReleaseRealMux|TestPathReceiveTransactionKeepsPrivateNoOverwriteAndAbort|TestRecorderKeyframesAndDeltas'
-          go test -race -count=30 -timeout=3m ./internal/session -run '^TestFileReceiverClosed|^TestFileReceiverCloseAt|^TestRecv|^TestMuxClose|^TestHostTerminal|^TestMuxInbound|^TestOpenPreflight'
-      - name: native mobile and headless session ownership (loopback only)
-        run: |
-          go test -race -count=30 -timeout=3m ./mobile -run '^TestSession'
-          go test -race -count=30 -timeout=3m ./cmd/mnetd -run '^TestSessionHostOwner'
+        run: go test -race -count=3 -timeout=5m ./internal/session -run 'TestImageToRGBA|TestKeepalive|TestViewerControlCallback|TestSessionOverTCP|TestQueuedFileSeesStartupOptions|TestRepeatedFileTransfersReleaseStreams|TestFrameTraceBoundedMetadataOnly|TestTrace|TestOwnedFile|TestSendFileSource|TestSafeFileReception|TestFileExportStagingBudgetAndReleaseRealMux|TestPathReceiveTransactionKeepsPrivateNoOverwriteAndAbort|TestRecorderKeyframesAndDeltas'
+      - name: native session receiver, mux close and terminal ownership (30 repetitions)
+        run: go test -race -count=30 -timeout=3m ./internal/session -run '^TestFileReceiverClosed|^TestFileReceiverCloseAt|^TestRecv|^TestMuxClose|^TestHostTerminal|^TestMuxInbound|^TestOpenPreflight'
+      - name: native mobile session ownership (loopback only)
+        run: go test -race -count=30 -timeout=3m ./mobile -run '^TestSession'
+      - name: native headless session host ownership (loopback only)
+        run: go test -race -count=30 -timeout=3m ./cmd/mnetd -run '^TestSessionHostOwner'
       - name: native macOS read-only launchd plist generation and syntax
         if: runner.os == 'macOS'
         run: |

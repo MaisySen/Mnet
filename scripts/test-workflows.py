@@ -242,6 +242,43 @@ def _shell(workflow, job, step):
     return None
 
 
+POWERSHELL_STATUS_CHECK = re.compile(r"\$LASTEXITCODE\s+-ne\s+0.*\bexit\b")
+
+
+def may_run_powershell(workflow, job, step):
+    """True when a step can run under PowerShell, the Windows default."""
+    shell = _shell(workflow, job, step)
+    if shell in ("pwsh", "powershell"):
+        return True
+    if shell is not None:
+        return False
+    runs_on = str(job.get("runs-on", ""))
+    targets = [runs_on]
+    if "matrix." in runs_on:
+        matrix = (job.get("strategy") or {}).get("matrix") or {}
+        targets = [str(value) for values in matrix.values() if isinstance(values, list) for value in values]
+    if not any("windows" in target.lower() for target in targets):
+        return False
+    return re.search(r"runner\.os\s*==\s*'(?:macOS|Linux)'", str(step.get("if", ""))) is None
+
+
+def unchecked_powershell_commands(script):
+    """Commands whose failure PowerShell would not turn into a failed step.
+
+    PowerShell keeps running after a native command exits non-zero, and the
+    step reports only the last command's status. Every earlier command
+    needs an explicit $LASTEXITCODE check on the next line.
+    """
+    commands = [line.strip() for line in logical_lines(script)
+                if line.strip() and not line.strip().startswith("#")]
+    unchecked = []
+    for index, command in enumerate(commands[:-1]):
+        if POWERSHELL_STATUS_CHECK.search(command) or POWERSHELL_STATUS_CHECK.search(commands[index + 1]):
+            continue
+        unchecked.append(command)
+    return unchecked
+
+
 def unquoted(text):
     """Shell text with quoted strings and comments blanked out."""
     text = re.sub(r"'[^']*'", "''", text)
@@ -524,6 +561,18 @@ class ShellTextTests(unittest.TestCase):
             with self.subTest(command=bad):
                 self.assertTrue(unmatched_selections(bad))
 
+    def test_powershell_status_checks(self):
+        self.assertEqual(unchecked_powershell_commands("go test ./a"), [])
+        self.assertEqual(unchecked_powershell_commands(
+            "go build ./a\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n./run.ps1"), [])
+        self.assertEqual(unchecked_powershell_commands("go test ./a\ngo test ./b"), ["go test ./a"])
+        windows = {"runs-on": "${{ matrix.os }}", "strategy": {"matrix": {"os": ["windows-latest", "macos-latest"]}}}
+        self.assertTrue(may_run_powershell({}, windows, {"run": "x"}))
+        self.assertFalse(may_run_powershell({}, windows, {"run": "x", "if": "runner.os == 'macOS'"}))
+        self.assertFalse(may_run_powershell({}, windows, {"run": "x", "shell": "bash"}))
+        self.assertFalse(may_run_powershell({}, {"runs-on": "ubuntu-latest"}, {"run": "x"}))
+        self.assertTrue(may_run_powershell({}, {"runs-on": "ubuntu-latest"}, {"run": "x", "shell": "pwsh"}))
+
     def test_command_normalization(self):
         self.assertEqual(
             normalize_command('env A=1 go test -count="${TEST_COUNT:-1}" -run ^TestX$'),
@@ -627,6 +676,16 @@ class WorkflowTests(unittest.TestCase):
                 if has_pipeline(script):
                     self.assertEqual(_shell(workflow, job, step), "bash",
                                      label + ": a pipeline needs `shell: bash` so pipefail is on")
+        self.check_each(check)
+
+    def test_powershell_steps_cannot_hide_an_earlier_failure(self):
+        def check(name, workflow):
+            for job_name, job, step in steps(workflow):
+                script = step.get("run")
+                if isinstance(script, str) and may_run_powershell(workflow, job, step):
+                    self.assertEqual(unchecked_powershell_commands(script), [],
+                                     "%s: %s: on Windows only the last command decides this step"
+                                     % (job_name, step.get("name")))
         self.check_each(check)
 
     def test_untrusted_values_do_not_reach_shell_text(self):
