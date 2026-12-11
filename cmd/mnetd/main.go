@@ -247,12 +247,12 @@ func runDaemon(o options, stop <-chan struct{}) error {
 		}
 	}
 	if o.up {
-		// A failed unattended start must be visible to `mnet status` and
-		// `mnet wait`, not only in this process's log. It is tried again
-		// while the control plane cannot be reached: nobody is here to.
 		if o.joinNotice != "" {
 			log.Printf("mnetd: %s", o.joinNotice)
 		}
+		// A failed unattended start must be visible to `mnet status` and
+		// `mnet wait`, not only in this process's log. It is tried again
+		// while the control plane cannot be reached: nobody is here to.
 		go d.UpReported(o.server, o.network, o.name, o.authKey)
 	}
 
