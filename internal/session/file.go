@@ -283,7 +283,7 @@ func SendFile(m *Mux, path string) error {
 		return fmt.Errorf("session: bad accept: %w", err)
 	}
 	if !accept.OK {
-		return fmt.Errorf("session: file refused: %s", accept.Reason)
+		return fmt.Errorf("session: file refused: %s", remoteReasonText(accept.Reason))
 	}
 	if accept.Offset < 0 || accept.Offset > st.Size() {
 		return fmt.Errorf("session: invalid receiver offset")

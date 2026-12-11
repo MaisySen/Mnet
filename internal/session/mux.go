@@ -12,6 +12,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Hello opens the control stream. The client sends it first.
@@ -143,7 +145,7 @@ func dialCapabilities(conn net.Conn, nodeName string, verify func(HelloReply, ne
 		return nil, fmt.Errorf("session: protocol version %d, want %d", rep.Version, protoVersion)
 	}
 	if !rep.Accepted {
-		return nil, fmt.Errorf("session: refused: %s", rep.Reason)
+		return nil, fmt.Errorf("session: refused: %s", remoteReasonText(rep.Reason))
 	}
 	if attended && !rep.AttendedView {
 		return nil, errors.New("session: host does not support required attended viewing")
@@ -156,6 +158,24 @@ func dialCapabilities(conn net.Conn, nodeName string, verify func(HelloReply, ne
 	m.start()
 	success = true
 	return m, nil
+}
+
+// remoteReasonText bounds explanation text written by the other endpoint
+// before it becomes local error text. A reply may fill a 1 MiB frame and carry
+// terminal control or bidirectional-override characters; callers print errors.
+func remoteReasonText(s string) string {
+	const limit = 200
+	out := make([]rune, 0, limit)
+	for _, r := range s {
+		if len(out) == limit {
+			break
+		}
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == utf8.RuneError {
+			r = '?'
+		}
+		out = append(out, r)
+	}
+	return string(out)
 }
 
 // Listen waits for one session on ln, performs the handshake, and asks

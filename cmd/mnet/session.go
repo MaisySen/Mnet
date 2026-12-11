@@ -401,21 +401,22 @@ func sessionLog() {
 			continue
 		}
 		when := ev.At.Local().Format("2006-01-02 15:04:05")
-		out := fmt.Sprintf("%s  %-7s %-20s %-12s", when, sessionLogText(ev.Event, 16), sessionLogText(ev.Viewer, 64), sessionLogText(ev.SourceIP, 64))
+		out := fmt.Sprintf("%s  %-7s %-20s %-12s", when, sessionTerminalText(ev.Event, 16), sessionTerminalText(ev.Viewer, 64), sessionTerminalText(ev.SourceIP, 64))
 		if ev.Duration != "" {
-			out += "  " + sessionLogText(ev.Duration, 32)
+			out += "  " + sessionTerminalText(ev.Duration, 32)
 		}
 		if ev.Reason != "" {
-			out += "  " + sessionLogText(ev.Reason, 256)
+			out += "  " + sessionTerminalText(ev.Reason, 256)
 		}
 		fmt.Println(out)
 	}
 }
 
-// sessionLogText keeps one audit record on one terminal line. Refusals record
-// the name an unverified socket claimed, so stored text is never trusted to be
-// free of escape sequences, line breaks or bidirectional overrides.
-func sessionLogText(s string, limit int) string {
+// sessionTerminalText keeps peer-written text on one bounded terminal line.
+// Audit refusals record the name an unverified socket claimed and chat lines
+// come from the remote host, so neither is trusted to be free of escape
+// sequences, line breaks or bidirectional overrides.
+func sessionTerminalText(s string, limit int) string {
 	var out []rune
 	for _, r := range s {
 		if len(out) == limit {
@@ -452,7 +453,8 @@ func wireViewerAuthorized(v *session.Viewer, name, saveDir string, access *cliSe
 		if access.denied.Load() {
 			return
 		}
-		fmt.Printf("\n%s: %s\n> ", cm.From, cm.Text)
+		// Host-written text: keep it one bounded, printable terminal line.
+		fmt.Printf("\n%s: %s\n> ", sessionTerminalText(cm.From, 64), sessionTerminalText(cm.Text, 4096))
 	})
 }
 
