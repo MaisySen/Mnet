@@ -154,6 +154,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/admin", s.handleDashboardPage)
 	mux.HandleFunc("/admin/", s.handleAdminSubtree)
 	mux.HandleFunc("/join/approve", s.handleApprovePage)
+	mux.HandleFunc("/invite", s.handleInvitePage)
 	mux.HandleFunc("/oidc/start", s.startLim.limit(s.handleOIDCStart))
 	mux.HandleFunc("/oidc/callback", s.handleOIDCCallback)
 	mux.HandleFunc("/api/join", s.joinLim.limit(s.handleJoin))

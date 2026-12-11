@@ -8,7 +8,7 @@ import {join} from 'node:path';
 import {createServer} from 'node:net';
 import {setTimeout as delay} from 'node:timers/promises';
 const dir=mkdtempSync(join(tmpdir(),'mnet-dashboard-'));
-let control,second,chrome,ws;let sequence=0;const pending=new Map();
+let control,second,chrome,ws;let sequence=0;const pending=new Map(),requests=[];
 async function port(){const s=createServer();await new Promise(r=>s.listen(0,'127.0.0.1',r));const p=s.address().port;await new Promise(r=>s.close(r));return p;}
 async function until(fn,description,budget=15000){const end=Date.now()+budget;let last;while(Date.now()<end){try{const value=await fn();if(value)return value;}catch(e){last=e;}await delay(50);}throw new Error('Timed out: '+description+(last?' '+last.message:''));}
 async function cdp(method,params={}){const id=++sequence;const p=new Promise((resolve,reject)=>pending.set(id,{resolve,reject}));ws.send(JSON.stringify({id,method,params}));return p;}
@@ -26,7 +26,7 @@ try{
  let target;
  try{target=await until(async()=>{if(chrome.exitCode!==null)throw new Error('Chrome exited '+chrome.exitCode);const tabs=await(await fetch('http://127.0.0.1:'+debugPort+'/json')).json();return tabs.find(t=>t.type==='page');},'Chrome target',30000);}
  catch(error){throw new Error(error.message+'; Chrome startup diagnostics: '+chromeErrors);}
- ws=new WebSocket(target.webSocketDebuggerUrl);await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j;});ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id&&pending.has(m.id)){const p=pending.get(m.id);pending.delete(m.id);m.error?p.reject(new Error(m.error.message)):p.resolve(m.result);}};
+ ws=new WebSocket(target.webSocketDebuggerUrl);await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j;});ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id&&pending.has(m.id)){const p=pending.get(m.id);pending.delete(m.id);m.error?p.reject(new Error(m.error.message)):p.resolve(m.result);}else if(m.method==='Network.requestWillBeSent')requests.push(m.params.request);};
  await cdp('Page.enable');await cdp('Runtime.enable');await cdp('Network.enable');
  const initialFault=await cdp('Page.addScriptToEvaluateOnNewDocument',{source:`window.initialStateFetch=fetch;window.fetch=(input,options)=>input==='/admin/api/state'?Promise.resolve(new Response('{}',{status:503})):initialStateFetch(input,options);`});
  await cdp('Page.navigate',{url:base+'/admin'});
@@ -805,6 +805,97 @@ try{
  await js(`window.queueConfirm=window.confirm;window.confirm=()=>true;document.getElementById(${JSON.stringify(waitingRow)}).querySelector('button').click();window.confirm=queueConfirm`);
  await until(()=>js(`!rowAction && /request completed/.test(document.querySelector('#rowActionMsg').textContent) && document.querySelectorAll('#nodes tbody button').length===2`),'approval after storage recovered');
  if(!existsSync(secondState))throw new Error('recovered approval was not written to the state file');
+
+
+ // The invite page is what the other person opens. The network and key sit
+ // after '#', so the server never receives them: the page is static and
+ // decides in the browser. It must build the app link and the one command
+ // from its own address, refuse a damaged link without offering a button,
+ // and send nothing anywhere. The key here only has the right shape.
+ const inviteKey='mnet_'+'Ab3_-'.repeat(7),inviteLink=base+'/invite#n=fixture&k='+inviteKey;
+ const realClick=async selector=>{const p=await js(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};})()`);for(const type of ['mousePressed','mouseReleased'])await cdp('Input.dispatchMouseEvent',{type,x:p.x,y:p.y,button:'left',clickCount:1});};
+ const inviteState=()=>js(`(()=>{const shown=id=>{const e=document.getElementById(id);return !!e && !e.hidden && e.getBoundingClientRect().height>0;};const open=document.getElementById('open');return {ready:shown('ready'),broken:shown('broken'),heading:document.querySelector('h1').textContent,href:open?open.getAttribute('href'):null,command:document.getElementById('command')?.textContent||'',actions:Array.from(document.querySelectorAll('main a,main button')).filter(e=>e.getBoundingClientRect().height>0).map(e=>e.textContent.trim()),text:document.querySelector('main').innerText};})()`);
+ await cdp('Browser.grantPermissions',{origin:base,permissions:['clipboardReadWrite','clipboardSanitizedWrite']});
+ await cdp('Emulation.setFocusEmulationEnabled',{enabled:true});
+ requests.length=0;
+ await cdp('Page.navigate',{url:inviteLink});
+ await until(async()=>(await inviteState()).ready,'invite page shows a usable invite');
+ const invited=await inviteState();
+ if(invited.broken || !/invited to a private network named fixture/.test(invited.heading))throw new Error('invite page does not name the network: '+JSON.stringify(invited.heading));
+ if(invited.href!=='mnet://invite?s=http%3A%2F%2F127.0.0.1%3A'+controlPort+'&n=fixture&k='+inviteKey)throw new Error('Open in Mnet does not carry this server, network and key: '+invited.href);
+ if(invited.command!=='mnet up "'+inviteLink+'"')throw new Error('computer command is not mnet up with this page address: '+invited.command);
+ if(JSON.stringify(invited.actions)!==JSON.stringify(['Open in Mnet','Copy command','Copy invite link']))throw new Error('invite page actions are not the three expected, primary first: '+JSON.stringify(invited.actions));
+ if(!/Install Mnet/.test(invited.text) || !/On a computer/.test(invited.text) || /incomplete/i.test(invited.text))throw new Error('invite page steps are wrong: '+invited.text);
+ if(!await js(`(()=>{const open=document.getElementById('open');return getComputedStyle(open).backgroundColor==='rgb(0, 102, 204)' && Array.from(document.querySelectorAll('main button')).every(b=>getComputedStyle(b).backgroundColor!=='rgb(0, 102, 204)');})()`))throw new Error('invite page has more than one primary action');
+ for(const [width,height,scale] of [[320,720,''],[360,800,''],[412,915,''],[320,720,'200%']]){
+  await cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:true});
+  await js(`document.documentElement.style.fontSize=${JSON.stringify(scale)};window.scrollTo(0,0)`);
+  const fit=await js(`({page:document.documentElement.scrollWidth,targets:['open','copyCommand','copyLink'].map(id=>{const r=document.getElementById(id).getBoundingClientRect();return {id,left:Math.round(r.left),right:Math.round(r.right),height:Math.round(r.height)};})})`);
+  if(!(fit.page<=width && fit.targets.every(t=>t.left>=0 && t.right<=width && t.height>=44)))throw new Error('invite page does not fit '+width+'px'+(scale?' at '+scale+' text':'')+': '+JSON.stringify(fit));
+  await shot('invite-page-valid-'+width+(scale?'-large':''));
+ }
+ await js(`document.documentElement.style.fontSize=''`);
+ await cdp('Emulation.setEmulatedMedia',{features:[{name:'forced-colors',value:'active'}]});
+ if(!await js(`['open','copyCommand','copyLink'].every(id=>getComputedStyle(document.getElementById(id)).borderTopStyle==='solid')`))throw new Error('invite page actions lose their outline in forced colors');
+ await shot('invite-page-valid-forced-colors-320');
+ await cdp('Emulation.setEmulatedMedia',{features:[]});
+ await cdp('Emulation.clearDeviceMetricsOverride');
+ await shot('invite-page-valid-desktop');
+ await realClick('#copyCommand');
+ await until(()=>js(`/copied/i.test(document.getElementById('copied').textContent)`),'command copy confirmed');
+ if(await js(`navigator.clipboard.readText()`)!==invited.command)throw new Error('Copy command put something else on the clipboard');
+ await realClick('#copyLink');
+ await until(()=>js(`/link copied/i.test(document.getElementById('copied').textContent)`),'link copy confirmed');
+ if(await js(`navigator.clipboard.readText()`)!==inviteLink)throw new Error('Copy invite link put something else on the clipboard');
+ if(!await js(`document.getElementById('copied').getAttribute('role')==='status' && document.getElementById('copied').getAttribute('aria-live')==='polite'`))throw new Error('copy result is not announced');
+ // A browser that refuses clipboard access must leave the text selected and say so.
+ await js(`window.inviteClipboard=navigator.clipboard.writeText;navigator.clipboard.writeText=()=>Promise.reject(new Error('fixture refusal'));void 0`);
+ await realClick('#copyCommand');
+ await until(()=>js(`/select/i.test(document.getElementById('copied').textContent)`),'refused copy explained');
+ if(await js(`getSelection().toString()`)!==invited.command)throw new Error('refused copy did not leave the command selected');
+ // Keyboard order follows reading order: the app button, then the two copies.
+ // A fresh load, so Tab starts from the top of the page and not from the last click.
+ await cdp('Page.reload');
+ await until(async()=>(await inviteState()).ready,'invite page reloaded');
+ const inviteTabs=[];
+ for(let i=0;i<3;i++){await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});inviteTabs.push(await js(`document.activeElement.id`));}
+ if(inviteTabs.join()!=='open,copyCommand,copyLink')throw new Error('invite page keyboard order is '+inviteTabs.join());
+ if(!await js(`getComputedStyle(document.activeElement).outlineStyle==='solid' && parseFloat(getComputedStyle(document.activeElement).outlineWidth)>=2`))throw new Error('invite page focus is not visible');
+ // A changed address is read again without a reload, and every damaged
+ // form gets the same plain refusal with nothing to press.
+ const damaged=['','#','#n=fixture','#k='+inviteKey,'#n=Fixture&k='+inviteKey,'#n=home%20network&k='+inviteKey,'#n=-fixture&k='+inviteKey,'#n='+'a'.repeat(33)+'&k='+inviteKey,'#n=fixture&k=not-a-key','#n=fixture&k=mnet_short','#n=fixture&k='+inviteKey+'!','#n=fixture&k='+inviteKey+'&n=other','#n=fixture&k='+inviteKey+'&k='+inviteKey,'#n=fixture&k='+inviteKey+'A'.repeat(600),'#n=%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E&k='+inviteKey];
+ for(const fragment of damaged){
+  await cdp('Page.navigate',{url:base+'/invite'+fragment});
+  await until(async()=>(await js(`location.hash`))===(fragment==='#'?'':fragment) && (await inviteState()).broken,'damaged invite refused: '+fragment.slice(0,40));
+  const refused=await inviteState();
+  if(refused.ready || refused.href!==null || refused.command || refused.actions.length || !/incomplete/i.test(refused.heading) || !/ask/i.test(refused.text) || !/new one/i.test(refused.text) || refused.text.includes(inviteKey) || /img|onerror|Fixture/.test(refused.text))throw new Error('damaged invite '+fragment.slice(0,40)+' is not a plain refusal: '+JSON.stringify(refused));
+  if(await js(`!!document.querySelector('main img')`))throw new Error('invite page parsed address text as markup');
+ }
+ await cdp('Emulation.setDeviceMetricsOverride',{width:360,height:800,deviceScaleFactor:1,mobile:true});
+ if(!await js(`document.documentElement.scrollWidth<=360`))throw new Error('incomplete invite overflows 360px');
+ await shot('invite-page-incomplete-360');
+ await cdp('Emulation.clearDeviceMetricsOverride');
+ // Repairing the address in place brings the invite back.
+ await js(`location.hash='n=fixture&k=${inviteKey}'`);
+ await until(async()=>{const s=await inviteState();return s.ready && !s.broken && s.command==='mnet up "'+inviteLink+'"';},'repaired address accepted without reload');
+ // With scripts off the page still says what to do with its address.
+ await cdp('Emulation.setScriptExecutionDisabled',{value:true});
+ await cdp('Page.navigate',{url:base+'/invite?noscript=1#n=fixture&k='+inviteKey});
+ const plain=await until(async()=>{const root=await cdp('DOM.getDocument',{depth:-1});const text=JSON.stringify(root);return text.includes('under Join with an invite')?text:null;},'invite page without scripts');
+ const plainAX=(await cdp('Accessibility.getFullAXTree')).nodes.filter(n=>!n.ignored).map(n=>n.name?.value||'').join(' | ');
+ if(!plainAX.includes("Copy this page's address and paste it into Mnet under Join with an invite.") || /Open in Mnet|Copy command|incomplete/.test(plainAX))throw new Error('invite page without scripts shows the wrong state: '+plainAX);
+ await cdp('Emulation.setDeviceMetricsOverride',{width:360,height:800,deviceScaleFactor:1,mobile:true});
+ await shot('invite-page-noscript-360');
+ await cdp('Emulation.clearDeviceMetricsOverride');
+ await cdp('Emulation.setScriptExecutionDisabled',{value:false});
+ // Every request these pages caused was the page itself, and none carried
+ // the network or the key. Chrome reports the fragment beside the URL; the
+ // URL it sends has none.
+ const inviteRequests=requests.filter(r=>r.url.startsWith(base));
+ if(!inviteRequests.length || inviteRequests.some(r=>r.method!=='GET' || new URL(r.url).pathname!=='/invite' || r.url.includes('#') || r.url.includes(inviteKey) || r.url.includes('fixture') || r.postData || (r.headers.Referer||'').includes(inviteKey)))throw new Error('invite page sent something other than its own address: '+JSON.stringify(inviteRequests.map(r=>[r.method,r.url])));
+ if(requests.some(r=>!r.url.startsWith(base)))throw new Error('invite page loaded something from elsewhere: '+JSON.stringify(requests.filter(r=>!r.url.startsWith(base)).map(r=>r.url)));
+ const inviteHead=await fetch(base+'/invite');
+ if(inviteHead.headers.get('content-security-policy')!=="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'" || inviteHead.headers.get('cache-control')!=='no-store' || inviteHead.headers.get('referrer-policy')!=='no-referrer')throw new Error('invite page headers are wrong');
 
  console.log('PASS real Chrome dashboard: persistent operator sign-out/retry, pending duplicate guard, no backend-detail feedback and actual committed-logout/lost-response inactive-session recovery, membership pending duplicate/read/refresh locks, rejected-draft recovery, failed inspection and failed-sign-out/late-write guard, mobile labeled device/pending/key records and desktop table/AX-role preservation, literal ID listeners, failed-sign-out action recovery, initial read recovery, stale/malformed latest-state locking with draft retention and explicit retry, older-failure suppression, reviewed/cancelled/stale device-key actions, pending/rerender/duplicate guards, rejected and uncertain states, failed and explicit inspection, real committed-key-deletion lost-response inspection without repeat, guarded creation/rejection/uncertain-outcome inspection and draft cleanup, key draft-target retention, contextual accessibility-tree action names, row refresh/removal focus retention, actual malformed-rule refusal with prior-policy and rejected-draft retention, policy read/edit/refresh/target/reload/save-uncertainty/logout guards, keyboard/focus transitions, pending-submit guard, rejected-password versus unavailable-service recovery, enlarged retry button, refresh focus retention, login visibility, same-origin sign-in, network/key render, actual scoped membership reads, reviewed manual grant/cancel/unchecked rejection, cancel/confirmed removal and refresh, lost-committed-response inspection, stale row/confirmation guard, HTML-as-text, empty grants, failed-read clear/retry, invalid-response handling, same-network out-of-order reads, network-switch/logout late-result suppression, expiry boundaries, sign-out, cleared populated private UI, delayed-refresh suppression and logged-out token replay and non-authorizing device-request guidance');
 }finally{ws?.close();await Promise.all([stopChild(chrome),stopChild(control),stopChild(second)]);rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
