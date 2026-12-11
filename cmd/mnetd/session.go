@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"fintex.au/mnet/internal/daemon"
 	"fintex.au/mnet/internal/session"
@@ -47,8 +49,26 @@ type sessionLogger struct {
 	path string
 }
 
+// auditPeerText bounds a peer-supplied label before it is stored. A refusal
+// records the name an unverified socket claimed, which may be 16 KiB of hello
+// metadata chosen to rewrite a terminal or imitate another audit line.
+func auditPeerText(s string) string {
+	var out []rune
+	for _, r := range s {
+		if len(out) == 64 {
+			break
+		}
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == utf8.RuneError {
+			r = '?'
+		}
+		out = append(out, r)
+	}
+	return string(out)
+}
+
 func (l *sessionLogger) log(ev sessionAudit) {
 	ev.At = time.Now().UTC()
+	ev.Viewer = auditPeerText(ev.Viewer)
 	b, err := json.Marshal(ev)
 	if err != nil {
 		return
