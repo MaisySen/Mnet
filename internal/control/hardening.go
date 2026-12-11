@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/time/rate"
 )
@@ -168,10 +169,25 @@ type auditEvent struct {
 	OK     bool      `json:"ok"`
 }
 
+// maxAuditField bounds each caller-influenced audit string. Refused joins
+// record names taken from an unauthenticated request body.
+const maxAuditField = 256
+
+// auditText cuts s to at most max bytes without splitting a character.
+func auditText(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	for max > 0 && !utf8.RuneStart(s[max]) {
+		max--
+	}
+	return s[:max] + "..."
+}
+
 // audit appends one event to the audit log. Write failures go to the
 // server log only; auditing must never break the request it records.
 func (s *Server) audit(r *http.Request, event, actor, detail string, ok bool) {
-	ev := auditEvent{At: time.Now().UTC(), Event: event, Actor: actor, Detail: detail, OK: ok}
+	ev := auditEvent{At: time.Now().UTC(), Event: event, Actor: auditText(actor, maxAuditField), Detail: auditText(detail, maxAuditField), OK: ok}
 	if r != nil {
 		ev.IP = s.clientAddress(r)
 	}

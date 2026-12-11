@@ -194,7 +194,8 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 	req.NodeToken = r.Header.Get("X-Node-Token")
 	resp, err := s.store.Join(req)
 	if err != nil {
-		s.audit(r, "join", req.Name, req.Network+": "+err.Error(), false)
+		// Valid network names and IDs are far shorter; keep the reason readable.
+		s.audit(r, "join", req.Name, auditText(req.Network, 64)+": "+err.Error(), false)
 		s.metrics.bump(&s.metrics.JoinsFailed)
 		switch err {
 		case ErrUnauthorized:

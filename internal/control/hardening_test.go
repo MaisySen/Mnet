@@ -142,3 +142,42 @@ func TestAuditWritesJSONLines(t *testing.T) {
 		t.Fatalf("audit path: %q", s.auditPath)
 	}
 }
+
+// A refused join is audited with the caller's own name and network strings.
+// No credential is needed to reach that path, so the record must not grow
+// with the request body.
+func TestAuditBoundsCallerSuppliedJoinFields(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir + "/state.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _, err := NewServer(st, nil, "https://example.test", "pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	huge := strings.Repeat("a", 400<<10)
+	r := httptest.NewRequest("POST", "/api/join", strings.NewReader(`{"network":"`+huge+`","name":"`+huge+`","pubkey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`))
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, r)
+	if rec.Code != 400 {
+		t.Fatalf("oversized join fields: %d", rec.Code)
+	}
+	data, err := os.ReadFile(dir + "/state.json.audit.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ev auditEvent
+	if err := json.Unmarshal(data, &ev); err != nil {
+		t.Fatalf("audit line not json: %v", err)
+	}
+	if ev.Event != "join" || ev.OK || !strings.HasPrefix(ev.Actor, "aaaa") || !strings.HasPrefix(ev.Detail, "aaaa") {
+		t.Fatalf("refused join not recorded: %.200s", data)
+	}
+	if !strings.HasSuffix(ev.Detail, ": "+ErrBadName.Error()) {
+		t.Fatalf("refusal reason lost: %q", ev.Detail)
+	}
+	if len(data) > 2048 {
+		t.Fatalf("one refused join wrote %d audit bytes", len(data))
+	}
+}
