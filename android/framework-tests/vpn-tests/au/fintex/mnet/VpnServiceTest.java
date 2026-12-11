@@ -23,8 +23,10 @@ public class VpnServiceTest {
   @Implementation protected VpnService.Builder addAddress(String address,int prefix){addresses.add(address+"/"+prefix);return real;}
   @Implementation protected VpnService.Builder addRoute(String address,int prefix){routes.add(address+"/"+prefix);return real;}
   @Implementation protected VpnService.Builder addDnsServer(String address){resolvers.add(address);return real;}
+  static volatile boolean refused;
   @Implementation protected android.os.ParcelFileDescriptor establish()throws java.io.IOException{
-   return new android.os.ParcelFileDescriptor(new java.io.FileDescriptor());
+   // Android returns null when the app is not prepared, or the permission was taken away.
+   return refused?null:new android.os.ParcelFileDescriptor(new java.io.FileDescriptor());
   }
  }
  @Implements(android.os.ParcelFileDescriptor.class) public static class FakeDescriptor {
@@ -32,7 +34,7 @@ public class VpnServiceTest {
   @Implementation protected void close(){}
  }
  private MnetVpnService service;
- @Before public void create(){MnetVpnService.statusPollMillis=20;FakeBuilder.addresses.clear();FakeBuilder.routes.clear();FakeBuilder.resolvers.clear();Mode.managed=false;service=Robolectric.buildService(MnetVpnService.class).create().get();}
+ @Before public void create(){MnetVpnService.statusPollMillis=20;FakeBuilder.refused=false;FakeBuilder.addresses.clear();FakeBuilder.routes.clear();FakeBuilder.resolvers.clear();Mode.managed=false;service=Robolectric.buildService(MnetVpnService.class).create().get();}
  @After public void destroy()throws Exception{service.onDestroy();awaitWorker();mobile.Mobile.factory=mobile.Node::new;Mode.managed=false;MnetVpnService.statusPollMillis=1000;}
  private Thread worker()throws Exception{java.lang.reflect.Field f=MnetVpnService.class.getDeclaredField("worker");f.setAccessible(true);return(Thread)f.get(service);}
  // Go's Prepare is a native call: interrupting the Java thread does not end it.
@@ -166,7 +168,7 @@ public class VpnServiceTest {
   org.json.JSONObject last=new org.json.JSONObject(lastPublished());
   assertEquals("down",last.getString("status"));assertEquals("https://control.invalid/approve/fixture",last.getString("approval_url"));
   assertTrue(last.getString("last_error"),last.getString("last_error").contains("not approved in time"));
-  assertFalse("engine jargon shown instead of the cause",last.getString("last_error").contains("deadline"));
+  assertFalse("engine jargon shown instead of the cause",last.getString("last_error").contains("deadline"));assertEquals("approval-timeout",last.optString("failure"));
  }
  @Test public void disconnectDuringApprovalWaitEndsWithDown()throws Exception{
   configure();java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(1),release=new java.util.concurrent.CountDownLatch(1);
@@ -262,6 +264,50 @@ public class VpnServiceTest {
   awaitWorker();
   assertEquals(Service.START_STICKY,service.onStartCommand(null,0,3));
   assertTrue("reconnect after a disconnect did not start",second.await(5,java.util.concurrent.TimeUnit.SECONDS));assertFalse(published("Previous VPN worker is still stopping"));
+ }
+ private org.json.JSONObject lastStatus()throws Exception{return new org.json.JSONObject(lastPublished());}
+ // The engine says why it failed with a code (mobile/failure.go). The page words it from that.
+ @Test public void engineFailureIsPublishedWithItsCodeAndNoAddress()throws Exception{
+  configure();
+  mobile.Node refused=new mobile.Node(){@Override public String prepare(String a,String b,String c,String d){failureCode="key-rejected";throw new IllegalStateException("join: Post \"https://control.invalid/api/join?token=fixture-secret\": control: forbidden");}};
+  mobile.Mobile.factory=()->refused;service.onStartCommand(null,0,1);awaitWorker();
+  org.json.JSONObject last=lastStatus();assertEquals("down",last.getString("status"));
+  assertEquals("key-rejected",last.optString("failure"));
+  assertTrue(last.getString("last_error"),last.getString("last_error").contains("control: forbidden"));
+  assertFalse("an address that can carry a credential was published",lastPublished().contains("fixture-secret")||lastPublished().contains("https:"));
+  assertFalse(MnetVpnService.lastStatus().contains("fixture-secret"));
+ }
+ @Test public void engineFailureWithoutACodeIsPublishedAsOther()throws Exception{
+  configure();
+  mobile.Mobile.factory=()->new mobile.Node(){@Override public String prepare(String a,String b,String c,String d){throw new IllegalStateException("fixture engine fault");}};
+  service.onStartCommand(null,0,1);awaitWorker();
+  assertEquals("other",lastStatus().optString("failure"));assertTrue(lastStatus().getString("last_error").contains("fixture engine fault"));
+ }
+ @Test public void failuresThisServiceExplainsCarryTheirOwnCode()throws Exception{
+  service.getSharedPreferences("mnet",0).edit().clear().apply();
+  service.onStartCommand(null,0,1);awaitWorker();
+  assertEquals("setup",lastStatus().optString("failure"));assertTrue(lastStatus().getString("last_error").contains("configure a control server"));
+  configure();FakeBuilder.refused=true;mobile.Mobile.factory=mobile.Node::new;
+  service.onStartCommand(null,0,2);awaitWorker();
+  assertEquals("vpn-refused",lastStatus().optString("failure"));
+  assertTrue(lastStatus().getString("last_error"),lastStatus().getString("last_error").contains("always-on"));
+  FakeBuilder.refused=false;
+  mobile.Mobile.factory=()->new mobile.Node(){@Override public String status(){return "{\"status\":\"up\",\"dns_ready\":false}";}};
+  service.onStartCommand(null,0,3);awaitWorker();
+  assertEquals("dns-unavailable",lastStatus().optString("failure"));assertTrue(lastStatus().getString("last_error").contains("Private DNS is unavailable"));
+ }
+ @Test public void deniedApprovalIsNotReportedAsATimeoutAndDropsItsDeadLink()throws Exception{
+  configure();java.util.concurrent.CountDownLatch release=new java.util.concurrent.CountDownLatch(1);
+  mobile.Node denied=new mobile.Node(){
+   @Override public String prepare(String a,String b,String c,String d){heldLikeNative(release);failureCode="approval-denied";throw new IllegalStateException("approval request was denied or removed on the control plane; start again to submit a new request");}
+   @Override public String status(){return "{\"status\":\"waiting-approval\",\"approval_url\":\"https://control.invalid/approve/fixture\"}";}
+  };
+  mobile.Mobile.factory=()->denied;
+  try{service.onStartCommand(null,0,1);assertTrue(awaitPublished("approve/fixture"));}
+  finally{release.countDown();awaitWorker();}
+  org.json.JSONObject last=lastStatus();assertEquals("approval-denied",last.optString("failure"));
+  assertFalse("a denied request kept its dead approval link",last.has("approval_url"));
+  assertFalse(last.getString("last_error"),last.getString("last_error").contains("not approved in time"));
  }
  @Test public void manualNotificationHasDisconnectAndActionStops()throws Exception{
   Notification n=notification();assertNotNull(n.actions);assertEquals(1,n.actions.length);

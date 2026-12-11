@@ -56,7 +56,7 @@ public class MnetVpnService extends VpnService {
                 Node current = node;
                 if (current != null) {
                     try { broadcast(checkedConnectionStatus(current.status())); }
-                    catch (Exception failure) { stopMesh("Private DNS is unavailable. Mnet stopped the VPN; retry setup."); }
+                    catch (Exception failure) { stopMesh("dns-unavailable", "Private DNS is unavailable. Mnet stopped the VPN; retry setup.", null); }
                 }
                 return START_STICKY;
             }
@@ -68,7 +68,7 @@ public class MnetVpnService extends VpnService {
         }
         VpnWorkerGate.Ticket acquired = WORKERS.begin();
         if (acquired == null) {
-            broadcast("{\"status\":\"down\",\"last_error\":\"Previous VPN worker is still stopping. Retry after it exits.\"}");
+            broadcast("{\"status\":\"down\",\"failure\":\"busy\",\"last_error\":\"Previous VPN worker is still stopping. Retry after it exits.\"}");
             return START_NOT_STICKY;
         }
         dnsFailureCategory = "none";
@@ -101,12 +101,17 @@ public class MnetVpnService extends VpnService {
         boolean joined = false;
         try {
             SharedPreferences prefs = getSharedPreferences("mnet", MODE_PRIVATE);
-            VpnStartupConfig config = new VpnStartupConfig(
-                    prefs.getString("server", ""), prefs.getString("network", ""),
-                    prefs.getString("authkey", ""), prefs.getString("name", android.os.Build.MODEL),
-                    prefs.getString("exitnode", ""));
+            VpnStartupConfig config;
+            try {
+                config = new VpnStartupConfig(
+                        prefs.getString("server", ""), prefs.getString("network", ""),
+                        prefs.getString("authkey", ""), prefs.getString("name", android.os.Build.MODEL),
+                        prefs.getString("exitnode", ""));
+            } catch (IllegalArgumentException incomplete) {
+                throw new Refusal("setup", incomplete.getMessage());
+            }
             if (!prefs.getBoolean(VPN_DISCLOSURE_KEY, false)) {
-                throw new IllegalStateException("Open Mnet and accept the VPN data disclosure before connecting.");
+                throw new Refusal("setup", "Open Mnet and accept the VPN data disclosure before connecting.");
             }
             String server = config.server;
             String network = config.network;
@@ -134,7 +139,8 @@ public class MnetVpnService extends VpnService {
                     .addDnsServer("198.18.0.53");
             ParcelFileDescriptor pfd = b.establish();
             if (pfd == null) {
-                throw new IllegalStateException("System refused the VPN interface. Check VPN consent in Android settings.");
+                throw new Refusal("vpn-refused", "Android did not let Mnet start the VPN. Open Mnet and tap Connect to allow it again. "
+                        + "If another VPN is set to always-on in Android Settings, turn that off first.");
             }
             if (!WORKERS.active(run)) {
                 pfd.close();
@@ -147,11 +153,20 @@ public class MnetVpnService extends VpnService {
             if (WORKERS.active(run)) broadcastLoop(run, localNode);
         } catch (Exception e) {
             String msg = e.getMessage() == null ? e.toString() : e.getMessage();
+            // This service's own refusals name their cause. Anything else ended
+            // inside the engine, which reports why with a code (mobile/failure.go).
+            String code = e instanceof Refusal ? ((Refusal) e).code : engineFailure(localNode);
             String link = joined ? null : approval.get();
-            // The engine gives up waiting after 90 seconds. Say so, and keep the link.
-            if (link != null) msg = "This device was not approved in time. Ask your network administrator to approve it, then connect again.";
+            if ("approval-denied".equals(code)) {
+                // The administrator declined, so the request and its link are gone.
+                link = null;
+            } else if (link != null) {
+                // The engine gives up waiting after 90 seconds. Say so, and keep the link.
+                code = "approval-timeout";
+                msg = "This device was not approved in time. Ask your network administrator to approve it, then connect again.";
+            }
             Log.e(TAG, "mesh failed; details stay in private app status");
-            if (WORKERS.active(run)) stopMesh(msg, link);
+            if (WORKERS.active(run)) stopMesh(code, msg, link);
         } finally {
             try {
                 if (localNode != null) localNode.close();
@@ -163,6 +178,22 @@ public class MnetVpnService extends VpnService {
                 }
                 WORKERS.finish(run);
             }
+        }
+    }
+
+    // A stop this service explains in its own words, with the code the page
+    // recognises as already being plain text.
+    private static final class Refusal extends IllegalStateException {
+        final String code;
+        Refusal(String code, String message) { super(message); this.code = code; }
+    }
+
+    private static String engineFailure(Node failed) {
+        try {
+            String code = failed == null ? null : failed.lastFailureCode();
+            return code == null || code.isEmpty() ? "other" : code;
+        } catch (RuntimeException unavailable) {
+            return "other";
         }
     }
 
@@ -229,7 +260,7 @@ public class MnetVpnService extends VpnService {
         if ("up".equals(st.optString("status")) && !st.optBoolean("dns_ready", false)) {
             String category = st.optString("dns_failure", "other");
             dnsFailureCategory = "permission".equals(category) || "address".equals(category) || "occupied".equals(category) ? category : "other";
-            throw new IllegalStateException("Private DNS is unavailable. Mnet stopped the VPN instead of leaving a broken resolver. Retry setup; connection recovery is not yet verified on this device.");
+            throw new Refusal("dns-unavailable", "Private DNS is unavailable. Mnet stopped the VPN instead of leaving a broken resolver. Retry setup; connection recovery is not yet verified on this device.");
         }
         return json;
     }
@@ -291,16 +322,12 @@ public class MnetVpnService extends VpnService {
     }
 
     private void stopMesh() {
-        stopMesh(null, null);
+        stopMesh(null, null, null);
     }
 
-    private void stopMesh(String lastError) {
-        stopMesh(lastError, null);
-    }
-
-    // stopMesh tears the tunnel down. A failure reason is kept in the
-    // final broadcast so the activity shows it instead of a bare down.
-    private void stopMesh(String lastError, String approvalUrl) {
+    // stopMesh tears the tunnel down. A failure reason and its code are kept in
+    // the final broadcast so the activity explains it instead of a bare down.
+    private void stopMesh(String failure, String lastError, String approvalUrl) {
         Node stopping;
         Thread stopped;
         synchronized (this) {
@@ -318,7 +345,9 @@ public class MnetVpnService extends VpnService {
         stopForeground(true);
         stopSelf();
         if (lastError != null) {
-            broadcast("{\"status\":\"down\",\"last_error\":" + JSONObject.quote(lastError)
+            // Engine wording can quote the request it made. An address may carry a credential.
+            broadcast("{\"status\":\"down\",\"failure\":" + JSONObject.quote(failure == null ? "other" : failure)
+                    + ",\"last_error\":" + JSONObject.quote(VpnPlatform.withoutAddresses(lastError))
                     + (approvalUrl == null ? "" : ",\"approval_url\":" + JSONObject.quote(approvalUrl)) + "}");
         } else {
             broadcast("{\"status\":\"down\"}");

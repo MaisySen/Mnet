@@ -174,7 +174,7 @@ public class MainActivityTest {
    controller.resume();
    assertEquals("stale success shown after returning","Not connected",text("connectionTitle"));
    assertFalse((Boolean)field("connected"));assertEquals("Connect",((Button)activity.findViewById(R.id.connect_button)).getText().toString());
-   assertTrue(text("status").contains("Fixture stopped while away"));
+   assertTrue(text("technicalDetail").contains("Fixture stopped while away"));
    controller.pause();MnetVpnService.lastStatus="{\"status\":\"up\"}";MnetVpnService.lastAlwaysOn=true;controller.resume();
    assertEquals("Connected",text("connectionTitle"));assertFalse(activity.findViewById(R.id.connect_button).isEnabled());
   }finally{MnetVpnService.lastStatus=null;MnetVpnService.lastAlwaysOn=false;}
@@ -188,7 +188,7 @@ public class MainActivityTest {
    assertEquals("Connecting",text("connectionTitle"));assertTrue((Boolean)field("connected"));
    status("joining",false);controller.pause();
    MnetVpnService.lastStatus="{\"status\":\"down\",\"last_error\":\"Join refused while away\"}";controller.resume();
-   assertEquals("Not connected",text("connectionTitle"));assertTrue(text("status").contains("Join refused while away"));
+   assertEquals("Not connected",text("connectionTitle"));assertTrue(text("technicalDetail").contains("Join refused while away"));
   }finally{MnetVpnService.lastStatus=null;}
  }
  @Test public void openSetupFormAndTypedDetailsSurviveRecreation()throws Exception{
@@ -227,6 +227,62 @@ public class MainActivityTest {
   status("down",false);((Button)activity.findViewById(R.id.connect_button)).performClick();
   assertNotNull(Shadows.shadowOf(activity).getNextStartedService());
   assertNull("a declined request must not be repeated on every connect",Shadows.shadowOf(activity).getLastRequestedPermission());
+ }
+ private void statusJson(String json)throws Exception{
+  ((BroadcastReceiver)field("statusReceiver")).onReceive(activity,new Intent(MnetVpnService.ACTION_STATUS).putExtra(MnetVpnService.EXTRA_STATUS,json));
+ }
+ private void openDetails()throws Exception{((Button)field("detailsAction")).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();}
+ // The engine reports why it failed with a code (mobile/failure.go). Its own wording is for support.
+ @Test public void engineFailuresAreExplainedInPlainWordsWithANextStep()throws Exception{
+  String[][] cases={{"server-unreachable","could not reach"},{"timeout","too long"},{"device-refused","refused this device"},
+   {"key-rejected","enrollment key was not accepted"},{"network-not-found","network with that name"},{"approval-denied","declined or removed"},
+   {"server-busy","busy"},{"server-error","had a problem"},{"request-rejected","device name"},{"other","could not connect"},{"a-code-from-a-newer-engine","could not connect"}};
+  for(String[] c:cases){
+   statusJson("{\"status\":\"down\",\"failure\":\""+c[0]+"\",\"last_error\":\"join: control: fixture engine wording\"}");
+   assertEquals("Not connected",text("connectionTitle"));
+   assertTrue(c[0]+" is explained as: "+text("connectionHint"),text("connectionHint").contains(c[1]));
+   assertTrue("no next step for "+c[0],text("connectionHint").contains("Connect"));
+   assertTrue("details do not repeat the explanation for "+c[0],text("status").contains(c[1]));
+   assertFalse("engine wording shown for "+c[0],text("status").contains("join:")||text("connectionHint").contains("join:"));
+   assertNotEquals("engine wording open by default for "+c[0],android.view.View.VISIBLE,((TextView)field("technicalDetail")).getVisibility());
+  }
+  assertEquals("View error details",((Button)field("detailsAction")).getText().toString());
+  openDetails();
+  assertEquals("the engine's own wording must stay available for support",android.view.View.VISIBLE,((TextView)field("technicalDetail")).getVisibility());
+  assertTrue(text("technicalDetail").contains("join: control: fixture engine wording"));
+  // The same failure reported again keeps what the person opened. A new one starts closed.
+  statusJson("{\"status\":\"down\",\"failure\":\"other\",\"last_error\":\"join: control: fixture engine wording\"}");
+  assertEquals(android.view.View.VISIBLE,((TextView)field("technicalDetail")).getVisibility());
+  statusJson("{\"status\":\"down\",\"failure\":\"other\",\"last_error\":\"a different fixture fault\"}");
+  assertNotEquals(android.view.View.VISIBLE,((TextView)field("technicalDetail")).getVisibility());
+  statusJson("{\"status\":\"down\"}");assertEquals("",text("technicalDetail"));assertEquals("Connect when you are ready.",text("connectionHint"));
+ }
+ @Test public void technicalDetailNeverShowsAnAddress()throws Exception{
+  statusJson("{\"status\":\"down\",\"failure\":\"server-unreachable\",\"last_error\":\"join: Post \\\"https://control.invalid/api/join?token=fixture-secret\\\": dial tcp: connection refused\"}");
+  openDetails();
+  String shown=text("technicalDetail")+text("status")+text("connectionHint");
+  assertTrue(shown,shown.contains("connection refused"));
+  assertFalse("an address that can carry a credential is on the page",shown.contains("fixture-secret")||shown.contains("https://")||shown.contains("control.invalid"));
+ }
+ // Sentences the VPN service wrote for the person are shown as written, with nothing hidden behind them.
+ @Test public void failureTheAppAlreadyExplainedIsShownAsWritten()throws Exception{
+  for(String code:new String[]{"setup","vpn-refused","dns-unavailable","approval-timeout","busy"}){
+   statusJson("{\"status\":\"down\",\"failure\":\""+code+"\",\"last_error\":\"Fixture sentence written for the person.\"}");
+   assertEquals("Fixture sentence written for the person.",text("connectionHint"));
+   assertTrue(text("status").contains("Fixture sentence written for the person."));
+   openDetails();assertNotEquals(android.view.View.VISIBLE,((TextView)field("technicalDetail")).getVisibility());
+  }
+ }
+ @Test public void engineErrorWhileConnectedStaysBehindDetails()throws Exception{
+  statusJson("{\"status\":\"up\",\"ipv4\":\"100.64.0.2\",\"last_error\":\"rejoin: control: http 500\"}");
+  assertEquals("Connected",text("connectionTitle"));assertEquals("This device is on your private network.",text("connectionHint"));
+  assertFalse(text("status").contains("rejoin"));assertTrue(text("status"),text("status").contains("reported a problem"));
+  assertEquals("View error details",((Button)field("detailsAction")).getText().toString());
+  openDetails();assertTrue(text("technicalDetail").contains("rejoin: control: http 500"));
+ }
+ @Test public void unreadableStatusIsNotPrintedRaw()throws Exception{
+  statusJson("{not json \"authkey\":\"fixture-secret\"");
+  assertFalse(text("status").contains("fixture-secret"));assertFalse(text("status").contains("{"));
  }
  @Test public void privacySupportRequiresUserActionAndDoesNotAttachSecrets() {
   ((Button)activity.findViewById(R.id.privacy_support_button)).performClick();

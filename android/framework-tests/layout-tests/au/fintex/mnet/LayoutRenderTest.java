@@ -112,7 +112,7 @@ public class LayoutRenderTest {
             status(a,"{\"status\":\"up\",\"ipv4\":\"100.64.0.2\",\"peers\":[{\"name\":\"Example laptop\",\"ipv4\":\"100.64.0.3\",\"online\":true}]}",true);
             assertFalse(a.findViewById(R.id.connect_button).isEnabled());
             capture(a,prefix+"-managed",width,height);
-            status(a,"{\"status\":\"down\",\"last_error\":\"The control server could not be reached. Check the server URL and your internet connection.\"}",false);
+            status(a,"{\"status\":\"down\",\"failure\":\"server-unreachable\",\"last_error\":\"join: control: request transport failed (details withheld to protect device credentials)\"}",false);
             scroll.scrollTo(0,0);capture(a,prefix+"-error",width,height);
             assertEquals("View error details",detailsAction.getText().toString());detailsAction.performClick();
             Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();layout(a,width,height);

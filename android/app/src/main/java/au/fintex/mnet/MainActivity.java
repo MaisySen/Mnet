@@ -28,7 +28,8 @@ public class MainActivity extends Activity {
     private EditText server, network, authKey, name, exitNode;
     private Button toggle, detailsAction;
     private TextView detailsHeading;
-    private TextView status, connectionTitle, connectionHint;
+    private TextView status, connectionTitle, connectionHint, technicalDetail;
+    private String openedDetail;
     private LinearLayout setupFields;
     private Button setupToggle;
     private android.widget.ScrollView page;
@@ -68,6 +69,11 @@ public class MainActivity extends Activity {
         detailsAction = AppUi.button(connection, "View connection details", false);
         detailsAction.setVisibility(android.view.View.GONE);
         detailsAction.setOnClickListener(v -> {
+            // The engine's own wording is for support. It opens only on request.
+            if (technicalDetail.getText().length() > 0) {
+                technicalDetail.setVisibility(android.view.View.VISIBLE);
+                openedDetail = technicalDetail.getText().toString();
+            }
             detailsHeading.requestFocus();
             page.post(() -> {
                 android.graphics.Rect bounds = new android.graphics.Rect();
@@ -150,6 +156,9 @@ public class MainActivity extends Activity {
         detailsHeading.setFocusableInTouchMode(true);
         status = AppUi.text(details, "No active connection. Your connection details will appear here.", 14, AppUi.MUTED, false);
         status.setTextIsSelectable(true);
+        technicalDetail = AppUi.text(details, "", 13, AppUi.MUTED, false);
+        technicalDetail.setTextIsSelectable(true);
+        technicalDetail.setVisibility(android.view.View.GONE);
         Button privacy = AppUi.button(root, "Privacy and support", false);
         privacy.setId(R.id.privacy_support_button);
         privacy.setOnClickListener(v -> showPrivacySupport());
@@ -351,10 +360,55 @@ public class MainActivity extends Activity {
 
     private static final String NOTIFICATIONS_ASKED_KEY = "notifications_asked";
 
+    // Words for the engine's failure codes (mobile/failure.go), each with the
+    // next step. Null for a code this build does not know.
+    static String failureText(String code) {
+        switch (code) {
+            case "server-unreachable": return "Mnet could not reach your network's server. Check this phone's internet connection and the server address in Connection settings, then tap Connect.";
+            case "timeout": return "The server took too long to answer. Check this phone's internet connection, then tap Connect.";
+            case "device-refused": return "The server refused this device. Ask your network administrator to check that it is still allowed, then tap Connect.";
+            case "key-rejected": return "The enrollment key was not accepted. It may be mistyped, already used or expired. Ask your network administrator for a new key, enter it in Connection settings, then tap Connect.";
+            case "network-not-found": return "The server has no network with that name. Check the network name in Connection settings, then tap Connect.";
+            case "approval-denied": return "The request to add this device was declined or removed. Ask your network administrator, then tap Connect to ask again.";
+            case "server-busy": return "The server is busy. Wait a minute, then tap Connect.";
+            case "server-error": return "The server had a problem. Wait a minute, then tap Connect. If it keeps happening, tell your network administrator.";
+            case "request-rejected": return "The server did not accept this device's details. Check the device name in Connection settings (lowercase letters, numbers and dashes), then tap Connect.";
+            default: return null;
+        }
+    }
+
+    // Codes the VPN service sends with a sentence it wrote for the person.
+    private static boolean writtenForThePerson(String code) {
+        return "setup".equals(code) || "vpn-refused".equals(code) || "dns-unavailable".equals(code)
+                || "approval-timeout".equals(code) || "busy".equals(code);
+    }
+
     private void render(String json) {
         try {
             JSONObject st = new JSONObject(json);
             String state = st.optString("status");
+            // The engine and its VPN keep running after this device's key expires.
+            // Offer Disconnect, not a Connect that the running service ignores.
+            boolean expired = "key-expired".equals(state);
+            // "preparing" is the engine's first join step, before "joining".
+            boolean starting = "joining".equals(state) || "preparing".equals(state);
+            boolean up = "up".equals(state);
+            boolean waiting = "waiting-approval".equals(state);
+            String raw = st.optString("last_error");
+            String code = st.optString("failure");
+            // What went wrong, in this app's words. Engine wording is kept apart.
+            String problem = "", detail = "";
+            if (!raw.isEmpty()) {
+                if (writtenForThePerson(code)) {
+                    problem = raw;
+                } else {
+                    detail = VpnPlatform.withoutAddresses(raw);
+                    String known = failureText(code);
+                    problem = known != null ? known
+                            : up || starting || waiting || expired ? "Mnet reported a problem with this connection. If something is not working, disconnect, then connect again."
+                            : "Mnet could not connect. Tap Connect to try again. If it keeps failing, show the error details to your network administrator.";
+                }
+            }
             StringBuilder sb = new StringBuilder();
             sb.append("State: ").append(state).append('\n');
             if (alwaysOn) sb.append("Always-on VPN: Android Settings controls disconnect.\n");
@@ -364,8 +418,8 @@ public class MainActivity extends Activity {
             if (!st.optString("approval_url").isEmpty()) {
                 sb.append("Approve this device:\n").append(st.optString("approval_url")).append('\n');
             }
-            if (!st.optString("last_error").isEmpty()) {
-                sb.append("Error: ").append(st.optString("last_error")).append('\n');
+            if (!problem.isEmpty()) {
+                sb.append("Problem: ").append(problem).append('\n');
             }
             JSONArray peers = st.optJSONArray("peers");
             if (peers != null && peers.length() > 0) {
@@ -381,26 +435,31 @@ public class MainActivity extends Activity {
                 }
             }
             status.setText(sb.toString());
-            detailsAction.setText("waiting-approval".equals(state) ? "View approval details" :
-                    st.optString("last_error").isEmpty() ? "View connection details" : "View error details");
+            String detailText = detail.isEmpty() ? "" : "Technical detail for support:\n" + detail;
+            technicalDetail.setText(detailText);
+            // A status arrives every second while connected. Keep what the person
+            // opened for as long as it is the same detail.
+            boolean opened = !detailText.isEmpty() && detailText.equals(openedDetail);
+            technicalDetail.setVisibility(opened ? android.view.View.VISIBLE : android.view.View.GONE);
+            if (!opened) openedDetail = null;
+            detailsAction.setText(waiting ? "View approval details" :
+                    raw.isEmpty() ? "View connection details" : "View error details");
             detailsAction.setVisibility(android.view.View.VISIBLE);
-            // The engine and its VPN keep running after this device's key expires.
-            // Offer Disconnect, not a Connect that the running service ignores.
-            boolean expired = "key-expired".equals(state);
-            // "preparing" is the engine's first join step, before "joining".
-            boolean starting = "joining".equals(state) || "preparing".equals(state);
-            connected = "up".equals(state) || starting || "waiting-approval".equals(state) || expired;
+            connected = up || starting || waiting || expired;
             toggle.setText(connected ? "Disconnect" : "Connect");
-            connectionTitle.setText("up".equals(state) ? "Connected" : starting ? "Connecting" : "waiting-approval".equals(state) ? "Approval needed" : expired ? "Access expired" : "Not connected");
+            connectionTitle.setText(up ? "Connected" : starting ? "Connecting" : waiting ? "Approval needed" : expired ? "Access expired" : "Not connected");
             connectionHint.setText(alwaysOn && connected ? "Android Settings controls this always-on connection." :
                     expired ? "This device's access to the network has expired. Ask your network administrator to renew it, or disconnect." :
-                    "up".equals(state) ? "This device is on your private network." :
+                    up ? "This device is on your private network." :
                     starting ? "Joining your private network..." :
-                    "waiting-approval".equals(state) ? "See connection details below to approve this device." :
-                    st.optString("last_error").isEmpty() ? "Connect when you are ready." : "Connection needs attention. See details below.");
+                    waiting ? "See connection details below to approve this device." :
+                    problem.isEmpty() ? "Connect when you are ready." : problem);
             toggle.setEnabled(!connected || !alwaysOn);
         } catch (Exception e) {
-            status.setText(json);
+            // Never print a status this page could not read: it is engine data.
+            status.setText("Connection details are not available right now.");
+            technicalDetail.setText("");
+            technicalDetail.setVisibility(android.view.View.GONE);
         }
     }
 

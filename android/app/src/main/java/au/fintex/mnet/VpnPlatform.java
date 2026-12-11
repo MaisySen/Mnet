@@ -25,6 +25,12 @@ final class VpnPlatform {
         return new Notification.Builder(context).setPriority(Notification.PRIORITY_LOW);
     }
 
+    // Engine error text can quote a request address, and an address can carry
+    // a credential in its query. Nothing shown or cached keeps one.
+    static String withoutAddresses(String text) {
+        return text == null ? null : text.replaceAll("[A-Za-z][A-Za-z0-9+.-]*://[^\\s\"']+", "[address withheld]");
+    }
+
     static void registerPrivateReceiver(Context context, BroadcastReceiver receiver, IntentFilter filter) {
         String permission = context.getPackageName() + ".permission.PRIVATE_STATUS";
         if (Build.VERSION.SDK_INT >= 33) {

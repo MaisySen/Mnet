@@ -7,6 +7,9 @@ public class Node {
  public void start(long fd,String server,String network,String name,String key){}
  public String status(){statusReads++;return "{\"status\":\"up\",\"dns_ready\":true,\"ipv4\":\"100.64.0.2\"}";}
  public void close(){closed=true;}
+ // mobile/failure.go: why the last prepare/start failed, empty after a success.
+ public volatile String failureCode="";
+ public String lastFailureCode(){return failureCode;}
  public void startSessionHost(HostCallbacks c){}
  public void startSessionHostWithControl(HostCallbacks c,ControlCallbacks control){}
  public String wireSession="fixture-session",wireRequest="fixture-request",wireState="unavailable";public long wireRevision=1;
