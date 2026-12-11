@@ -1,0 +1,239 @@
+//go:build !windows
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.zx2c4.com/wireguard/tun/tuntest"
+
+	"fintex.au/mnet/internal/control"
+	"fintex.au/mnet/internal/daemon"
+	"fintex.au/mnet/internal/invite"
+	"fintex.au/mnet/internal/netmap"
+	"fintex.au/mnet/internal/relay"
+)
+
+func TestCLIInviteProcess(t *testing.T) {
+	if os.Getenv("MNET_INVITE_TEST_PROCESS") != "1" {
+		return
+	}
+	var args []string
+	if err := json.Unmarshal([]byte(os.Getenv("MNET_INVITE_TEST_ARGS")), &args); err != nil {
+		t.Fatal(err)
+	}
+	os.Args = append([]string{"mnet"}, args...)
+	main()
+	os.Exit(0)
+}
+
+// runInviteCLI runs the real command line in its own process, with the
+// arguments exactly as a shell would hand them over after quoting.
+func runInviteCLI(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	encoded, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCLIInviteProcess$")
+	command.Env = append(os.Environ(), "MNET_INVITE_TEST_PROCESS=1", "MNET_INVITE_TEST_ARGS="+string(encoded))
+	output, err := command.CombinedOutput()
+	return string(output), err
+}
+
+// lockedLog collects daemon log lines written from several goroutines.
+type lockedLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+// inviteControl is a real control plane with one network named home. It
+// hands out a fresh one-time key as an invite link, the way the dashboard
+// does.
+type inviteControl struct {
+	t         *testing.T
+	base      string
+	cookie    string
+	networkID string
+}
+
+func newInviteControl(t *testing.T) *inviteControl {
+	t.Helper()
+	store, err := control.Open(t.TempDir() + "/control.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, _, err := control.NewServer(store, relay.NewHub(), "http://placeholder", "pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener := httptest.NewServer(server.Handler())
+	t.Cleanup(listener.Close)
+	c := &inviteControl{t: t, base: listener.URL}
+	body, _ := json.Marshal(map[string]string{"password": "pw"})
+	login, err := http.Post(c.base+"/admin/api/login", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	login.Body.Close()
+	if len(login.Cookies()) == 0 {
+		t.Fatal("admin login set no session")
+	}
+	c.cookie = login.Cookies()[0].String()
+	var network netmap.Network
+	c.post("/admin/api/networks", map[string]string{"name": "home"}, &network)
+	c.networkID = network.ID
+	return c
+}
+
+func (c *inviteControl) post(path string, body, out any) {
+	c.t.Helper()
+	encoded, _ := json.Marshal(body)
+	request, _ := http.NewRequest(http.MethodPost, c.base+path, bytes.NewReader(encoded))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Cookie", c.cookie)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer response.Body.Close()
+	raw, _ := io.ReadAll(response.Body)
+	if response.StatusCode != http.StatusOK {
+		c.t.Fatalf("%s: HTTP %d %s", path, response.StatusCode, raw)
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// invite returns a share link for a new one-time key, and that key.
+func (c *inviteControl) invite() (link, key string) {
+	c.t.Helper()
+	var created netmap.AuthKey
+	c.post("/admin/api/authkeys", map[string]any{"network_id": c.networkID}, &created)
+	if created.Key == "" || created.Reusable {
+		c.t.Fatalf("want a one-time key, got reusable=%v empty=%v", created.Reusable, created.Key == "")
+	}
+	return invite.Link(c.base, "home", created.Key), created.Key
+}
+
+// startInviteDaemon runs a real daemon on an in-memory tunnel with its own
+// state directory and local API, and returns that directory.
+func startInviteDaemon(t *testing.T) string {
+	t.Helper()
+	// Short path: the local API socket lives in it.
+	state, err := os.MkdirTemp("", "mnet-invite-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(state) })
+	d, err := daemon.New(daemon.Config{StateDir: state, TUN: tuntest.NewChannelTUN().TUN(), ManagedIface: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan error, 1)
+	done := make(chan error, 1)
+	go func() { done <- d.ServeLocalAPIContext(ctx, ready) }()
+	if err := <-ready; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		d.Close()
+		<-done
+	})
+	return state
+}
+
+// The whole point of an invite: one quoted argument joins a computer. Two
+// computers each use their own invite for the same network and then list
+// each other. The one-time key is in the link and nowhere else: not in
+// what the command prints, not in status, not in the daemon log.
+func TestInviteLinkJoinsTwoComputersEndToEnd(t *testing.T) {
+	logs := &lockedLog{}
+	previous := log.Writer()
+	log.SetOutput(logs)
+	defer log.SetOutput(previous)
+
+	controlPlane := newInviteControl(t)
+	host := strings.TrimPrefix(controlPlane.base, "http://")
+	var secrets []string
+	var printed strings.Builder
+	states := map[string]string{}
+	for _, name := range []string{"laptop", "desk"} {
+		link, key := controlPlane.invite()
+		secrets = append(secrets, key)
+		state := startInviteDaemon(t)
+		states[name] = state
+		output, err := runInviteCLI(t, "--state", state, "up", link, "--name", name)
+		printed.WriteString(output)
+		if err != nil {
+			t.Fatalf("mnet up with an invite for %s: %v\n%s", name, err, output)
+		}
+		if first, _, _ := strings.Cut(output, "\n"); first != "Joining home on "+host {
+			t.Fatalf("first line for %s = %q, want %q", name, first, "Joining home on "+host)
+		}
+	}
+	status := func(name string, extra ...string) string {
+		t.Helper()
+		output, err := runInviteCLI(t, append([]string{"--state", states[name], "status"}, extra...)...)
+		printed.WriteString(output)
+		if err != nil {
+			t.Fatalf("mnet status for %s: %v\n%s", name, err, output)
+		}
+		return output
+	}
+	for name, other := range map[string]string{"laptop": "desk", "desk": "laptop"} {
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			output := status(name)
+			if strings.Contains(output, "status:  up\n") && strings.Contains(output, "network: home\n") &&
+				strings.Contains(output, "server:  "+controlPlane.base+"\n") && strings.Contains(output, "this node: "+name+" (") &&
+				strings.Contains(output, "\n"+other+" ") {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s never showed itself up in home beside %s:\n%s", name, other, output)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		status(name, "--json")
+	}
+	everything := printed.String() + logs.String()
+	for _, key := range secrets {
+		if strings.Contains(everything, key) || strings.Contains(everything, url.QueryEscape(key)) {
+			t.Fatal("the invite's one-time key appeared in command output or the daemon log")
+		}
+	}
+	if !strings.Contains(printed.String(), `"status": "up"`) && !strings.Contains(printed.String(), `"status":"up"`) {
+		t.Fatalf("status --json did not report up:\n%s", printed.String())
+	}
+}

@@ -72,31 +72,12 @@ func main() {
 		noArguments(args)
 		fmt.Printf("mnet %s\n", version.Version)
 	case "up":
-		upFlags := map[string]any{}
-		for i := 1; i < len(args); i++ {
-			switch args[i] {
-			case "--server", "--network", "--name", "--auth-key", "--exit-node":
-				if i+1 >= len(args) {
-					fatal(args[i] + " needs a value")
-				}
-				key := strings.TrimPrefix(args[i], "--")
-				upFlags[strings.ReplaceAll(key, "-", "_")] = args[i+1]
-				i++
-			case "--advertise-routes":
-				if i+1 >= len(args) {
-					fatal("--advertise-routes needs a value")
-				}
-				upFlags["advertise_routes"] = strings.Split(args[i+1], ",")
-				i++
-			case "--reset-routing":
-				upFlags["reset_routing"] = true
-			case "--advertise-exit-node":
-				upFlags["advertise_exit_node"] = true
-			default:
-				fatal("unknown flag " + args[i])
-			}
+		request, notice, err := upRequest(args[1:])
+		must(err)
+		if notice != "" {
+			fmt.Println(notice)
 		}
-		b, _ := json.Marshal(upFlags)
+		b, _ := json.Marshal(request)
 		r, err := hc.Post(apiBase()+"/localapi/up", "application/json", bytes.NewReader(b))
 		mustReach(err)
 		checkResponse(r)
