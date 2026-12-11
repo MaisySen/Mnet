@@ -50,6 +50,7 @@ func TestOneAuthorizationLossCausesOneRejoin(t *testing.T) {
 		server.Handler().ServeHTTP(w, r)
 	}))
 	defer ts.Close()
+	noPublicStun(t)
 	d, err := New(Config{StateDir: t.TempDir(), TUN: tuntest.NewChannelTUN().TUN()})
 	if err != nil {
 		t.Fatal(err)

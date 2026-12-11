@@ -43,6 +43,7 @@ func TestFailedDeviceStartLeavesNoDeviceBehind(t *testing.T) {
 		}
 	}))
 	defer server.Close()
+	noPublicStun(t)
 	d, err := New(Config{StateDir: t.TempDir(), LocalDNS: true})
 	if err != nil {
 		t.Fatal(err)

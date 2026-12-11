@@ -97,6 +97,7 @@ func TestFullWaitingListIsExplainedAndRetriedWhenAsked(t *testing.T) {
 	}
 	ts := httptest.NewServer(server.Handler())
 	defer ts.Close()
+	noPublicStun(t)
 	d, err := New(Config{StateDir: t.TempDir(), TUN: tuntest.NewChannelTUN().TUN()})
 	if err != nil {
 		t.Fatal(err)
@@ -162,6 +163,7 @@ func TestRefusedRejoinIsShownUntilItSucceeds(t *testing.T) {
 	defer func() { rejoinPause = previous }()
 	c := newBusyControl(t, "300")
 	c.busy.Store(false)
+	noPublicStun(t)
 	d, err := New(Config{StateDir: t.TempDir(), TUN: tuntest.NewChannelTUN().TUN()})
 	if err != nil {
 		t.Fatal(err)
@@ -190,6 +192,7 @@ func TestApprovalPollWaitsAsLongAsTheControlPlaneAsks(t *testing.T) {
 	c := newBusyControl(t, "60")
 	c.busy.Store(false)
 	c.pending.Store(true)
+	noPublicStun(t)
 	d, err := New(Config{StateDir: t.TempDir(), TUN: tuntest.NewChannelTUN().TUN()})
 	if err != nil {
 		t.Fatal(err)

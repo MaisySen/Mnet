@@ -62,6 +62,7 @@ func TestRepeatedUpDownReleasesGoroutinesAndDescriptors(t *testing.T) {
 	}
 	ts := httptest.NewServer(server.Handler())
 	defer ts.Close()
+	noPublicStun(t)
 	d, err := New(Config{StateDir: t.TempDir(), LocalDNS: true})
 	if err != nil {
 		t.Fatal(err)

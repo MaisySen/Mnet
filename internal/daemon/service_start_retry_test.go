@@ -14,6 +14,7 @@ import (
 
 	"fintex.au/mnet/internal/localapi"
 	"fintex.au/mnet/internal/netmap"
+	"fintex.au/mnet/internal/stun"
 )
 
 // outageControl is a control plane that can be made to drop every connection
@@ -72,8 +73,20 @@ func newOutageControl(t *testing.T) *outageControl {
 	return c
 }
 
+// noPublicStun keeps a fixture daemon from resolving and probing the public
+// STUN servers. The resolver finishes such a lookup on a goroutine of its
+// own after the daemon stopped, where it races a later test that replaces
+// net.DefaultResolver.
+func noPublicStun(t *testing.T) {
+	t.Helper()
+	previous := stun.DefaultServers
+	stun.DefaultServers = nil
+	t.Cleanup(func() { stun.DefaultServers = previous })
+}
+
 func retryDaemon(t *testing.T, delay time.Duration) *Daemon {
 	t.Helper()
+	noPublicStun(t)
 	d, err := New(Config{StateDir: t.TempDir(), TUN: tuntest.NewChannelTUN().TUN()})
 	if err != nil {
 		t.Fatal(err)
