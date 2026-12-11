@@ -379,5 +379,5 @@ func (d *Daemon) repeatsSavedTarget(req localUpRequest) bool {
 	defer d.mu.Unlock()
 	return (req.Server == "" || strings.TrimRight(req.Server, "/") == strings.TrimRight(d.state.Server, "/")) &&
 		(req.Network == "" || req.Network == d.state.Network) &&
-		(req.Name == "" || req.Name == d.state.NodeName)
+		(req.Name == "" || joinName(req.Name) == d.state.NodeName)
 }

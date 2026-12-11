@@ -94,6 +94,9 @@ func (d *Daemon) Prepare(server, network, nodeName, authKey string) (string, err
 		if d.state.Server == "" || d.state.Network == "" {
 			return fmt.Errorf("need server and network for the first join")
 		}
+		// The app offers the phone's model or owner-given name, which the
+		// control plane would refuse as it is.
+		d.state.NodeName = joinName(d.state.NodeName)
 		if err := d.state.Save(d.cfg.StateDir); err != nil {
 			return err
 		}

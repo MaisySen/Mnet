@@ -284,11 +284,10 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 		}
 		if d.state.NodeName == "" {
 			host, _ := os.Hostname()
-			if host == "" {
-				host = "node"
-			}
-			d.state.NodeName = host
+			d.state.NodeName = defaultJoinName(host)
 		}
+		// Also repairs a name saved by an earlier attempt that was refused.
+		d.state.NodeName = joinName(d.state.NodeName)
 		if err := d.state.Save(d.cfg.StateDir); err != nil {
 			return err
 		}
