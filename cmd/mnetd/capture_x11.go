@@ -10,6 +10,7 @@ import (
 	"image/jpeg"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
@@ -36,7 +37,10 @@ type x11Host struct {
 	jpegQ     atomic.Int32
 	textMode  string
 	remapKC   byte
+	remapUsed time.Time // last key typed from remapKC
 }
+
+const remapSettle = 150 * time.Millisecond
 
 func newX11Capturer() (session.Capturer, error) {
 	c, err := xgb.NewConn()
@@ -307,6 +311,22 @@ func (x *x11Host) Close() error {
 				x.closeErr = errors.Join(x.closeErr, err)
 			}
 			x.pressed[btn] = false
+		}
+		// Hand back the spare keycode text typing bound, or every session
+		// would cost this display one until none is left. Clients translate
+		// a key event with the map they hold when they read it, so give text
+		// typed just before this Close a moment to be read first.
+		if x.remapKC != 0 {
+			if wait := remapSettle - time.Since(x.remapUsed); wait > 0 {
+				x.conn.Sync()
+				time.Sleep(wait)
+			}
+			if mapping, err := xproto.GetKeyboardMapping(x.conn, xproto.Keycode(x.remapKC), 1).Reply(); err != nil {
+				x.closeErr = errors.Join(x.closeErr, err)
+			} else if err = xproto.ChangeKeyboardMappingChecked(x.conn, 1, xproto.Keycode(x.remapKC), mapping.KeysymsPerKeycode, make([]xproto.Keysym, mapping.KeysymsPerKeycode)).Check(); err != nil {
+				x.closeErr = errors.Join(x.closeErr, err)
+			}
+			x.remapKC = 0
 		}
 		x.conn.Sync()
 		x.conn.Close()

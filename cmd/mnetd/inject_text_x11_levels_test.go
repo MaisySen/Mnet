@@ -159,3 +159,57 @@ func TestX11HeadlessTextUsesReturnAndTabKeys(t *testing.T) {
 	const text = "a\n\tb"
 	requireX11Symbols(t, text, typeAndObserveX11Text(t, text), []xproto.Keysym{'a', 0xff0d, 0xff09, 'b'})
 }
+
+// The spare keycode an injector binds belongs to its session. Leaving it
+// bound after Close costs the host one spare keycode per session until none
+// is left and out-of-layout text can no longer be typed at all.
+func TestX11HeadlessTextReturnsSpareKeycodeOnClose(t *testing.T) {
+	if os.Getenv("MNET_X11_CLEANUP_TEST") != "1" {
+		t.Skip("requires explicitly disposable X display")
+	}
+	t.Setenv("MNET_TEXT_MODE", "keysym")
+	observer, err := xgb.NewConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Close()
+	setup := xproto.Setup(observer)
+	spare := func() int {
+		mapping, err := xproto.GetKeyboardMapping(observer, setup.MinKeycode, byte(setup.MaxKeycode-setup.MinKeycode+1)).Reply()
+		if err != nil {
+			t.Fatal(err)
+		}
+		per, free := int(mapping.KeysymsPerKeycode), 0
+		for code := 0; code < len(mapping.Keysyms)/per; code++ {
+			empty := true
+			for _, sym := range mapping.Keysyms[code*per : (code+1)*per] {
+				empty = empty && sym == 0
+			}
+			if empty {
+				free++
+			}
+		}
+		return free
+	}
+	before := spare()
+	if before == 0 {
+		t.Skip("display has no spare keycode")
+	}
+	// More sessions than spare keycodes, each typing a symbol no layout has.
+	for session_ := 0; session_ <= before; session_++ {
+		inject, err := newInjector()
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = inject.Inject(session.InputEvent{Kind: "key", Text: string(rune(0x4e00 + session_))})
+		if closeErr := inject.(io.Closer).Close(); closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		if err != nil {
+			t.Fatalf("session %d of %d could not type out-of-layout text: %v", session_+1, before+1, err)
+		}
+	}
+	if after := spare(); after != before {
+		t.Fatalf("spare keycodes: %d before, %d after closed sessions", before, after)
+	}
+}

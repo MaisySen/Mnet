@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
@@ -111,6 +112,9 @@ func (x *x11Host) typeRune(r rune) error {
 	}
 	xtest.FakeInput(x.conn, xproto.KeyPress, kc, 0, x.root, 0, 0, 0)
 	xtest.FakeInput(x.conn, xproto.KeyRelease, kc, 0, x.root, 0, 0, 0)
+	if kc == x.remapKC {
+		x.remapUsed = time.Now()
+	}
 	if shifted {
 		xtest.FakeInput(x.conn, xproto.KeyRelease, shift, 0, x.root, 0, 0, 0)
 	}
