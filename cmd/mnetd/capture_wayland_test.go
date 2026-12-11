@@ -218,3 +218,86 @@ func TestWaylandInjectorScalesFrameCoordinatesWithGrim(t *testing.T) {
 		t.Fatalf("frame point (600,7) on a 2560-wide desktop ran %q, want %q", got, want)
 	}
 }
+
+// within fails the test if f has not returned after limit. f keeps running
+// in that case; the stalled stand-in tool it waits on ends by itself.
+func within(t *testing.T, limit time.Duration, what string, f func() error) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- f() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(limit):
+		t.Fatalf("%s still waiting after %v", what, limit)
+		return nil
+	}
+}
+
+// The backend waited on grim and ydotool with no limit, inside the host's
+// capture and input loops. A compositor or ydotoold that stopped answering
+// held the session, and its End, for as long as the tool hung.
+func TestWaylandToolsThatStallAreGivenUpOn(t *testing.T) {
+	defer func(d time.Duration) { waylandToolTimeout = d }(waylandToolTimeout)
+	waylandToolTimeout = 300 * time.Millisecond
+	tools := newFakeWaylandTools(t, 1280, 16)
+	capturer, err := newWaylandCapturer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	inject := newWaylandInjector()
+	tools.tool("grim", "exec /bin/sleep 20")
+	tools.tool("ydotool", "exec /bin/sleep 20")
+	if err := within(t, 5*time.Second, "capture", func() error { _, _, err := capturer.Capture(); return err }); err == nil {
+		t.Fatal("stalled grim produced a frame")
+	}
+	if err := within(t, 5*time.Second, "capturer start", func() error { _, err := newWaylandCapturer(); return err }); err == nil {
+		t.Fatal("stalled grim produced a desktop size")
+	}
+	if err := within(t, 5*time.Second, "pointer move", func() error {
+		return inject.Inject(session.InputEvent{Kind: "pointer", Action: "move", X: 1, Y: 1})
+	}); err == nil {
+		t.Fatal("stalled ydotool reported a move")
+	}
+	if err := within(t, 5*time.Second, "text", func() error {
+		return inject.Inject(session.InputEvent{Kind: "key", Text: "a"})
+	}); err == nil {
+		t.Fatal("stalled ydotool reported typed text")
+	}
+}
+
+// Close must not wait behind input that is still running: long text is
+// allowed a long time, and End has to stop it.
+func TestWaylandInjectorCloseInterruptsRunningInput(t *testing.T) {
+	tools := newFakeWaylandTools(t, 1280, 16)
+	inject := newWaylandInjector()
+	if err := inject.Inject(session.InputEvent{Kind: "pointer", Action: "down", Button: "left", X: 1, Y: 1}); err != nil {
+		t.Fatal(err)
+	}
+	tools.commands()
+	started := filepath.Join(tools.dir, "started")
+	tools.tool("ydotool", `case "$1" in type) : > `+started+`; exec /bin/sleep 20;; esac; echo "$*" >> `+filepath.Join(tools.dir, "ydotool.log"))
+	typed := make(chan error, 1)
+	go func() { typed <- inject.Inject(session.InputEvent{Kind: "key", Text: "long text"}) }()
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("text never started")
+		}
+	}
+	closer, ok := inject.(io.Closer)
+	if !ok {
+		t.Fatal("Wayland injector cannot be closed")
+	}
+	if err := within(t, 3*time.Second, "Close", closer.Close); err != nil {
+		t.Fatal(err)
+	}
+	if err := within(t, 3*time.Second, "interrupted text", func() error { return <-typed }); err == nil {
+		t.Fatal("interrupted text reported success")
+	}
+	if got, want := tools.commands(), []string{"click 0x80"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Close after interrupting ran %q, want %q", got, want)
+	}
+}

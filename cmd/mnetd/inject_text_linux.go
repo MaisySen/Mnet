@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jezek/xgb/xproto"
 	"github.com/jezek/xgb/xtest"
@@ -380,15 +381,19 @@ func (x *x11Host) pasteText(s string) error {
 }
 
 // TypeText types a whole string on Wayland: wl-copy plus Ctrl+V in
-// clipboard mode, ydotool type otherwise.
+// clipboard mode, ydotool type otherwise. ydotool types with a delay per
+// key, so the wait it is allowed grows with the text; Close still ends it.
 func (i *waylandInjector) TypeText(s string) error {
 	if i.textMode == "clipboard" && have("wl-copy") {
-		cmd := exec.Command("wl-copy")
-		cmd.Stdin = strings.NewReader(s)
-		if err := cmd.Run(); err == nil {
+		if err := i.run(waylandToolTimeout, s, "wl-copy"); err == nil {
 			// 29 = LEFTCTRL, 47 = V
-			return run("ydotool", "key", "29:1", "47:1", "47:0", "29:0")
+			return i.ydotool("key", "29:1", "47:1", "47:0", "29:0")
 		}
 	}
-	return run("ydotool", "type", "--", s)
+	limit := waylandToolTimeout + time.Duration(utf8.RuneCountInString(s))*waylandTypeAllowance
+	return i.run(limit, "", "ydotool", "type", "--", s)
 }
+
+// waylandTypeAllowance is the extra wait one typed character earns: ydotool's
+// default key delay and hold together are well under it.
+const waylandTypeAllowance = 100 * time.Millisecond
