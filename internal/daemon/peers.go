@@ -297,7 +297,8 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 		if m := d.currentMap(); m != nil {
 			since = m.Version
 		}
-		m, err := d.client().WaitMap(ctx, since)
+		cc := d.client()
+		m, err := cc.WaitMap(ctx, since)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -308,10 +309,7 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 				continue
 			}
 			if errors.Is(err, controlclient.ErrUnauthorized) {
-				// Revocation must stop existing dataplane authorization before
-				// waiting for a fresh join/approval.
-				d.denyMap(&netmap.Map{})
-				d.rejoin(ctx)
+				d.rejoin(ctx, cc)
 				continue
 			}
 			waitContext(ctx, 2*time.Second)
@@ -559,11 +557,12 @@ func (d *Daemon) relayLoop(ctx context.Context) {
 			return
 		default:
 		}
-		if d.dev == nil || d.client() == nil {
+		cc := d.client()
+		if d.dev == nil || cc == nil {
 			waitContext(ctx, time.Second)
 			continue
 		}
-		r, err := d.client().DialRelay(ctx, d.state.PublicKey, d.bind.Inject)
+		r, err := cc.DialRelay(ctx, d.state.PublicKey, d.bind.Inject)
 		if err != nil {
 			if errors.Is(err, controlclient.ErrForbidden) {
 				d.denyMap(&netmap.Map{})
@@ -571,10 +570,7 @@ func (d *Daemon) relayLoop(ctx context.Context) {
 				continue
 			}
 			if errors.Is(err, controlclient.ErrUnauthorized) {
-				// Revocation must stop existing dataplane authorization before
-				// waiting for a fresh join/approval.
-				d.denyMap(&netmap.Map{})
-				d.rejoin(ctx)
+				d.rejoin(ctx, cc)
 				continue
 			}
 			log.Printf("mnetd: relay dial failed: %v (retrying)", err)

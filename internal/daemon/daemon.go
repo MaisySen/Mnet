@@ -483,9 +483,20 @@ func (d *Daemon) client() *controlclient.Client {
 // expired. A saved auth key renews by itself. Without one, the saved node
 // credential still submits a fresh approval request, which is the only way an
 // expired dashboard-approved device can be approved again.
-func (d *Daemon) rejoin(ctx context.Context) {
+//
+// refused is the client whose request was turned away. The map poll and the
+// relay connection each notice the same loss; the loop that arrives after
+// the other already replaced that client has nothing left to answer, and
+// must not withdraw the map the replacement identity was given.
+func (d *Daemon) rejoin(ctx context.Context, refused *controlclient.Client) {
 	d.joinMu.Lock()
 	defer d.joinMu.Unlock()
+	if d.client() != refused {
+		return
+	}
+	// Revocation must stop existing dataplane authorization before waiting
+	// for a fresh join/approval.
+	d.denyMap(&netmap.Map{})
 	if d.rejoinDenied {
 		// The request this running node submitted was denied. Do not submit
 		// another on every unauthorized poll; the next Up starts over.
