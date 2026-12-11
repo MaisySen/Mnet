@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"image/jpeg"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -217,16 +218,20 @@ func (x *x11Host) Inject(ev session.InputEvent) error {
 	if x.conn == nil || x.closed.Load() {
 		return fmt.Errorf("injector not connected")
 	}
-	scale := 1
+	scale, frameW, frameH := 1, 0, 0
 	if x.w > 0 && x.scale > 0 {
 		scale = x.scale
+		frameW, frameH = x.Geometry()
 	}
 	switch ev.Kind {
 	case "pointer":
 		switch ev.Action {
 		case "move", "down", "up", "click":
-			xtest.FakeInput(x.conn, xproto.MotionNotify, 0, 0, x.root,
-				int16(ev.X*scale), int16(ev.Y*scale), 0)
+			rootX, rootY, err := x11PointerTarget(ev, frameW, frameH, scale)
+			if err != nil {
+				return err
+			}
+			xtest.FakeInput(x.conn, xproto.MotionNotify, 0, 0, x.root, rootX, rootY, 0)
 			if ev.Action == "move" {
 				return nil
 			}
@@ -332,4 +337,30 @@ func (x *x11Host) Close() error {
 		x.conn.Close()
 	})
 	return x.closeErr
+}
+
+// x11PointerTarget maps a frame-space pointer event to root coordinates. The
+// viewer chooses the numbers, so they are bounded before the product is cut
+// to the 16 bits X carries: a press outside the frame is refused rather than
+// landing somewhere the viewer did not point, while a move or release is held
+// at the frame edge so a held button is always released.
+func x11PointerTarget(ev session.InputEvent, frameW, frameH, scale int) (int16, int16, error) {
+	if scale < 1 {
+		scale = 1
+	}
+	// Unknown or oversized geometry still cannot exceed what X can address.
+	if addressable := math.MaxInt16/scale + 1; frameW < 1 || frameW > addressable {
+		frameW = addressable
+	}
+	if addressable := math.MaxInt16/scale + 1; frameH < 1 || frameH > addressable {
+		frameH = addressable
+	}
+	x, y := ev.X, ev.Y
+	if x < 0 || y < 0 || x >= frameW || y >= frameH {
+		if ev.Action == "down" || ev.Action == "click" {
+			return 0, 0, fmt.Errorf("pointer press outside the %dx%d frame", frameW, frameH)
+		}
+		x, y = min(max(x, 0), frameW-1), min(max(y, 0), frameH-1)
+	}
+	return int16(x * scale), int16(y * scale), nil
 }
