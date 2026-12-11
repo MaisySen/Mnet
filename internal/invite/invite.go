@@ -20,6 +20,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -29,6 +30,10 @@ const maxLink = 512
 var (
 	networkForm = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
 	keyForm     = regexp.MustCompile(`^mnet_[A-Za-z0-9_-]{16,128}$`)
+	// The host is shown to the person as the thing to trust: plain ASCII,
+	// or an IPv6 address in brackets.
+	hostForm = regexp.MustCompile(`^([a-z0-9]([a-z0-9._-]*[a-z0-9.])?|\[[0-9a-f:.]*:[0-9a-f:.]*\])$`)
+	portForm = regexp.MustCompile(`^[0-9]{1,5}$`)
 )
 
 // ErrNotInvite is returned for anything that is not a usable invite. The
@@ -49,7 +54,7 @@ func Parse(link string) (server, network, key string, err error) {
 	var values url.Values
 	switch strings.ToLower(u.Scheme) {
 	case "mnet":
-		if u.Host != "invite" || strings.Trim(u.Path, "/") != "" || u.Fragment != "" {
+		if u.Host != "invite" || u.User != nil || strings.Trim(u.Path, "/") != "" || u.Fragment != "" {
 			return "", "", "", ErrNotInvite
 		}
 		values, err = url.ParseQuery(u.RawQuery)
@@ -62,7 +67,7 @@ func Parse(link string) (server, network, key string, err error) {
 		}
 		server, err = originOf(origin)
 	case "http", "https":
-		if u.Path != "/invite" || u.RawQuery != "" {
+		if u.EscapedPath() != "/invite" || u.RawQuery != "" {
 			return "", "", "", ErrNotInvite
 		}
 		values, err = url.ParseQuery(u.EscapedFragment())
@@ -88,6 +93,16 @@ func Parse(link string) (server, network, key string, err error) {
 func originOf(u *url.URL) (string, error) {
 	scheme, host := strings.ToLower(u.Scheme), strings.ToLower(u.Host)
 	if u.User != nil || u.Hostname() == "" || u.Opaque != "" {
+		return "", ErrNotInvite
+	}
+	name, port := host, ""
+	if colon := strings.LastIndexByte(host, ':'); colon > strings.LastIndexByte(host, ']') {
+		name, port = host[:colon], host[colon+1:]
+		if n, err := strconv.Atoi(port); !portForm.MatchString(port) || err != nil || n > 65535 {
+			return "", ErrNotInvite
+		}
+	}
+	if !hostForm.MatchString(name) {
 		return "", ErrNotInvite
 	}
 	switch scheme {

@@ -81,3 +81,33 @@ func TestLinkRoundTrips(t *testing.T) {
 		t.Fatalf("app link round trip = %q %v", server, err)
 	}
 }
+
+// The server's host is what a person is shown and asked to trust, so it is
+// plain ASCII with a real port and nothing riding along. The Android reader
+// refuses the same links.
+func TestParseRefusesAHostThatCouldMislead(t *testing.T) {
+	const key = "mnet_AbC-123_xyzAbC-123_xyzAbC-123_x"
+	for name, link := range map[string]string{
+		"a Cyrillic letter in the host":   "https://contrоl.example.com/invite#n=home&k=" + key,
+		"a right-to-left override":        "https://control.example.com‮/invite#n=home&k=" + key,
+		"an empty port":                   "https://control.example.com:/invite#n=home&k=" + key,
+		"a port past 65535":               "https://control.example.com:99999/invite#n=home&k=" + key,
+		"an escaped path":                 "https://control.example.com/%69nvite#n=home&k=" + key,
+		"user info on the app form":       "mnet://user@invite?s=https%3A%2F%2Fcontrol.example.com&n=home&k=" + key,
+		"a Cyrillic host in the app form": "mnet://invite?s=https%3A%2F%2Fcontr%D0%BEl.example.com&n=home&k=" + key,
+		"an empty port in the app form":   "mnet://invite?s=https%3A%2F%2Fcontrol.example.com%3A&n=home&k=" + key,
+	} {
+		if server, _, _, err := Parse(link); err == nil {
+			t.Errorf("%s: Parse accepted it with server %q", name, server)
+		}
+	}
+	for _, link := range []string{
+		"http://[::1]:8080/invite#n=home&k=" + key,
+		"https://control.example.com:65535/invite#n=home&k=" + key,
+		"https://xn--bcher-kva.example/invite#n=home&k=" + key,
+	} {
+		if _, _, _, err := Parse(link); err != nil {
+			t.Errorf("Parse(%q): %v", link, err)
+		}
+	}
+}
