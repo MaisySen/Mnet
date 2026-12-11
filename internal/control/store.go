@@ -31,6 +31,7 @@ var (
 	ErrUnauthorized = errors.New("unauthorized")
 	ErrBadAuthKey   = errors.New("invalid or expired auth key")
 	ErrBadName      = errors.New("invalid name")
+	ErrBadPubKey    = errors.New("invalid wireguard public key")
 )
 
 // ApprovalIdentity is provenance from a verified OIDC login, not network
@@ -332,7 +333,7 @@ func validPubKey(pk string) bool {
 // approved at once; otherwise it waits for admin approval.
 func (s *Store) Join(req netmap.JoinRequest) (*netmap.JoinResponse, error) {
 	if !validPubKey(req.PubKey) {
-		return nil, fmt.Errorf("invalid wireguard public key")
+		return nil, ErrBadPubKey
 	}
 	name, err := cleanName(req.Name)
 	if err != nil {

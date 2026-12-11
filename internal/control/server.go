@@ -205,8 +205,13 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusForbidden, err.Error())
 		case ErrBadName:
 			writeErr(w, http.StatusBadRequest, "names use lowercase letters, numbers and dashes")
-		default:
+		case ErrBadPubKey:
 			writeErr(w, http.StatusBadRequest, err.Error())
+		default:
+			// Allocation and persistence faults can name the operator's
+			// state path. Keep the detail in the server and audit logs.
+			log.Printf("join: %v", err)
+			writeErr(w, http.StatusInternalServerError, "enrollment could not be saved; try again later")
 		}
 		return
 	}
@@ -296,7 +301,8 @@ func (s *Server) handleEndpoints(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.SetEndpoints(node.ID, up.Endpoints); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		log.Printf("endpoints: %v", err)
+		writeErr(w, http.StatusInternalServerError, "endpoints could not be saved; try again later")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
