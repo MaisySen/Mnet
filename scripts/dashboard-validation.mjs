@@ -8,7 +8,7 @@ import {join} from 'node:path';
 import {createServer} from 'node:net';
 import {setTimeout as delay} from 'node:timers/promises';
 const dir=mkdtempSync(join(tmpdir(),'mnet-dashboard-'));
-let control,chrome,ws;let sequence=0;const pending=new Map();
+let control,second,chrome,ws;let sequence=0;const pending=new Map();
 async function port(){const s=createServer();await new Promise(r=>s.listen(0,'127.0.0.1',r));const p=s.address().port;await new Promise(r=>s.close(r));return p;}
 async function until(fn,description,budget=15000){const end=Date.now()+budget;let last;while(Date.now()<end){try{const value=await fn();if(value)return value;}catch(e){last=e;}await delay(50);}throw new Error('Timed out: '+description+(last?' '+last.message:''));}
 async function cdp(method,params={}){const id=++sequence;const p=new Promise((resolve,reject)=>pending.set(id,{resolve,reject}));ws.send(JSON.stringify({id,method,params}));return p;}
@@ -636,5 +636,50 @@ try{
  await until(()=>js(`!document.querySelector('#loginBtn').disabled && document.querySelector('#loginMsg').textContent==='Password was not accepted. Try again.'`),'rejected password replaces the session-ended notice');
  await js(`fetch=endedFetch`);
 
+ // Second disposable control service with a two-request approval queue and
+ // no network at start. The first one above keeps the default limits.
+ const secondPort=await port(),secondBase='http://127.0.0.1:'+secondPort;
+ second=spawn(binary,['-listen','127.0.0.1:'+secondPort,'-base-url',secondBase,'-data',join(dir,'second','state.json'),'-admin-password','local-browser-fixture','-max-pending-per-network','2','-pending-max-age','48h'],{stdio:'ignore'});
+ await until(async()=> (await fetch(secondBase+'/healthz')).ok,'second control ready');
+ await cdp('Page.navigate',{url:secondBase+'/admin'});
+ await until(()=>js(`document.querySelector('#login') && getComputedStyle(document.querySelector('#login')).display!=='none'`),'second fixture sign-in');
+ await js(`document.querySelector('#pw').value='local-browser-fixture';document.querySelector('#loginBtn').click()`);
+ await until(()=>js(`!document.querySelector('#app').classList.contains('hidden') && stateFresh`),'second fixture signed in');
+ await js(`document.querySelector('#netName').value='queue';document.querySelector('#newNet').requestSubmit()`);
+ await until(()=>js(`state.networks.some(network=>network.name==='queue') && document.querySelector('#nets tbody').textContent.includes('queue')`),'queue network created');
+
+ // A full approval queue refuses the next keyless join. The operator must be
+ // able to read why on the page, and when unanswered requests go away.
+ const queueJoin=name=>fetch(secondBase+'/api/join',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({network:'queue',name,pubkey:Buffer.from(name.padEnd(32,'.')).toString('base64')})});
+ if(!await js(`document.querySelector('#pendingFull').classList.contains('hidden') && !document.querySelector('#pendingFull').textContent && /removed after 2 days/.test(document.querySelector('#pendingPolicy').textContent)`))throw new Error('approval queue note wrong before the queue is full: '+await js(`document.querySelector('#approvalSection').textContent`));
+ for(const name of ['queue-a','queue-b'])if(!(await queueJoin(name)).ok)throw new Error('queue fixture join failed');
+ const refused=await queueJoin('queue-c');
+ if(refused.status!==429 || !refused.headers.get('retry-after') || !/waiting for approval/.test((await refused.json()).error))throw new Error('full approval queue did not refuse the join with a retryable reason: '+refused.status);
+ await js(`document.querySelector('#refresh').click()`);
+ await until(()=>js(`!document.querySelector('#pendingFull').classList.contains('hidden')`),'full approval queue explained');
+ const fullNote=await js(`document.querySelector('#pendingFull').textContent`);
+ if(!(/network queue\b/.test(fullNote) && /at most 2 requests/.test(fullNote) && /auth key/.test(fullNote) && /approve or deny/.test(fullNote)))throw new Error('full approval queue note is unclear: '+fullNote);
+ if(!await js(`document.querySelector('#pendingFull').getAttribute('aria-live')==='polite' && document.querySelectorAll('#pending tbody tr').length===2`))throw new Error('full approval queue note is not announced or the queue is not listed');
+ for(const [width,height,scale] of [[360,800,''],[412,915,''],[320,720,'200%']]){
+  await cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:true});
+  await js(`document.documentElement.style.fontSize=${JSON.stringify(scale)};document.querySelector('#pendingFull').scrollIntoView({block:'center'})`);
+  const fit=await js(`(()=>{const r=document.querySelector('#pendingFull').getBoundingClientRect();return {page:document.documentElement.scrollWidth,left:Math.round(r.left),right:Math.round(r.right),height:Math.round(r.height)};})()`);
+  if(!(fit.page<=width && fit.left>=0 && fit.right<=width && fit.height>0))throw new Error('full approval queue note does not fit '+width+'px'+(scale?' at '+scale+' text':'')+': '+JSON.stringify(fit));
+  await shot('pending-queue-full-'+width+(scale?'-large':''),true);
+ }
+ await cdp('Emulation.clearDeviceMetricsOverride');
+ await js(`document.documentElement.style.fontSize='';window.scrollTo(0,0)`);
+ // Text that has not changed is not rewritten, so a refresh does not make a
+ // screen reader repeat it.
+ await js(`window.queueNote=document.querySelector('#pendingFull').firstChild;document.querySelector('#refresh').click()`);
+ await until(()=>js(`stateFresh`),'refresh with a full queue');
+ await js(`(async()=>{await load();})()`);
+ if(!await js(`document.querySelector('#pendingFull').firstChild===queueNote`))throw new Error('unchanged approval queue note was rewritten on refresh');
+ // Denying one request reopens the queue and removes the note.
+ await js(`window.queueConfirm=window.confirm;window.confirm=()=>true;document.querySelector('#pending tbody tr button.danger').click();window.confirm=queueConfirm`);
+ await until(()=>js(`!rowAction && document.querySelectorAll('#pending tbody tr').length===1`),'queued request denied');
+ if(!await js(`document.querySelector('#pendingFull').classList.contains('hidden') && !document.querySelector('#pendingFull').textContent`))throw new Error('approval queue note stayed after a slot was freed');
+ if(!(await queueJoin('queue-c')).ok)throw new Error('freed approval queue slot still refused a join');
+
  console.log('PASS real Chrome dashboard: persistent operator sign-out/retry, pending duplicate guard, no backend-detail feedback and actual committed-logout/lost-response inactive-session recovery, membership pending duplicate/read/refresh locks, rejected-draft recovery, failed inspection and failed-sign-out/late-write guard, mobile labeled device/pending/key records and desktop table/AX-role preservation, literal ID listeners, failed-sign-out action recovery, initial read recovery, stale/malformed latest-state locking with draft retention and explicit retry, older-failure suppression, reviewed/cancelled/stale device-key actions, pending/rerender/duplicate guards, rejected and uncertain states, failed and explicit inspection, real committed-key-deletion lost-response inspection without repeat, guarded creation/rejection/uncertain-outcome inspection and draft cleanup, key draft-target retention, contextual accessibility-tree action names, row refresh/removal focus retention, actual malformed-rule refusal with prior-policy and rejected-draft retention, policy read/edit/refresh/target/reload/save-uncertainty/logout guards, keyboard/focus transitions, pending-submit guard, rejected-password versus unavailable-service recovery, enlarged retry button, refresh focus retention, login visibility, same-origin sign-in, network/key render, actual scoped membership reads, reviewed manual grant/cancel/unchecked rejection, cancel/confirmed removal and refresh, lost-committed-response inspection, stale row/confirmation guard, HTML-as-text, empty grants, failed-read clear/retry, invalid-response handling, same-network out-of-order reads, network-switch/logout late-result suppression, expiry boundaries, sign-out, cleared populated private UI, delayed-refresh suppression and logged-out token replay and non-authorizing device-request guidance');
-}finally{ws?.close();await Promise.all([stopChild(chrome),stopChild(control)]);rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
+}finally{ws?.close();await Promise.all([stopChild(chrome),stopChild(control),stopChild(second)]);rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100});}

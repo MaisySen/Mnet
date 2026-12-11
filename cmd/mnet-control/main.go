@@ -31,6 +31,8 @@ func main() {
 		proxies      = flag.String("trusted-proxies", os.Getenv("MNET_TRUSTED_PROXIES"), "comma-separated trusted reverse-proxy CIDRs; empty ignores X-Forwarded-For (or MNET_TRUSTED_PROXIES)")
 		showVer      = flag.Bool("version", false, "print version and exit")
 		defNet       = flag.String("default-network", os.Getenv("MNET_DEFAULT_NETWORK"), "create this network when the store starts empty (or MNET_DEFAULT_NETWORK); survives hosts with ephemeral disks")
+		maxPending   = flag.Int("max-pending-per-network", control.DefaultMaxPendingPerNetwork, "never-approved join requests one network keeps before it refuses further joins without an auth key; 0 for no limit")
+		pendingAge   = flag.Duration("pending-max-age", control.DefaultPendingMaxAge, "remove a join request nobody approved after this long and release its mesh address; 0 to keep requests until approved or denied")
 	)
 	flag.Parse()
 	if *showVer {
@@ -41,6 +43,9 @@ func main() {
 	store, err := control.Open(*data)
 	if err != nil {
 		log.Fatalf("open store: %v", err)
+	}
+	if err := store.SetPendingPolicy(control.PendingPolicy{MaxPerNetwork: *maxPending, MaxAge: *pendingAge}); err != nil {
+		log.Fatalf("-max-pending-per-network, -pending-max-age: %v", err)
 	}
 	hub := relay.NewHub()
 	publicBase := *base
@@ -90,6 +95,10 @@ func main() {
 	}
 	if generated != "" {
 		log.Printf("admin password (set MNET_ADMIN_PASSWORD to choose your own): %s", generated)
+	}
+	if *pendingAge > 0 {
+		// Short ages are checked as often as they can pass.
+		go srv.RunPendingExpiry(context.Background(), max(time.Second, min(time.Minute, *pendingAge)))
 	}
 	log.Printf("mnet-control %s listening on %s", version.Version, *listen)
 	log.Printf("dashboard: %s/admin", publicBase)

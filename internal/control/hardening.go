@@ -236,6 +236,9 @@ type metrics struct {
 	LoginsOK     int64
 	LoginsFailed int64
 	RateLimited  int64
+
+	PendingRefused int64
+	PendingExpired int64
 }
 
 func (m *metrics) bump(field *int64) {

@@ -160,6 +160,8 @@ const dashboardHTML = `<!doctype html>
 <h2>Pending approvals</h2>
 <table id="pending" tabindex="0" role="table" aria-label="Pending device approvals"><thead><tr><th>Name</th><th>IP</th><th>Key</th><th>Asked</th><th></th></tr></thead><tbody></tbody></table>
 <div class="muted" id="noPending">Nothing waiting.</div>
+<p class="muted" id="pendingPolicy"></p>
+<p class="muted hidden" id="pendingFull" role="status" aria-live="polite"></p>
 </section>
 <section id="nodeSection">
 <h2>Devices</h2>
@@ -236,6 +238,7 @@ function expires(t,now=Date.now()){
   if(seconds<86400) return Math.floor(seconds/3600)+'h left';
   return Math.floor(seconds/86400)+'d left';
 }
+function span(seconds){ for(const [size,unit] of [[86400,'day'],[3600,'hour'],[60,'minute']]) if(seconds>=size && Number.isInteger(seconds/size)) return seconds/size+' '+unit+(seconds===size?'':'s'); return seconds+' second'+(seconds===1?'':'s'); }
 function ago(t){ if(!t || new Date(t).getUTCFullYear()===1) return 'Not recorded'; const s=(Date.now()-new Date(t).getTime())/1000;if(!Number.isFinite(s))return 'Unknown'; if(s<60) return Math.floor(s)+'s ago'; if(s<3600) return Math.floor(s/60)+'m ago'; if(s<86400) return Math.floor(s/3600)+'h ago'; return Math.floor(s/86400)+'d ago'; }
 let state=null,stateFresh=false;
 function validDashboard(data){
@@ -288,6 +291,15 @@ function render(){
   const pending = nodes.filter(n=>!n.approved);
   $('#noPending').style.display = pending.length? 'none':'block';
   $('#pending tbody').innerHTML = pending.map(n=>'<tr><td>'+esc(n.name)+'</td><td><code>'+esc(n.ipv4)+'</code></td><td><code>'+esc(n.pubkey.slice(0,12))+'...</code></td><td>'+ago(n.created_at)+'</td><td class="row-actions"><button>Approve</button> <button class="danger">Deny</button></td></tr>').join('');
+  // Say why a join was refused or a waiting request disappeared. A live
+  // region is only rewritten when its text changes, so refreshes stay quiet.
+  const bounds=state.pending||{}, fullNets=(Array.isArray(bounds.full_networks)?bounds.full_networks:[]).map(netName);
+  const maxAge=bounds.max_age_seconds>0?span(bounds.max_age_seconds):'';
+  const policyText=maxAge?'A request nobody approves is removed after '+maxAge+'. The device can ask again.':'';
+  if($('#pendingPolicy').textContent!==policyText)$('#pendingPolicy').textContent=policyText;
+  const fullText=fullNets.length?'Waiting list full for '+(fullNets.length>1?'networks ':'network ')+fullNets.join(', ')+'. A network keeps at most '+bounds.max_per_network+' requests that were never approved. New devices without an auth key are refused there until you approve or deny some'+(maxAge?', or older requests are removed':'')+'.':'';
+  if($('#pendingFull').textContent!==fullText)$('#pendingFull').textContent=fullText;
+  $('#pendingFull').classList.toggle('hidden',!fullText);
   const approved = nodes.filter(n=>n.approved);
   $('#nodes tbody').innerHTML = approved.map(n=>'<tr><td>'+esc(n.name)+'</td><td>'+esc(netName(n.network_id))+'</td><td><code>'+esc(n.ipv4)+'</code></td><td>'+esc(n.user||'Not recorded')+'</td><td>'+(online[n.id]===true?'<span class="badge on">connected</span>':'<span class="badge off">not connected</span>')+'</td><td class="muted">'+esc((n.endpoints||[]).join(', ')||'None reported')+'</td><td>'+ago(n.last_seen)+'</td><td>'+expires(n.key_expiry)+'</td><td class="row-actions"><button>Expire key</button> <button class="danger">Remove</button></td></tr>').join('') || '<tr><td colspan="9" class="muted">No approved nodes.</td></tr>';
   $('#keys tbody').innerHTML = keys.map(k=>'<tr><td class="key"><code>'+esc(k.key)+'</code></td><td>'+esc(netName(k.network_id))+'</td><td>'+esc(k.note)+'</td><td>'+(k.reusable?'yes':'no')+'</td><td>'+k.uses+'</td><td>'+expires(k.expires_at)+'</td><td class="row-actions"><button class="danger">Delete</button></td></tr>').join('') || '<tr><td colspan="7" class="muted">No keys.</td></tr>';

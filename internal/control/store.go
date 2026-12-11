@@ -42,6 +42,7 @@ type ApprovalIdentity struct {
 }
 
 type storeData struct {
+	PendingSince       map[string]time.Time        `json:"pending_since"`
 	Memberships        map[string]NetworkMember    `json:"memberships,omitempty"`
 	ApprovalIdentities map[string]ApprovalIdentity `json:"approval_identities,omitempty"`
 	Networks           map[string]*netmap.Network  `json:"networks"`
@@ -56,6 +57,7 @@ type Store struct {
 	mu         sync.Mutex
 	path       string
 	data       storeData
+	pending    PendingPolicy // bounds on never-approved requests
 	version    int64
 	changedAt  map[string]int64                  // network ID -> version of its latest change
 	relayIndex map[string]string                 // network+public key -> node ID, invalidated on identity changes
@@ -66,15 +68,17 @@ type Store struct {
 func Open(path string) (*Store, error) {
 	s := &Store{
 		path:      path,
+		pending:   PendingPolicy{MaxPerNetwork: DefaultMaxPendingPerNetwork, MaxAge: DefaultPendingMaxAge},
 		changedAt: map[string]int64{},
 		watchers:  map[string]map[chan struct{}]bool{},
 	}
 	s.data = storeData{
-		Networks:   map[string]*netmap.Network{},
-		Nodes:      map[string]*netmap.Node{},
-		AuthKeys:   map[string]*netmap.AuthKey{},
-		NodeTokens: map[string]string{},
-		NextIP:     map[string]int{},
+		PendingSince: map[string]time.Time{},
+		Networks:     map[string]*netmap.Network{},
+		Nodes:        map[string]*netmap.Node{},
+		AuthKeys:     map[string]*netmap.AuthKey{},
+		NodeTokens:   map[string]string{},
+		NextIP:       map[string]int{},
 	}
 	if _, err := os.Lstat(path); err == nil {
 		if err = privatefs.ProtectFile(path); err != nil {
@@ -94,11 +98,15 @@ func Open(path string) (*Store, error) {
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return nil, fmt.Errorf("store: expected a state object; file was not changed")
 	}
+	s.data.PendingSince = nil
 	if err := json.Unmarshal(b, &s.data); err != nil {
 		return nil, fmt.Errorf("store: corrupt data file: %w", err)
 	}
 	if err := s.validateLoadedShape(); err != nil {
 		return nil, err
+	}
+	if s.data.PendingSince == nil {
+		s.adoptLegacyPendingLocked()
 	}
 	return s, nil
 }
@@ -390,6 +398,13 @@ func (s *Store) Join(req netmap.JoinRequest) (*netmap.JoinResponse, error) {
 		k.Uses++
 		approved = true
 	}
+	if node == nil && !approved && s.pending.MaxPerNetwork > 0 && s.pendingCountLocked(network.ID) >= s.pending.MaxPerNetwork {
+		return nil, ErrPendingFull
+	}
+	pendingSince, wasPending := time.Time{}, false
+	if node != nil {
+		pendingSince, wasPending = s.data.PendingSince[node.ID]
+	}
 	if node == nil {
 		ipv4, err := s.allocIPLocked(network.ID)
 		if err != nil {
@@ -410,6 +425,12 @@ func (s *Store) Join(req netmap.JoinRequest) (*netmap.JoinResponse, error) {
 		}
 		s.data.Nodes[node.ID] = node
 		s.data.NodeTokens[node.ID] = newToken()
+		if !approved {
+			s.data.PendingSince[node.ID] = node.CreatedAt
+		}
+	}
+	if approved {
+		delete(s.data.PendingSince, node.ID)
 	}
 	node.Approved = node.Approved || approved
 	node.LastSeen = time.Now().UTC()
@@ -429,6 +450,10 @@ func (s *Store) Join(req netmap.JoinRequest) (*netmap.JoinResponse, error) {
 		} else {
 			delete(s.data.Nodes, node.ID)
 			delete(s.data.NodeTokens, node.ID)
+		}
+		delete(s.data.PendingSince, node.ID)
+		if wasPending {
+			s.data.PendingSince[node.ID] = pendingSince
 		}
 		if hadOffset {
 			s.data.NextIP[network.ID] = previousOffset
@@ -760,6 +785,8 @@ func (s *Store) approveNode(nodeID string, user *string, identity *ApprovalIdent
 	oldApproved, oldUser := n.Approved, n.User
 	oldIdentity, hadIdentity := s.data.ApprovalIdentities[nodeID]
 	identityMapWasNil := s.data.ApprovalIdentities == nil
+	pendingSince, wasPending := s.data.PendingSince[nodeID]
+	delete(s.data.PendingSince, nodeID)
 	n.Approved = true
 	if user != nil {
 		n.User = *user
@@ -773,6 +800,9 @@ func (s *Store) approveNode(nodeID string, user *string, identity *ApprovalIdent
 	if err := s.commitLocked(func() {
 		n.Approved = oldApproved
 		n.User = oldUser
+		if wasPending {
+			s.data.PendingSince[nodeID] = pendingSince
+		}
 		if hadIdentity {
 			s.data.ApprovalIdentities[nodeID] = oldIdentity
 		} else {
@@ -798,12 +828,17 @@ func (s *Store) DeleteNode(nodeID string) error {
 	}
 	token := s.data.NodeTokens[nodeID]
 	identity, hadIdentity := s.data.ApprovalIdentities[nodeID]
+	pendingSince, wasPending := s.data.PendingSince[nodeID]
 	delete(s.data.ApprovalIdentities, nodeID)
 	delete(s.data.Nodes, nodeID)
 	delete(s.data.NodeTokens, nodeID)
+	delete(s.data.PendingSince, nodeID)
 	if err := s.commitLocked(func() {
 		s.data.Nodes[nodeID] = n
 		s.data.NodeTokens[nodeID] = token
+		if wasPending {
+			s.data.PendingSince[nodeID] = pendingSince
+		}
 		if hadIdentity {
 			s.data.ApprovalIdentities[nodeID] = identity
 		}

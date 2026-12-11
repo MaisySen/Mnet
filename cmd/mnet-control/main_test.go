@@ -2,13 +2,21 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"fintex.au/mnet/internal/netmap"
 )
 
 // Without -base-url the server advertises a local origin derived from
@@ -77,5 +85,113 @@ func TestOIDCSettingsWithoutIssuerAreReportedAtStartup(t *testing.T) {
 	}
 	if !strings.Contains(out, "-oidc-client-id") || !strings.Contains(out, "-oidc-allowed-email-domains") || !strings.Contains(out, "-oidc-issuer") || strings.Contains(out, "-oidc-client-secret") {
 		t.Fatalf("ignored SSO settings not reported at start-up: %s", out)
+	}
+}
+
+// startControl runs this test binary as mnet-control on a free loopback
+// port and returns its base URL once it answers.
+func startControl(t *testing.T, args ...string) (base string, cmd *exec.Cmd, logs *lockedBuffer) {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+	cmd = exec.Command(os.Args[0], append([]string{"-listen", addr, "-data", filepath.Join(t.TempDir(), "state.json"), "-admin-password", "fixture"}, args...)...)
+	cmd.Env = []string{"MNET_CONTROL_TEST_RUN_MAIN=1"}
+	logs = &lockedBuffer{}
+	cmd.Stderr = logs
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	base = "http://" + addr
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		resp, err := http.Get(base + "/healthz")
+		if err == nil {
+			resp.Body.Close()
+			return base, cmd, logs
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("control did not start: %v\n%s", err, logs.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+func joinKeyless(t *testing.T, base string, n byte) (int, netmap.JoinResponse) {
+	t.Helper()
+	key := make([]byte, 32)
+	key[0] = n
+	body, _ := json.Marshal(netmap.JoinRequest{Network: "home", Name: "device", PubKey: base64.StdEncoding.EncodeToString(key)})
+	resp, err := http.Post(base+"/api/join", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out netmap.JoinResponse
+	json.NewDecoder(resp.Body).Decode(&out)
+	return resp.StatusCode, out
+}
+
+// The pending-request bounds are operator settings. The limit must reach
+// the join route, and expiry must run by itself: a waiting device is
+// released without any later join arriving to trigger it.
+func TestPendingRequestFlagsBoundAndExpireRequests(t *testing.T) {
+	base, _, logs := startControl(t, "-default-network", "home", "-max-pending-per-network", "1", "-pending-max-age", "2s")
+	code, first := joinKeyless(t, base, 1)
+	if code != 200 || first.Approved {
+		t.Fatalf("first request: %d %+v", code, first)
+	}
+	if code, _ = joinKeyless(t, base, 2); code != http.StatusTooManyRequests {
+		t.Fatalf("second request with -max-pending-per-network 1: %d\n%s", code, logs.String())
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		resp, err := http.Get(base + "/api/join/status?node_id=" + first.NodeID + "&token=" + first.NodeToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusUnauthorized {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("request not expired by -pending-max-age 2s: status %d\n%s", resp.StatusCode, logs.String())
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if code, _ = joinKeyless(t, base, 3); code != 200 {
+		t.Fatalf("request after expiry freed the queue: %d", code)
+	}
+}
+
+func TestNegativePendingRequestFlagsStopStartup(t *testing.T) {
+	for _, args := range [][]string{{"-max-pending-per-network", "-1"}, {"-pending-max-age", "-1h"}} {
+		cmd := exec.Command(os.Args[0], append([]string{"-listen", "127.0.0.1:0", "-data", filepath.Join(t.TempDir(), "state.json"), "-admin-password", "fixture"}, args...)...)
+		cmd.Env = []string{"MNET_CONTROL_TEST_RUN_MAIN=1"}
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "cannot be negative") {
+			t.Errorf("%v: started or failed without the reason: %v\n%s", args, err, out)
+		}
 	}
 }

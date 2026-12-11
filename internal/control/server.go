@@ -207,6 +207,10 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 	req.NodeID = r.Header.Get("X-Node-ID")
 	req.NodeToken = r.Header.Get("X-Node-Token")
 	resp, err := s.store.Join(req)
+	if err == ErrPendingFull && s.ExpirePending() > 0 {
+		// Requests past their age were still holding the queue.
+		resp, err = s.store.Join(req)
+	}
 	if err != nil {
 		// Valid network names and IDs are far shorter; keep the reason readable.
 		s.audit(r, "join", req.Name, auditText(req.Network, 64)+": "+err.Error(), false)
@@ -222,6 +226,13 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "names use lowercase letters, numbers and dashes")
 		case ErrBadPubKey:
 			writeErr(w, http.StatusBadRequest, err.Error())
+		case ErrPendingFull:
+			// Not a fault and not this caller's doing: the network holds its
+			// limit of unanswered requests. The same route already answers
+			// 429 with Retry-After when its rate limit is reached.
+			s.metrics.bump(&s.metrics.PendingRefused)
+			w.Header().Set("Retry-After", "300")
+			writeErr(w, http.StatusTooManyRequests, err.Error()+"; ask the network operator to approve or deny waiting requests, or join with an auth key, then try again")
 		default:
 			// Allocation and persistence faults can name the operator's
 			// state path. Keep the detail in the server and audit logs.
@@ -442,11 +453,21 @@ func (s *Server) adminOnly(next http.HandlerFunc) http.HandlerFunc {
 
 func (s *Server) handleAdminState(w http.ResponseWriter, r *http.Request) {
 	snap := s.store.Snapshot()
+	policy := s.store.PendingPolicy()
 	writeJSON(w, http.StatusOK, struct {
 		*Snapshot
 		Online       map[string]bool `json:"online"` // legacy pubkey view
 		OnlineByNode map[string]bool `json:"online_by_node"`
-	}{snap, s.hub.OnlineMap(), s.hub.OnlineNodes()})
+		Pending      pendingState    `json:"pending"`
+	}{snap, s.hub.OnlineMap(), s.hub.OnlineNodes(), pendingState{policy.MaxPerNetwork, int64(policy.MaxAge / time.Second), s.store.PendingFullNetworks()}})
+}
+
+// pendingState tells the dashboard which networks refuse new approval
+// requests and when unanswered ones are removed. Zero means no bound.
+type pendingState struct {
+	MaxPerNetwork int      `json:"max_per_network"`
+	MaxAgeSeconds int64    `json:"max_age_seconds"`
+	FullNetworks  []string `json:"full_networks"` // network IDs at the limit
 }
 
 func (s *Server) handleAdminNetworks(w http.ResponseWriter, r *http.Request) {
@@ -584,19 +605,26 @@ func (s *Server) handleAdminMetrics(w http.ResponseWriter, r *http.Request) {
 		LoginsOK:     s.metrics.LoginsOK,
 		LoginsFailed: s.metrics.LoginsFailed,
 		RateLimited:  s.metrics.RateLimited,
+
+		PendingRefused: s.metrics.PendingRefused,
+		PendingExpired: s.metrics.PendingExpired,
 	}
 	s.metrics.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"started_at":       m.StartedAt,
-		"uptime_seconds":   int64(time.Since(m.StartedAt).Seconds()),
-		"joins_ok":         m.JoinsOK,
-		"joins_failed":     m.JoinsFailed,
-		"logins_ok":        m.LoginsOK,
-		"logins_failed":    m.LoginsFailed,
-		"rate_limited":     m.RateLimited,
-		"networks":         len(snap.Networks),
-		"nodes_approved":   approved,
-		"nodes_pending":    pending,
-		"nodes_online_now": len(s.hub.OnlineNodes()),
+		"started_at":     m.StartedAt,
+		"uptime_seconds": int64(time.Since(m.StartedAt).Seconds()),
+		"joins_ok":       m.JoinsOK,
+		"joins_failed":   m.JoinsFailed,
+		"logins_ok":      m.LoginsOK,
+		"logins_failed":  m.LoginsFailed,
+		"rate_limited":   m.RateLimited,
+		// Requests refused because their network's approval queue was full,
+		// and unanswered requests removed after the configured age.
+		"joins_refused_pending_full": m.PendingRefused,
+		"pending_expired":            m.PendingExpired,
+		"networks":                   len(snap.Networks),
+		"nodes_approved":             approved,
+		"nodes_pending":              pending,
+		"nodes_online_now":           len(s.hub.OnlineNodes()),
 	})
 }

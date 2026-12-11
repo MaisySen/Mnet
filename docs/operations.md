@@ -289,6 +289,42 @@ capacity expires; it does not evict active callers to reset their budgets.
 These in-process limits are defense in depth, not a distributed DDoS
 service. Use network edge limits for public deployments.
 
+### Pending approval requests
+
+A join without an auth key needs only a network name and waits for
+approval. Two `mnet-control` flags bound those requests:
+
+- `-max-pending-per-network` (default `100`): how many never-approved
+  requests one network keeps. While a network is at the limit a further join
+  without an auth key is refused with 429, a `Retry-After` header and a JSON
+  reason. Auth-key joins are approved at once and are never refused by it,
+  and a device that is already waiting can still refresh its own request.
+  `0` removes the limit.
+- `-pending-max-age` (default `168h`, seven days): a request nobody approved
+  is removed after this long, and its mesh address and name are released.
+  The waiting device's status poll then gets 401, which `mnetd` reports as
+  "approval request was denied or removed on the control plane; start again
+  to submit a new request". `0` keeps requests until approved or denied.
+
+A negative value stops startup. Both bounds count only requests that were
+never approved. A device that was approved before, expired and is waiting
+for renewal is neither counted nor removed. Requests found in a state file
+written by an earlier version are adopted at their creation time when they
+were provably never approved (still unapproved, no approving identity, first
+key expiry), so an existing backlog older than the age is removed at the
+first sweep after upgrading.
+
+Each refusal is written to the audit log as a failed `join` whose detail
+names the network and the reason, and each removal as `pending_expire` with
+the device name, network and node ID. `/admin/api/metrics` counts them as
+`joins_refused_pending_full` and `pending_expired`. The dashboard's Pending
+approvals section states the removal age and names every network whose
+waiting list is full. Expiry is checked every minute, and also when a join
+meets a full list. A full list is a way for someone who knows a network name
+to delay other keyless joins until an operator approves or denies requests
+or they expire; deny unwanted requests, lower the age, or enroll with auth
+keys.
+
 
 ### OIDC token validation limits
 
