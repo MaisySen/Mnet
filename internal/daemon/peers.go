@@ -365,9 +365,22 @@ func (d *Daemon) discoverEndpoints(ctx context.Context) {
 		out = append(out, e)
 	}
 	if err := d.client().ReportEndpoints(ctx, out); err != nil {
-		d.setErr(fmt.Errorf("report endpoints: %w", err))
+		if ctx.Err() != nil {
+			return // Down canceled the report; that is not a failure to show
+		}
+		d.setErr(fmt.Errorf(endpointReportError+"%w", err))
+		return
 	}
+	// This recurring report recovered: stop showing its own earlier failure.
+	// Any other operation's error stays.
+	d.mu.Lock()
+	if strings.HasPrefix(d.lastErr, endpointReportError) {
+		d.lastErr = ""
+	}
+	d.mu.Unlock()
 }
+
+const endpointReportError = "report endpoints: "
 
 // stunLookupBudget bounds name resolution for one discovery round.
 const stunLookupBudget = 2 * time.Second
