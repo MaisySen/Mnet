@@ -56,6 +56,9 @@ func (c *waylandCapturer) Geometry() (int, int) {
 	return c.w / scale, c.h / scale
 }
 
+// FrameScale is how far Capture downscales the desktop.
+func (c *waylandCapturer) FrameScale() int { return capScale(c.w, c.h) }
+
 func (c *waylandCapturer) Capture() ([]byte, bool, error) {
 	out, err := exec.Command("grim", "-t", "png", "-").Output()
 	if err != nil {
@@ -117,6 +120,18 @@ func newWaylandInjector() session.Injector {
 	}
 	scale := capScale(w, h)
 	return &waylandInjector{scaleX: float64(scale), scaleY: float64(scale)}
+}
+
+// SetFrameScale replaces the scale guessed from grim with the scale of the
+// capturer this injector is paired with. Without grim (the portal capture
+// path) there is no other way to learn it.
+func (i *waylandInjector) SetFrameScale(scale int) {
+	if scale < 1 {
+		return
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.scaleX, i.scaleY = float64(scale), float64(scale)
 }
 
 // ydotool's click argument: the button in the low bits, then whether to

@@ -164,6 +164,7 @@ func runSessionProof(server, network, authKey, dir string, verbose bool) error {
 		if injErr != nil {
 			log.Printf("session-proof: injection unavailable: %v", injErr)
 		}
+		useCaptureScale(cap, inj)
 
 		h := session.ServeHostWithOptions(m, cap, inj, 8, session.HostOptions{
 			FileDir: filepath.Join(dir, "host-files"),

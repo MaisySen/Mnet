@@ -24,6 +24,13 @@ func (s listenerFixtureScreen) Capture() ([]byte, bool, error) { return s.image,
 // 127.0.0.1 is the one known peer; other loopback sources are strangers.
 func startListenerFixture(t *testing.T, helloBudget time.Duration, ui attendedUI) (*sessionHost, net.Addr) {
 	t.Helper()
+	return startListenerFixtureWith(t, helloBudget, ui, nil)
+}
+
+// startListenerFixtureWith lets a test replace parts of the host, such as its
+// capture and input backends, before the loop starts.
+func startListenerFixtureWith(t *testing.T, helloBudget time.Duration, ui attendedUI, configure func(*sessionHost)) (*sessionHost, net.Addr) {
+	t.Helper()
 	var encoded bytes.Buffer
 	if err := jpeg.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 16, 16)), nil); err != nil {
 		t.Fatal(err)
@@ -35,6 +42,9 @@ func startListenerFixture(t *testing.T, helloBudget time.Duration, ui attendedUI
 		stateDir: dir, autoAccept: ui == nil, ui: ui, audit: &sessionLogger{path: filepath.Join(dir, "sessions.jsonl")}, helloBudget: helloBudget,
 		capturer: func(string) (session.Capturer, error) { return listenerFixtureScreen{encoded.Bytes()}, nil },
 		injector: func() (session.Injector, error) { return nil, errors.New("fixture has no input") },
+	}
+	if configure != nil {
+		configure(host)
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

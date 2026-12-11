@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"fintex.au/mnet/internal/session"
 )
@@ -159,5 +160,61 @@ func TestWaylandInjectorCloseReleasesHeldButtons(t *testing.T) {
 	}
 	if got := tools.commands(); got != nil {
 		t.Fatalf("closed injector still ran %q", got)
+	}
+}
+
+// halvedScreen stands in for the portal capturer on a 2560-wide stream: its
+// frames are half the desktop's size in each direction.
+type halvedScreen struct{ image []byte }
+
+func (s halvedScreen) Geometry() (int, int)           { return 1280, 16 }
+func (s halvedScreen) Capture() ([]byte, bool, error) { return s.image, true, nil }
+func (s halvedScreen) FrameScale() int                { return 2 }
+
+// The ydotool injector learned how far frames are downscaled by running grim.
+// Where grim does not exist (the portal capture path, GNOME above all) it
+// assumed no scaling, while the portal capturer halves a 2560-wide stream, so
+// every pointer event landed at half its frame coordinates. The host now
+// gives the injector the scale of the capturer it is paired with.
+func TestWaylandInjectorUsesItsCapturersScaleWithoutGrim(t *testing.T) {
+	tools := newFakeWaylandTools(t, 0, 0) // ydotool only: no grim
+	t.Setenv("WAYLAND_DISPLAY", "wayland-fixture")
+	var frame bytes.Buffer
+	if err := jpeg.Encode(&frame, image.NewRGBA(image.Rect(0, 0, 1280, 16)), nil); err != nil {
+		t.Fatal(err)
+	}
+	_, addr := startListenerFixtureWith(t, 3*time.Second, nil, func(host *sessionHost) {
+		host.capturer = func(string) (session.Capturer, error) { return halvedScreen{frame.Bytes()}, nil }
+		host.injector = newInjector
+	})
+	conn := dialListenerFixture(t, addr, "127.0.0.1")
+	mux, err := session.Dial(conn, "viewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mux.Close()
+	viewer := session.ConnectViewer(mux)
+	if err := viewer.SendInput(session.InputEvent{Kind: "pointer", Action: "move", X: 600, Y: 7}); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for deadline := time.Now().Add(3 * time.Second); len(got) == 0 && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		got = tools.commands()
+	}
+	if want := []string{"mousemove --absolute -x 1200 -y 14"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("frame point (600,7) of a halved capture ran %q, want %q", got, want)
+	}
+}
+
+// With grim present the injector and the capturer read the same desktop size,
+// so frame coordinates were already scaled back up; this pins that path.
+func TestWaylandInjectorScalesFrameCoordinatesWithGrim(t *testing.T) {
+	tools := newFakeWaylandTools(t, 2560, 16)
+	inject := newWaylandInjector()
+	if err := inject.Inject(session.InputEvent{Kind: "pointer", Action: "move", X: 600, Y: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := tools.commands(), []string{"mousemove --absolute -x 1200 -y 14"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("frame point (600,7) on a 2560-wide desktop ran %q, want %q", got, want)
 	}
 }

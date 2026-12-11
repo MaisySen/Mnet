@@ -458,6 +458,7 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 	if injErr != nil {
 		log.Printf("mnetd: session host: input injection unavailable: %v", injErr)
 	}
+	useCaptureScale(cap, inj)
 	var rec *session.Recorder
 	recPath := ""
 	if s.recordDir != "" {
@@ -490,4 +491,17 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 		log.Printf("mnetd: session with %s ended after %s", viewer, dur)
 		audit.log(sessionAudit{Event: "end", Viewer: viewer, SourceIP: viewerIP, Duration: dur.String(), Reason: recPath})
 	}(viewer, viewerIP, start, rec, recPath)
+}
+
+// useCaptureScale tells an injector that maps frame coordinates to desktop
+// pixels itself how far its capturer downscales the frames those coordinates
+// refer to. Backends that share one source of truth implement neither side.
+func useCaptureScale(cap session.Capturer, inj session.Injector) {
+	source, ok := cap.(interface{ FrameScale() int })
+	if !ok {
+		return
+	}
+	if target, ok := inj.(interface{ SetFrameScale(int) }); ok {
+		target.SetFrameScale(source.FrameScale())
+	}
 }
