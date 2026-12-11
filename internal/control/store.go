@@ -523,7 +523,7 @@ func (s *Store) uniqueNodeNameLocked(networkID, want string) string {
 
 func (s *Store) findAuthKeyLocked(key string) *netmap.AuthKey {
 	for _, k := range s.data.AuthKeys {
-		if k.Key == key {
+		if subtle.ConstantTimeCompare([]byte(k.Key), []byte(key)) == 1 {
 			return k
 		}
 	}
@@ -538,7 +538,9 @@ func (s *Store) AuthorizeNode(nodeID, token string) (*netmap.Node, error) {
 	if n == nil {
 		return nil, ErrNotFound
 	}
-	if s.data.NodeTokens[nodeID] != token || token == "" {
+	// Same rule as Join: the stored token is a bearer secret, so the
+	// comparison must not stop at the first differing byte.
+	if token == "" || subtle.ConstantTimeCompare([]byte(s.data.NodeTokens[nodeID]), []byte(token)) != 1 {
 		return nil, ErrUnauthorized
 	}
 	c := cloneNode(n)
