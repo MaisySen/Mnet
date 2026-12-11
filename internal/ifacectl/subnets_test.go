@@ -107,3 +107,46 @@ func TestInvalidNewPrefixCannotKeepWithdrawnOwnedRoute(t *testing.T) {
 		t.Fatal("invalid new prefix prevented withdrawn route removal")
 	}
 }
+
+// Every applied map calls Sync. With nothing to add, the existing-route
+// listing is only read by the conflict check for new prefixes, so running it
+// started one `ip` process per map on every node, routed or not.
+func TestSubnetSyncWithNothingToAddDoesNotInspectRoutes(t *testing.T) {
+	r, changes := fakeSubnetRoutes(t)
+	base := r.command
+	inspections := 0
+	r.command = func(args ...string) ([]byte, error) {
+		if slices.Contains(args, "-j") {
+			inspections++
+		}
+		return base(args...)
+	}
+	for range 3 {
+		if err := r.Sync(nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if inspections != 0 || len(*changes) != 0 {
+		t.Fatalf("empty sync ran %d route inspections and %d changes", inspections, len(*changes))
+	}
+	if err := r.Sync([]string{"10.9.0.0/24"}); err != nil {
+		t.Fatal(err)
+	}
+	if inspections != 1 || len(*changes) != 1 {
+		t.Fatalf("a new prefix must still be checked against existing routes once: %d inspections, %d changes", inspections, len(*changes))
+	}
+	// The same map applied again adds nothing.
+	if err := r.Sync([]string{"10.9.0.0/24"}); err != nil {
+		t.Fatal(err)
+	}
+	if inspections != 1 || len(*changes) != 1 {
+		t.Fatalf("unchanged routes were inspected again: %d inspections, %d changes", inspections, len(*changes))
+	}
+	// Withdrawal deletes the owned route without needing the listing either.
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if inspections != 1 || len(*changes) != 2 || len(r.owned) != 0 {
+		t.Fatalf("withdrawal: %d inspections, %d changes, %d owned", inspections, len(*changes), len(r.owned))
+	}
+}
