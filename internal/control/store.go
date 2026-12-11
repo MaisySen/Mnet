@@ -57,6 +57,7 @@ type Store struct {
 	path       string
 	data       storeData
 	version    int64
+	changedAt  map[string]int64                  // network ID -> version of its latest change
 	relayIndex map[string]string                 // network+public key -> node ID, invalidated on identity changes
 	watchers   map[string]map[chan struct{}]bool // network ID -> waiters
 }
@@ -64,8 +65,9 @@ type Store struct {
 // Open loads or creates the store at path.
 func Open(path string) (*Store, error) {
 	s := &Store{
-		path:     path,
-		watchers: map[string]map[chan struct{}]bool{},
+		path:      path,
+		changedAt: map[string]int64{},
+		watchers:  map[string]map[chan struct{}]bool{},
 	}
 	s.data = storeData{
 		Networks:   map[string]*netmap.Network{},
@@ -164,6 +166,7 @@ func newToken() string {
 // bump records a network change and wakes map waiters. Caller holds the lock.
 func (s *Store) bumpLocked(networkID string) {
 	s.version++
+	s.changedAt[networkID] = s.version
 	for ch := range s.watchers[networkID] {
 		close(ch)
 		delete(s.watchers[networkID], ch)
@@ -187,11 +190,12 @@ func (s *Store) WaitForChange(networkID string, since int64, timeout time.Durati
 }
 
 // WaitForChangeContext releases its watcher promptly when a client leaves.
-// The version is not persisted: a since above the current version is from
-// before a restart and is as stale as one below it.
+// Versions are global, but only a change to this network ends the wait. The
+// version is not persisted: a since above the current version is from before
+// a restart and is as stale as one that predates this network's last change.
 func (s *Store) WaitForChangeContext(ctx context.Context, networkID string, since int64, timeout time.Duration) int64 {
 	s.mu.Lock()
-	if s.version != since {
+	if s.changedAt[networkID] > since || since > s.version {
 		v := s.version
 		s.mu.Unlock()
 		return v
