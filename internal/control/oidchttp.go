@@ -166,20 +166,20 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 	if !ok || !time.Now().Before(st.Exp) || st.Provider != p {
-		writeErr(w, http.StatusBadRequest, "login state unknown, expired or started in another browser; open the approval link again in this browser")
+		joinLoginFailure(w, http.StatusBadRequest, "login state unknown, expired or started in another browser; open the approval link again in this browser")
 		return
 	}
 	if e := r.URL.Query().Get("error"); e != "" {
-		writeErr(w, http.StatusForbidden, "identity provider refused: "+e)
+		joinLoginFailure(w, http.StatusForbidden, "identity provider refused: "+e)
 		return
 	}
 	claims, err := p.Exchange(r.Context(), r.URL.Query().Get("code"), s.publicURL("/oidc/callback"), state)
 	if err != nil {
-		writeErr(w, http.StatusForbidden, "login failed: "+err.Error())
+		joinLoginFailure(w, http.StatusForbidden, "login failed: "+err.Error())
 		return
 	}
 	if err := s.approveOIDCState(state, st, claims); err != nil {
-		writeErr(w, http.StatusForbidden, "login state retired or approval unavailable; try connecting again")
+		joinLoginFailure(w, http.StatusForbidden, "login state retired or approval unavailable; try connecting again")
 		return
 	}
 	user := claims.Email
