@@ -165,7 +165,10 @@ func main() {
 		target, err := selectPingTarget(args[1], status(hc))
 		must(err)
 		ping(target)
+	case "help", "--help", "-h":
+		usage()
 	default:
+		fmt.Fprintf(os.Stderr, "mnet: unknown command %q\n\n", args[0])
 		usage()
 		os.Exit(2)
 	}
