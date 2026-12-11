@@ -60,7 +60,11 @@ func (d *Daemon) Status() *Status {
 	snapshotMap := d.lastMap
 	if snapshotMap != nil {
 		st.IPv4 = snapshotMap.Self.IPv4
-		st.Network = snapshotMap.Network.Name
+		// An authorization withdrawal applies an empty map: keep the saved
+		// join target rather than a blank name.
+		if snapshotMap.Network.Name != "" {
+			st.Network = snapshotMap.Network.Name
+		}
 	}
 	d.mu.Unlock()
 	st.DNSReady = d.dns != nil && d.dns.Ready()
