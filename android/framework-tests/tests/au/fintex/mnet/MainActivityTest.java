@@ -36,14 +36,270 @@ public class MainActivityTest {
   assertFalse((Boolean)field("connected"));
   status("up",false);assertEquals("View connection details",action.getText().toString());
  }
- @Test public void emptySetupRevealsFormWithoutConsentSavingOrService()throws Exception{
-  ((EditText)activity.findViewById(R.id.network_name)).setText("");
-  ((Button)activity.findViewById(R.id.connect_button)).performClick();
-  assertEquals(android.view.View.VISIBLE,((android.view.View)field("setupCard")).getVisibility());
-  assertNotNull(((EditText)activity.findViewById(R.id.network_name)).getError());
-  assertFalse(activity.getSharedPreferences("mnet",0).contains("network"));
-  assertFalse(activity.getSharedPreferences("mnet",0).getBoolean(MnetVpnService.VPN_DISCLOSURE_KEY,false));
-  assertNull(Shadows.shadowOf(activity).getNextStartedService());
+ private static final String KEY="mnet_AbC-123_xyzAbC-123_xyzAbC-123_x";
+ private static final String LINK="https://control.example.com/invite#n=home&k="+KEY;
+ // As the page is before this device has joined anything: no network to connect to.
+ private void notSetUp(){((EditText)activity.findViewById(R.id.network_name)).setText("");}
+ private EditText inviteField(){return activity.findViewById(R.id.invite_link);}
+ private void nothingSavedOrStarted(){
+  android.content.SharedPreferences prefs=activity.getSharedPreferences("mnet",0);
+  for(String saved:new String[]{"server","network","authkey","name","exitnode",MnetVpnService.VPN_DISCLOSURE_KEY})assertFalse(saved+" was saved",prefs.contains(saved));
+  assertNull(Shadows.shadowOf(activity).getNextStartedService());assertNull(Shadows.shadowOf(activity).getNextStartedActivityForResult());assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
+ }
+ private void copy(String text){
+  android.content.ClipboardManager clipboard=(android.content.ClipboardManager)activity.getSystemService(Context.CLIPBOARD_SERVICE);
+  clipboard.setPrimaryClip(android.content.ClipData.newPlainText("fixture",text));
+ }
+ @Test public void firstRunOffersOnePrimaryActionToJoinWithAnInvite()throws Exception{
+  ActivityController<MainActivity> fresh=Robolectric.buildActivity(MainActivity.class).create().start().resume();
+  try{
+   Button first=fresh.get().findViewById(R.id.connect_button);
+   assertEquals("Join with an invite",first.getText().toString());assertTrue(visible(first));
+  }finally{fresh.pause().stop().destroy();}
+  notSetUp();Button join=activity.findViewById(R.id.connect_button);
+  assertEquals("Join with an invite",join.getText().toString());
+  assertEquals("Not connected",text("connectionTitle"));assertEquals("Join with an invite to get started.",text("connectionHint"));
+  assertNotEquals("the invite field is open before anyone asked",android.view.View.VISIBLE,((android.view.View)field("invitePanel")).getVisibility());
+  android.app.AlertDialog before=latestDialog();
+  copy(LINK);
+  join.performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  assertEquals(android.view.View.VISIBLE,((android.view.View)field("invitePanel")).getVisibility());
+  assertNotEquals("two primary buttons at once",android.view.View.VISIBLE,join.getVisibility());
+  assertTrue("the field to fill in is not focused",inviteField().hasFocus());
+  assertEquals("the clipboard was read before Paste was tapped","",inviteField().getText().toString());
+  assertEquals("Paste",((Button)activity.findViewById(R.id.invite_paste_button)).getText().toString());
+  assertEquals("Continue",((Button)activity.findViewById(R.id.invite_continue_button)).getText().toString());
+  StringBuilder shown=new StringBuilder();collectShownText(activity.findViewById(android.R.id.content),shown);
+  assertTrue(shown.toString(),shown.toString().contains("Invite link\n"));
+  assertNotEquals("the manual form opened too",android.view.View.VISIBLE,((android.view.View)field("setupCard")).getVisibility());
+  assertSame("a dialog opened",before,latestDialog());nothingSavedOrStarted();
+ }
+ @Test public void whatIsNotAnInviteIsRefusedOnTheFieldAndStartsNothing()throws Exception{
+  notSetUp();activity.findViewById(R.id.connect_button).performClick();
+  android.app.AlertDialog before=latestDialog();
+  Button next=activity.findViewById(R.id.invite_continue_button);
+  for(String typed:new String[]{"","hello","https://control.example.com/",KEY,"https://control.example.com/invite#n=home&k=not-a-key","mnet://join?s=https%3A%2F%2Fcontrol.example.com&n=home&k="+KEY}){
+   inviteField().setText(typed);next.performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertEquals("after \""+typed+"\"","That is not a Mnet invite link. Ask whoever invited you to send it again.",String.valueOf(inviteField().getError()));
+   assertEquals("typed text was lost",typed,inviteField().getText().toString());
+   assertSame("a dialog opened for \""+typed+"\"",before,latestDialog());nothingSavedOrStarted();
+   assertEquals(android.view.View.VISIBLE,((android.view.View)field("invitePanel")).getVisibility());
+  }
+  // Correcting the text clears the complaint about the old text.
+  inviteField().setText("https://");assertNull(inviteField().getError());
+  // Keyboard Done on the field is the same as Continue.
+  inviteField().onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+  assertNotNull(inviteField().getError());nothingSavedOrStarted();
+ }
+ @Test public void pasteFillsTheFieldFromTheClipboardAndNothingMore()throws Exception{
+  notSetUp();activity.findViewById(R.id.connect_button).performClick();
+  android.app.AlertDialog before=latestDialog();
+  Button paste=activity.findViewById(R.id.invite_paste_button);
+  copy("  "+LINK+"\n");paste.performClick();
+  assertEquals(LINK,inviteField().getText().toString());assertNull(inviteField().getError());
+  assertEquals("the start of the link, which names the server, is not what shows",0,inviteField().getSelectionStart());
+  assertSame("pasting must not answer for the person",before,latestDialog());nothingSavedOrStarted();
+  copy("something else that was copied");paste.performClick();
+  assertEquals("something else that was copied",inviteField().getText().toString());
+  assertEquals("That is not a Mnet invite link. Ask whoever invited you to send it again.",String.valueOf(inviteField().getError()));
+  // Nothing readable on the clipboard: the field keeps what it had.
+  android.content.ClipboardManager clipboard=(android.content.ClipboardManager)activity.getSystemService(Context.CLIPBOARD_SERVICE);
+  clipboard.setPrimaryClip(android.content.ClipData.newIntent("fixture",new Intent("fixture.not.text")));paste.performClick();
+  assertEquals("something else that was copied",inviteField().getText().toString());
+  assertTrue(String.valueOf(inviteField().getError()),String.valueOf(inviteField().getError()).contains("Copy the invite link"));
+  // A clipboard too large to be a link does not fill the page.
+  StringBuilder huge=new StringBuilder();for(int i=0;i<5000;i++)huge.append("0123456789");
+  copy(huge.toString());paste.performClick();
+  assertTrue(inviteField().getText().length()<=600);assertNotNull(inviteField().getError());
+  nothingSavedOrStarted();
+ }
+ private static final String TRUST="Only continue if someone you trust sent you this link.";
+ private String joinName(){return DeviceName.fit(android.os.Build.MODEL);}
+ // Opens the invite field, enters the link and taps Continue. Returns the dialog that answers.
+ private android.app.AlertDialog continueWith(String link){
+  notSetUp();android.app.AlertDialog before=latestDialog();
+  activity.findViewById(R.id.connect_button).performClick();inviteField().setText(link);
+  activity.findViewById(R.id.invite_continue_button).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  android.app.AlertDialog asked=latestDialog();assertNotSame("no dialog answered the invite",before,asked);assertTrue(asked.isShowing());return asked;
+ }
+ private static String label(android.app.AlertDialog dialog,int which){
+  Button b=dialog.getButton(which);return b==null||b.getVisibility()!=android.view.View.VISIBLE?"":b.getText().toString();
+ }
+ // What a sighted person or a screen reader meets: shown text, and what a shown field holds unless the field hides it.
+ private static void onScreen(android.view.View view,StringBuilder out){
+  if(view.getVisibility()!=android.view.View.VISIBLE)return;
+  if(view.getContentDescription()!=null)out.append(view.getContentDescription()).append('\n');
+  if(view instanceof EditText){
+   EditText e=(EditText)view;if(e.getError()!=null)out.append(e.getError()).append('\n');
+   if(!(e.getTransformationMethod() instanceof android.text.method.PasswordTransformationMethod))out.append(e.getText()).append('\n');
+  }else if(view instanceof TextView)out.append(((TextView)view).getText()).append('\n');
+  if(view instanceof android.view.ViewGroup){android.view.ViewGroup group=(android.view.ViewGroup)view;for(int i=0;i<group.getChildCount();i++)onScreen(group.getChildAt(i),out);}
+ }
+ private String everythingOnScreen(android.app.AlertDialog dialog){
+  StringBuilder all=new StringBuilder();onScreen(activity.findViewById(android.R.id.content),all);
+  if(dialog!=null){all.append(Shadows.shadowOf(dialog).getTitle()).append('\n').append(Shadows.shadowOf(dialog).getMessage()).append('\n');onScreen(dialog.getWindow().getDecorView(),all);}
+  return all.toString();
+ }
+ @Test public void anInviteAsksOnceAndSavesNothingUntilThePersonJoins()throws Exception{
+  android.app.AlertDialog asked=continueWith("  "+LINK+" ");
+  assertEquals("Join home?",Shadows.shadowOf(asked).getTitle().toString());
+  String body=Shadows.shadowOf(asked).getMessage().toString();
+  assertTrue(body,body.contains("control.example.com"));assertTrue(body,body.contains(joinName()));assertTrue(body,body.contains(TRUST));
+  assertFalse("the key is in the question",body.contains("mnet_")||body.contains(KEY));assertPlain("invite question",body);
+  assertEquals("Join",label(asked,android.app.AlertDialog.BUTTON_POSITIVE));assertEquals("Not now",label(asked,android.app.AlertDialog.BUTTON_NEGATIVE));
+  assertEquals("",label(asked,android.app.AlertDialog.BUTTON_NEUTRAL));
+  assertEquals("the invite was put in the settings before the person agreed","",((EditText)activity.findViewById(R.id.network_name)).getText().toString());
+  assertEquals("",((EditText)activity.findViewById(R.id.auth_key)).getText().toString());
+  nothingSavedOrStarted();
+  asked.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  assertFalse(asked.isShowing());nothingSavedOrStarted();
+  assertEquals("",((EditText)activity.findViewById(R.id.network_name)).getText().toString());assertEquals("",((EditText)activity.findViewById(R.id.auth_key)).getText().toString());
+  assertEquals("Join with an invite to get started.",text("connectionHint"));
+  // The same again, answered by the back button.
+  activity.findViewById(R.id.invite_continue_button).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  android.app.AlertDialog again=latestDialog();assertNotSame(asked,again);again.cancel();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  nothingSavedOrStarted();assertEquals("",((EditText)activity.findViewById(R.id.network_name)).getText().toString());
+ }
+ @Test public void joinContinuesThroughTheDisclosureAndAndroidsVpnPrompt()throws Exception{
+  android.app.AlertDialog asked=continueWith(LINK);
+  asked.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  android.app.AlertDialog disclosure=latestDialog();assertNotSame(asked,disclosure);assertFalse(asked.isShowing());
+  assertEquals("VPN data disclosure",Shadows.shadowOf(disclosure).getTitle().toString());
+  nothingSavedOrStarted();
+  assertFalse("the key is on screen",everythingOnScreen(disclosure).contains("mnet_"));
+  assertEquals("the link, with its key, was left in the field","",inviteField().getText().toString());
+  disclosure.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  android.content.SharedPreferences prefs=activity.getSharedPreferences("mnet",0);
+  assertEquals("https://control.example.com",prefs.getString("server",null));assertEquals("home",prefs.getString("network",null));
+  assertEquals(KEY,prefs.getString("authkey",null));assertEquals(joinName(),prefs.getString("name",null));assertEquals("",prefs.getString("exitnode",null));
+  assertNotNull("Android's VPN prompt was not opened",Shadows.shadowOf(activity).getNextStartedActivityForResult());
+  assertNull("the service started before Android's prompt was answered",Shadows.shadowOf(activity).getNextStartedService());
+  assertFalse("the key is on screen",everythingOnScreen(null).contains("mnet_"));
+  // The manual form holds the key once joined. Opened, it still hides it.
+  ((Button)field("setupToggle")).performClick();assertTrue(visible(activity.findViewById(R.id.auth_key)));
+  assertTrue(everythingOnScreen(null),everythingOnScreen(null).contains("https://control.example.com"));
+  assertFalse("the key is on screen",everythingOnScreen(null).contains("mnet_"));
+  ((Button)field("setupToggle")).performClick();
+  activity.onActivityResult(1,android.app.Activity.RESULT_OK,null);
+  assertNotNull(Shadows.shadowOf(activity).getNextStartedService());assertEquals("Connecting",text("connectionTitle"));
+  assertEquals("Disconnect",((Button)activity.findViewById(R.id.connect_button)).getText().toString());
+  assertEquals(android.view.View.VISIBLE,activity.findViewById(R.id.connect_button).getVisibility());
+  assertNotEquals(android.view.View.VISIBLE,((android.view.View)field("invitePanel")).getVisibility());
+ }
+ @Test public void decliningTheDisclosureAfterJoinLeavesNothingSaved()throws Exception{
+  continueWith(LINK).getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  android.app.AlertDialog disclosure=latestDialog();assertEquals("VPN data disclosure",Shadows.shadowOf(disclosure).getTitle().toString());
+  disclosure.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  nothingSavedOrStarted();
+  // The person did agree to join. The next tap asks only what is still unanswered.
+  Button primary=activity.findViewById(R.id.connect_button);assertEquals("Connect",primary.getText().toString());assertEquals(android.view.View.VISIBLE,primary.getVisibility());
+  assertFalse("the key is on screen",everythingOnScreen(null).contains("mnet_"));
+  primary.performClick();assertEquals("VPN data disclosure",Shadows.shadowOf(latestDialog()).getTitle().toString());assertNotSame(disclosure,latestDialog());
+ }
+ @Test public void joinWithTheDisclosureAlreadyAgreedGoesStraightToConnecting()throws Exception{
+  acceptDisclosure();vpnAlreadyPermitted();
+  continueWith(LINK).getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  assertNotNull(Shadows.shadowOf(activity).getNextStartedService());
+  android.content.SharedPreferences prefs=activity.getSharedPreferences("mnet",0);
+  assertEquals("https://control.example.com",prefs.getString("server",null));assertEquals("home",prefs.getString("network",null));assertEquals(KEY,prefs.getString("authkey",null));
+  assertEquals("Connecting",text("connectionTitle"));
+ }
+ // The app link the invite page opens carries the same three things.
+ @Test public void appLinkFormOfAnInviteIsReadTheSameWay()throws Exception{
+  android.app.AlertDialog asked=continueWith("mnet://invite?s=https%3A%2F%2Fcontrol.example.com%3A8443&n=home-2&k="+KEY);
+  assertEquals("Join home-2?",Shadows.shadowOf(asked).getTitle().toString());
+  assertTrue(Shadows.shadowOf(asked).getMessage().toString().contains("control.example.com:8443"));
+ }
+ @Test public void aNameAlreadySavedIsTheNameTheDeviceJoinsWith()throws Exception{
+  activity.getSharedPreferences("mnet",0).edit().putString("name","maisys-phone").commit();
+  controller.pause().stop().destroy();
+  controller=Robolectric.buildActivity(MainActivity.class).create().start().resume();activity=controller.get();
+  acceptDisclosure();vpnAlreadyPermitted();
+  android.app.AlertDialog asked=continueWith(LINK);
+  assertTrue(Shadows.shadowOf(asked).getMessage().toString(),Shadows.shadowOf(asked).getMessage().toString().contains("maisys-phone"));
+  asked.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  assertEquals("maisys-phone",activity.getSharedPreferences("mnet",0).getString("name",null));
+ }
+ private void saved(String server,String network,String key){
+  activity.getSharedPreferences("mnet",0).edit().putString("server",server).putString("network",network).putString("authkey",key).commit();
+ }
+ // The engine keeps one identity for one network. An invite to another must not write over it.
+ @Test public void inviteToAnotherNetworkChangesNothingOnADeviceAlreadySetUp()throws Exception{
+  for(String[] other:new String[][]{{"https://fixture.invalid","fixture-network"},{"https://control.example.com","work"},{"https://other.example.com","home"}}){
+   saved(other[0],other[1],"fixture-saved-key");
+   android.app.AlertDialog told=continueWith(LINK);
+   assertEquals("This device is already on "+other[1]+". Disconnect and remove that connection before joining another.",Shadows.shadowOf(told).getMessage().toString());
+   assertEquals("OK",label(told,android.app.AlertDialog.BUTTON_POSITIVE));assertEquals("",label(told,android.app.AlertDialog.BUTTON_NEGATIVE));
+   told.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   android.content.SharedPreferences prefs=activity.getSharedPreferences("mnet",0);
+   assertEquals(other[0],prefs.getString("server",null));assertEquals(other[1],prefs.getString("network",null));assertEquals("fixture-saved-key",prefs.getString("authkey",null));
+   assertEquals("",((EditText)activity.findViewById(R.id.network_name)).getText().toString());
+   assertNull(Shadows.shadowOf(activity).getNextStartedService());assertNull(Shadows.shadowOf(activity).getNextStartedActivityForResult());
+  }
+ }
+ // A new invite to the same network is how a used or expired key is replaced.
+ @Test public void inviteToTheSameNetworkOffersConnectWithItsKey()throws Exception{
+  saved("HTTPS://Control.Example.com/","home","fixture-old-key");acceptDisclosure();vpnAlreadyPermitted();
+  android.app.AlertDialog offered=continueWith(LINK);
+  assertEquals("This device is already set up for home.",Shadows.shadowOf(offered).getMessage().toString());
+  assertEquals("Connect",label(offered,android.app.AlertDialog.BUTTON_POSITIVE));assertEquals("Not now",label(offered,android.app.AlertDialog.BUTTON_NEGATIVE));
+  offered.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  assertEquals("fixture-old-key",activity.getSharedPreferences("mnet",0).getString("authkey",null));assertNull(Shadows.shadowOf(activity).getNextStartedService());
+  activity.findViewById(R.id.invite_continue_button).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  latestDialog().getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  assertNotNull(Shadows.shadowOf(activity).getNextStartedService());
+  android.content.SharedPreferences prefs=activity.getSharedPreferences("mnet",0);
+  assertEquals(KEY,prefs.getString("authkey",null));assertEquals("home",prefs.getString("network",null));assertEquals("https://control.example.com",prefs.getString("server",null));
+ }
+ @Test public void openInviteQuestionSurvivesRecreationWithoutAnsweringForThePerson()throws Exception{
+  android.app.AlertDialog first=continueWith(LINK);
+  recreate();
+  android.app.AlertDialog restored=latestDialog();
+  assertNotSame("the invite question was lost on recreation",first,restored);assertTrue(restored.isShowing());assertFalse(first.isShowing());
+  assertEquals("Join home?",Shadows.shadowOf(restored).getTitle().toString());
+  assertTrue(Shadows.shadowOf(restored).getMessage().toString().contains(TRUST));
+  nothingSavedOrStarted();assertEquals("",((EditText)activity.findViewById(R.id.network_name)).getText().toString());
+  restored.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  recreate();assertSame("an invite the person put off came back",restored,latestDialog());assertFalse(restored.isShowing());nothingSavedOrStarted();
+  // Join on a restored question still joins.
+  activity.findViewById(R.id.invite_continue_button).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  recreate();
+  latestDialog().getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  assertEquals("VPN data disclosure",Shadows.shadowOf(latestDialog()).getTitle().toString());
+  assertEquals("home",((EditText)activity.findViewById(R.id.network_name)).getText().toString());
+ }
+ // The keyboard must not learn or suggest a link that carries a key.
+ @Test public void inviteFieldIsNotLearnedByTheKeyboard()throws Exception{
+  int type=inviteField().getInputType();
+  assertEquals(android.text.InputType.TYPE_CLASS_TEXT,type&android.text.InputType.TYPE_MASK_CLASS);
+  assertTrue((type&android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)!=0);
+  if(android.os.Build.VERSION.SDK_INT>=26)assertTrue((inviteField().getImeOptions()&android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING)!=0);
+ }
+ // A device with a server and a network to connect to is offered Connect, as before.
+ @Test public void primaryActionFollowsWhetherThereIsANetworkToConnectTo()throws Exception{
+  Button primary=activity.findViewById(R.id.connect_button);
+  assertEquals("Connect",primary.getText().toString());
+  status("down",false);assertEquals("Connect",primary.getText().toString());assertEquals("Connect when you are ready.",text("connectionHint"));
+  notSetUp();
+  assertEquals("Join with an invite",primary.getText().toString());assertEquals("Join with an invite to get started.",text("connectionHint"));
+  status("down",false);assertEquals("Join with an invite",primary.getText().toString());assertEquals("Join with an invite to get started.",text("connectionHint"));
+  primary.performClick();assertEquals(android.view.View.VISIBLE,((android.view.View)field("invitePanel")).getVisibility());
+  // Details typed by hand take over from the invite field.
+  ((EditText)activity.findViewById(R.id.network_name)).setText("fixture-network");
+  assertNotEquals(android.view.View.VISIBLE,((android.view.View)field("invitePanel")).getVisibility());
+  assertEquals(android.view.View.VISIBLE,primary.getVisibility());assertEquals("Connect",primary.getText().toString());
+  assertEquals("Connect when you are ready.",text("connectionHint"));
+  // An explanation of what went wrong is not replaced by the idle sentence.
+  statusJson("{\"status\":\"down\",\"failure\":\"timeout\",\"last_error\":\"fixture\"}");String problem=text("connectionHint");
+  notSetUp();assertEquals(problem,text("connectionHint"));
+ }
+ @Test public void openInviteFieldAndItsTextSurviveRecreation()throws Exception{
+  notSetUp();activity.findViewById(R.id.connect_button).performClick();inviteField().setText("https://control.example.com/inv");
+  controller.recreate();activity=controller.get();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  assertEquals("the invite field closed while it was being filled in",android.view.View.VISIBLE,((android.view.View)field("invitePanel")).getVisibility());
+  assertEquals("https://control.example.com/inv",inviteField().getText().toString());
+  assertNotEquals(android.view.View.VISIBLE,activity.findViewById(R.id.connect_button).getVisibility());
+  nothingSavedOrStarted();
  }
  @Test public void keyboardOrderIsExplicitAndDoneNeverConnects()throws Exception{
   int[] ids={R.id.server_url,R.id.network_name,R.id.auth_key,R.id.device_name};
@@ -65,7 +321,7 @@ public class MainActivityTest {
   StringBuilder page=new StringBuilder();collectText(activity.findViewById(android.R.id.content),page);
   assertFalse(page.toString(),page.toString().contains("through another device"));
   assertFalse(page.toString(),page.toString().contains("last field"));
-  int inputs=0;for(android.view.View v:all(activity.findViewById(android.R.id.content)))if(v instanceof EditText)inputs++;
+  int inputs=0;for(android.view.View v:all((android.view.View)field("setupCard")))if(v instanceof EditText)inputs++;
   assertEquals("the setup form has a field beyond server, network, key and name",4,inputs);
   // A value an earlier build saved would stop the VPN service from starting.
   activity.getSharedPreferences("mnet",0).edit().putString("exitnode","left-by-an-earlier-build").commit();
@@ -83,7 +339,7 @@ public class MainActivityTest {
   Button open=(Button)field("setupToggle");
   assertEquals("Advanced: set up manually",open.getText().toString());
   assertNotEquals(android.view.View.VISIBLE,((android.view.View)field("setupCard")).getVisibility());
-  for(int id:new int[]{R.id.server_url,R.id.network_name,R.id.auth_key,R.id.device_name})assertFalse(activity.findViewById(id).isShown());
+  for(int id:new int[]{R.id.server_url,R.id.network_name,R.id.auth_key,R.id.device_name})assertFalse(visible(activity.findViewById(id)));
   StringBuilder closed=new StringBuilder();collectShownText(activity.findViewById(android.R.id.content),closed);
   for(String gone:new String[]{"Manual setup for this development build","Multies sign-in","Connection settings","Control server URL","Auth key"})
    assertFalse("\""+gone+"\" is on the page before anyone asked for it: "+closed,closed.toString().contains(gone));
@@ -96,6 +352,11 @@ public class MainActivityTest {
   open.performClick();assertNotEquals(android.view.View.VISIBLE,((android.view.View)field("setupCard")).getVisibility());
   assertEquals("Advanced: set up manually",open.getText().toString());
   assertNull(Shadows.shadowOf(activity).getNextStartedService());assertFalse(activity.getSharedPreferences("mnet",0).contains("network"));
+ }
+ // Visible all the way up. These pages are not attached to a window, so isShown() is always false.
+ private static boolean visible(android.view.View view){
+  for(Object v=view;v instanceof android.view.View;v=((android.view.View)v).getParent())if(((android.view.View)v).getVisibility()!=android.view.View.VISIBLE)return false;
+  return true;
  }
  private static void collectShownText(android.view.View view,StringBuilder out){
   if(view.getVisibility()!=android.view.View.VISIBLE)return;
@@ -124,13 +385,6 @@ public class MainActivityTest {
   }
   assertTrue(MainActivity.failureText("network-not-found"),MainActivity.failureText("network-not-found").contains("Advanced: set up manually"));
   assertTrue(MainActivity.failureText("request-rejected"),MainActivity.failureText("request-rejected").contains("Advanced: set up manually"));
- }
- @Test public void incompleteSetupFocusesMissingFieldWithoutConnecting()throws Exception{
-  EditText missing=activity.findViewById(R.id.network_name);missing.setText("");
-  activity.findViewById(R.id.connect_button).performClick();
-  Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
-  assertTrue(missing.hasFocus());assertNotNull(missing.getError());
-  assertNull(Shadows.shadowOf(activity).getNextStartedService());
  }
  @Test public void peerDialogNeedsAddressAndDoesNotStartUntilExplicitConnect(){
   activity.findViewById(R.id.view_peer_button).performClick();
@@ -396,7 +650,7 @@ public class MainActivityTest {
  // The engine reports why it failed with a code (mobile/failure.go). Its own wording is for support.
  @Test public void engineFailuresAreExplainedInPlainWordsWithANextStep()throws Exception{
   String[][] cases={{"server-unreachable","could not reach"},{"timeout","too long"},{"device-refused","refused this device"},
-   {"key-rejected","auth key was not accepted"},{"network-not-found","network with that name"},{"approval-denied","declined or removed"},
+   {"key-rejected","invite or key was not accepted"},{"network-not-found","network with that name"},{"approval-denied","declined or removed"},
    {"server-busy","busy"},{"server-error","had a problem"},{"request-rejected","device name"},{"other","could not connect"},{"a-code-from-a-newer-engine","could not connect"}};
   for(String[] c:cases){
    statusJson("{\"status\":\"down\",\"failure\":\""+c[0]+"\",\"last_error\":\"join: control: fixture engine wording\"}");

@@ -86,7 +86,7 @@ public class LayoutRenderTest {
             keyboardSecondary.clearFocus();
 
             android.widget.EditText required=(android.widget.EditText)field(a,"network");required.setText("");
-            a.findViewById(R.id.connect_button).performClick();
+            ((Button)field(a,"manualConnect")).performClick();
             Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
             layout(a,width,height);
             assertTrue(required.hasFocus());assertNotNull(required.getError());

@@ -37,6 +37,9 @@ public class MainActivity extends Activity {
     private boolean batteryDismissed;
     private LinearLayout setupCard;
     private Button setupToggle, manualConnect;
+    private LinearLayout invitePanel;
+    private EditText inviteLink;
+    private boolean inviteOpen;
     private android.widget.ScrollView page;
     private boolean connected;
     private boolean alwaysOn;
@@ -67,12 +70,34 @@ public class MainActivity extends Activity {
         AppUi.text(connection, "THIS DEVICE", 12, AppUi.ACCENT, true);
         AppUi.gap(connection, 8);
         connectionTitle = AppUi.text(connection, "Not connected", 25, AppUi.INK, true);
-        connectionHint = AppUi.text(connection, "Set up a private-network connection to get started.", 15, AppUi.MUTED, false);
+        connectionHint = AppUi.text(connection, JOIN_HINT, 15, AppUi.MUTED, false);
         // The connection changes by itself: it comes up, waits for approval, expires
         // or drops. A screen reader says the new state and what to do about it.
         connectionTitle.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
         connectionHint.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        toggle = AppUi.button(connection, "Connect", true);
+        // One field takes the whole invite. It opens when the person asks for it.
+        invitePanel = AppUi.column(this);
+        connection.addView(invitePanel, new LinearLayout.LayoutParams(-1, -2));
+        invitePanel.setVisibility(android.view.View.GONE);
+        inviteLink = field(invitePanel, "Invite link", R.string.invite_hint, R.id.invite_link);
+        // The link carries a key: the keyboard is asked not to suggest or learn it.
+        inviteLink.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI
+                | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        inviteLink.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                | (android.os.Build.VERSION.SDK_INT >= 26 ? android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING : 0));
+        inviteLink.setOnEditorActionListener((input, action, event) -> {
+            if (action != android.view.inputmethod.EditorInfo.IME_ACTION_DONE) return false;
+            continueWithInvite();
+            return true;
+        });
+        clearErrorOnEdit(inviteLink);
+        Button paste = AppUi.button(invitePanel, "Paste", false);
+        paste.setId(R.id.invite_paste_button);
+        paste.setOnClickListener(v -> pasteInvite());
+        Button next = AppUi.button(invitePanel, "Continue", true);
+        next.setId(R.id.invite_continue_button);
+        next.setOnClickListener(v -> continueWithInvite());
+        toggle = AppUi.button(connection, "Join with an invite", true);
         toggle.setId(R.id.connect_button);
         toggle.setOnClickListener(v -> onToggle());
         detailsAction = AppUi.button(connection, "View connection details", false);
@@ -130,17 +155,13 @@ public class MainActivity extends Activity {
         LinearLayout setupFields = setupCard;
         AppUi.text(setupFields, "Use the details from your network administrator.", 14, AppUi.MUTED, false);
 
-        server = field(setupFields, "Control server URL", R.string.server_hint);
-        server.setId(R.id.server_url);
+        server = field(setupFields, "Control server URL", R.string.server_hint, R.id.server_url);
         server.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
-        network = field(setupFields, "Network name", R.string.network_hint);
-        network.setId(R.id.network_name);
-        authKey = field(setupFields, "Auth key (first time only)", R.string.authkey_hint);
-        authKey.setId(R.id.auth_key);
+        network = field(setupFields, "Network name", R.string.network_hint, R.id.network_name);
+        authKey = field(setupFields, "Auth key (first time only)", R.string.authkey_hint, R.id.auth_key);
         authKey.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         authKey.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
-        name = field(setupFields, "This device name", R.string.name_hint);
-        name.setId(R.id.device_name);
+        name = field(setupFields, "This device name", R.string.name_hint, R.id.device_name);
         EditText[] orderedFields = {server, network, authKey, name};
         for (int i = 0; i < orderedFields.length; i++) {
             EditText input = orderedFields[i];
@@ -168,9 +189,14 @@ public class MainActivity extends Activity {
         network.setText(prefs.getString("network", ""));
         authKey.setText(prefs.getString("authkey", ""));
         name.setText(DeviceName.fit(prefs.getString("name", android.os.Build.MODEL)));
-        if (network.getText().toString().trim().isEmpty() || server.getText().toString().trim().isEmpty()) {
-            toggle.setText("Set up connection");
-        }
+        // Details typed by hand change what the button at the top will do.
+        android.text.TextWatcher detailsTyped = new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) { }
+            @Override public void afterTextChanged(android.text.Editable text) { refreshActions(); }
+        };
+        server.addTextChangedListener(detailsTyped);
+        network.addTextChangedListener(detailsTyped);
         manualConnect = AppUi.button(setupFields, "Connect with these details", true);
         manualConnect.setOnClickListener(v -> onManualConnect());
 
@@ -190,6 +216,8 @@ public class MainActivity extends Activity {
         // Android restores the typed field text itself. Keep the form that holds
         // it open too, or a rotation mid-entry looks like the details were lost.
         if (saved != null && saved.getBoolean(STATE_SETUP_OPEN)) setSetupOpen(true);
+        inviteOpen = saved != null && saved.getBoolean(STATE_INVITE_OPEN);
+        refreshActions();
         if (saved != null) {
             batteryDismissed = saved.getBoolean(STATE_BATTERY_DISMISSED);
             if (saved.getInt(STATE_BATTERY_NOTE) == BATTERY_DETAILS && batteryRestricted()) showBatteryNote(BATTERY_DETAILS);
@@ -274,10 +302,10 @@ public class MainActivity extends Activity {
         }
     }
 
-    private static final String STATE_SETUP_OPEN = "setup_open";
+    private static final String STATE_SETUP_OPEN = "setup_open", STATE_INVITE_OPEN = "invite_open";
     private static final String STATE_DIALOG = "open_dialog";
-    private static final String STATE_PEER_TEXT = "peer_text";
-    private static final String DIALOG_PEER = "peer", DIALOG_PRIVACY = "privacy", DIALOG_DISCLOSURE = "disclosure";
+    private static final String STATE_PEER_TEXT = "peer_text", STATE_INVITE = "invite_asked";
+    private static final String DIALOG_PEER = "peer", DIALOG_PRIVACY = "privacy", DIALOG_DISCLOSURE = "disclosure", DIALOG_INVITE = "invite";
 
     // The one dialog of this page that is open, if any. Rotation, a fold or a
     // font-size change recreates the page. The dialog in use is shown again.
@@ -297,11 +325,13 @@ public class MainActivity extends Activity {
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         out.putBoolean(STATE_SETUP_OPEN, setupCard.getVisibility() == android.view.View.VISIBLE);
+        out.putBoolean(STATE_INVITE_OPEN, inviteOpen);
         out.putInt(STATE_BATTERY_NOTE, batteryNote);
         out.putBoolean(STATE_BATTERY_DISMISSED, batteryDismissed);
         if (openDialog != null && openDialog.isShowing()) {
             out.putString(STATE_DIALOG, openDialogKind);
             if (DIALOG_PEER.equals(openDialogKind) && peerInput != null) out.putString(STATE_PEER_TEXT, peerInput.getText().toString());
+            if (DIALOG_INVITE.equals(openDialogKind)) out.putString(STATE_INVITE, askedInvite);
         }
     }
 
@@ -314,6 +344,14 @@ public class MainActivity extends Activity {
         else if (DIALOG_PRIVACY.equals(kind)) showPrivacySupport();
         // Shown again for the person to answer. Never answered for them.
         else if (DIALOG_DISCLOSURE.equals(kind)) showVpnDisclosure();
+        else if (DIALOG_INVITE.equals(kind)) {
+            String link = saved.getString(STATE_INVITE, "");
+            try {
+                showInvite(Invite.parse(link), link);
+            } catch (IllegalArgumentException unreadable) {
+                // Nothing to ask about.
+            }
+        }
     }
 
     @Override
@@ -374,13 +412,7 @@ public class MainActivity extends Activity {
         in.setText(typedBefore);
         in.setSelection(in.getText().length());
         peerInput = in;
-        // Android clears an error only on hardware key events. A soft keyboard
-        // would leave the complaint about the old text over the corrected one.
-        in.addTextChangedListener(new android.text.TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
-            @Override public void onTextChanged(CharSequence text, int start, int before, int count) { }
-            @Override public void afterTextChanged(android.text.Editable text) { if (in.getError() != null) in.setError(null); }
-        });
+        clearErrorOnEdit(in);
         form.addView(in);
         android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
                 .setTitle("View another device").setView(form)
@@ -438,7 +470,17 @@ public class MainActivity extends Activity {
         dialog.show();
     }
 
-    private EditText field(LinearLayout root, String label, int hint) {
+    // Android clears an error only on hardware key events. A soft keyboard
+    // would leave the complaint about the old text over the corrected one.
+    private static void clearErrorOnEdit(EditText in) {
+        in.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) { }
+            @Override public void afterTextChanged(android.text.Editable text) { if (in.getError() != null) in.setError(null); }
+        });
+    }
+
+    private EditText field(LinearLayout root, String label, int hint, int id) {
         AppUi.gap(root, 16);
         TextView title = AppUi.text(root, label, 14, AppUi.INK, true);
         EditText e = new EditText(this);
@@ -447,8 +489,9 @@ public class MainActivity extends Activity {
         e.setSingleLine(true); e.setMinimumHeight(dp(52));
         AppUi.input(e);
         root.addView(e, new LinearLayout.LayoutParams(-1, -2));
-        // Bind the persistent label after callers assign the resource ID.
-        e.post(() -> title.setLabelFor(e.getId()));
+        // The label above the field stays its name for a screen reader once text is entered.
+        e.setId(id);
+        title.setLabelFor(id);
         return e;
     }
 
@@ -469,13 +512,16 @@ public class MainActivity extends Activity {
             lastSwitchAt = android.os.SystemClock.uptimeMillis();
             startService(new Intent(this, MnetVpnService.class).setAction("disconnect"));
             connected = false;
-            toggle.setText("Connect");
+            refreshActions();
             connectionTitle.setText("Disconnecting");
             connectionHint.setText("Waiting for the network service to stop.");
             return;
         }
         if (!ready()) {
-            showMissingDetail();
+            // Nothing to connect to yet. An invite carries all of it.
+            inviteOpen = true;
+            refreshActions();
+            inviteLink.requestFocus();
             return;
         }
         connect();
@@ -484,6 +530,123 @@ public class MainActivity extends Activity {
     // A server and a network are all a connection needs to be tried.
     private boolean ready() {
         return !server.getText().toString().trim().isEmpty() && !network.getText().toString().trim().isEmpty();
+    }
+
+    private static final String JOIN_HINT = "Join with an invite to get started.", CONNECT_HINT = "Connect when you are ready.";
+
+    private static void say(TextView view, String words) {
+        if (!words.contentEquals(view.getText())) view.setText(words);
+    }
+
+    // One primary action at the top: Disconnect, Connect, Join with an invite,
+    // or the Continue of the invite field once that is open.
+    private void refreshActions() {
+        boolean ready = ready();
+        boolean asking = inviteOpen && !connected && !ready;
+        invitePanel.setVisibility(asking ? android.view.View.VISIBLE : android.view.View.GONE);
+        toggle.setVisibility(asking ? android.view.View.GONE : android.view.View.VISIBLE);
+        say(toggle, connected ? "Disconnect" : ready ? "Connect" : "Join with an invite");
+        // The idle sentence follows the button. An explanation of a problem stays.
+        String hint = connectionHint.getText().toString();
+        if (!connected && (hint.equals(JOIN_HINT) || hint.equals(CONNECT_HINT))) say(connectionHint, ready ? CONNECT_HINT : JOIN_HINT);
+    }
+
+    // A clipboard longer than this is not a link, and is not poured into the page.
+    private static final int PASTE_LIMIT = 600;
+
+    // Runs only on a tap of Paste. The page never reads the clipboard by itself.
+    private void pasteInvite() {
+        CharSequence copied = null;
+        try {
+            android.content.ClipboardManager clipboard = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            android.content.ClipData clip = clipboard == null ? null : clipboard.getPrimaryClip();
+            // Plain text only. A copied file or app shortcut is not opened to look inside.
+            if (clip != null && clip.getItemCount() > 0) copied = clip.getItemAt(0).getText();
+        } catch (RuntimeException unreadable) {
+            // A device policy can refuse the clipboard. That is nothing to paste.
+        }
+        String text = copied == null ? "" : copied.toString().trim();
+        if (text.isEmpty()) {
+            inviteLink.setError("Nothing to paste. Copy the invite link first, then tap Paste.");
+            inviteLink.requestFocus();
+            return;
+        }
+        inviteLink.setText(text.length() > PASTE_LIMIT ? text.substring(0, PASTE_LIMIT) : text);
+        // Show the start of the link, which names the server, not the key at its end.
+        inviteLink.setSelection(0);
+        continueWithInvite(false);
+    }
+
+    private void continueWithInvite() {
+        continueWithInvite(true);
+    }
+
+    // Reads what is in the invite field. Nothing is saved or started here.
+    private void continueWithInvite(boolean ask) {
+        String link = inviteLink.getText().toString();
+        Invite invite;
+        try {
+            invite = Invite.parse(link);
+        } catch (IllegalArgumentException refused) {
+            inviteLink.setError(refused.getMessage());
+            inviteLink.requestFocus();
+            return;
+        }
+        if (ask) showInvite(invite, link);
+    }
+
+    // The link behind the open invite dialog, kept only to show that dialog again.
+    private String askedInvite;
+
+    private String joinName() {
+        return DeviceName.fit(name.getText().toString());
+    }
+
+    private static boolean sameServer(String saved, String invited) {
+        return saved.trim().replaceAll("/+$", "").equalsIgnoreCase(invited);
+    }
+
+    // Asks about an invite. Reading one changes nothing: only the person's
+    // answer does, and the key it carries is never put on screen.
+    private void showInvite(Invite invite, String link) {
+        SharedPreferences prefs = getSharedPreferences("mnet", MODE_PRIVATE);
+        String joined = prefs.getString("network", "").trim();
+        android.app.AlertDialog.Builder ask = new android.app.AlertDialog.Builder(this);
+        if (joined.isEmpty()) {
+            ask.setTitle("Join " + invite.network + "?")
+                    .setMessage("This link is for the network " + invite.network + " on " + invite.host() + ". "
+                            + "This device will join as " + joinName() + ".\n\n"
+                            + "Only continue if someone you trust sent you this link.")
+                    .setPositiveButton("Join", (d, w) -> useInvite(invite))
+                    .setNegativeButton("Not now", null);
+        } else if (!joined.equals(invite.network) || !sameServer(prefs.getString("server", ""), invite.server)) {
+            // The engine keeps one identity for one network. Nothing is written over it.
+            ask.setMessage("This device is already on " + joined + ". Disconnect and remove that connection before joining another.")
+                    .setPositiveButton("OK", null);
+        } else {
+            // The same network again: a new invite is how a used or expired key is replaced.
+            ask.setMessage("This device is already set up for " + joined + ".")
+                    .setPositiveButton("Connect", (d, w) -> useInvite(invite))
+                    .setNegativeButton("Not now", null);
+        }
+        android.app.AlertDialog dialog = ask.create();
+        askedInvite = link;
+        track(dialog, DIALOG_INVITE);
+        dialog.show();
+    }
+
+    // The person agreed. The details go where typed ones would, and the same
+    // disclosure and Android prompt follow. They are saved only after those.
+    private void useInvite(Invite invite) {
+        if (connected) return;
+        server.setText(invite.server);
+        network.setText(invite.network);
+        authKey.setText(invite.key);
+        name.setText(joinName());
+        inviteLink.setText("");
+        inviteOpen = false;
+        refreshActions();
+        connect();
     }
 
     // The button at the foot of the manual form. It never disconnects.
@@ -564,7 +727,7 @@ public class MainActivity extends Activity {
                 vpnPromptOpen = false;
                 awaitingService = true;
                 connected = false;
-                toggle.setText("Connect");
+                refreshActions();
                 connectionTitle.setText("Not connected");
                 connectionHint.setText("This device has no Android VPN permission screen for Mnet to open, so it cannot connect here. "
                         + "A work profile or device policy can remove it. Ask whoever manages this device, or use Mnet from your personal profile.");
@@ -581,7 +744,7 @@ public class MainActivity extends Activity {
             lastSwitchAt = android.os.SystemClock.uptimeMillis();
             awaitingService = true;
             connected = true;
-            toggle.setText("Disconnect");
+            refreshActions();
             connectionTitle.setText("Connecting");
             connectionHint.setText("Joining your private network...");
             status.setText("Joining...");
@@ -592,7 +755,7 @@ public class MainActivity extends Activity {
             // is locked on, both arrive here. Do not leave the tap unanswered.
             awaitingService = true;
             connected = false;
-            toggle.setText("Connect");
+            refreshActions();
             connectionTitle.setText("Not connected");
             connectionHint.setText("Android VPN permission was not granted, so Mnet stayed disconnected. Tap Connect to try again. "
                     + "If no prompt appeared, another VPN set to always-on in Android Settings may be blocking it.");
@@ -621,7 +784,7 @@ public class MainActivity extends Activity {
             case "server-unreachable": return "Mnet could not reach your network's server. Check this phone's internet connection, then tap Connect.";
             case "timeout": return "The server took too long to answer. Check this phone's internet connection, then tap Connect.";
             case "device-refused": return "The server refused this device. Ask your network administrator to check that it is still allowed, then tap Connect.";
-            case "key-rejected": return "The auth key was not accepted. It may be mistyped, already used or expired. Ask your network administrator for a new key, enter it under Advanced: set up manually, then tap Connect.";
+            case "key-rejected": return "The invite or key was not accepted. It may have been used already or have expired. Ask whoever invited you for a new invite link, open it on this phone, then tap Connect.";
             case "network-not-found": return "The server has no network with that name. Check the network name under Advanced: set up manually, then tap Connect.";
             case "approval-denied": return "The request to add this device was declined or removed. Ask your network administrator, then tap Connect to ask again.";
             case "server-busy": return "The server is busy. Wait a minute, then tap Connect.";
@@ -699,14 +862,14 @@ public class MainActivity extends Activity {
                     raw.isEmpty() ? "View connection details" : "View error details");
             detailsAction.setVisibility(android.view.View.VISIBLE);
             connected = up || starting || waiting || expired;
-            toggle.setText(connected ? "Disconnect" : "Connect");
             connectionTitle.setText(stateWords);
             connectionHint.setText(alwaysOn && connected ? "Android Settings controls this always-on connection." :
                     expired ? "This device's access to the network has expired. Ask your network administrator to renew it, or disconnect." :
                     up ? "This device is on your private network." :
                     starting ? "Joining your private network..." :
                     waiting ? "See connection details below to approve this device." :
-                    problem.isEmpty() ? "Connect when you are ready." : problem);
+                    problem.isEmpty() ? (ready() ? CONNECT_HINT : JOIN_HINT) : problem);
+            refreshActions();
             toggle.setEnabled(!connected || !alwaysOn);
         } catch (Exception e) {
             // Never print a status this page could not read: it is engine data.

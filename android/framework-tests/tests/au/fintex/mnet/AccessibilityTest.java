@@ -71,6 +71,10 @@ public class AccessibilityTest {
   }
   return v instanceof TextView&&((TextView)v).getText().toString().trim().length()>0;
  }
+ private static int labelOf(Activity a,String label){
+  for(View v:shown(a))if(v instanceof TextView&&!(v instanceof EditText)&&label.contentEquals(((TextView)v).getText()))return v.getLabelFor();
+  return View.NO_ID;
+ }
  private static void check(String where,Activity a,int width,int height){
   layout(a,width,height);
   int controls=0,texts=0;
@@ -99,8 +103,13 @@ public class AccessibilityTest {
  }
  private void everyPage(String size,int width,int height)throws Exception{
   MainActivity home=start(MainActivity.class,null);
-  check(size+" home",home,width,height);
-  ((Button)field(home,"setupToggle")).performClick();check(size+" home, settings open",home,width,height);
+  check(size+" home, first run",home,width,height);
+  home.findViewById(R.id.connect_button).performClick();idle();check(size+" home, invite field open",home,width,height);
+  assertEquals("the invite field has no lasting label for a screen reader",R.id.invite_link,labelOf(home,"Invite link"));
+  ((EditText)home.findViewById(R.id.invite_link)).setText("https://example.invalid/not-an-invite");
+  home.findViewById(R.id.invite_continue_button).performClick();idle();check(size+" home, invite refused",home,width,height);
+  assertNotNull(((EditText)home.findViewById(R.id.invite_link)).getError());
+  ((Button)field(home,"setupToggle")).performClick();check(size+" home, manual setup open",home,width,height);
   ((Button)field(home,"setupToggle")).performClick();
   status(home,"{\"status\":\"up\",\"ipv4\":\"100.64.0.2\",\"peers\":[{\"name\":\"office-laptop\",\"ipv4\":\"100.64.0.3\",\"online\":true},{\"name\":\"a-device-with-quite-a-long-name-on-this-network\",\"ipv4\":\"100.127.255.254\",\"online\":true,\"relay\":true}]}");
   ((Button)field(home,"detailsAction")).performClick();idle();check(size+" home, connected with details",home,width,height);
