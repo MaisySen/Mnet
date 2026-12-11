@@ -22,6 +22,7 @@ import (
 	"fintex.au/mnet/internal/session"
 )
 
+// mnet session browse | view <peer> | point <peer>   native Linux X11 viewer
 // mnet session connect <peer> [--save-frames DIR] [--send-file PATH]
 // mnet session send <peer> <file>
 // mnet session log                 hosted-session audit on this node
@@ -33,6 +34,7 @@ func runSession(args []string) {
 	if len(args) < 1 || (args[0] != "log" && args[0] != "browse" && len(args) < 2) {
 		fatal("usage: mnet session browse\n" +
 			"       mnet session view <peer>\n" +
+			"       mnet session point <peer>\n" +
 			"       mnet session connect <peer> [--save-frames DIR] [--send-file PATH]\n" +
 			"       mnet session send <peer> <file>\n" +
 			"       mnet session log")
@@ -59,21 +61,51 @@ func runSession(args []string) {
 	case "connect":
 		peer := args[1]
 		saveDir, sendFile, err := parseSessionConnectOptions(args[2:])
+		if err == nil && sendFile != "" {
+			err = sessionSendableFile(sendFile)
+		}
 		if err != nil {
 			fatal(err.Error())
 			return
 		}
 		sessionConnect(peer, saveDir, sendFile)
 	case "send":
-		if len(args) < 3 {
+		if len(args) != 3 {
 			fatal("usage: mnet session send <peer> <file>")
+			return
+		}
+		if err := sessionSendableFile(args[2]); err != nil {
+			fatal(err.Error())
+			return
 		}
 		sessionConnectSend(args[1], args[2])
 	case "log":
+		if len(args) != 1 {
+			fatal("usage: mnet session log")
+			return
+		}
 		sessionLog()
 	default:
 		fatal("unknown session subcommand: " + args[0])
 	}
+}
+
+// sessionSendableFile refuses, before any connection, a path that cannot be
+// sent. The transfer checks the opened file again: this only keeps a typing
+// mistake from dialing a host (and prompting an attended one) for nothing.
+func sessionSendableFile(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("cannot send file: %v", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("cannot send %s: not a regular file", path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("cannot send file: %v", err)
+	}
+	return f.Close()
 }
 
 var errCLISessionIdentity = errors.New("session host identity unavailable or changed")
