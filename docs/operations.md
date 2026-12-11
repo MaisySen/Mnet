@@ -378,6 +378,14 @@ polls. WebSocket relay connections have their own deadlines after upgrade;
 TCP tests verify they continue beyond an artificially shortened HTTP
 deadline. Slow-header, slow-body and oversized-header tests also run.
 
+On SIGTERM or Ctrl-C `mnet-control` stops accepting connections, answers
+the requests already in flight, releases waiting map polls after 0.8
+seconds, and exits with status 0, at most 8 seconds after the signal.
+Requests still open then are closed, and relay connections end with the
+process; devices reconnect by themselves. A second signal ends the process
+at once. Every acknowledged change is on disk before its response, so a
+stop has nothing left to flush.
+
 
 ### Authenticated rejoin and expiration
 

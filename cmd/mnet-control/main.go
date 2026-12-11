@@ -4,12 +4,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"fintex.au/mnet/internal/control"
@@ -96,14 +100,49 @@ func main() {
 	if generated != "" {
 		log.Printf("admin password (set MNET_ADMIN_PASSWORD to choose your own): %s", generated)
 	}
+	// SIGTERM (service managers, containers) and Ctrl-C stop the server in
+	// order. Every acknowledged change is already on disk, so nothing needs
+	// flushing; what is finished here is the requests in flight.
+	stopping, stopNotify := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopNotify()
 	if *pendingAge > 0 {
 		// Short ages are checked as often as they can pass.
-		go srv.RunPendingExpiry(context.Background(), max(time.Second, min(time.Minute, *pendingAge)))
+		go srv.RunPendingExpiry(stopping, max(time.Second, min(time.Minute, *pendingAge)))
 	}
+	requests, releaseRequests := context.WithCancel(context.Background())
+	defer releaseRequests()
+	httpServer := control.NewHTTPServer(*listen, srv.Handler())
+	httpServer.BaseContext = func(net.Listener) context.Context { return requests }
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		<-stopping.Done()
+		stopNotify() // a second signal ends the process at once
+		log.Printf("stopping: finishing requests in flight (at most %s)", shutdownGrace)
+		// Map long polls wait on their request context. Release them after
+		// ordinary requests have had a moment, so they do not use up the grace.
+		release := time.AfterFunc(shutdownGrace/10, releaseRequests)
+		defer release.Stop()
+		grace, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+		defer cancel()
+		if err := httpServer.Shutdown(grace); err != nil {
+			log.Printf("stopping: closing requests still open after %s", shutdownGrace)
+			httpServer.Close()
+		}
+	}()
 	log.Printf("mnet-control %s listening on %s", version.Version, *listen)
 	log.Printf("dashboard: %s/admin", publicBase)
-	log.Fatal(control.NewHTTPServer(*listen, srv.Handler()).ListenAndServe())
+	if err := httpServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
+	<-stopped
+	log.Printf("mnet-control stopped")
 }
+
+// shutdownGrace is how long requests in flight get to finish after SIGTERM.
+// It is under the 10 seconds container runtimes wait by default before they
+// kill a stopping process, and far under the 90 second default of systemd.
+const shutdownGrace = 8 * time.Second
 
 // defaultPublicBase is the local origin used when -base-url is not set.
 // A wildcard or empty listen host is reachable as localhost; a specific
