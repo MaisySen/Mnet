@@ -599,6 +599,12 @@ try{
  await js(`document.querySelector('#grantDetails').open=false;window.scrollTo(0,0)`);
  await cdp('Emulation.clearDeviceMetricsOverride');
 
+ // A real server rejection of a network name must say what a valid name is.
+ await js(`document.querySelector('#netName').value='My Home Network';document.querySelector('#newNet').requestSubmit()`);
+ await until(()=>js(`!document.querySelector('#netName').disabled && document.querySelector('#newNetMsg').textContent.startsWith('Not created')`),'real invalid network name rejected');
+ if(!await js(`(()=>{const text=document.querySelector('#newNetMsg').textContent;return /letters, digits/i.test(text) && /hyphens/i.test(text) && /32/.test(text) && /no spaces/i.test(text) && document.querySelector('#netName').value==='My Home Network' && !state.networks.some(network=>network.name.includes('home'));})()`))throw new Error('rejected network name gives no guidance: '+await js(`document.querySelector('#newNetMsg').textContent`));
+ await js(`document.querySelector('#netName').value='';document.querySelector('#newNetMsg').textContent=''`);
+
  // A session that ends while the dashboard is open (expiry, restart, sign-out
  // elsewhere) must say why the sign-in form replaced the operator's work.
  if(!await js(`!!state && !document.querySelector('#app').classList.contains('hidden')`))throw new Error('session-end fixture is not signed in');

@@ -548,7 +548,7 @@ async function createFromForm(id,path,body){
     await load();
   }catch(error){
     if(generation!==viewGeneration || signingOut)return;
-    if(error.responseReceived){$('#'+id+'Msg').textContent='Not created: '+error.message;}
+    if(error.responseReceived){$('#'+id+'Msg').textContent='Not created: '+error.message+(id==='newNet' && error.message==='invalid name'?'. Use 1 to 32 letters, digits or hyphens with no spaces, starting and ending with a letter or digit.':'');}
     else{operation.uncertain=true;$('#'+id+'Inspect').classList.remove('hidden');$('#'+id+'Msg').textContent='Could not confirm creation. Inspect the result before retrying. Reload this page after checking.';}
   }finally{
     if(generation===viewGeneration && !signingOut){operation.busy=false;if(!operation.uncertain)enableCreateForm(id,true);if(document.activeElement===document.body)$('#'+id+'Msg').focus({preventScroll:true});}
