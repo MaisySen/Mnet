@@ -76,6 +76,10 @@ type Daemon struct {
 	serving  *ifacectl.Serving
 	cancel   context.CancelFunc
 
+	// meshAddr is the address the interface and DNS listener were given.
+	// Protected by applyMu.
+	meshAddr string
+
 	// rejoinDenied: this running node's own approval request was denied.
 	// Protected by joinMu.
 	rejoinDenied bool
@@ -302,6 +306,9 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 			cancel()
 			return fmt.Errorf("configure interface: %w (need root or admin?)", err)
 		}
+		d.applyMu.Lock()
+		d.meshAddr = m.Self.IPv4
+		d.applyMu.Unlock()
 	}
 	if d.cfg.ManagedIface && runtime.GOOS == "linux" {
 		d.subnets = ifacectl.NewSubnetRoutes(d.cfg.IfName)
@@ -590,6 +597,7 @@ func (d *Daemon) stopDevice() {
 		d.dns.Close()
 		d.dns = nil
 	}
+	d.meshAddr = ""
 	d.localDNS = nil
 }
 

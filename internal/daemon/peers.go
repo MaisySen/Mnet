@@ -163,6 +163,7 @@ func (d *Daemon) applyMapLocked(m *netmap.Map) {
 			d.setErr(err)
 		}
 	}
+	d.followMeshAddressLocked(m)
 	if d.dns != nil {
 		d.dns.Update(m)
 	}
