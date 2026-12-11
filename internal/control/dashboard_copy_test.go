@@ -1,6 +1,7 @@
 package control
 
 import (
+	"fmt"
 	"net/http/httptest"
 	"net/url"
 	"strings"
@@ -45,18 +46,21 @@ func TestDeviceSignInFailureIsAReadablePage(t *testing.T) {
 		name, query, reason string
 		status              int
 	}{
-		{"unknown state", "state=never-issued&code=unused", "login state unknown or expired; try connecting again", 400},
-		{"provider refusal", "state=denied&error=" + url.QueryEscape(`<img src=x onerror="alert(1)">`), "identity provider refused: &lt;img src=x onerror=&#34;alert(1)&#34;&gt;", 403},
+		{"unknown state", "/oidc/callback?state=never-issued&code=unused", "login state unknown or expired; try connecting again", 400},
+		{"provider refusal", "/oidc/callback?state=denied&error=" + url.QueryEscape(`<img src=x onerror="alert(1)">`), "identity provider refused: &lt;img src=x onerror=&#34;alert(1)&#34;&gt;", 403},
+		// The approval link itself is opened in a browser and goes stale when
+		// the device is denied, removed or joins again.
+		{"stale approval link", "/oidc/start?node_id=node-000000&token=not-the-token", "unknown node or token", 401},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			app.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "http://localhost/oidc/callback?"+tc.query, nil))
+			app.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "http://localhost"+tc.query, nil))
 			page := rec.Body.String()
 			if rec.Code != tc.status {
 				t.Fatalf("status %d, want %d", rec.Code, tc.status)
 			}
 			if got := rec.Header().Get("Content-Type"); !strings.HasPrefix(got, "text/html") {
-				t.Fatalf("browser callback failure served as %q: %s", got, page)
+				t.Fatalf("browser-facing failure served as %q: %s", got, page)
 			}
 			for _, want := range []string{`<html lang="en">`, `<meta name="viewport" content="width=device-width,initial-scale=1">`, "<h1>Device was not approved</h1>", "start connecting again", `href="/"`, tc.reason} {
 				if !strings.Contains(page, want) {
@@ -70,5 +74,13 @@ func TestDeviceSignInFailureIsAReadablePage(t *testing.T) {
 				t.Errorf("failure page may be cached: %q", rec.Header().Get("Cache-Control"))
 			}
 		})
+	}
+	for i := len(app.oidcStates); i < maxPendingOIDCStates; i++ {
+		app.oidcStates[fmt.Sprint("full-", i)] = oidcState{NodeID: "node-000000", Exp: time.Now().Add(time.Hour), Provider: provider}
+	}
+	rec := httptest.NewRecorder()
+	app.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "http://localhost/oidc/start?node_id=node-000000&token=synthetic-benchmark-token", nil))
+	if rec.Code != 429 || rec.Header().Get("Retry-After") == "" || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") || !strings.Contains(rec.Body.String(), "too many pending logins; try again later") {
+		t.Errorf("busy approval link is not a readable retry page: %d %q %s", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
 	}
 }

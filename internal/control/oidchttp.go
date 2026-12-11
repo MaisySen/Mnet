@@ -90,7 +90,7 @@ func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 	node, err := s.store.AuthorizeNode(r.URL.Query().Get("node_id"), r.URL.Query().Get("token"))
 	if err != nil {
 		s.oidcMu.Unlock()
-		writeErr(w, http.StatusUnauthorized, "unknown node or token")
+		joinLoginFailure(w, http.StatusUnauthorized, "unknown node or token")
 		return
 	}
 	if r.Method == http.MethodGet {
@@ -116,7 +116,7 @@ func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 		s.oidcStatesMu.Unlock()
 		s.oidcMu.Unlock()
 		w.Header().Set("Retry-After", "60")
-		writeErr(w, http.StatusTooManyRequests, "too many pending logins; try again later")
+		joinLoginFailure(w, http.StatusTooManyRequests, "too many pending logins; try again later")
 		return
 	}
 	exp := time.Now().Add(10 * time.Minute)
