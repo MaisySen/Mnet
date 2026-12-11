@@ -4,7 +4,15 @@ export function initial(scenario = 'Owner setup') {
   if (!fixtures.includes(scenario)) throw Error('unknown scenario');
   return { scenario, screen: scenario === 'Existing devices' || scenario === 'Peer offline' ? 'devices' : 'welcome', workspace: scenario === 'Existing devices' || scenario === 'Peer offline' ? 'Sample workspace' : null, enrolled: scenario === 'Existing devices' || scenario === 'Peer offline', vpn: false, capture: false, control: false, dns: false, traffic: false, session: false, removed: false, denied: false, notice: '' };
 }
+// A notice reports the one transition that produced it. It must not follow the
+// reviewer onto later screens, where it would contradict the current state.
+// An ignored event changes nothing, so its screen keeps the visible notice.
 export function step(s, action) {
+  const shown = s.notice ? { ...s, notice: '' } : s;
+  const next = transition(shown, action);
+  return next === shown ? s : next;
+}
+function transition(s, action) {
   if (action === 'RESET') return initial(s.scenario);
   if (action === 'SIGN_OUT') return { ...initial(s.scenario), enrolled: s.enrolled, screen: 'welcome', notice: 'Signed out in this simulation. Existing device enrollment is separate from sign-in; no real account changed.' };
   if (action === 'MEMBERSHIP_REMOVED') return { ...s, screen: 'blocked', session: false, capture: false, control: false, notice: 'Workspace access was removed. New access is blocked and the simulated session has ended.' };

@@ -61,6 +61,21 @@ test('navigation cannot abandon setup or an active session',()=>{
   assert.equal(step(s,'NAV_DEVICES').screen,s.screen);assert.equal(step(s,'NAV_SETTINGS').screen,s.screen);
  }
 });
+test('a notice describes only the transition that produced it and never follows the user to a later screen',()=>{
+ let s=walk(initial('Existing devices'),'SETTINGS','DISCONNECT'); assert.match(s.notice,/^Disconnected in the simulation/);
+ s=walk(s,'BACK','DETAIL','CONNECT','REQUEST','HOST_REPLY','VIEW');
+ assert.equal(s.screen,'active'); assert.equal(s.notice,'','an active view must not still say remote access is stopped');
+ s=walk(initial('Existing devices'),'DETAIL','CONNECT','REQUEST','CANCEL'); assert.match(s.notice,/^Request cancelled/);
+ s=walk(s,'CONNECT','REQUEST'); assert.equal(s.screen,'waiting'); assert.equal(s.notice,'','a new pending request must not say it was cancelled');
+ s=walk(active(),'NETWORK_LOST','RECOVER'); assert.match(s.notice,/Control needs fresh host approval/);
+ s=walk(s,'CONTROL_REQUEST','HOST_ALLOW'); assert.equal(s.control,true); assert.equal(s.notice,'','granted control must not still say approval is needed');
+ s=walk(initial(),'SIGN_IN','RETURN','CHOOSE','ADD','DECLINE'); assert.match(s.notice,/^Permission was not granted/);
+ assert.match(step(s,'DECLINE').notice,/^Permission was not granted/,'a repeated decline is reported again');
+ assert.equal(step(s,'CANCEL').notice,'');
+ const blocked=step(active(),'MEMBERSHIP_REMOVED'); assert.match(blocked.notice,/^Workspace access was removed/);
+ assert.equal(step(blocked,'HOST_ALLOW'),blocked,'an ignored event keeps the visible explanation');
+ assert.equal(step(s,'FORGED_ALLOW'),s);
+});
 test('unknown events cannot grant permission',()=>{const s=initial();assert.deepEqual(step(s,'FORGED_ALLOW'),s);assert.throws(()=>initial('unknown'));});
 
 test('all reachable prototype states preserve capability and eligibility invariants',()=>{

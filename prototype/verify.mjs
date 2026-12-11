@@ -81,6 +81,12 @@ try{
    checked++;
   }
  }
+ // A notice belongs to the action that produced it, not to later screens.
+ await evaluate(`(()=>{const s=document.querySelector('#scenario');s.value='Existing devices';s.dispatchEvent(new Event('change'));})()`);
+ for(const a of ['SETTINGS','DISCONNECT'])await click(a);
+ assert.equal(await evaluate('document.querySelector(".notice")?.textContent.startsWith("Disconnected in the simulation")'),true,'disconnect outcome not reported');
+ for(const a of ['BACK','DETAIL','CONNECT','REQUEST','HOST_REPLY','VIEW'])await click(a);
+ assert.equal(await evaluate('document.querySelector("h1").textContent==="Viewing Sample laptop" && !document.querySelector(".notice")'),true,'stale disconnect notice contradicts the active view');
  await send('Emulation.setDeviceMetricsOverride',{width:320,height:900,deviceScaleFactor:1,mobile:false});
  await evaluate(`(()=>{const s=document.querySelector('#scenario');s.value='Owner setup';s.dispatchEvent(new Event('change'));})()`);
  assert.equal(await evaluate(`getComputedStyle(document.body).backgroundColor==='rgb(245, 245, 247)' && getComputedStyle(document.querySelector('.primary')).backgroundColor==='rgb(0, 102, 204)' && getComputedStyle(document.querySelector('.secondary')||document.querySelector('nav button')).backgroundColor==='rgb(232, 232, 237)'`),true,'source brand palette missing');
