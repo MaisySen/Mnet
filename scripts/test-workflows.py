@@ -379,7 +379,8 @@ def _mentions(text, path):
 
 def _mentions_directory(text, directory):
     relative = directory.relative_to(ROOT).as_posix()
-    return re.search(r"(?<![\w.-])" + re.escape(relative) + r"(?:/\.)?(?![\w/.-])", text) is not None
+    # The directory itself, `dir/.` or a `dir/*Suffix.ext` glob; not a longer path.
+    return re.search(r"(?<![\w.-])" + re.escape(relative) + r"(?:/\.|/\*\w*\.\w+)?(?![\w/.*-])", text) is not None
 
 
 def reachable_text(entry_texts):

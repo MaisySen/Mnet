@@ -74,19 +74,7 @@ jobs:
           cache: maven
           cache-dependency-path: android/framework-tests/pom.xml
       - name: Android startup configuration policy (JVM only)
-        run: |
-          mkdir -p "$RUNNER_TEMP/mnet-android-policy"
-          javac -d "$RUNNER_TEMP/mnet-android-policy" android/app/src/main/java/au/fintex/mnet/VpnStartupConfig.java android/tests/au/fintex/mnet/VpnStartupConfigTest.java android/app/src/main/java/au/fintex/mnet/VpnWorkerGate.java android/tests/au/fintex/mnet/VpnWorkerGateTest.java
-          java -cp "$RUNNER_TEMP/mnet-android-policy" au.fintex.mnet.VpnStartupConfigTest
-          java -cp "$RUNNER_TEMP/mnet-android-policy" au.fintex.mnet.VpnWorkerGateTest
-          javac -d "$RUNNER_TEMP/mnet-android-policy" android/app/src/main/java/au/fintex/mnet/ViewerGate.java android/tests/au/fintex/mnet/ViewerGateTest.java
-          java -cp "$RUNNER_TEMP/mnet-android-policy" au.fintex.mnet.ViewerGateTest
-          javac -d "$RUNNER_TEMP/mnet-android-policy" android/app/src/main/java/au/fintex/mnet/SessionConsent.java android/tests/au/fintex/mnet/SessionConsentTest.java
-          java -cp "$RUNNER_TEMP/mnet-android-policy" au.fintex.mnet.SessionConsentTest
-          javac -d "$RUNNER_TEMP/mnet-android-policy" android/app/src/main/java/au/fintex/mnet/SessionControl.java android/tests/au/fintex/mnet/SessionControlTest.java
-          java -cp "$RUNNER_TEMP/mnet-android-policy" au.fintex.mnet.SessionControlTest
-          javac -d "$RUNNER_TEMP/mnet-android-policy" android/app/src/main/java/au/fintex/mnet/ViewerTap.java android/tests/au/fintex/mnet/ViewerTapTest.java
-          java -cp "$RUNNER_TEMP/mnet-android-policy" au.fintex.mnet.ViewerTapTest
+        run: sh scripts/test-android-policy.sh
       - name: Android selected-service framework simulation (no device/JNI)
         run: sh scripts/test-android-framework.sh
       - name: Android actual-resource native-raster layout fixtures (no emulator/JNI)
