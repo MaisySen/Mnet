@@ -41,6 +41,9 @@ type options struct {
 	network  string
 	name     string
 	authKey  string
+	// joinNotice is logged once when a start that came from -invite
+	// begins. It never holds the key.
+	joinNotice string
 
 	advExit   bool
 	advRoutes string
@@ -69,7 +72,8 @@ func main() {
 		deskInspect  = new(deskPathFlag)
 		deskRunFile  = new(deskPathFlag)
 		showVer      = flag.Bool("version", false, "print version and exit")
-		up           = flag.Bool("up", false, "join immediately using saved state or the flags below")
+		up           = flag.Bool("up", false, "join immediately using saved state, an invite or the flags below")
+		inviteLink   = flag.String("invite", "", "invite link to join with, in double quotes; replaces -server, -network and -auth-key")
 		fakeTun      = flag.Bool("fake-tun", false, "validation rigs: in-memory TUN, no root needed")
 		selfTest     = flag.String("self-test", "", "validation rigs: ping this peer mesh IP and exit")
 		server       = flag.String("server", "", "control plane URL, needed on first join")
@@ -142,6 +146,9 @@ func main() {
 		sessProof:     *sessProof,
 		proofDir:      *proofDir,
 		serviceAction: *service,
+	}
+	if err := o.useInvite(*inviteLink); err != nil {
+		log.Fatalf("mnetd: %v", err)
 	}
 	if err := dispatch(o); err != nil {
 		log.Fatalf("mnetd: %v", err)
@@ -226,6 +233,9 @@ func runDaemon(o options, stop <-chan struct{}) error {
 		// A failed unattended start must be visible to `mnet status` and
 		// `mnet wait`, not only in this process's log. It is tried again
 		// while the control plane cannot be reached: nobody is here to.
+		if o.joinNotice != "" {
+			log.Printf("mnetd: %s", o.joinNotice)
+		}
 		go d.UpReported(o.server, o.network, o.name, o.authKey)
 	}
 
