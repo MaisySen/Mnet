@@ -534,13 +534,23 @@ func (s *Store) ExpireNode(nodeID string) error {
 	return nil
 }
 
-// cleanRoutes keeps only valid CIDRs.
+var _, meshNetwork, _ = net.ParseCIDR(netmap.VPNNetwork)
+
+// cleanRoutes keeps only valid CIDRs outside the mesh range. Peers install
+// advertised routes as WireGuard allowed IPs, so a prefix that overlaps the
+// addresses this store assigns (including an IPv4 default route) would let
+// one device claim another device's mesh address.
 func cleanRoutes(in []string) []string {
 	var out []string
 	for _, r := range in {
-		if _, _, err := net.ParseCIDR(r); err == nil {
-			out = append(out, r)
+		ip, route, err := net.ParseCIDR(r)
+		if err != nil {
+			continue
 		}
+		if ip.To4() != nil && (route.Contains(meshNetwork.IP) || meshNetwork.Contains(route.IP)) {
+			continue
+		}
+		out = append(out, r)
 	}
 	return out
 }
