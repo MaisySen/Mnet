@@ -39,7 +39,7 @@ public class MainActivityTest {
  @Test public void emptySetupRevealsFormWithoutConsentSavingOrService()throws Exception{
   ((EditText)activity.findViewById(R.id.network_name)).setText("");
   ((Button)activity.findViewById(R.id.connect_button)).performClick();
-  assertEquals(android.view.View.VISIBLE,((android.view.View)field("setupFields")).getVisibility());
+  assertEquals(android.view.View.VISIBLE,((android.view.View)field("setupCard")).getVisibility());
   assertNotNull(((EditText)activity.findViewById(R.id.network_name)).getError());
   assertFalse(activity.getSharedPreferences("mnet",0).contains("network"));
   assertFalse(activity.getSharedPreferences("mnet",0).getBoolean(MnetVpnService.VPN_DISCLOSURE_KEY,false));
@@ -77,6 +77,53 @@ public class MainActivityTest {
   java.util.List<android.view.View> out=new java.util.ArrayList<>();out.add(root);
   if(root instanceof android.view.ViewGroup){android.view.ViewGroup g=(android.view.ViewGroup)root;for(int i=0;i<g.getChildCount();i++)out.addAll(all(g.getChildAt(i)));}
   return out;
+ }
+ // Typing a server, a network and a key is for the few who run their own. It waits behind one quiet button.
+ @Test public void manualSetupIsCollapsedBehindOneSecondaryButton()throws Exception{
+  Button open=(Button)field("setupToggle");
+  assertEquals("Advanced: set up manually",open.getText().toString());
+  assertNotEquals(android.view.View.VISIBLE,((android.view.View)field("setupCard")).getVisibility());
+  for(int id:new int[]{R.id.server_url,R.id.network_name,R.id.auth_key,R.id.device_name})assertFalse(activity.findViewById(id).isShown());
+  StringBuilder closed=new StringBuilder();collectShownText(activity.findViewById(android.R.id.content),closed);
+  for(String gone:new String[]{"Manual setup for this development build","Multies sign-in","Connection settings","Control server URL","Auth key"})
+   assertFalse("\""+gone+"\" is on the page before anyone asked for it: "+closed,closed.toString().contains(gone));
+  open.performClick();
+  assertEquals(android.view.View.VISIBLE,((android.view.View)field("setupCard")).getVisibility());
+  assertEquals("Hide manual setup",open.getText().toString());
+  StringBuilder shown=new StringBuilder();collectShownText(activity.findViewById(android.R.id.content),shown);
+  for(String label:new String[]{"Control server URL","Network name","Auth key","This device name","Connect with these details"})assertTrue(label+" missing from: "+shown,shown.toString().contains(label));
+  for(String gone:new String[]{"Manual setup for this development build","Multies sign-in","Leave the last field"})assertFalse(shown.toString(),shown.toString().contains(gone));
+  open.performClick();assertNotEquals(android.view.View.VISIBLE,((android.view.View)field("setupCard")).getVisibility());
+  assertEquals("Advanced: set up manually",open.getText().toString());
+  assertNull(Shadows.shadowOf(activity).getNextStartedService());assertFalse(activity.getSharedPreferences("mnet",0).contains("network"));
+ }
+ private static void collectShownText(android.view.View view,StringBuilder out){
+  if(view.getVisibility()!=android.view.View.VISIBLE)return;
+  if(view instanceof TextView)out.append(((TextView)view).getText()).append('\n');
+  if(view instanceof android.view.ViewGroup){android.view.ViewGroup group=(android.view.ViewGroup)view;for(int i=0;i<group.getChildCount();i++)collectShownText(group.getChildAt(i),out);}
+ }
+ // The form's own button says which detail is missing. It saves nothing and starts nothing.
+ @Test public void manualFormNamesTheMissingDetailWithoutConnecting()throws Exception{
+  ((Button)field("setupToggle")).performClick();
+  for(int id:new int[]{R.id.network_name,R.id.server_url}){
+   EditText missing=activity.findViewById(id);String before=missing.getText().toString();missing.setText(" ");
+   ((Button)field("manualConnect")).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertTrue(missing.hasFocus());assertNotNull(missing.getError());
+   assertNull(Shadows.shadowOf(activity).getNextStartedService());assertNull(Shadows.shadowOf(activity).getNextStartedActivityForResult());
+   assertFalse(activity.getSharedPreferences("mnet",0).contains("network"));
+   missing.setText(before);
+  }
+  ((Button)field("manualConnect")).performClick();
+  assertEquals("VPN data disclosure",Shadows.shadowOf(latestDialog()).getTitle().toString());
+ }
+ // The section these sentences used to point at has another name now.
+ @Test public void failureAdviceNamesOnlyPlacesThatExist()throws Exception{
+  for(String code:new String[]{"server-unreachable","timeout","device-refused","key-rejected","network-not-found","approval-denied","server-busy","server-error","request-rejected"}){
+   String advice=MainActivity.failureText(code);
+   assertFalse(code+": "+advice,advice.contains("Connection settings"));
+  }
+  assertTrue(MainActivity.failureText("network-not-found"),MainActivity.failureText("network-not-found").contains("Advanced: set up manually"));
+  assertTrue(MainActivity.failureText("request-rejected"),MainActivity.failureText("request-rejected").contains("Advanced: set up manually"));
  }
  @Test public void incompleteSetupFocusesMissingFieldWithoutConnecting()throws Exception{
   EditText missing=activity.findViewById(R.id.network_name);missing.setText("");
@@ -310,8 +357,8 @@ public class MainActivityTest {
   ((EditText)activity.findViewById(R.id.network_name)).setText("typed-before-rotation");
   controller.recreate();activity=controller.get();
   assertEquals("typed-before-rotation",((EditText)activity.findViewById(R.id.network_name)).getText().toString());
-  assertEquals("setup form collapsed while it was being filled in",android.view.View.VISIBLE,((android.view.View)field("setupFields")).getVisibility());
-  assertEquals("Hide connection settings",((Button)field("setupToggle")).getText().toString());
+  assertEquals("setup form collapsed while it was being filled in",android.view.View.VISIBLE,((android.view.View)field("setupCard")).getVisibility());
+  assertEquals("Hide manual setup",((Button)field("setupToggle")).getText().toString());
  }
  @Test public void refusedVpnPermissionIsExplainedAndRetryStaysAvailable()throws Exception{
   acceptDisclosure();

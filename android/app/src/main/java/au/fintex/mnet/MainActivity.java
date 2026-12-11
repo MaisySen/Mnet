@@ -21,8 +21,8 @@ import android.widget.TextView;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-// MainActivity collects the join details, asks for VPN consent, and
-// shows the live connection status pushed by MnetVpnService.
+// MainActivity is the home page: it takes the join details, asks for VPN
+// consent, and shows the live connection status pushed by MnetVpnService.
 public class MainActivity extends Activity {
 
     private EditText server, network, authKey, name;
@@ -35,8 +35,8 @@ public class MainActivity extends Activity {
     private Button batterySettings, batteryDismiss;
     private int batteryNote;
     private boolean batteryDismissed;
-    private LinearLayout setupFields;
-    private Button setupToggle;
+    private LinearLayout setupCard;
+    private Button setupToggle, manualConnect;
     private android.widget.ScrollView page;
     private boolean connected;
     private boolean alwaysOn;
@@ -120,14 +120,15 @@ public class MainActivity extends Activity {
         hostBtn.setOnClickListener(v -> startActivity(new Intent(this, HostingActivity.class)));
         AppUi.gap(root, 24);
 
-        LinearLayout setup = AppUi.card(root);
-        AppUi.text(setup, "Connection settings", 20, AppUi.INK, true);
-        AppUi.text(setup, "Manual setup for this development build. Multies sign-in is not available yet.", 14, AppUi.MUTED, false);
-        setupToggle = AppUi.button(setup, "Edit connection settings", false);
-        setupFields = AppUi.column(this);
-        setup.addView(setupFields);
-        setupFields.setVisibility(android.view.View.GONE);
-        setupToggle.setOnClickListener(v -> setSetupOpen(setupFields.getVisibility() != android.view.View.VISIBLE));
+        // Typing a server, a network and a key by hand is for people who run
+        // their own network. It waits behind one quiet button.
+        setupToggle = AppUi.button(root, "Advanced: set up manually", false);
+        setupCard = AppUi.card(root);
+        ((LinearLayout.LayoutParams) setupCard.getLayoutParams()).topMargin = dp(10);
+        setupCard.setVisibility(android.view.View.GONE);
+        setupToggle.setOnClickListener(v -> setSetupOpen(setupCard.getVisibility() != android.view.View.VISIBLE));
+        LinearLayout setupFields = setupCard;
+        AppUi.text(setupFields, "Use the details from your network administrator.", 14, AppUi.MUTED, false);
 
         server = field(setupFields, "Control server URL", R.string.server_hint);
         server.setId(R.id.server_url);
@@ -147,7 +148,7 @@ public class MainActivity extends Activity {
             if (i + 1 < orderedFields.length) input.setNextFocusForwardId(orderedFields[i+1].getId());
         }
         // Keyboard Done finishes editing only. Connection still needs the
-        // visible Review & connect action and existing disclosure/OS consent.
+        // visible button and the existing disclosure and Android consent.
         name.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         name.setOnEditorActionListener((input, action, event) -> {
             if (action != android.view.inputmethod.EditorInfo.IME_ACTION_DONE) return false;
@@ -161,7 +162,6 @@ public class MainActivity extends Activity {
             authKey.setImeOptions(authKey.getImeOptions() |
                     android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         }
-        AppUi.text(setupFields, "Use details from your network administrator.", 13, AppUi.MUTED, false);
 
         SharedPreferences prefs = getSharedPreferences("mnet", MODE_PRIVATE);
         server.setText(prefs.getString("server", getString(R.string.server_default)));
@@ -171,7 +171,8 @@ public class MainActivity extends Activity {
         if (network.getText().toString().trim().isEmpty() || server.getText().toString().trim().isEmpty()) {
             toggle.setText("Set up connection");
         }
-        AppUi.button(setupFields, "Review & connect", true).setOnClickListener(v -> onToggle());
+        manualConnect = AppUi.button(setupFields, "Connect with these details", true);
+        manualConnect.setOnClickListener(v -> onManualConnect());
 
         AppUi.gap(root, 16);
         LinearLayout details = AppUi.card(root);
@@ -295,7 +296,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
-        out.putBoolean(STATE_SETUP_OPEN, setupFields.getVisibility() == android.view.View.VISIBLE);
+        out.putBoolean(STATE_SETUP_OPEN, setupCard.getVisibility() == android.view.View.VISIBLE);
         out.putInt(STATE_BATTERY_NOTE, batteryNote);
         out.putBoolean(STATE_BATTERY_DISMISSED, batteryDismissed);
         if (openDialog != null && openDialog.isShowing()) {
@@ -323,8 +324,8 @@ public class MainActivity extends Activity {
     }
 
     private void setSetupOpen(boolean open) {
-        setupFields.setVisibility(open ? android.view.View.VISIBLE : android.view.View.GONE);
-        setupToggle.setText(open ? "Hide connection settings" : "Edit connection settings");
+        setupCard.setVisibility(open ? android.view.View.VISIBLE : android.view.View.GONE);
+        setupToggle.setText(open ? "Hide manual setup" : "Advanced: set up manually");
     }
 
     // The engine dials only an IPv4 address inside the private network's own
@@ -473,20 +474,44 @@ public class MainActivity extends Activity {
             connectionHint.setText("Waiting for the network service to stop.");
             return;
         }
-        if (server.getText().toString().trim().isEmpty() || network.getText().toString().trim().isEmpty()) {
-            setSetupOpen(true);
-            EditText missing = server.getText().toString().trim().isEmpty() ? server : network;
-            missing.requestFocus();
-            missing.setError(missing == server ? "Enter your control server URL" : "Enter your network name");
-            // Reveal the real setup form, without saving or starting a service.
-            page.post(() -> {
-                android.graphics.Rect bounds = new android.graphics.Rect();
-                missing.getDrawingRect(bounds);
-                page.offsetDescendantRectToMyCoords(missing, bounds);
-                page.scrollTo(0, Math.max(0, bounds.top - dp(72)));
-            });
+        if (!ready()) {
+            showMissingDetail();
             return;
         }
+        connect();
+    }
+
+    // A server and a network are all a connection needs to be tried.
+    private boolean ready() {
+        return !server.getText().toString().trim().isEmpty() && !network.getText().toString().trim().isEmpty();
+    }
+
+    // The button at the foot of the manual form. It never disconnects.
+    private void onManualConnect() {
+        if (connected) return;
+        if (!ready()) {
+            showMissingDetail();
+            return;
+        }
+        connect();
+    }
+
+    // Reveals the manual form at the detail it lacks, without saving or starting a service.
+    private void showMissingDetail() {
+        setSetupOpen(true);
+        EditText missing = server.getText().toString().trim().isEmpty() ? server : network;
+        missing.requestFocus();
+        missing.setError(missing == server ? "Enter your control server URL" : "Enter your network name");
+        page.post(() -> {
+            android.graphics.Rect bounds = new android.graphics.Rect();
+            missing.getDrawingRect(bounds);
+            page.offsetDescendantRectToMyCoords(missing, bounds);
+            page.scrollTo(0, Math.max(0, bounds.top - dp(72)));
+        });
+    }
+
+    // The data disclosure is agreed to once. Android's VPN prompt follows it.
+    private void connect() {
         if (!getSharedPreferences("mnet", MODE_PRIVATE).getBoolean(MnetVpnService.VPN_DISCLOSURE_KEY, false)) {
             showVpnDisclosure();
             return;
@@ -593,15 +618,15 @@ public class MainActivity extends Activity {
     // next step. Null for a code this build does not know.
     static String failureText(String code) {
         switch (code) {
-            case "server-unreachable": return "Mnet could not reach your network's server. Check this phone's internet connection and the server address in Connection settings, then tap Connect.";
+            case "server-unreachable": return "Mnet could not reach your network's server. Check this phone's internet connection, then tap Connect.";
             case "timeout": return "The server took too long to answer. Check this phone's internet connection, then tap Connect.";
             case "device-refused": return "The server refused this device. Ask your network administrator to check that it is still allowed, then tap Connect.";
-            case "key-rejected": return "The auth key was not accepted. It may be mistyped, already used or expired. Ask your network administrator for a new key, enter it in Connection settings, then tap Connect.";
-            case "network-not-found": return "The server has no network with that name. Check the network name in Connection settings, then tap Connect.";
+            case "key-rejected": return "The auth key was not accepted. It may be mistyped, already used or expired. Ask your network administrator for a new key, enter it under Advanced: set up manually, then tap Connect.";
+            case "network-not-found": return "The server has no network with that name. Check the network name under Advanced: set up manually, then tap Connect.";
             case "approval-denied": return "The request to add this device was declined or removed. Ask your network administrator, then tap Connect to ask again.";
             case "server-busy": return "The server is busy. Wait a minute, then tap Connect.";
             case "server-error": return "The server had a problem. Wait a minute, then tap Connect. If it keeps happening, tell your network administrator.";
-            case "request-rejected": return "The server did not accept this device's details. Check the device name in Connection settings (lowercase letters, numbers and dashes), then tap Connect.";
+            case "request-rejected": return "The server did not accept this device's details. Check the device name under Advanced: set up manually (lowercase letters, numbers and dashes), then tap Connect.";
             default: return null;
         }
     }

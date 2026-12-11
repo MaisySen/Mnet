@@ -70,9 +70,9 @@ public class LayoutRenderTest {
             keyboardAction.clearFocus();
 
             assertTrue(((TextView)field(a,"connectionTitle")).getText().toString().contains("Not connected"));
-            assertEquals(View.GONE,((View)field(a,"setupFields")).getVisibility());
+            assertEquals(View.GONE,((View)field(a,"setupCard")).getVisibility());
             ((Button)field(a,"setupToggle")).performClick();
-            assertEquals(View.VISIBLE,((View)field(a,"setupFields")).getVisibility());
+            assertEquals(View.VISIBLE,((View)field(a,"setupCard")).getVisibility());
             layout(a,width,height);
             ScrollView scroll=(ScrollView)((ViewGroup)root(a)).getChildAt(0);
             View settings=(View)field(a,"setupToggle");
