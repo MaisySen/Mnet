@@ -72,6 +72,10 @@ func chooseDesktopPeer(parent context.Context, hc *http.Client, base string) (*d
 	if err = xproto.CreateGCChecked(c, gc, xproto.Drawable(w), xproto.GcForeground|xproto.GcBackground|xproto.GcFont, []uint32{0xffffff, 0x17202e, uint32(fonts["6x13"])}).Check(); err != nil {
 		return nil, err
 	}
+	frame, err := newNativeFrame(c, screen, w, 900, 560)
+	if err != nil {
+		return nil, err
+	}
 	atom, err := xproto.InternAtom(c, false, 16, "WM_DELETE_WINDOW").Reply()
 	if err != nil {
 		return nil, err
@@ -178,13 +182,13 @@ func chooseDesktopPeer(parent context.Context, hc *http.Client, base string) (*d
 			if er := xproto.ChangeGCChecked(c, gc, xproto.GcForeground, []uint32{color}).Check(); er != nil {
 				return er
 			}
-			return xproto.PolyFillRectangleChecked(c, xproto.Drawable(w), gc, []xproto.Rectangle{r}).Check()
+			return xproto.PolyFillRectangleChecked(c, frame.drawable(), gc, []xproto.Rectangle{r}).Check()
 		}
 		text := func(x, y int16, label string, background, foreground uint32, font string) error {
 			if er := xproto.ChangeGCChecked(c, gc, xproto.GcForeground|xproto.GcBackground|xproto.GcFont, []uint32{foreground, background, uint32(fonts[font])}).Check(); er != nil {
 				return er
 			}
-			return xproto.ImageText8Checked(c, byte(len(label)), xproto.Drawable(w), gc, x, y, label).Check()
+			return xproto.ImageText8Checked(c, byte(len(label)), frame.drawable(), gc, x, y, label).Check()
 		}
 		if er := fill(0x17202e, xproto.Rectangle{Width: 900, Height: 560}); er != nil {
 			return er
@@ -225,7 +229,7 @@ func chooseDesktopPeer(parent context.Context, hc *http.Client, base string) (*d
 				return er
 			}
 			if focus == i && t.enabled {
-				if er := xproto.PolyRectangleChecked(c, xproto.Drawable(w), gc, []xproto.Rectangle{{X: t.x + 3, Y: t.y + 3, Width: uint16(t.width - 7), Height: uint16(t.height - 7)}}).Check(); er != nil {
+				if er := xproto.PolyRectangleChecked(c, frame.drawable(), gc, []xproto.Rectangle{{X: t.x + 3, Y: t.y + 3, Width: uint16(t.width - 7), Height: uint16(t.height - 7)}}).Check(); er != nil {
 					return er
 				}
 			}
@@ -234,6 +238,10 @@ func chooseDesktopPeer(parent context.Context, hc *http.Client, base string) (*d
 			if er := text(20, int16(390+i*22), line, 0x17202e, 0xffffff, "6x13"); er != nil {
 				return er
 			}
+		}
+		// Publish the picture before naming the state it shows.
+		if er := frame.publish(); er != nil {
+			return er
 		}
 		title := fmt.Sprintf("Mnet Remote Desktop: choose [%s] read%d page%d", phase, generation, page+1)
 		return xproto.ChangePropertyChecked(c, xproto.PropModeReplace, w, xproto.AtomWmName, xproto.AtomString, 8, uint32(len(title)), []byte(title)).Check()
