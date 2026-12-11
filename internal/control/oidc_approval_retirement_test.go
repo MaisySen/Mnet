@@ -54,7 +54,7 @@ func TestOIDCProviderReplacementRetiresPendingAndExchangingApproval(t *testing.T
 			var joined netmap.JoinResponse
 			json.Unmarshal(raw, &joined)
 			browser := accountBrowser(t)
-			authorization := accountCallbackURL(t, browser, joined.ApprovalURL)
+			authorization := confirmDeviceLogin(t, browser, joined.ApprovalURL)
 			callback := accountCallbackURL(t, browser, authorization)
 			result := make(chan int, 1)
 			if blocked {

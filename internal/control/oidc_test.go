@@ -11,6 +11,7 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"strings"
@@ -148,14 +149,49 @@ func testEnvOIDCStore(t *testing.T, fake *fakeOIDC) (*httptest.Server, string, *
 	return ts, "test-admin-pw", store
 }
 
-// followLogin drives the browser: join approval URL through oidc/start,
+// confirmDeviceLogin is the person pressing the button on the approval page:
+// a same-origin POST that returns the provider's authorization URL.
+func confirmDeviceLogin(t *testing.T, browser *http.Client, approvalURL string) string {
+	t.Helper()
+	u, err := url.Parse(approvalURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest(http.MethodPost, approvalURL, nil)
+	req.Header.Set("Origin", u.Scheme+"://"+u.Host)
+	resp, err := browser.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	loc, err := resp.Location()
+	if err != nil || resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("confirm device login: %d %v", resp.StatusCode, err)
+	}
+	return loc.String()
+}
+
+// followLogin drives the browser: the approval page, its confirmation,
 // the provider, and back to the callback. Returns the final page.
 func followLogin(t *testing.T, startURL string) (int, string) {
 	t.Helper()
-	client := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
-	u := startURL
+	resp, err := client.Get(startURL)
+	if err != nil {
+		t.Fatalf("get %s: %v", startURL, err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return resp.StatusCode, string(b)
+	}
+	if !strings.Contains(string(b), "Approve this device?") || resp.Header.Get("Location") != "" {
+		t.Fatalf("approval link did not ask for confirmation: %s", b)
+	}
+	u := confirmDeviceLogin(t, client, startURL)
 	for hops := 0; hops < 6; hops++ {
 		resp, err := client.Get(u)
 		if err != nil {

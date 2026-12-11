@@ -35,7 +35,7 @@ func TestOneClientCannotExhaustPendingLoginStates(t *testing.T) {
 	}
 	device.SetOIDC(&OIDCProvider{authURL: "https://issuer.invalid/auth"})
 	deviceStart := func(remote string) int {
-		req := httptest.NewRequest("GET", "http://localhost/oidc/start?node_id=node-000000&token=synthetic-benchmark-token", nil)
+		req := httptest.NewRequest("POST", "http://localhost/oidc/start?node_id=node-000000&token=synthetic-benchmark-token", nil)
 		req.RemoteAddr = remote
 		rec := httptest.NewRecorder()
 		device.Handler().ServeHTTP(rec, req)
@@ -44,7 +44,7 @@ func TestOneClientCannotExhaustPendingLoginStates(t *testing.T) {
 	for i := 0; i < maxPendingOIDCStates; i++ {
 		deviceStart("203.0.113.5:4000")
 	}
-	if code := deviceStart("198.51.100.9:4000"); code != 302 {
+	if code := deviceStart("198.51.100.9:4000"); code != 303 {
 		t.Fatalf("another device's sign-in refused after one client's flood: %d", code)
 	}
 }
