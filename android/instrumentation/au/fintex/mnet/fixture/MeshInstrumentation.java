@@ -407,11 +407,12 @@ public class MeshInstrumentation extends Instrumentation {
                 return clickText(root, "Close");
             }, "privacy-support-close");
             // startActivitySync may return before the first display traversal.
-            // Wait for a laid-out field, then let SurfaceFlinger present it.
+            // Wait for the laid-out main button, then let SurfaceFlinger present
+            // it. The manual form's fields stay closed under Advanced.
             await(() -> {
                 java.util.concurrent.atomic.AtomicBoolean drawn = new java.util.concurrent.atomic.AtomicBoolean();
                 runOnMainSync(() -> {
-                    android.view.View field = activity.findViewById(R.id.server_url);
+                    android.view.View field = activity.findViewById(R.id.connect_button);
                     drawn.set(field != null && field.isShown() && field.getWidth() > 0 && field.getHeight() > 0);
                 });
                 return drawn.get();
@@ -432,7 +433,11 @@ public class MeshInstrumentation extends Instrumentation {
             // This fixture does not drive Android's notification-permission prompt.
             // Mark it as already asked so it cannot cover the consent dialogs below.
             getTargetContext().getSharedPreferences("mnet", 0).edit().putBoolean("notifications_asked", true).commit();
-            // Exercise decline before any enrollment values enter the UI.
+            // Exercise decline before the enrollment key enters the UI. With no
+            // server or network the main button opens the invite field, so name
+            // those two first: neither is a secret.
+            set(R.id.server_url, options.getString("server"));
+            set(R.id.network_name, "android-emulator");
             click(R.id.connect_button);
             vpnDisclosure(false, true);
             await(() -> {
@@ -442,8 +447,6 @@ public class MeshInstrumentation extends Instrumentation {
                         && MnetVpnService.currentNode() == null
                         && !getTargetContext().getSharedPreferences("mnet", 0).getBoolean("vpn_disclosure_v1", false);
             }, "vpn-disclosure-decline-stays-off");
-            set(R.id.server_url, options.getString("server"));
-            set(R.id.network_name, "android-emulator");
             set(R.id.auth_key, options.getString("key"));
             set(R.id.device_name, "android-emulator");
             click(R.id.connect_button);
