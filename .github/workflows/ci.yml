@@ -29,10 +29,11 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: gate and verify script self-tests (fake tools, nothing compiled)
+      - name: gate, verify and release script self-tests (fake tools, nothing compiled)
         run: |
           sh scripts/test-local-gates.sh
           sh scripts/test-verify.sh
+          sh scripts/test-release-build.sh
       - name: build
         run: go build ./...
       - name: read-only Linux saved-state systemd unit verification
@@ -53,6 +54,8 @@ jobs:
         run: |
           GOOS=windows go build ./...
           GOOS=darwin go build ./...
+      - name: release binary matrix compiles from this exact commit (no upload, signing or deploy)
+        run: sh scripts/release-build.sh
       - name: vet
         run: go vet ./...
       - name: known vulnerability scan
