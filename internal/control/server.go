@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -168,6 +169,19 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func writeErr(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, netmap.APIError{Error: msg})
+}
+
+// writeStoreErr answers a refused admin change. The dashboard reads a 4xx
+// as "rejected, nothing changed" and a 5xx as "outcome unknown, inspect
+// before retrying", so a change that could not be written to disk must be a
+// 500. Its cause stays in the server log.
+func writeStoreErr(w http.ResponseWriter, route string, err error, rejected int) {
+	if errors.Is(err, ErrNotSaved) {
+		log.Printf("%s: %v", route, err)
+		writeErr(w, http.StatusInternalServerError, "the change could not be saved and was not applied; check the server log")
+		return
+	}
+	writeErr(w, rejected, err.Error())
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -483,7 +497,7 @@ func (s *Server) handleAdminNetworks(w http.ResponseWriter, r *http.Request) {
 	}
 	n, err := s.store.CreateNetwork(body.Name)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeStoreErr(w, "create network", err, http.StatusBadRequest)
 		return
 	}
 	writeJSON(w, http.StatusOK, n)
@@ -511,7 +525,7 @@ func (s *Server) handleAdminAuthKeys(w http.ResponseWriter, r *http.Request) {
 	}
 	k, err := s.store.CreateAuthKey(body.NetworkID, body.Note, body.Reusable, time.Duration(body.TTLHours)*time.Hour)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeStoreErr(w, "create auth key", err, http.StatusBadRequest)
 		return
 	}
 	s.audit(r, "authkey_create", "admin", body.NetworkID, true)
@@ -526,7 +540,7 @@ func (s *Server) handleAdminAuthKeyDelete(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := s.store.DeleteAuthKey(body.ID); err != nil {
-		writeErr(w, http.StatusNotFound, err.Error())
+		writeStoreErr(w, "delete auth key", err, http.StatusNotFound)
 		return
 	}
 	s.audit(r, "authkey_delete", "admin", body.ID, true)
@@ -541,7 +555,7 @@ func (s *Server) handleAdminNodeApprove(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err := s.store.ApproveNode(body.NodeID); err != nil {
-		writeErr(w, http.StatusNotFound, err.Error())
+		writeStoreErr(w, "approve device", err, http.StatusNotFound)
 		return
 	}
 	s.audit(r, "node_approve", "admin", body.NodeID, true)
@@ -562,7 +576,7 @@ func (s *Server) handleAdminNodeExpire(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.ExpireNode(body.NodeID); err != nil {
-		writeErr(w, http.StatusNotFound, err.Error())
+		writeStoreErr(w, "expire device", err, http.StatusNotFound)
 		return
 	}
 	s.hub.Detach(body.NodeID)
@@ -578,7 +592,7 @@ func (s *Server) handleAdminNodeDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.DeleteNode(body.NodeID); err != nil {
-		writeErr(w, http.StatusNotFound, err.Error())
+		writeStoreErr(w, "remove device", err, http.StatusNotFound)
 		return
 	}
 	s.audit(r, "node_delete", "admin", body.NodeID, true)

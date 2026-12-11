@@ -2,7 +2,7 @@
 // control service. Node 22+ and Chrome are required. Screenshots stay local.
 import {spawn, spawnSync} from 'node:child_process';
 import {stopChild} from './fixture-process.mjs';
-import {mkdtempSync, writeFileSync, rmSync, existsSync} from 'node:fs';
+import {mkdtempSync, writeFileSync, rmSync, existsSync, mkdirSync, rmdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:net';
@@ -680,6 +680,47 @@ try{
  await until(()=>js(`!rowAction && document.querySelectorAll('#pending tbody tr').length===1`),'queued request denied');
  if(!await js(`document.querySelector('#pendingFull').classList.contains('hidden') && !document.querySelector('#pendingFull').textContent`))throw new Error('approval queue note stayed after a slot was freed');
  if(!(await queueJoin('queue-c')).ok)throw new Error('freed approval queue slot still refused a join');
+
+ // A change the server could not write to disk is a server fault: the page
+ // must treat the outcome as unknown, never as "rejected", must not show the
+ // state path, and inspection must then show that nothing changed. A
+ // directory where the state file belongs makes every real save fail.
+ const secondState=join(dir,'second','state.json');
+ rmSync(secondState);mkdirSync(secondState);
+ await js(`window.faultFetch=window.fetch;window.faultReplies=[];window.fetch=async(input,options)=>{const r=await faultFetch(input,options);if(options&&options.method&&options.method!=='GET')faultReplies.push({path:String(input),status:r.status,body:await r.clone().text()});return r;};`);
+ await until(()=>js(`!document.querySelector('#aclText').disabled && aclTarget`),'second fixture policy loaded');
+ await js(`document.querySelector('#aclText').value='[{"src":"*","dst":"*"}]';document.querySelector('#aclText').dispatchEvent(new Event('input'));document.querySelector('#aclSave').click()`);
+ await until(()=>js(`!aclSaving && faultReplies.length===1`),'policy save answered');
+ if(!await js(`document.querySelector('#aclMsg').textContent.startsWith('Policy was not saved') && aclDirty && !document.querySelector('#aclText').disabled && document.querySelector('#aclText').value.includes('"dst"')`))throw new Error('unsaved policy was reported as saved or the draft was lost: '+await js(`document.querySelector('#aclMsg').textContent`));
+ const waitingRow=await js(`document.querySelector('#pending tbody tr').id`);
+ await js(`window.confirm=()=>true;document.querySelector('#pending tbody tr button').click();window.confirm=queueConfirm`);
+ await until(()=>js(`faultReplies.length===2 && !document.querySelector('#rowActionInspect').classList.contains('hidden')`),'unsaved approval reported as unconfirmed');
+ if(!await js(`/Could not confirm approve device/.test(document.querySelector('#rowActionMsg').textContent) && !/rejected/i.test(document.querySelector('#rowActionMsg').textContent) && Array.from(document.querySelectorAll('#pending button,#nodes button,#keys button')).every(button=>button.disabled)`))throw new Error('unsaved approval was not held for inspection: '+await js(`document.querySelector('#rowActionMsg').textContent`));
+ await cdp('Emulation.setDeviceMetricsOverride',{width:360,height:800,deviceScaleFactor:1,mobile:true});
+ await js(`document.querySelector('#rowActionPanel').scrollIntoView({block:'center'})`);
+ if(!await js(`document.documentElement.scrollWidth<=360 && document.querySelector('#rowActionInspect').getBoundingClientRect().height>=44 && document.querySelector('#rowActionInspect').getBoundingClientRect().right<=360`))throw new Error('unconfirmed approval inspection does not fit 360px');
+ await shot('unsaved-approval-inspect-360',true);
+ await cdp('Emulation.clearDeviceMetricsOverride');
+ await js(`document.querySelector('#rowActionInspect').click()`);
+ await until(()=>js(`!rowAction && /List refreshed for inspection/.test(document.querySelector('#rowActionMsg').textContent)`),'unconfirmed approval inspected');
+ if(!await js(`!!document.getElementById(${JSON.stringify(waitingRow)}) && state.nodes.every(node=>!node.approved) && document.querySelectorAll('#nodes tbody button').length===0 && Array.from(document.querySelectorAll('#pending button')).every(button=>!button.disabled)`))throw new Error('inspection after an unsaved approval does not show the device still waiting');
+ await js(`document.querySelector('#netName').value='unsaved';document.querySelector('#newNet').requestSubmit()`);
+ await until(()=>js(`faultReplies.length===3 && !document.querySelector('#newNetInspect').classList.contains('hidden')`),'unsaved network reported as unconfirmed');
+ if(!await js(`/Could not confirm creation/.test(document.querySelector('#newNetMsg').textContent) && !/Not created/.test(document.querySelector('#newNetMsg').textContent)`))throw new Error('unsaved network creation was reported as rejected: '+await js(`document.querySelector('#newNetMsg').textContent`));
+ await js(`document.querySelector('#newNetInspect').click()`);
+ await until(()=>js(`document.activeElement.id==='nets'`),'unconfirmed network inspected');
+ if(!await js(`!state.networks.some(network=>network.name==='unsaved') && !document.querySelector('#nets tbody').textContent.includes('unsaved')`))throw new Error('inspection shows a network that was never saved');
+ const faults=await js(`faultReplies`);
+ for(const reply of faults)if(reply.status!==500 || reply.body.includes(dir) || /state\.json|lstat|mkdir|regular file/.test(reply.body) || !JSON.parse(reply.body).error)throw new Error('failed save not reported as a generic server fault: '+JSON.stringify(reply));
+ if(await js(`document.body.textContent.includes(${JSON.stringify(dir)}) || /regular file|state\.json/.test(document.body.textContent)`))throw new Error('dashboard shows the state path or the storage error');
+ // With storage working again the same approval goes through.
+ rmdirSync(secondState);
+ await js(`window.fetch=faultFetch`);
+ await cdp('Page.navigate',{url:secondBase+'/admin'});
+ await until(()=>js(`typeof stateFresh!=='undefined' && stateFresh && !!document.getElementById(${JSON.stringify(waitingRow)})`),'second fixture reloaded');
+ await js(`window.queueConfirm=window.confirm;window.confirm=()=>true;document.getElementById(${JSON.stringify(waitingRow)}).querySelector('button').click();window.confirm=queueConfirm`);
+ await until(()=>js(`!rowAction && /request completed/.test(document.querySelector('#rowActionMsg').textContent) && document.querySelectorAll('#nodes tbody button').length===2`),'approval after storage recovered');
+ if(!existsSync(secondState))throw new Error('recovered approval was not written to the state file');
 
  console.log('PASS real Chrome dashboard: persistent operator sign-out/retry, pending duplicate guard, no backend-detail feedback and actual committed-logout/lost-response inactive-session recovery, membership pending duplicate/read/refresh locks, rejected-draft recovery, failed inspection and failed-sign-out/late-write guard, mobile labeled device/pending/key records and desktop table/AX-role preservation, literal ID listeners, failed-sign-out action recovery, initial read recovery, stale/malformed latest-state locking with draft retention and explicit retry, older-failure suppression, reviewed/cancelled/stale device-key actions, pending/rerender/duplicate guards, rejected and uncertain states, failed and explicit inspection, real committed-key-deletion lost-response inspection without repeat, guarded creation/rejection/uncertain-outcome inspection and draft cleanup, key draft-target retention, contextual accessibility-tree action names, row refresh/removal focus retention, actual malformed-rule refusal with prior-policy and rejected-draft retention, policy read/edit/refresh/target/reload/save-uncertainty/logout guards, keyboard/focus transitions, pending-submit guard, rejected-password versus unavailable-service recovery, enlarged retry button, refresh focus retention, login visibility, same-origin sign-in, network/key render, actual scoped membership reads, reviewed manual grant/cancel/unchecked rejection, cancel/confirmed removal and refresh, lost-committed-response inspection, stale row/confirmation guard, HTML-as-text, empty grants, failed-read clear/retry, invalid-response handling, same-network out-of-order reads, network-switch/logout late-result suppression, expiry boundaries, sign-out, cleared populated private UI, delayed-refresh suppression and logged-out token replay and non-authorizing device-request guidance');
 }finally{ws?.close();await Promise.all([stopChild(chrome),stopChild(control),stopChild(second)]);rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100});}

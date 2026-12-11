@@ -154,10 +154,22 @@ func (s *Store) saveLocked() error {
 func (s *Store) commitLocked(rollback func()) error {
 	if err := s.saveLocked(); err != nil {
 		rollback()
-		return err
+		return saveError{err}
 	}
 	return nil
 }
+
+// ErrNotSaved marks a change that was rolled back because the state file
+// could not be written. It is the server's fault, never the request's.
+var ErrNotSaved = errors.New("state could not be saved")
+
+// saveError keeps the cause for the server log. The cause can name the
+// operator's state path, so callers answer with a fixed message instead.
+type saveError struct{ cause error }
+
+func (e saveError) Error() string        { return ErrNotSaved.Error() + ": " + e.cause.Error() }
+func (e saveError) Unwrap() error        { return e.cause }
+func (e saveError) Is(target error) bool { return target == ErrNotSaved }
 
 func newID(prefix string) string {
 	b := make([]byte, 12)

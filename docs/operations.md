@@ -392,6 +392,13 @@ key or retain a new node/address. SSO approval and identity are one save
 and one map-version update. Rollback records only changed entries, not a
 second full copy of the store.
 
+Every route answers a failed save with a generic 500 and a fixed message;
+the cause, which can name the state path, is written to the server log
+only. The admin routes used to answer 400 or 404 with the operating-system
+error text. The dashboard treats a 5xx as an unknown outcome and asks the
+operator to inspect before retrying; because of the rollback, inspection
+shows the change was not applied.
+
 State writes use a private, unpredictable temporary file in the same
 directory, sync and close it before rename, and remove temporary files on
 failure. This avoids following the old predictable `.tmp` path. It is not
