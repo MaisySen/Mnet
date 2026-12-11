@@ -74,6 +74,19 @@ func main() {
 		}
 		srv.SetOIDC(p)
 		log.Printf("sso: OIDC login via %s; register redirect URL <public base>/oidc/callback", *oidcIss)
+	} else {
+		var ignored []string
+		for _, setting := range []struct{ flag, value string }{
+			{"-oidc-client-id", *oidcID}, {"-oidc-client-secret", *oidcSec},
+			{"-oidc-allowed-subjects", *oidcSubjects}, {"-oidc-allowed-email-domains", *oidcDomains},
+		} {
+			if strings.TrimSpace(setting.value) != "" {
+				ignored = append(ignored, setting.flag)
+			}
+		}
+		if len(ignored) > 0 {
+			log.Printf("sso: OFF, devices need manual approval: %s set (flag or environment) without -oidc-issuer", strings.Join(ignored, ", "))
+		}
 	}
 	if generated != "" {
 		log.Printf("admin password (set MNET_ADMIN_PASSWORD to choose your own): %s", generated)
