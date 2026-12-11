@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
@@ -214,8 +215,11 @@ func runDaemon(o options, stop <-chan struct{}) error {
 		if o.advRoutes != "" {
 			routes = strings.Split(o.advRoutes, ",")
 		}
-		if err := d.SetRouting(o.advExit, routes, o.useExit); err != nil {
-			log.Printf("mnetd: routing: %v", err)
+		// A routing flag that cannot be honoured stops the daemon here. Going
+		// on would start without the role that was asked for, or save a role
+		// that makes this and every later start fail.
+		if err := d.RequestRouting(o.advExit, routes, o.useExit); err != nil {
+			return fmt.Errorf("routing: %w", err)
 		}
 	}
 	if o.up {

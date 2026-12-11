@@ -226,7 +226,7 @@ func (d *Daemon) runLocalUp(req localUpRequest, generation uint64) {
 		}
 	}
 	if req.AdvertiseExit || len(req.AdvertiseRoutes) > 0 || req.UseExitNode != "" {
-		if err := d.SetRouting(req.AdvertiseExit, req.AdvertiseRoutes, req.UseExitNode); err != nil {
+		if err := d.RequestRouting(req.AdvertiseExit, req.AdvertiseRoutes, req.UseExitNode); err != nil {
 			d.setErr(fmt.Errorf("routing: %w", err))
 			return
 		}

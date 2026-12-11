@@ -137,6 +137,18 @@ func (d *Daemon) State() State {
 // useExit is a peer name or mesh IP to send internet traffic through.
 // Persists; takes effect on the next Up.
 func (d *Daemon) SetRouting(advertiseExit bool, routes []string, useExit string) error {
+	return d.setRouting(advertiseExit, routes, useExit, false)
+}
+
+// RequestRouting is SetRouting for roles a person asks for with a start
+// (mnetd flags, a local API Up). Roles that Up would refuse are refused here
+// and not saved: a saved unsupported role fails every later start until it
+// is reset, for something the person asked for once and never got.
+func (d *Daemon) RequestRouting(advertiseExit bool, routes []string, useExit string) error {
+	return d.setRouting(advertiseExit, routes, useExit, true)
+}
+
+func (d *Daemon) setRouting(advertiseExit bool, routes []string, useExit string, startable bool) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.closed {
@@ -144,6 +156,9 @@ func (d *Daemon) SetRouting(advertiseExit bool, routes []string, useExit string)
 	}
 	if d.status != "down" {
 		return fmt.Errorf("routing changes apply while down; node is %s", d.status)
+	}
+	if startable && d.unsupportedRouting(advertiseExit, routes, useExit) {
+		return errors.New(unsupportedRoutingText + "; the requested routing roles were not saved, start without them for mesh-only mode")
 	}
 	previousExit, previousRoutes, previousUse := d.state.ExitNode, d.state.AdvertiseRoutes, d.state.UseExitNode
 	d.state.ExitNode = advertiseExit
@@ -156,11 +171,19 @@ func (d *Daemon) SetRouting(advertiseExit bool, routes []string, useExit string)
 	return nil
 }
 
+const unsupportedRoutingText = "exit routing and non-Linux/mobile subnet serving are not supported (managed Linux serves private IPv4 subnets only)"
+
+// unsupportedRouting is the one rule for roles this build cannot start with.
+func (d *Daemon) unsupportedRouting(advertiseExit bool, routes []string, useExit string) bool {
+	return useExit != "" || advertiseExit || (len(routes) > 0 && (!d.cfg.ManagedIface || runtime.GOOS != "linux"))
+}
+
 // checkStartupRoutingLocked rejects unsupported roles before enrollment or
-// host changes. The caller holds d.mu.
+// host changes. The caller holds d.mu. Only roles saved by an earlier
+// version or by SetRouting reach it, so it names the way to clear them.
 func (d *Daemon) checkStartupRoutingLocked() error {
-	if d.state.UseExitNode != "" || d.state.ExitNode || (len(d.state.AdvertiseRoutes) > 0 && (!d.cfg.ManagedIface || runtime.GOOS != "linux")) {
-		return fmt.Errorf("exit routing and non-Linux/mobile subnet serving are not supported; use mesh-only mode or managed Linux private IPv4 subnets")
+	if d.unsupportedRouting(d.state.ExitNode, d.state.AdvertiseRoutes, d.state.UseExitNode) {
+		return errors.New(unsupportedRoutingText + "; the saved routing roles ask for them, clear them with `mnet up --reset-routing` (in the mobile app, clear the exit node) to start in mesh-only mode")
 	}
 	return nil
 }
