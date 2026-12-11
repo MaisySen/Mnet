@@ -24,9 +24,13 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      - name: verification workflow invariants (source only, no hosted-run proof)
+        run: python3 scripts/test-workflows.py
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: local gate command and failure-propagation self-test (fake tools)
+        run: sh scripts/test-local-gates.sh
       - name: build
         run: go build ./...
       - name: read-only Linux saved-state systemd unit verification
