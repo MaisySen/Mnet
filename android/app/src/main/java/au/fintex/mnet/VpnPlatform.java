@@ -22,7 +22,10 @@ final class VpnPlatform {
     static Notification.Builder notification(Context context, String channel, String label, boolean urgent) {
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationManager manager = context.getSystemService(NotificationManager.class);
-            if (manager.getNotificationChannel(channel) == null) {
+            NotificationChannel known = manager.getNotificationChannel(channel);
+            // Android keeps the name a channel was first given. Creating it again
+            // changes only that name, and never the importance the person chose.
+            if (known == null || !label.contentEquals(known.getName())) {
                 manager.createNotificationChannel(new NotificationChannel(channel, label,
                         urgent ? NotificationManager.IMPORTANCE_HIGH : NotificationManager.IMPORTANCE_LOW));
             }

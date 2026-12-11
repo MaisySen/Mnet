@@ -231,7 +231,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                         node.startSessionHostWithControl(this,this);
                         hostStarted = true;
                     }
-                    log("hosting on the mesh; waiting for a viewer");
+                    log("ready on your network; waiting for a viewer");
                 } catch (Exception e) {
                     log("session host failed; start hosting again");
                     new Handler(Looper.getMainLooper()).post(() -> {
@@ -471,7 +471,13 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
 
     @Override
     public void onChat(String msgJson) {
-        log("chat: " + msgJson);
+        // The engine hands over its own record. The person reads who said what.
+        try {
+            org.json.JSONObject message = new org.json.JSONObject(msgJson);
+            String text = message.optString("text");
+            if (!text.isEmpty()) log("message from " + message.optString("from", "viewer") + ": " + text);
+        } catch (Exception unreadable) {
+        }
     }
 
     @Override

@@ -6,12 +6,12 @@
     <string name="server_hint">Control server URL</string>
     <string name="server_default">https://mnet-control.onrender.com</string>
     <string name="network_hint">Network name</string>
-    <string name="authkey_hint">Auth key (first join)</string>
+    <string name="authkey_hint">Key from your network administrator</string>
     <string name="name_hint">This device name</string>
-    <string name="exitnode_hint">e.g. office-laptop</string>
+    <string name="exitnode_hint">Leave empty</string>
     <string name="notification_title">Mnet is connected</string>
-    <string name="notification_channel">Mesh status</string>
-    <string name="accessibility_desc">Mnet session control: while you host a session, a connected peer you approved can tap and scroll on this phone. Only active during a hosted session.</string>
+    <string name="notification_channel">Connection status</string>
+    <string name="accessibility_desc">Mnet session control: while you host a session, a viewer you approved can tap and scroll on this phone. Only active during a hosted session.</string>
     <string name="private_status_permission_label">Mnet private status</string>
     <string name="private_status_permission_description">Send private Mnet status updates. Restricted to apps signed with the Mnet signing certificate.</string>
 </resources>

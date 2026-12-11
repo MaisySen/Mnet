@@ -89,6 +89,18 @@ public class ServiceTest{
   @org.robolectric.annotation.Implementation protected void unregisterCallback(android.media.projection.MediaProjection.Callback c){}
  }
  // Whoever's screen is being shared must be able to end it without finding the app first.
+ // The session activity list is read by the person sharing. Engine data is not words.
+ @Test public void chatFromAViewerIsListedAsWords() throws Exception {
+  ServiceController<HostSessionService> c=Robolectric.buildService(HostSessionService.class).create();HostSessionService s=c.get();
+  try{
+   s.onChat("{\"from\":\"office-laptop\",\"text\":\"can you open the report?\",\"ts\":1765432100}");
+   String log=HostSessionService.sessionLog();
+   assertTrue(log,log.contains("message from office-laptop: can you open the report?"));
+   assertFalse("engine data shown as is: "+log,log.contains("{")||log.contains("\"from\""));
+   s.onChat("not json");s.onChat("{\"text\":\"\"}");
+   assertFalse(HostSessionService.sessionLog().contains("not json"));
+  }finally{c.destroy();}
+ }
  @Test @Config(shadows={FakeProjection.class}) public void hostingNotificationOpensTheHostingPageAndItsStopActionEndsSharing() throws Exception {
   ServiceController<HostSessionService> c=Robolectric.buildService(HostSessionService.class).create();HostSessionService s=c.get();
   FakeProjection.stops=0;mobile.Node node=new mobile.Node();

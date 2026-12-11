@@ -33,6 +33,27 @@ assert access.get(A + 'isAccessibilityTool') != 'true', 'not a disability-suppor
 service = (JAVA / 'MnetAccessibilityService.java').read_text()
 assert 'getRootInActiveWindow' not in service and 'getWindows(' not in service
 
+# Wording. What a person reads must not use the engine's vocabulary. A literal
+# with a space in it is a sentence or a label. Keys, tags and thread names have
+# none. Lines that write to logcat are for developers.
+import re
+JARGON = re.compile(r'\b(mesh|nodes?|daemon|enroll\w*|peers?)\b', re.IGNORECASE)
+LITERAL = re.compile(r'"(?:[^"\\\n]|\\.)*"')
+jargon = []
+for path in sorted(JAVA.glob('*.java')):
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        code = line.strip()
+        if code.startswith('//') or code.startswith('*') or 'Log.' in code:
+            continue
+        for literal in LITERAL.findall(code.split(' // ')[0]):
+            words = literal[1:-1].replace('\\n', ' ')
+            if ' ' in words.strip() and JARGON.search(words):
+                jargon.append(f'{path.name}:{number}: {literal}')
+for string in ET.parse(APP / 'res/values/strings.xml').getroot().findall('string'):
+    if JARGON.search(string.text or ''):
+        jargon.append(f'strings.xml:{string.get("name")}: {string.text}')
+assert not jargon, 'engine vocabulary in text a person reads:\n' + '\n'.join(jargon)
+
 files = {
 'android/os/Build.java': '''package android.os; public final class Build {
  public static final class VERSION { public static int SDK_INT; }
@@ -73,11 +94,12 @@ public final class Settings {
 }''',
 'android/app/NotificationChannel.java': '''package android.app; import android.os.Build;
 public class NotificationChannel {
- public final String id; public final int importance;
- public NotificationChannel(String id, String name, int priority) {
+ public final String id; public final int importance; private final CharSequence name;
+ public NotificationChannel(String id, CharSequence name, int priority) {
   if (Build.VERSION.SDK_INT < 26) throw new AssertionError("channel on legacy API");
-  this.id=id; importance=priority;
+  this.id=id; importance=priority; this.name=name;
  }
+ public CharSequence getName() { return name; }
 }''',
 'android/app/NotificationManager.java': '''package android.app; import android.os.Build;
 public class NotificationManager {
@@ -124,6 +146,10 @@ public class VpnPlatformTest {
    if (sdk<26 && (urgent.priority != Notification.PRIORITY_HIGH || urgent.defaults != Notification.DEFAULT_ALL)) throw new AssertionError("legacy heads-up needs priority and an alert");
    VpnPlatform.registerPrivateReceiver(c,new BroadcastReceiver(),new IntentFilter());
    if (!"au.fintex.mnet.permission.PRIVATE_STATUS".equals(c.permission)) throw new AssertionError("receiver permission");
+   // Android keeps a channel's first name. An update that words it better must say so again.
+   VpnPlatform.notification(c,"mesh","Connection status");
+   if (sdk>=26 && !"Connection status".contentEquals(c.manager.channels.get("mesh").getName())) throw new AssertionError("renamed channel kept its old name");
+   if (sdk>=26 && c.manager.channels.get("mesh").importance != NotificationManager.IMPORTANCE_LOW) throw new AssertionError("renaming changed importance");
    if (c.oldCalls!=(sdk<33?1:0) || c.newCalls!=(sdk>=33?1:0)) throw new AssertionError("receiver branch");
    if (sdk>=33 && c.flags!=Context.RECEIVER_NOT_EXPORTED) throw new AssertionError("export flag");
    if (VpnPlatform.bootCount(c) != 0) throw new AssertionError("a phone that does not count its starts must read as unknown");

@@ -306,7 +306,7 @@ public class MainActivityTest {
  // The engine reports why it failed with a code (mobile/failure.go). Its own wording is for support.
  @Test public void engineFailuresAreExplainedInPlainWordsWithANextStep()throws Exception{
   String[][] cases={{"server-unreachable","could not reach"},{"timeout","too long"},{"device-refused","refused this device"},
-   {"key-rejected","enrollment key was not accepted"},{"network-not-found","network with that name"},{"approval-denied","declined or removed"},
+   {"key-rejected","auth key was not accepted"},{"network-not-found","network with that name"},{"approval-denied","declined or removed"},
    {"server-busy","busy"},{"server-error","had a problem"},{"request-rejected","device name"},{"other","could not connect"},{"a-code-from-a-newer-engine","could not connect"}};
   for(String[] c:cases){
    statusJson("{\"status\":\"down\",\"failure\":\""+c[0]+"\",\"last_error\":\"join: control: fixture engine wording\"}");
@@ -444,6 +444,57 @@ public class MainActivityTest {
    assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
    assertTrue(text("batteryText"),text("batteryText").contains("Settings"));assertTrue(text("batteryText").contains("Apps"));
   }finally{Shadows.shadowOf(RuntimeEnvironment.getApplication()).checkActivities(false);}
+ }
+ // Words of the engine and its protocol. A person reading the page did not learn them.
+ private static final java.util.regex.Pattern JARGON=java.util.regex.Pattern.compile("(?i)\\b(mesh|nodes?|daemon|enroll\\w*|peers?)\\b");
+ private static void collectText(android.view.View view,StringBuilder out){
+  if(view instanceof TextView){TextView t=(TextView)view;out.append(t.getText()).append('\n');if(t.getError()!=null)out.append(t.getError()).append('\n');}
+  if(view.getContentDescription()!=null)out.append(view.getContentDescription()).append('\n');
+  if(view instanceof android.view.ViewGroup){android.view.ViewGroup group=(android.view.ViewGroup)view;for(int i=0;i<group.getChildCount();i++)collectText(group.getChildAt(i),out);}
+ }
+ private static void assertPlain(String where,android.view.View view){StringBuilder all=new StringBuilder();collectText(view,all);assertPlain(where,all.toString());}
+ private static void assertPlain(String where,String text){
+  java.util.regex.Matcher m=JARGON.matcher(text);
+  if(m.find())fail(where+" says \""+m.group()+"\": "+text.substring(Math.max(0,m.start()-60),Math.min(text.length(),m.end()+60)));
+ }
+ @Test public void connectionDetailsUsePlainWords()throws Exception{
+  statusJson("{\"status\":\"up\",\"ipv4\":\"100.64.0.2\",\"peers\":[{\"name\":\"office-laptop\",\"ipv4\":\"100.64.0.3\",\"online\":true},"
+   +"{\"name\":\"tablet\",\"ipv4\":\"100.64.0.4\",\"online\":true,\"relay\":true},{\"name\":\"old-phone\",\"ipv4\":\"100.64.0.5\",\"online\":false}]}");
+  String details=text("status");
+  assertTrue(details,details.contains("Status: Connected"));
+  assertTrue(details,details.contains("This device's Mnet address: 100.64.0.2"));
+  assertTrue(details,details.contains("Other devices on your network:"));
+  assertTrue(details,details.contains("office-laptop, 100.64.0.3, direct connection"));
+  assertTrue(details,details.contains("tablet, 100.64.0.4, relayed connection"));
+  assertTrue(details,details.contains("old-phone, 100.64.0.5, offline"));
+  assertFalse("the engine's state word is shown as is: "+details,details.contains("State:")||details.contains(": up"));
+  assertPlain("connection details",details);
+  String[][] states={{"preparing","Connecting"},{"joining","Connecting"},{"waiting-approval","Approval needed"},{"key-expired","Access expired"},{"down","Not connected"},{"a-state-from-a-newer-engine","Not connected"}};
+  for(String[] state:states){
+   statusJson("{\"status\":\""+state[0]+"\"}");
+   assertTrue(state[0]+" is shown as: "+text("status"),text("status").contains("Status: "+state[1]));
+   // The same words as the heading above it.
+   assertEquals(state[1],text("connectionTitle"));
+  }
+ }
+ @Test public void homePageAndItsDialogsUsePlainWords()throws Exception{
+  ((Button)field("setupToggle")).performClick();
+  assertPlain("home page",activity.findViewById(android.R.id.content));
+  for(String code:new String[]{"server-unreachable","timeout","device-refused","key-rejected","network-not-found","approval-denied","server-busy","server-error","request-rejected","other"}){
+   statusJson("{\"status\":\"down\",\"failure\":\""+code+"\",\"last_error\":\"fixture\"}");
+   assertPlain("failure "+code,text("connectionHint"));
+  }
+  android.app.AlertDialog peer=openPeerDialog();
+  for(String typed:new String[]{"","not a device","kitchen-tv"}){
+   findInput(peer.getWindow().getDecorView()).setText(typed);peer.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+   assertPlain("device dialog after \""+typed+"\"",peer.getWindow().getDecorView());
+  }
+  peer.dismiss();
+  activity.findViewById(R.id.privacy_support_button).performClick();
+  assertPlain("privacy notice",Shadows.shadowOf(latestDialog()).getMessage().toString());latestDialog().dismiss();
+  activity.findViewById(R.id.connect_button).performClick();
+  assertEquals("VPN data disclosure",Shadows.shadowOf(latestDialog()).getTitle().toString());
+  assertPlain("VPN disclosure",Shadows.shadowOf(latestDialog()).getMessage().toString());latestDialog().dismiss();
  }
  @Test public void privacySupportRequiresUserActionAndDoesNotAttachSecrets() {
   ((Button)activity.findViewById(R.id.privacy_support_button)).performClick();

@@ -192,7 +192,7 @@ public class HostingActivity extends Activity {
                 .setTitle("Remote-control accessibility access")
                 .setMessage("Mnet uses Android Accessibility to let a connected viewer you approve " +
                         "tap and scroll on this phone while you are hosting a session. " +
-                        "The viewer's pointer commands are sent over the mesh to control the phone. " +
+                        "The viewer's pointer commands are sent over your private network to control the phone. " +
                         "This accessibility service does not read text or window contents, collect " +
                         "accessibility events, or type text. Screen sharing is a separate permission " +
                         "and shows your screen to the viewer. Do not share sensitive screens. " +

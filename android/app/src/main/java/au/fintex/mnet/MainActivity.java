@@ -22,7 +22,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 // MainActivity collects the join details, asks for VPN consent, and
-// shows live mesh status pushed by MnetVpnService.
+// shows the live connection status pushed by MnetVpnService.
 public class MainActivity extends Activity {
 
     private EditText server, network, authKey, name, exitNode;
@@ -130,13 +130,15 @@ public class MainActivity extends Activity {
         server.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
         network = field(setupFields, "Network name", R.string.network_hint);
         network.setId(R.id.network_name);
-        authKey = field(setupFields, "Auth key (first join)", R.string.authkey_hint);
+        authKey = field(setupFields, "Auth key (first time only)", R.string.authkey_hint);
         authKey.setId(R.id.auth_key);
         authKey.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         authKey.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
         name = field(setupFields, "This device name", R.string.name_hint);
         name.setId(R.id.device_name);
-        exitNode = field(setupFields, "Exit node (optional)", R.string.exitnode_hint);
+        // Not supported: the VPN service refuses to start while this holds a value
+        // (VpnStartupConfig). The label says so instead of inviting an entry.
+        exitNode = field(setupFields, "Internet through another device (not available yet)", R.string.exitnode_hint);
         exitNode.setId(R.id.exit_node);
         EditText[] orderedFields = {server, network, authKey, name, exitNode};
         for (int i = 0; i < orderedFields.length; i++) {
@@ -159,7 +161,7 @@ public class MainActivity extends Activity {
             authKey.setImeOptions(authKey.getImeOptions() |
                     android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         }
-        AppUi.text(setupFields, "Use details from your network administrator. An empty exit node keeps the existing default routing.", 13, AppUi.MUTED, false);
+        AppUi.text(setupFields, "Use details from your network administrator. Leave the last field empty: Mnet cannot send internet traffic through another device yet.", 13, AppUi.MUTED, false);
 
         SharedPreferences prefs = getSharedPreferences("mnet", MODE_PRIVATE);
         server.setText(prefs.getString("server", getString(R.string.server_default)));
@@ -362,9 +364,9 @@ public class MainActivity extends Activity {
     private void showPeerDialog(String typedBefore) {
         LinearLayout form = AppUi.column(this);
         int pad = dp(24); form.setPadding(pad, dp(8), pad, 0);
-        AppUi.text(form, "Enter the other device's mesh IP address. It must be on your network and ready to share.", 15, AppUi.MUTED, false);
+        AppUi.text(form, "Enter the other device's name or its Mnet address. It must be on your network and ready to share.", 15, AppUi.MUTED, false);
         EditText in = new EditText(this);
-        in.setHint("Mesh IP address");
+        in.setHint("Device name or Mnet address");
         in.setSingleLine(true);
         in.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
         in.setMinimumHeight(dp(52));
@@ -396,7 +398,7 @@ public class MainActivity extends Activity {
                 }
             }
             if (address == null) {
-                in.setError(typed.isEmpty() ? "Enter a mesh IP address"
+                in.setError(typed.isEmpty() ? "Enter a device name or Mnet address"
                         : "Enter the device's Mnet address, such as 100.64.0.3, or its name. Mnet addresses start with 100.64 to 100.127.");
                 return;
             }
@@ -412,9 +414,9 @@ public class MainActivity extends Activity {
         android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
                 .setTitle("Privacy and support")
                 .setMessage("Mnet is operated by Fintex Australia Pty Ltd. Support/deletion: contact@fintex.au (monitored). Never email passwords or keys.\n\n" +
-                        "Mnet saves enrollment and identity on this phone. The control service processes device/connection data. " +
+                        "Mnet saves this device's network membership and identity on this phone. The control service processes device/connection data. " +
                         "Google and Cloudflare STUN see your source IP address and port; upstream DNS sees queried names.\n\n" +
-                        "Sharing and remote gestures require consent. Peers may keep content. Disconnecting does not delete data.\n\n" +
+                        "Sharing and remote gestures require consent. Devices you share with may keep content. Disconnecting does not delete data.\n\n" +
                         "Read the policy for retention and manual-request limits. Opening email does not send or delete data.")
                 .setNeutralButton("Privacy policy", (d, w) -> {
                     Intent policy = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://maisysen.github.io/Mnet/"));
@@ -496,9 +498,9 @@ public class MainActivity extends Activity {
     private void showVpnDisclosure() {
         android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
                 .setTitle("VPN data disclosure")
-                .setMessage("Mnet uses Android's VPN service for encrypted private-mesh traffic and remote access. " +
-                        "It processes mesh traffic and DNS queries. " +
-                        "The control service and approved peers receive public device identity and connection metadata to establish and secure connections. " +
+                .setMessage("Mnet uses Android's VPN service for encrypted private-network traffic and remote access. " +
+                        "It processes private-network traffic and DNS queries. " +
+                        "The control service and approved devices on your network receive public device identity and connection metadata to establish and secure connections. " +
                         "Google and Cloudflare STUN receive source IP/port metadata for NAT discovery. " +
                         "DNS names outside .mnet, including queries from other apps, go to the configured resolver or Cloudflare 1.1.1.1, which sees those names and connection metadata. " +
                         "Mnet does not tunnel all internet traffic or use traffic for advertising. " +
@@ -590,7 +592,7 @@ public class MainActivity extends Activity {
             case "server-unreachable": return "Mnet could not reach your network's server. Check this phone's internet connection and the server address in Connection settings, then tap Connect.";
             case "timeout": return "The server took too long to answer. Check this phone's internet connection, then tap Connect.";
             case "device-refused": return "The server refused this device. Ask your network administrator to check that it is still allowed, then tap Connect.";
-            case "key-rejected": return "The enrollment key was not accepted. It may be mistyped, already used or expired. Ask your network administrator for a new key, enter it in Connection settings, then tap Connect.";
+            case "key-rejected": return "The auth key was not accepted. It may be mistyped, already used or expired. Ask your network administrator for a new key, enter it in Connection settings, then tap Connect.";
             case "network-not-found": return "The server has no network with that name. Check the network name in Connection settings, then tap Connect.";
             case "approval-denied": return "The request to add this device was declined or removed. Ask your network administrator, then tap Connect to ask again.";
             case "server-busy": return "The server is busy. Wait a minute, then tap Connect.";
@@ -632,11 +634,13 @@ public class MainActivity extends Activity {
                             : "Mnet could not connect. Tap Connect to try again. If it keeps failing, show the error details to your network administrator.";
                 }
             }
+            // One set of words for a state, here and in the heading above.
+            String stateWords = up ? "Connected" : starting ? "Connecting" : waiting ? "Approval needed" : expired ? "Access expired" : "Not connected";
             StringBuilder sb = new StringBuilder();
-            sb.append("State: ").append(state).append('\n');
+            sb.append("Status: ").append(stateWords).append('\n');
             if (alwaysOn) sb.append("Always-on VPN: Android Settings controls disconnect.\n");
             if (!st.optString("ipv4").isEmpty()) {
-                sb.append("Mesh IP: ").append(st.optString("ipv4")).append('\n');
+                sb.append("This device's Mnet address: ").append(st.optString("ipv4")).append('\n');
             }
             if (!st.optString("approval_url").isEmpty()) {
                 sb.append("Approve this device:\n").append(st.optString("approval_url")).append('\n');
@@ -646,14 +650,11 @@ public class MainActivity extends Activity {
             }
             JSONArray peers = st.optJSONArray("peers");
             if (peers != null && peers.length() > 0) {
-                sb.append("\nPeers:\n");
+                sb.append("\nOther devices on your network:\n");
                 for (int i = 0; i < peers.length(); i++) {
                     JSONObject p = peers.getJSONObject(i);
-                    String path = p.optBoolean("relay") ? "relay" : "direct";
-                    sb.append("  ").append(p.optString("name"))
-                            .append("  ").append(p.optString("ipv4"))
-                            .append("  ").append(path)
-                            .append(p.optBoolean("online") ? "" : "  (offline)")
+                    sb.append(p.optString("name")).append(", ").append(p.optString("ipv4")).append(", ")
+                            .append(!p.optBoolean("online") ? "offline" : p.optBoolean("relay") ? "relayed connection" : "direct connection")
                             .append('\n');
                 }
             }
@@ -670,7 +671,7 @@ public class MainActivity extends Activity {
             detailsAction.setVisibility(android.view.View.VISIBLE);
             connected = up || starting || waiting || expired;
             toggle.setText(connected ? "Disconnect" : "Connect");
-            connectionTitle.setText(up ? "Connected" : starting ? "Connecting" : waiting ? "Approval needed" : expired ? "Access expired" : "Not connected");
+            connectionTitle.setText(stateWords);
             connectionHint.setText(alwaysOn && connected ? "Android Settings controls this always-on connection." :
                     expired ? "This device's access to the network has expired. Ask your network administrator to renew it, or disconnect." :
                     up ? "This device is on your private network." :

@@ -13,7 +13,7 @@ final class VpnStartupConfig {
             throw new IllegalArgumentException("Open Mnet and configure a control server and network before connecting.");
         }
         if (exitNode != null && !exitNode.trim().isEmpty()) {
-            throw new IllegalArgumentException("Exit routing is unsupported. Clear the saved exit-node field and reconnect for mesh-only access.");
+            throw new IllegalArgumentException("Mnet cannot send internet traffic through another device yet. Open Connection settings, clear the last field, then tap Connect.");
         }
         this.server = server.trim();
         this.network = network.trim();

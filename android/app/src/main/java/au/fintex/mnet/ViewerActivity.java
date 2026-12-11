@@ -242,7 +242,7 @@ public class ViewerActivity extends Activity {
         emptyScreen.setVisibility(android.view.View.VISIBLE);
         emptyScreen.setText("Waiting for a screen\nThe host may need to approve viewing.");
         Node node=MnetVpnService.currentNode();
-        if(node==null){failed(attempt,"connect the mesh first");return;}
+        if(node==null){failed(attempt,NOT_CONNECTED);return;}
         final mobile.SessionConnect connecting;
         try{connecting=node.newSessionConnect();pendingConnect=connecting;}
         catch(Exception unavailable){failed(attempt,"connection unavailable");return;}
@@ -274,6 +274,9 @@ public class ViewerActivity extends Activity {
         }, "session-connect").start();
     }
 
+    // Marks the one failure with its own screen text: Mnet itself is not connected.
+    private static final String NOT_CONNECTED = "not-connected";
+
     private void failed(ViewerGate.Ticket attempt, String message) {
         if (!viewers.active(attempt)) return;
         if(pendingConnect!=null){pendingConnect.cancel();pendingConnect=null;}
@@ -285,8 +288,8 @@ public class ViewerActivity extends Activity {
         if(chatSending)chatFeedback.setText("Connection interrupted. Draft kept; send is unconfirmed.");
         chatSending=false;
         sendChat.setEnabled(false);
-        sessionStatus.setText(message.equals("connect the mesh first") ? "Network connection needed" : "Connection interrupted");
-        emptyScreen.setText(message.equals("connect the mesh first") ? "Connect Mnet to your network first.\nEnd viewing to return to setup." : "No screen to display.\nCheck that the host is ready to share.");
+        sessionStatus.setText(message.equals(NOT_CONNECTED) ? "Network connection needed" : "Connection interrupted");
+        emptyScreen.setText(message.equals(NOT_CONNECTED) ? "Connect Mnet to your network first.\nEnd viewing to return to setup." : "No screen to display.\nCheck that the host is ready to share.");
         emptyScreen.setVisibility(android.view.View.VISIBLE);
         closeViewer(viewers.end(attempt));
         appendChat(message);
