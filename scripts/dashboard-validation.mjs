@@ -641,8 +641,24 @@ try{
  const secondPort=await port(),secondBase='http://127.0.0.1:'+secondPort;
  second=spawn(binary,['-listen','127.0.0.1:'+secondPort,'-base-url',secondBase,'-data',join(dir,'second','state.json'),'-admin-password','local-browser-fixture','-max-pending-per-network','2','-pending-max-age','48h'],{stdio:'ignore'});
  await until(async()=> (await fetch(secondBase+'/healthz')).ok,'second control ready');
- await cdp('Page.navigate',{url:secondBase+'/admin'});
- await until(()=>js(`document.querySelector('#login') && getComputedStyle(document.querySelector('#login')).display!=='none'`),'second fixture sign-in');
+ // A mistyped address must be a readable page with a working way back at
+ // phone sizes, and the dashboard address with a trailing slash must reach
+ // the dashboard instead of a bare "404 page not found".
+ await cdp('Page.navigate',{url:secondBase+'/admin/devices'});
+ await until(()=>js(`document.querySelector('h1')?.textContent==='Page not found'`),'readable not-found page');
+ if(await js(`document.body.textContent.includes('devices') && !document.body.textContent.includes('approved devices')`)||await js(`/404 page not found/.test(document.body.textContent)`))throw new Error('not-found page repeats the address or is the bare default');
+ for(const [width,height,scale] of [[360,800,''],[412,915,''],[320,720,'200%']]){
+  await cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:true});
+  await js(`document.documentElement.style.fontSize=${JSON.stringify(scale)};window.scrollTo(0,0)`);
+  const lost=await js(`(()=>{const links=Array.from(document.querySelectorAll('main a')).map(a=>{const r=a.getBoundingClientRect();return {href:a.getAttribute('href'),left:Math.round(r.left),right:Math.round(r.right),height:Math.round(r.height)};});return {page:document.documentElement.scrollWidth,links};})()`);
+  if(!(lost.page<=width && lost.links.length===3 && lost.links.every(link=>link.left>=0 && link.right<=width && link.height>=44)))throw new Error('not-found page does not fit '+width+'px'+(scale?' at '+scale+' text':'')+': '+JSON.stringify(lost));
+  await shot('not-found-'+width+(scale?'-large':''),true);
+ }
+ await cdp('Emulation.clearDeviceMetricsOverride');
+ await js(`document.documentElement.style.fontSize='';document.querySelector('a.button').click()`);
+ await until(()=>js(`location.pathname==='/' && document.querySelector('.brand')?.textContent.includes('Mnet')`),'not-found page leads back to the landing page');
+ await cdp('Page.navigate',{url:secondBase+'/admin/'});
+ await until(()=>js(`location.pathname==='/admin' && document.querySelector('#login') && getComputedStyle(document.querySelector('#login')).display!=='none'`),'second fixture sign-in from /admin/');
  await js(`document.querySelector('#pw').value='local-browser-fixture';document.querySelector('#loginBtn').click()`);
  await until(()=>js(`!document.querySelector('#app').classList.contains('hidden') && stateFresh`),'second fixture signed in');
  await js(`document.querySelector('#netName').value='queue';document.querySelector('#newNet').requestSubmit()`);

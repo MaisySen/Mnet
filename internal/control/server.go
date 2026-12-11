@@ -137,6 +137,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/account/api/logout", s.handleAccountLogout)
 	mux.HandleFunc("/", s.handleLanding)
 	mux.HandleFunc("/admin", s.handleDashboardPage)
+	mux.HandleFunc("/admin/", s.handleAdminSubtree)
 	mux.HandleFunc("/join/approve", s.handleApprovePage)
 	mux.HandleFunc("/oidc/start", s.startLim.limit(s.handleOIDCStart))
 	mux.HandleFunc("/oidc/callback", s.handleOIDCCallback)

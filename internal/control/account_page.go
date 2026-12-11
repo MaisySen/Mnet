@@ -4,7 +4,7 @@ import "net/http"
 
 func (s *Server) handleAccountPage(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/account/" {
-		http.NotFound(w, r)
+		notFound(w, r)
 		return
 	}
 	if !accountMethod(w, r, "GET") {
