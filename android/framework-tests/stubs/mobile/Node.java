@@ -17,7 +17,8 @@ public class Node {
  public void decideSessionControl(String session,String request,boolean allow){if(!wireSession.equals(session)||!wireRequest.equals(request)||!(wireState.equals("pending")||wireState.equals("paused")))throw new IllegalStateException();wireState=allow?"allowed":"declined";wireRevision++;}
  public void pauseSessionControl(String session,String request){if(!wireState.equals("allowed"))throw new IllegalStateException();wireState="paused";wireRevision++;}
  public void revokeSessionControl(String session,String request){wireState="revoked";wireRevision++;}
- public void stopSessionHost(){}
+ public volatile int hostStops;
+ public void stopSessionHost(){hostStops++;}
  public SessionViewer connectSession(String peer,ViewerCallbacks callback){return new SessionViewer();}
  public SessionViewer connectSessionWithControl(String peer,ViewerCallbacks callback,ControlCallbacks control){return connectSession(peer,callback);}
 }

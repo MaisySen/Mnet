@@ -82,6 +82,44 @@ public class ServiceTest{
    assertTrue("refusal must tell the user what to do",explained);
   }finally{c.destroy();}
  }
+ @org.robolectric.annotation.Implements(android.media.projection.MediaProjection.class) public static class FakeProjection{
+  static int stops;
+  @org.robolectric.annotation.Implementation protected void stop(){stops++;}
+  @org.robolectric.annotation.Implementation protected void registerCallback(android.media.projection.MediaProjection.Callback c,android.os.Handler h){}
+  @org.robolectric.annotation.Implementation protected void unregisterCallback(android.media.projection.MediaProjection.Callback c){}
+ }
+ // Whoever's screen is being shared must be able to end it without finding the app first.
+ @Test @Config(shadows={FakeProjection.class}) public void hostingNotificationOpensTheHostingPageAndItsStopActionEndsSharing() throws Exception {
+  ServiceController<HostSessionService> c=Robolectric.buildService(HostSessionService.class).create();HostSessionService s=c.get();
+  FakeProjection.stops=0;mobile.Node node=new mobile.Node();
+  try{
+   // A session in progress: the engine is serving this host and Android's capture is live.
+   android.media.projection.MediaProjection projection=org.robolectric.shadow.api.Shadow.newInstanceOf(android.media.projection.MediaProjection.class);
+   setField(s,"node",node);setField(s,"projection",projection);
+   setField(s,"projectionGuard",new ProjectionGuard(projection,new android.os.Handler(android.os.Looper.getMainLooper()),()->{}));
+   setField(s,"hostStarted",true);setField(s,"running",true);
+   java.lang.reflect.Method foreground=HostSessionService.class.getDeclaredMethod("startFg");foreground.setAccessible(true);foreground.invoke(s);
+   Notification n=shadowOf(s).getLastForegroundNotification();assertNotNull(n);
+   assertNotNull("tapping the sharing notification does nothing",n.contentIntent);
+   org.robolectric.shadows.ShadowPendingIntent open=shadowOf(n.contentIntent);
+   assertTrue(open.isActivityIntent());assertTrue("mutable PendingIntent",open.isImmutable());
+   assertEquals(HostingActivity.class.getName(),open.getSavedIntent().getComponent().getClassName());
+   assertEquals(RuntimeEnvironment.getApplication().getPackageName(),open.getSavedIntent().getComponent().getPackageName());
+   assertNotNull("no stop action on the sharing notification",n.actions);assertEquals(1,n.actions.length);
+   assertEquals("Stop sharing",n.actions[0].title.toString());
+   org.robolectric.shadows.ShadowPendingIntent stop=shadowOf(n.actions[0].actionIntent);
+   assertTrue(stop.isServiceIntent());assertTrue("mutable PendingIntent",stop.isImmutable());
+   assertEquals(HostSessionService.class.getName(),stop.getSavedIntent().getComponent().getClassName());
+   assertTrue(HostSessionService.isHosting());
+   // Deliver the action the way Android would.
+   assertEquals(Service.START_NOT_STICKY,s.onStartCommand(stop.getSavedIntent(),0,2));
+   assertFalse("Stop left the service hosting",HostSessionService.isHosting());
+   assertEquals("Stop left the engine serving viewers",1,node.hostStops);
+   assertEquals("Stop left Android's screen capture running",1,FakeProjection.stops);
+   assertTrue(shadowOf(s).isForegroundStopped());assertTrue(shadowOf(s).isStoppedBySelf());
+   assertFalse("a stopped host accepted a viewer",s.acceptSession("late-viewer"));
+  }finally{c.destroy();}
+ }
  @Test public void missingConsentNeverStartsHost(){
   ServiceController<HostSessionService> c=Robolectric.buildService(HostSessionService.class).create();HostSessionService s=c.get();
   MnetVpnService.node=new mobile.Node();

@@ -216,12 +216,26 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         stopSelf();
     }
 
+    private android.app.PendingIntent openHostingPage() {
+        Intent page = new Intent(this, HostingActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        return android.app.PendingIntent.getActivity(this, 0, page,
+                android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
     private void startFg() {
+        // Whoever's screen is shared can end it from the notification shade,
+        // without finding the app first. Stop takes the same path as the page's button.
+        android.app.PendingIntent stop = android.app.PendingIntent.getService(this, 0,
+                new Intent(this, HostSessionService.class).setAction("stop"),
+                android.app.PendingIntent.FLAG_IMMUTABLE);
         Notification n = VpnPlatform.notification(this, CHANNEL, "Mnet sessions")
-                .setContentTitle("Mnet session hosting")
-                .setContentText("Screen sharing active; remote control needs separate approval")
-                .setSmallIcon(android.R.drawable.presence_video_online)
+                .setContentTitle("Mnet is sharing this screen")
+                .setContentText("Tap to manage sharing. Remote control needs separate approval.")
+                .setSmallIcon(R.drawable.multies_notification)
                 .setOngoing(true)
+                .setContentIntent(openHostingPage())
+                .addAction(new Notification.Action.Builder(null, "Stop sharing", stop).build())
                 .build();
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(NOTIF_ID, n,
