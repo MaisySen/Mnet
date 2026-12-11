@@ -3,7 +3,9 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -223,6 +225,23 @@ func (d *Daemon) runLocalUp(req localUpRequest, generation uint64) {
 			// the requested stop, not a startup failure to show in status.
 			return
 		}
+		var started alreadyStartedError
+		if errors.As(err, &started) && d.repeatsSavedTarget(req) {
+			// Repeating Up for the target already starting or running changes
+			// nothing and is not a failure of that attempt.
+			log.Printf("mnetd: up: %v; repeated request left it unchanged", err)
+			return
+		}
 		d.setErr(fmt.Errorf("up: %w", err))
 	}
+}
+
+// repeatsSavedTarget reports whether a local Up names nothing other than the
+// saved target. An enrollment key is not part of the target.
+func (d *Daemon) repeatsSavedTarget(req localUpRequest) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return (req.Server == "" || strings.TrimRight(req.Server, "/") == strings.TrimRight(d.state.Server, "/")) &&
+		(req.Network == "" || req.Network == d.state.Network) &&
+		(req.Name == "" || req.Name == d.state.NodeName)
 }

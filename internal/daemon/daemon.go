@@ -161,6 +161,11 @@ func (d *Daemon) checkStartupRoutingLocked() error {
 	return nil
 }
 
+// alreadyStartedError refuses Up because an earlier attempt owns the node.
+type alreadyStartedError struct{ status string }
+
+func (e alreadyStartedError) Error() string { return "already " + e.status }
+
 // Up brings the mesh up. server, network and authKey are only needed on the
 // first join; after that the saved state is enough.
 func (d *Daemon) Up(server, network, nodeName, authKey string) error {
@@ -182,8 +187,9 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 		return fmt.Errorf("node is closed")
 	}
 	if d.status != "down" {
+		started := alreadyStartedError{status: d.status}
 		d.mu.Unlock()
-		return fmt.Errorf("already %s", d.status)
+		return started
 	}
 	// Publish cancellation with startup admission, before disk or control I/O.
 	ctx, cancel := context.WithCancel(context.Background())
