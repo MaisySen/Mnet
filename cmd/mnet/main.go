@@ -290,7 +290,27 @@ func fatal(msg string) {
 }
 
 func checkResponse(r *http.Response) {
-	if r.StatusCode < 200 || r.StatusCode >= 300 {
-		fatal(fmt.Sprintf("daemon request failed: HTTP %d", r.StatusCode))
+	if err := responseError(r); err != nil {
+		fatal(err.Error())
 	}
+}
+
+// responseError keeps the daemon's one-line refusal reason. Local API errors
+// are fixed text; still print only one bounded printable line of the body.
+func responseError(r *http.Response) error {
+	if r.StatusCode >= 200 && r.StatusCode < 300 {
+		return nil
+	}
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 256))
+	line, _, _ := strings.Cut(string(body), "\n")
+	reason := strings.TrimSpace(strings.Map(func(c rune) rune {
+		if c < 0x20 || c > 0x7e {
+			return -1
+		}
+		return c
+	}, line))
+	if reason == "" {
+		return fmt.Errorf("daemon request failed: HTTP %d", r.StatusCode)
+	}
+	return fmt.Errorf("daemon request failed: HTTP %d: %s", r.StatusCode, reason)
 }
