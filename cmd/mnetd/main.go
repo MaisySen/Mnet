@@ -110,6 +110,11 @@ func main() {
 		}
 		return
 	}
+	if flag.NArg() != 0 {
+		// Parsing stopped at this word and ignored every later flag, -state
+		// included. Never start on a state directory the user did not name.
+		log.Fatalf("mnetd: unexpected argument %q; mnetd takes flags only (see -h), and the mnet CLI drives up/down/status", flag.Arg(0))
+	}
 	if *showVer {
 		log.Printf("mnetd %s", version.Version)
 		return
