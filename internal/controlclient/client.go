@@ -361,6 +361,14 @@ func RetryAfter(err error) time.Duration {
 	return 0
 }
 
+// RateLimited reports whether the control plane answered that this caller
+// asks too often. The request was understood and nothing is wrong with the
+// device or its authorization.
+func RateLimited(err error) bool {
+	var status statusError
+	return errors.As(err, &status) && status.code == http.StatusTooManyRequests
+}
+
 // Unreachable reports whether err means the control plane was not reached or
 // could not answer: no connection, a server or gateway failure, a rate
 // limit, or a reply that was not the control plane's. It is false for every

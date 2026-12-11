@@ -108,6 +108,17 @@ func TestOtherRoutesStillIgnoreARefusalBody(t *testing.T) {
 	if got := RetryAfter(err); got != time.Minute {
 		t.Fatalf("Retry-After: 60 was read as %v", got)
 	}
+	if !RateLimited(err) {
+		t.Fatal("a 429 was not recognized as a rate limit")
+	}
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusBadGateway, http.StatusServiceUnavailable} {
+		if RateLimited(refusingControl(t, status, nil, "").ReportEndpoints(context.Background(), nil)) {
+			t.Errorf("HTTP %d was taken for a rate limit", status)
+		}
+	}
+	if RateLimited(nil) {
+		t.Error("success was taken for a rate limit")
+	}
 }
 
 func TestRetryAfterIgnoresWhatIsNotAWaitInSeconds(t *testing.T) {

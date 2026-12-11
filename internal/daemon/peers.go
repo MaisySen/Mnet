@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -389,20 +390,86 @@ func (d *Daemon) discoverEndpoints(ctx context.Context) {
 	for e := range eps {
 		out = append(out, e)
 	}
-	if err := d.client().ReportEndpoints(ctx, out); err != nil {
+	d.reportEndpoints(ctx, out)
+}
+
+// The control plane admits a burst of endpoint changes from one device and
+// then 4 a minute. Staying at that steady rate keeps a device inside its
+// budget without knowing how much of the burst is left.
+const (
+	endpointChangeWindow     = time.Minute
+	endpointChangesPerWindow = 4
+	// endpointHold is the wait after a refused report that named none.
+	endpointHold = time.Minute
+)
+
+// endpointReports is what the endpoint loop remembers between reports.
+type endpointReports struct {
+	now       func() time.Time // nil reads the wall clock
+	accepted  []string         // sorted list the control plane last accepted
+	known     bool             // accepted holds a report
+	changes   []time.Time      // changed reports sent within the last window
+	holdUntil time.Time        // the control plane asked for no report before this
+}
+
+// admit reports whether list may be sent at now, and counts it when it is a
+// change. Repeating the accepted list is the device's sign of life and is
+// never a change; a change beyond the budget waits for a later round.
+func (e *endpointReports) admit(list []string, now time.Time) bool {
+	if now.Before(e.holdUntil) {
+		return false
+	}
+	if e.known && slices.Equal(list, e.accepted) {
+		return true
+	}
+	recent := e.changes[:0]
+	for _, at := range e.changes {
+		if now.Sub(at) < endpointChangeWindow {
+			recent = append(recent, at)
+		}
+	}
+	e.changes = recent
+	if len(e.changes) >= endpointChangesPerWindow {
+		return false
+	}
+	e.changes = append(e.changes, now)
+	return true
+}
+
+// reportEndpoints sends one discovered endpoint list to the control plane,
+// no more often than the control plane accepts changes from one device.
+func (d *Daemon) reportEndpoints(ctx context.Context, out []string) {
+	slices.Sort(out)
+	out = slices.Compact(out)
+	e := &d.endpoints
+	now := time.Now()
+	if e.now != nil {
+		now = e.now()
+	}
+	if !e.admit(out, now) {
+		return
+	}
+	err := d.client().ReportEndpoints(ctx, out)
+	if controlclient.RateLimited(err) {
+		// The last accepted endpoints stay in force and the control plane
+		// was reached: this is its pacing, not a failure to show, and it
+		// says nothing about this device's authorization.
+		wait := askedWait(err, endpointHold)
+		e.holdUntil = now.Add(wait)
+		log.Printf("mnetd: the control plane limited endpoint reports; next report in %s", wait.Round(time.Second))
+		d.clearErr(endpointReportError)
+		return
+	}
+	if err != nil {
 		if ctx.Err() != nil {
 			return // Down canceled the report; that is not a failure to show
 		}
 		d.setErr(fmt.Errorf(endpointReportError+"%w", err))
 		return
 	}
+	e.accepted, e.known = out, true
 	// This recurring report recovered: stop showing its own earlier failure.
-	// Any other operation's error stays.
-	d.mu.Lock()
-	if strings.HasPrefix(d.lastErr, endpointReportError) {
-		d.lastErr = ""
-	}
-	d.mu.Unlock()
+	d.clearErr(endpointReportError)
 }
 
 const endpointReportError = "report endpoints: "

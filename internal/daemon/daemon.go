@@ -103,6 +103,8 @@ type Daemon struct {
 	stunMu     sync.Mutex
 	stunTx     map[stun.TxID]time.Time
 	stunResult string
+	// endpoints paces endpoint reports. Only the endpoint loop uses it.
+	endpoints endpointReports
 }
 
 // New makes a stopped daemon.
