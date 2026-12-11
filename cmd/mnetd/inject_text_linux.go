@@ -129,7 +129,7 @@ func (x *x11Host) remapKeycode(sym xproto.Keysym) (byte, error) {
 	}
 	syms := make([]xproto.Keysym, per)
 	syms[0] = sym
-	if err := xproto.ChangeKeyboardMapping(x.conn, 1, xproto.Keycode(kc), byte(per), syms).Check(); err != nil {
+	if err := xproto.ChangeKeyboardMappingChecked(x.conn, 1, xproto.Keycode(kc), byte(per), syms).Check(); err != nil {
 		return 0, fmt.Errorf("remap keycode %d: %w", kc, err)
 	}
 	x.conn.Sync()
