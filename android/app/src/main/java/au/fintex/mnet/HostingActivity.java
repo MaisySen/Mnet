@@ -37,7 +37,7 @@ public class HostingActivity extends Activity {
             }
             if (HostSessionService.ACTION_LOG.equals(intent.getAction())) {
                 // The service already kept the line. The broadcast says "read again".
-                showLog();
+                showLog(true);
             } else if (HostSessionService.ACTION_ASK.equals(intent.getAction())) {
                 showSessionRequest(intent.getStringExtra(HostSessionService.EXTRA_PEER),
                         intent.getStringExtra(HostSessionService.EXTRA_REQUEST));
@@ -76,6 +76,9 @@ public class HostingActivity extends Activity {
 
         LinearLayout sharing = AppUi.card(root);
         hostStatus = AppUi.text(sharing, "Not sharing", 20, AppUi.INK, true);
+        // Sharing starts and stops from Android's prompt, the notification and the
+        // viewer's side too. A screen reader says so when it happens.
+        hostStatus.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
         AppUi.gap(sharing, 8);
         sharingHint = AppUi.text(sharing, "Android will ask which screen to share. Viewers still need your approval. Avoid opening sensitive content while sharing.", 14, AppUi.MUTED, false);
         autoAccept = new Switch(this);
@@ -241,11 +244,22 @@ public class HostingActivity extends Activity {
     // still there after a rotation or a trip to the app being shared.
     private void append(String s) {
         HostSessionService.record(s);
-        showLog();
+        showLog(true);
     }
 
-    private void showLog() {
-        runOnUiThread(() -> log.setText(HostSessionService.sessionLog()));
+    // How much of the service's list this page has shown.
+    private long logShown;
+
+    // A screen reader would read a changed list from its first line each time.
+    // The new lines alone are spoken. What happened while the page was away is
+    // shown, and left for the person to read.
+    private void showLog(boolean speakNew) {
+        runOnUiThread(() -> {
+            log.setText(HostSessionService.sessionLog());
+            StringBuilder fresh = new StringBuilder();
+            logShown = HostSessionService.recordedSince(logShown, fresh);
+            if (speakNew && fresh.length() > 0) log.announceForAccessibility(fresh);
+        });
     }
 
     @Override
@@ -259,7 +273,7 @@ public class HostingActivity extends Activity {
         HostSessionService.pageInFront(true);
         starting = false;
         refreshHostingState();
-        showLog();
+        showLog(false);
         String[] missed = HostSessionService.pendingSessionRequest();
         if (missed != null) showSessionRequest(missed[0], missed[1]);
     }

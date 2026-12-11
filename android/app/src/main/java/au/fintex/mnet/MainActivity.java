@@ -68,6 +68,10 @@ public class MainActivity extends Activity {
         AppUi.gap(connection, 8);
         connectionTitle = AppUi.text(connection, "Not connected", 25, AppUi.INK, true);
         connectionHint = AppUi.text(connection, "Set up a private-network connection to get started.", 15, AppUi.MUTED, false);
+        // The connection changes by itself: it comes up, waits for approval, expires
+        // or drops. A screen reader says the new state and what to do about it.
+        connectionTitle.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        connectionHint.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
         toggle = AppUi.button(connection, "Connect", true);
         toggle.setId(R.id.connect_button);
         toggle.setOnClickListener(v -> onToggle());

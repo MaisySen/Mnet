@@ -1,0 +1,179 @@
+package au.fintex.mnet;
+
+import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.Intent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.TextView;
+import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.*;
+import org.junit.runner.RunWith;
+import org.robolectric.*;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
+import static org.junit.Assert.*;
+
+// What a person using TalkBack, a switch, large text or an unsteady hand meets
+// on each page. Real Views and real text measurement on a simulated Android.
+// Not a TalkBack session and not a device.
+@RunWith(RobolectricTestRunner.class)
+@Config(manifest=Config.NONE,sdk=33,qualifiers="w360dp-h740dp-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+public class AccessibilityTest {
+ private static final int TOUCH=48; // dp, and px at mdpi
+ private final List<ActivityController<?>> open=new ArrayList<>();
+ @After public void close(){
+  for(ActivityController<?> c:open)c.pause().stop().destroy();
+  MnetVpnService.node=null;MnetVpnService.lastStatus=null;
+ }
+ private static Object field(Object o,String name)throws Exception{Field f=o.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(o);}
+ private static void idle(){Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();}
+ private static View root(Activity a){return ((ViewGroup)a.findViewById(android.R.id.content)).getChildAt(0);}
+ private static void layout(Activity a,int width,int height){
+  View v=root(a);
+  v.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY));
+  v.layout(0,0,width,height);idle();
+ }
+ private static void scale(float fontScale){
+  android.content.res.Resources resources=RuntimeEnvironment.getApplication().getResources();
+  android.content.res.Configuration config=resources.getConfiguration();config.fontScale=fontScale;
+  resources.updateConfiguration(config,null);
+ }
+ private static void shown(View view,List<View> out){
+  if(view.getVisibility()!=View.VISIBLE)return;
+  out.add(view);
+  if(view instanceof ViewGroup){ViewGroup g=(ViewGroup)view;for(int i=0;i<g.getChildCount();i++)shown(g.getChildAt(i),out);}
+ }
+ private static List<View> shown(Activity a){List<View> all=new ArrayList<>();shown(root(a),all);return all;}
+ private static String name(View v){
+  String text=v instanceof TextView?String.valueOf(((TextView)v).getText()):"";
+  return text.isEmpty()?v.getClass().getSimpleName():"\""+(text.length()>40?text.substring(0,40):text)+"\"";
+ }
+ // Something a person operates: not text that can merely be selected for copying.
+ private static boolean control(View v){
+  if(v instanceof EditText||v instanceof android.widget.CompoundButton)return true;
+  if(v instanceof TextView&&((TextView)v).isTextSelectable())return false;
+  return v.isClickable();
+ }
+ private static boolean labelled(Activity a,View v){
+  if(v.getContentDescription()!=null&&v.getContentDescription().length()>0)return true;
+  if(v instanceof EditText){
+   CharSequence hint=((EditText)v).getHint();
+   if(hint!=null&&hint.length()>0)return true;
+   for(View other:shown(a))if(v.getId()!=View.NO_ID&&other.getLabelFor()==v.getId())return true;
+   return false;
+  }
+  return v instanceof TextView&&((TextView)v).getText().toString().trim().length()>0;
+ }
+ private static void check(String where,Activity a,int width,int height){
+  layout(a,width,height);
+  int controls=0,texts=0;
+  for(View v:shown(a)){
+   if(control(v)){
+    controls++;
+    assertTrue(where+": "+name(v)+" has nothing for a screen reader to say",labelled(a,v));
+    assertTrue(where+": "+name(v)+" is "+v.getWidth()+"x"+v.getHeight()+", smaller than a "+TOUCH+"dp touch target",v.getWidth()>=TOUCH&&v.getHeight()>=TOUCH);
+   }
+   if(v instanceof TextView&&!(v instanceof EditText)){
+    TextView t=(TextView)v;android.text.Layout lines=t.getLayout();
+    if(lines==null||t.getText().length()==0)continue;
+    texts++;
+    for(int i=0;i<lines.getLineCount();i++)assertEquals(where+": "+name(v)+" is cut short with an ellipsis",0,lines.getEllipsisCount(i));
+    assertTrue(where+": "+name(v)+" needs "+lines.getHeight()+"px for its text and has "+(t.getHeight()-t.getCompoundPaddingTop()-t.getCompoundPaddingBottom()),
+     lines.getHeight()<=t.getHeight()-t.getCompoundPaddingTop()-t.getCompoundPaddingBottom());
+   }
+  }
+  assertTrue(where+": nothing was looked at ("+controls+" controls, "+texts+" texts)",controls>=2&&texts>=4);
+ }
+ private <T extends Activity> T start(Class<T> type,Intent intent){
+  ActivityController<T> c=Robolectric.buildActivity(type,intent).create().start().resume();open.add(c);idle();return c.get();
+ }
+ private static void status(MainActivity a,String json)throws Exception{
+  ((BroadcastReceiver)field(a,"statusReceiver")).onReceive(a,new Intent(MnetVpnService.ACTION_STATUS).putExtra(MnetVpnService.EXTRA_STATUS,json));
+ }
+ private void everyPage(String size,int width,int height)throws Exception{
+  MainActivity home=start(MainActivity.class,null);
+  check(size+" home",home,width,height);
+  ((Button)field(home,"setupToggle")).performClick();check(size+" home, settings open",home,width,height);
+  ((Button)field(home,"setupToggle")).performClick();
+  status(home,"{\"status\":\"up\",\"ipv4\":\"100.64.0.2\",\"peers\":[{\"name\":\"office-laptop\",\"ipv4\":\"100.64.0.3\",\"online\":true},{\"name\":\"a-device-with-quite-a-long-name-on-this-network\",\"ipv4\":\"100.127.255.254\",\"online\":true,\"relay\":true}]}");
+  ((Button)field(home,"detailsAction")).performClick();idle();check(size+" home, connected with details",home,width,height);
+  status(home,"{\"status\":\"down\",\"failure\":\"key-rejected\",\"last_error\":\"join: control: fixture engine wording\"}");
+  ((Button)field(home,"detailsAction")).performClick();idle();check(size+" home, failed with details",home,width,height);
+  status(home,"{\"status\":\"waiting-approval\",\"approval_url\":\"https://example.invalid/device/fixture\"}");check(size+" home, approval needed",home,width,height);
+
+  check(size+" hosting",start(HostingActivity.class,null),width,height);
+
+  MnetVpnService.node=null;
+  check(size+" viewer, not connected",start(ViewerActivity.class,new Intent().putExtra("peer_ip","100.64.0.3")),width,height);
+  mobile.SessionViewer session=new mobile.SessionViewer();
+  MnetVpnService.node=new mobile.Node(){@Override public mobile.SessionViewer connectSessionWithControl(String peer,mobile.ViewerCallbacks callback,mobile.ControlCallbacks control){return session;}};
+  ViewerActivity viewer=start(ViewerActivity.class,new Intent().putExtra("peer_ip","100.127.255.254"));
+  @SuppressWarnings("unchecked") ViewerGate<mobile.SessionViewer> gate=(ViewerGate<mobile.SessionViewer>)field(viewer,"viewers");
+  long until=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+  while(gate.current()==null&&System.nanoTime()<until){idle();Thread.sleep(1);}
+  assertSame(session,gate.current());
+  check(size+" viewer, connected",viewer,width,height);
+  for(View v:shown(viewer))if(v instanceof Button&&"Open session chat".contentEquals(((Button)v).getText())){v.performClick();break;}
+  check(size+" viewer, chat open",viewer,width,height);
+ }
+ @Test public void controlsAreNamedAndLargeEnoughAndTextIsWhole()throws Exception{everyPage("360dp",360,740);}
+ @Test public void sameAtLargeText()throws Exception{scale(1.3f);everyPage("360dp at 1.3",360,740);}
+ @Test @Config(qualifiers="w320dp-h640dp-mdpi") public void sameAtLargestTextOnASmallPhone()throws Exception{scale(2.0f);everyPage("320dp at 2.0",320,640);}
+
+ // Text follows the size the person chose in Android Settings.
+ @Test public void textSizesFollowTheSystemFontSize()throws Exception{
+  List<Float> normal=new ArrayList<>();
+  for(View v:shown(start(MainActivity.class,null)))if(v instanceof TextView)normal.add(((TextView)v).getTextSize());
+  for(View v:shown(start(HostingActivity.class,null)))if(v instanceof TextView)normal.add(((TextView)v).getTextSize());
+  scale(2.0f);
+  List<Float> large=new ArrayList<>();
+  for(View v:shown(start(MainActivity.class,null)))if(v instanceof TextView)large.add(((TextView)v).getTextSize());
+  for(View v:shown(start(HostingActivity.class,null)))if(v instanceof TextView)large.add(((TextView)v).getTextSize());
+  assertEquals(normal.size(),large.size());assertTrue(normal.size()>10);
+  for(int i=0;i<normal.size();i++)assertEquals("text "+i+" does not follow the system font size",normal.get(i)*2,large.get(i),0.51f);
+ }
+
+ // A screen reader says a change only if the view that changed asks for it.
+ @Test public void connectionAndSharingStateChangesAreAnnounced()throws Exception{
+  MainActivity home=start(MainActivity.class,null);
+  assertEquals("Connected, Not connected, Approval needed and Access expired are not announced",
+   View.ACCESSIBILITY_LIVE_REGION_POLITE,((View)field(home,"connectionTitle")).getAccessibilityLiveRegion());
+  assertEquals("what to do next is not announced",View.ACCESSIBILITY_LIVE_REGION_POLITE,((View)field(home,"connectionHint")).getAccessibilityLiveRegion());
+  HostingActivity hosting=start(HostingActivity.class,null);
+  assertEquals("sharing started or stopped is not announced",View.ACCESSIBILITY_LIVE_REGION_POLITE,((View)field(hosting,"hostStatus")).getAccessibilityLiveRegion());
+  ViewerActivity viewer=start(ViewerActivity.class,new Intent().putExtra("peer_ip","100.64.0.3"));
+  assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE,((View)field(viewer,"sessionStatus")).getAccessibilityLiveRegion());
+  assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE,((View)field(viewer,"controlStatus")).getAccessibilityLiveRegion());
+ }
+
+ // The activity list grows by a line at a time. Reading the whole list again
+ // for each line would bury the news, so only the new line is spoken.
+ @Test public void newSessionActivityIsSpokenOneLineAtATime()throws Exception{
+  Shadows.shadowOf((android.view.accessibility.AccessibilityManager)RuntimeEnvironment.getApplication().getSystemService(android.content.Context.ACCESSIBILITY_SERVICE)).setEnabled(true);
+  HostingActivity hosting=start(HostingActivity.class,null);layout(hosting,360,740);
+  List<String> spoken=new ArrayList<>();
+  ((View)root(hosting).getParent()).setAccessibilityDelegate(new View.AccessibilityDelegate(){
+   @Override public boolean onRequestSendAccessibilityEvent(ViewGroup host,View child,android.view.accessibility.AccessibilityEvent event){
+    if(event.getEventType()==android.view.accessibility.AccessibilityEvent.TYPE_ANNOUNCEMENT)spoken.add(String.valueOf(event.getText()));
+    return true;
+   }
+  });
+  BroadcastReceiver receiver=(BroadcastReceiver)field(hosting,"receiver");
+  HostSessionService.record("viewing approved; remote control is off");
+  receiver.onReceive(hosting,new Intent(HostSessionService.ACTION_LOG));idle();
+  assertEquals(spoken.toString(),1,spoken.size());assertTrue(spoken.get(0),spoken.get(0).contains("viewing approved; remote control is off"));
+  // Read again with nothing new: nothing is said twice.
+  receiver.onReceive(hosting,new Intent(HostSessionService.ACTION_LOG));idle();
+  assertEquals(spoken.toString(),1,spoken.size());
+  HostSessionService.record("session ended");
+  receiver.onReceive(hosting,new Intent(HostSessionService.ACTION_LOG));idle();
+  assertEquals(spoken.toString(),2,spoken.size());assertTrue(spoken.get(1).contains("session ended"));assertFalse(spoken.get(1).contains("viewing approved"));
+ }
+}

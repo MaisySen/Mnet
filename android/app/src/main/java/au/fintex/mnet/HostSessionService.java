@@ -502,11 +502,26 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     // returning or recreated page shows what happened meanwhile.
     private static final int LOG_LINES = 60;
     private static final java.util.ArrayDeque<String> LOG = new java.util.ArrayDeque<>();
+    private static long recorded;
     static void record(String line) {
         if (line == null) return;
         synchronized (LOG) {
+            recorded++;
             LOG.addLast(line);
             while (LOG.size() > LOG_LINES) LOG.removeFirst();
+        }
+    }
+    // The kept lines recorded after the first "since" of them, for a screen
+    // reader to say. Returns how many have been recorded so far.
+    static long recordedSince(long since, StringBuilder fresh) {
+        synchronized (LOG) {
+            long skip = LOG.size() - Math.min(LOG.size(), recorded - since);
+            for (String line : LOG) {
+                if (skip-- > 0) continue;
+                if (fresh.length() > 0) fresh.append(". ");
+                fresh.append(line);
+            }
+            return recorded;
         }
     }
     static String sessionLog() {
