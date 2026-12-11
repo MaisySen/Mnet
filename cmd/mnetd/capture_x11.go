@@ -62,7 +62,12 @@ func newX11Injector() (session.Injector, error) {
 		c.Close()
 		return nil, err
 	}
-	return &x11Host{conn: c}, nil
+	// The capturer is a separate x11Host. This one must derive the same frame
+	// scale itself, or frame-space pointer events land unscaled on any screen
+	// whose long edge exceeds the 1280-pixel capture cap.
+	scr := xproto.Setup(c).DefaultScreen(c)
+	w, h := int(scr.WidthInPixels), int(scr.HeightInPixels)
+	return &x11Host{conn: c, root: scr.Root, w: w, h: h, scale: capScale(w, h)}, nil
 }
 
 // capScale picks a downscale factor so the long edge is <= 1280.
