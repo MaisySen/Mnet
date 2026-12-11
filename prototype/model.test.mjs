@@ -63,6 +63,16 @@ test('signing out and back in cannot restore a removed device',()=>{
  assert.equal(s.removed,true,'removal needs fresh authorization, not a new sign-in');
  assert.equal(walk(s,'DETAIL','CONNECT','REQUEST','HOST_REPLY','VIEW').session,false);
 });
+test('every review scenario differs from owner setup, and Membership removed shows revoked access',()=>{
+ const events=['SIGN_IN','RETURN','CHOOSE','ADD','ALLOW','CHECK','VERIFY','DONE','DETAIL','CONNECT','REQUEST','HOST_REPLY','VIEW'];
+ const trace=fixture=>{let s=initial(fixture);const seen=[s.screen];for(const e of events){s=step(s,e);seen.push(s.screen);}return seen.join('>');};
+ for(const fixture of fixtures.slice(1))assert.notEqual(trace(fixture),trace('Owner setup'),fixture+' is only a second name for Owner setup');
+ let s=initial('Membership removed');
+ assert.equal(s.screen,'blocked'); assert.equal(s.session,false); assert.equal(s.capture,false); assert.match(s.notice,/^Workspace access was removed/);
+ s=walk(s,'SIGN_OUT','SIGN_IN','RETURN');
+ assert.equal(s.screen,'blocked','signing in again must not restore removed membership'); assert.match(s.notice,/does not restore/);
+ assert.equal(walk(s,'CHOOSE','ADD','ALLOW','DETAIL','CONNECT','VIEW','HOST_ALLOW').screen,'blocked');
+});
 test('navigation cannot abandon setup or an active session',()=>{
  for(const s of [walk(initial(),'SIGN_IN'),walk(initial(),'SIGN_IN','RETURN','CHOOSE','ADD'),active()]) {
   assert.equal(step(s,'NAV_DEVICES').screen,s.screen);assert.equal(step(s,'NAV_SETTINGS').screen,s.screen);

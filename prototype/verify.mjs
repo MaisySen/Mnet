@@ -81,6 +81,12 @@ try{
    checked++;
   }
  }
+ // Each review scenario must show what its name says.
+ await evaluate(`(()=>{const s=document.querySelector('#scenario');s.value='Membership removed';s.dispatchEvent(new Event('change'));})()`);
+ assert.equal(await evaluate('document.querySelector("h1").textContent==="Remote access is blocked" && document.querySelector(".notice")?.textContent.startsWith("Workspace access was removed") && document.activeElement.tagName==="H1"'),true,'Membership removed scenario does not show removed membership');
+ assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth && Array.from(document.querySelectorAll("button")).every(b=>b.getBoundingClientRect().height >=44)'),true,'Membership removed scenario layout');
+ for(const a of ['SIGN_OUT','SIGN_IN','RETURN'])await click(a);
+ assert.equal(await evaluate('document.querySelector("h1").textContent'),'Remote access is blocked','signing in again restored removed membership');
  // A notice belongs to the action that produced it, not to later screens.
  await evaluate(`(()=>{const s=document.querySelector('#scenario');s.value='Existing devices';s.dispatchEvent(new Event('change'));})()`);
  for(const a of ['SETTINGS','DISCONNECT'])await click(a);

@@ -2,6 +2,8 @@
 export const fixtures = ['Owner setup', 'Existing devices', 'Not eligible', 'Permission declined', 'Connection failed', 'Peer offline', 'Session declined', 'Membership removed'];
 export function initial(scenario = 'Owner setup') {
   if (!fixtures.includes(scenario)) throw Error('unknown scenario');
+  // An enrolled member whose workspace access has since been removed.
+  if (scenario === 'Membership removed') return { scenario, screen: 'blocked', workspace: 'Sample workspace', enrolled: true, vpn: false, capture: false, control: false, dns: false, traffic: false, session: false, removed: false, denied: false, notice: 'Workspace access was removed. New access is blocked.' };
   return { scenario, screen: scenario === 'Existing devices' || scenario === 'Peer offline' ? 'devices' : 'welcome', workspace: scenario === 'Existing devices' || scenario === 'Peer offline' ? 'Sample workspace' : null, enrolled: scenario === 'Existing devices' || scenario === 'Peer offline', vpn: false, capture: false, control: false, dns: false, traffic: false, session: false, removed: false, denied: false, notice: '' };
 }
 // A notice reports the one transition that produced it. It must not follow the
@@ -28,6 +30,7 @@ function transition(s, action) {
       break;
     case 'signin':
       if (action === 'CANCEL') return { ...s, screen: 'welcome' };
+      if (action === 'RETURN' && s.scenario === 'Membership removed') return { ...s, screen: 'blocked', notice: 'Workspace access was removed. Signing in again does not restore it.' };
       if (action === 'RETURN') return { ...s, screen: s.scenario === 'Not eligible' ? 'blocked' : 'workspace', notice: s.scenario === 'Not eligible' ? 'An identity-provider login alone is not enough. An eligible Multies account and workspace are required.' : '' };
       break;
     case 'workspace':
