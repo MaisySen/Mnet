@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"fintex.au/mnet/internal/controlclient"
 	"fintex.au/mnet/internal/localapi"
 	"fintex.au/mnet/internal/version"
 )
@@ -34,7 +36,15 @@ type Status struct {
 	PublicKey   string          `json:"public_key,omitempty"`
 	ApprovalURL string          `json:"approval_url,omitempty"`
 	LastError   string          `json:"last_error,omitempty"`
+	StartRetry  *StartRetry     `json:"start_retry,omitempty"` // a failed service start that will be tried again
 	Peers       []PeerStatus    `json:"peers,omitempty"`
+}
+
+// StartRetry describes the pending retry of a service start (mnetd -up) that
+// failed because the control plane was not reached. LastError holds why.
+type StartRetry struct {
+	Attempt int   `json:"attempt"` // number of the attempt that runs next; the first retry is 2
+	InSec   int64 `json:"in_sec"`  // whole seconds until it starts, rounded up; 0 when due
 }
 
 // Status renders current state.
@@ -56,6 +66,11 @@ func (d *Daemon) Status() *Status {
 		LastError:   d.lastErr,
 		DNSError:    d.dnsErr,
 		DNSFailure:  dnsFailureCategory(d.dnsErr),
+	}
+	if r := d.retry; r != nil && r.failures > 0 && d.status == "down" {
+		// Rounded up: "in 0s" means due, not most of a second away.
+		wait := (time.Until(r.next) + time.Second - 1) / time.Second
+		st.StartRetry = &StartRetry{Attempt: r.failures + 1, InSec: max(0, int64(wait))}
 	}
 	snapshotMap := d.lastMap
 	if snapshotMap != nil {
@@ -197,38 +212,109 @@ func (d *Daemon) localAPIHandler(token string) http.Handler {
 	return localapi.RequireToken(token, mux)
 }
 
-// UpReported runs one startup like a local API Up request: a failure is
-// logged and published in Status.LastError rather than returned, so local
-// status and `mnet wait` can observe a failed unattended start. A Down that
-// arrives first retires it.
-func (d *Daemon) UpReported(server, network, nodeName, authKey string) {
-	d.mu.Lock()
-	generation := d.stopGeneration
-	d.mu.Unlock()
-	d.runLocalUp(localUpRequest{Server: server, Network: network, Name: nodeName, AuthKey: authKey}, generation)
+// startRetry is one service start and its pending retry. The daemon's retry
+// field names the current one; all fields are protected by d.mu.
+type startRetry struct {
+	cancel   chan struct{} // closed when Down, Close or an explicit Up ends it
+	failures int           // attempts that failed because the control plane was not reached
+	next     time.Time     // when the next attempt starts
 }
 
-// runLocalUp owns routing plus startup as one lifecycle operation. Down
-// invalidates an acknowledged but unstarted worker before waiting for it.
+// startRetryCap bounds the wait between two attempts of a service start.
+const startRetryCap = time.Minute
+
+// startRetryBackoff doubles from one second to the cap. jitter in [0,1)
+// spreads the wait over the upper half of that step, so devices that lost
+// the same control plane at the same moment do not all return together.
+func startRetryBackoff(failures int, jitter float64) time.Duration {
+	step := time.Second
+	for i := 1; i < failures && step < startRetryCap; i++ {
+		step *= 2
+	}
+	if step > startRetryCap {
+		step = startRetryCap
+	}
+	return step/2 + time.Duration(jitter*float64(step/2))
+}
+
+// UpReported is the service start (`mnetd -up`): a startup like a local API
+// Up request, whose failure is logged and published in Status.LastError
+// rather than returned, so local status and `mnet wait` can observe it.
+//
+// Nobody is present to run it again, so it is tried again here while the
+// only thing wrong is that the control plane was not reached. A refusal, a
+// denied approval, unusable configuration and local faults end it at once.
+// One goroutine makes the attempts and waits between them on one timer, so
+// attempts never overlap. Down, Close and an explicit Up end it.
+func (d *Daemon) UpReported(server, network, nodeName, authKey string) {
+	own := &startRetry{cancel: make(chan struct{})}
+	d.mu.Lock()
+	generation := d.stopGeneration
+	d.endStartRetryLocked()
+	d.retry = own
+	d.mu.Unlock()
+	defer func() {
+		d.mu.Lock()
+		if d.retry == own {
+			d.retry = nil
+		}
+		d.mu.Unlock()
+	}()
+	req := localUpRequest{Server: server, Network: network, Name: nodeName, AuthKey: authKey}
+	for d.startOnce(req, generation, own) {
+		d.mu.Lock()
+		wait := time.Until(own.next)
+		d.mu.Unlock()
+		timer := time.NewTimer(wait)
+		select {
+		case <-own.cancel:
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+// endStartRetryLocked ends the current service start's retrying, if any. An
+// attempt already running finishes as an ordinary start. Requires d.mu.
+func (d *Daemon) endStartRetryLocked() {
+	if d.retry != nil {
+		close(d.retry.cancel)
+		d.retry = nil
+	}
+}
+
+// runLocalUp is one local API Up request. It is tried once.
 func (d *Daemon) runLocalUp(req localUpRequest, generation uint64) {
+	d.startOnce(req, generation, nil)
+}
+
+// startOnce owns routing plus startup as one lifecycle operation. Down
+// invalidates an acknowledged but unstarted worker before waiting for it.
+// own is nil for a local API request. For a service start it reports
+// whether another attempt has been scheduled.
+func (d *Daemon) startOnce(req localUpRequest, generation uint64, own *startRetry) (again bool) {
 	d.lifecycleMu.Lock()
 	defer d.lifecycleMu.Unlock()
 	d.mu.Lock()
-	retired := generation != d.stopGeneration
+	retired := generation != d.stopGeneration || (own != nil && d.retry != own)
+	if !retired && own == nil {
+		// A person asked for this start. It replaces the unattended one
+		// rather than racing its next attempt.
+		d.endStartRetryLocked()
+	}
 	d.mu.Unlock()
 	if retired {
-		return
+		return false
 	}
 	if req.ResetRouting {
 		if err := d.SetRouting(false, nil, ""); err != nil {
-			d.setErr(fmt.Errorf("reset routing: %w", err))
-			return
+			return d.failStart(fmt.Errorf("reset routing: %w", err), own)
 		}
 	}
 	if req.AdvertiseExit || len(req.AdvertiseRoutes) > 0 || req.UseExitNode != "" {
 		if err := d.RequestRouting(req.AdvertiseExit, req.AdvertiseRoutes, req.UseExitNode); err != nil {
-			d.setErr(fmt.Errorf("routing: %w", err))
-			return
+			return d.failStart(fmt.Errorf("routing: %w", err), own)
 		}
 	}
 	if err := d.upLocked(req.Server, req.Network, req.Name, req.AuthKey, &generation); err != nil {
@@ -238,17 +324,47 @@ func (d *Daemon) runLocalUp(req localUpRequest, generation uint64) {
 		if retired {
 			// Down canceled this admitted startup. Its cancellation result is
 			// the requested stop, not a startup failure to show in status.
-			return
+			return false
 		}
 		var started alreadyStartedError
 		if errors.As(err, &started) && d.repeatsSavedTarget(req) {
 			// Repeating Up for the target already starting or running changes
 			// nothing and is not a failure of that attempt.
 			log.Printf("mnetd: up: %v; repeated request left it unchanged", err)
-			return
+			return false
 		}
-		d.setErr(fmt.Errorf("up: %w", err))
+		return d.failStart(fmt.Errorf("up: %w", err), own)
 	}
+	return false
+}
+
+// failStart publishes a failed start. For a service start that failed only
+// because the control plane was not reached, the next attempt is scheduled
+// in the same step: status never shows that failure without its retry.
+func (d *Daemon) failStart(err error, own *startRetry) (again bool) {
+	var wait time.Duration
+	d.mu.Lock()
+	d.lastErr = err.Error()
+	if own != nil && d.retry == own {
+		if controlclient.Unreachable(err) {
+			own.failures++
+			wait = startRetryBackoff(own.failures, rand.Float64())
+			if d.retryDelay != nil {
+				wait = d.retryDelay(own.failures)
+			}
+			own.next = time.Now().Add(wait)
+			again = true
+		} else {
+			d.retry = nil
+		}
+	}
+	d.mu.Unlock()
+	if again {
+		log.Printf("mnetd: %v; the control plane was not reached, trying again in %s", err, wait.Round(time.Second))
+	} else {
+		log.Printf("mnetd: %v", err)
+	}
+	return again
 }
 
 // repeatsSavedTarget reports whether a local Up names nothing other than the

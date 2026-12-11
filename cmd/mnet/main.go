@@ -225,6 +225,14 @@ func writeHumanStatus(out io.Writer, st *daemon.Status) {
 	if st.LastError != "" {
 		fmt.Fprintf(out, "error:   %s\n", st.LastError)
 	}
+	if st.StartRetry != nil {
+		// The error above is the last attempt's; the daemon is not giving up.
+		when := "now"
+		if st.StartRetry.InSec > 0 {
+			when = fmt.Sprintf("in %ds", st.StartRetry.InSec)
+		}
+		fmt.Fprintf(out, "retry:   start attempt %d %s; the control plane was not reached (mnet down stops retrying)\n", st.StartRetry.Attempt, when)
+	}
 	if st.Status == "down" {
 		return
 	}

@@ -90,7 +90,7 @@ func (c *Client) do(req *http.Request, out any) error {
 		if resp.StatusCode == http.StatusForbidden {
 			return ErrForbidden
 		}
-		return fmt.Errorf("control: http %d", resp.StatusCode)
+		return statusError{code: resp.StatusCode}
 	}
 	const maxResponseBytes = 4 << 20
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
@@ -251,3 +251,29 @@ func (r *Relay) Done() <-chan struct{} { return r.done }
 
 // Close ends the relay connection.
 func (r *Relay) Close() error { return r.ws.Close() }
+
+// statusError is a non-success reply other than the two authorization answers.
+type statusError struct{ code int }
+
+func (e statusError) Error() string { return fmt.Sprintf("control: http %d", e.code) }
+
+// Unreachable reports whether err means the control plane was not reached or
+// could not answer: no connection, a server or gateway failure, a rate
+// limit, or a reply that was not the control plane's. It is false for every
+// decision made about this device or request, and for a request its caller
+// canceled, so an unattended retry never repeats a refusal.
+func Unreachable(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var transport transportError
+	var decode decodeError
+	if errors.As(err, &transport) || errors.As(err, &decode) {
+		return true
+	}
+	var status statusError
+	if errors.As(err, &status) {
+		return status.code >= 500 || status.code == http.StatusTooManyRequests || status.code == http.StatusRequestTimeout
+	}
+	return false
+}

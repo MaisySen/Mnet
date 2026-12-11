@@ -40,7 +40,7 @@ func waitUntilUp(ctx context.Context, hc *http.Client, base string, interval tim
 		resp, err := hc.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
-				return last, fmt.Errorf("wait ended: %w; daemon state was not changed", ctx.Err())
+				return last, waitEnded(last, ctx.Err())
 			}
 			return nil, fmt.Errorf("cannot read local daemon status")
 		}
@@ -64,7 +64,8 @@ func waitUntilUp(ctx context.Context, hc *http.Client, base string, interval tim
 		case "key-expired":
 			return &st, fmt.Errorf("device authorization expired; inspect local status and obtain approval")
 		case "down":
-			if st.LastError != "" {
+			// A service start that will be tried again has not failed yet.
+			if st.LastError != "" && st.StartRetry == nil {
 				return &st, fmt.Errorf("daemon startup failed; inspect mnet status for its diagnostic")
 			}
 			// Up is asynchronous: its acknowledgement can precede joining. Do not
@@ -77,8 +78,17 @@ func waitUntilUp(ctx context.Context, hc *http.Client, base string, interval tim
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return &st, fmt.Errorf("wait ended: %w; daemon state was not changed", ctx.Err())
+			return &st, waitEnded(&st, ctx.Err())
 		case <-timer.C:
 		}
 	}
+}
+
+// waitEnded reports a deadline or interruption. A start that the daemon is
+// still retrying is named, so the caller does not read it as a silent hang.
+func waitEnded(last *daemon.Status, cause error) error {
+	if last != nil && last.StartRetry != nil {
+		return fmt.Errorf("wait ended: %w; the daemon is still retrying its start, inspect mnet status; daemon state was not changed", cause)
+	}
+	return fmt.Errorf("wait ended: %w; daemon state was not changed", cause)
 }

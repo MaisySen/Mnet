@@ -80,6 +80,11 @@ type Daemon struct {
 	// Protected by applyMu.
 	meshAddr string
 
+	// retry is the service start that is still being attempted, if any.
+	// Protected by mu. retryDelay replaces its backoff in tests.
+	retry      *startRetry
+	retryDelay func(failures int) time.Duration
+
 	// rejoinDenied: this running node's own approval request was denied.
 	// Protected by joinMu.
 	rejoinDenied bool
@@ -654,6 +659,7 @@ func (d *Daemon) Close() {
 func (d *Daemon) Down() {
 	d.mu.Lock()
 	d.stopGeneration++
+	d.endStartRetryLocked()
 	cancel := d.cancel
 	d.mu.Unlock()
 	if cancel != nil {
