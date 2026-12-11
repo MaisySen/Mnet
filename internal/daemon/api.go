@@ -215,6 +215,14 @@ func (d *Daemon) runLocalUp(req localUpRequest, generation uint64) {
 		}
 	}
 	if err := d.upLocked(req.Server, req.Network, req.Name, req.AuthKey, &generation); err != nil {
+		d.mu.Lock()
+		retired = generation != d.stopGeneration
+		d.mu.Unlock()
+		if retired {
+			// Down canceled this admitted startup. Its cancellation result is
+			// the requested stop, not a startup failure to show in status.
+			return
+		}
 		d.setErr(fmt.Errorf("up: %w", err))
 	}
 }
