@@ -112,6 +112,43 @@ public class MainActivityTest {
    assertEquals("100.64.0.7",view.getStringExtra("peer_ip"));assertEquals(ViewerActivity.class.getName(),view.getComponent().getClassName());
   }finally{MnetVpnService.lastStatus=null;}
  }
+ private android.app.AlertDialog latestDialog(){return org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();}
+ private void recreate(){controller.recreate();activity=controller.get();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();}
+ // Rotation, a fold or a font-size change recreates the page. A dialog in use must come back.
+ @Test public void openPeerDialogAndItsTextSurviveRecreation(){
+  android.app.AlertDialog first=openPeerDialog();findInput(first.getWindow().getDecorView()).setText("office-lap");
+  recreate();
+  android.app.AlertDialog restored=latestDialog();
+  assertNotSame("the device dialog was lost on recreation",first,restored);assertTrue(restored.isShowing());
+  assertFalse("the old page kept its dialog window",first.isShowing());
+  assertEquals("View another device",Shadows.shadowOf(restored).getTitle().toString());
+  assertEquals("typed text was lost on recreation","office-lap",findInput(restored.getWindow().getDecorView()).getText().toString());
+  assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
+  restored.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  recreate();assertSame("a dialog that was closed came back",restored,latestDialog());assertFalse(restored.isShowing());
+ }
+ @Test public void openPrivacyNoticeSurvivesRecreationAndAClosedOneStaysClosed(){
+  ((Button)activity.findViewById(R.id.privacy_support_button)).performClick();android.app.AlertDialog first=latestDialog();
+  recreate();
+  android.app.AlertDialog restored=latestDialog();
+  assertNotSame("the privacy notice was lost on recreation",first,restored);assertTrue(restored.isShowing());assertFalse(first.isShowing());
+  assertEquals("Privacy and support",Shadows.shadowOf(restored).getTitle().toString());
+  assertNull("restoring must not open email or a browser",Shadows.shadowOf(activity).getNextStartedActivity());
+  restored.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  recreate();assertSame(restored,latestDialog());assertFalse(restored.isShowing());
+ }
+ @Test public void openVpnDisclosureSurvivesRecreationWithoutAgreeingForThePerson(){
+  ((Button)activity.findViewById(R.id.connect_button)).performClick();android.app.AlertDialog first=latestDialog();
+  assertEquals("VPN data disclosure",Shadows.shadowOf(first).getTitle().toString());
+  recreate();
+  android.app.AlertDialog restored=latestDialog();
+  assertNotSame("the VPN disclosure was lost on recreation",first,restored);assertTrue(restored.isShowing());assertFalse(first.isShowing());
+  assertEquals("VPN data disclosure",Shadows.shadowOf(restored).getTitle().toString());
+  assertFalse(activity.getSharedPreferences("mnet",0).getBoolean(MnetVpnService.VPN_DISCLOSURE_KEY,false));
+  assertNull(Shadows.shadowOf(activity).getNextStartedService());assertNull(Shadows.shadowOf(activity).getNextStartedActivityForResult());
+  restored.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  assertTrue("Agree on the restored disclosure did nothing",activity.getSharedPreferences("mnet",0).getBoolean(MnetVpnService.VPN_DISCLOSURE_KEY,false));
+ }
  private android.widget.EditText findInput(android.view.View v){
   if(v instanceof android.widget.EditText)return (android.widget.EditText)v;
   if(v instanceof android.view.ViewGroup){android.view.ViewGroup g=(android.view.ViewGroup)v;for(int i=0;i<g.getChildCount();i++){android.widget.EditText input=findInput(g.getChildAt(i));if(input!=null)return input;}}

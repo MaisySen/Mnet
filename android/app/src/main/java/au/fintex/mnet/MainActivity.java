@@ -88,7 +88,7 @@ public class MainActivity extends Activity {
         AppUi.text(root, "Connect to the same network before starting a session.", 14, AppUi.MUTED, false);
         Button viewBtn = AppUi.button(root, "View another device", false);
         viewBtn.setId(R.id.view_peer_button);
-        viewBtn.setOnClickListener(v -> showPeerDialog());
+        viewBtn.setOnClickListener(v -> showPeerDialog(""));
         Button hostBtn = AppUi.button(root, "Share this screen", false);
         hostBtn.setId(R.id.host_session_button);
         hostBtn.setOnClickListener(v -> startActivity(new Intent(this, HostingActivity.class)));
@@ -168,11 +168,50 @@ public class MainActivity extends Activity {
     }
 
     private static final String STATE_SETUP_OPEN = "setup_open";
+    private static final String STATE_DIALOG = "open_dialog";
+    private static final String STATE_PEER_TEXT = "peer_text";
+    private static final String DIALOG_PEER = "peer", DIALOG_PRIVACY = "privacy", DIALOG_DISCLOSURE = "disclosure";
+
+    // The one dialog of this page that is open, if any. Rotation, a fold or a
+    // font-size change recreates the page. The dialog in use is shown again.
+    private android.app.AlertDialog openDialog;
+    private String openDialogKind;
+    private EditText peerInput;
+
+    private void track(android.app.AlertDialog dialog, String kind) {
+        openDialog = dialog;
+        openDialogKind = kind;
+        dialog.setOnDismissListener(closed -> {
+            if (openDialog == dialog) { openDialog = null; openDialogKind = null; }
+        });
+    }
 
     @Override
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         out.putBoolean(STATE_SETUP_OPEN, setupFields.getVisibility() == android.view.View.VISIBLE);
+        if (openDialog != null && openDialog.isShowing()) {
+            out.putString(STATE_DIALOG, openDialogKind);
+            if (DIALOG_PEER.equals(openDialogKind) && peerInput != null) out.putString(STATE_PEER_TEXT, peerInput.getText().toString());
+        }
+    }
+
+    // After Android has put the typed setup details back into their fields.
+    @Override
+    protected void onRestoreInstanceState(Bundle saved) {
+        super.onRestoreInstanceState(saved);
+        String kind = saved.getString(STATE_DIALOG);
+        if (DIALOG_PEER.equals(kind)) showPeerDialog(saved.getString(STATE_PEER_TEXT, ""));
+        else if (DIALOG_PRIVACY.equals(kind)) showPrivacySupport();
+        // Shown again for the person to answer. Never answered for them.
+        else if (DIALOG_DISCLOSURE.equals(kind)) showVpnDisclosure();
+    }
+
+    @Override
+    protected void onDestroy() {
+        // Closing with the page is not an answer, and a window must not outlive its page.
+        if (openDialog != null) openDialog.dismiss();
+        super.onDestroy();
     }
 
     private void setSetupOpen(boolean open) {
@@ -213,7 +252,7 @@ public class MainActivity extends Activity {
         return null;
     }
 
-    private void showPeerDialog() {
+    private void showPeerDialog(String typedBefore) {
         LinearLayout form = AppUi.column(this);
         int pad = dp(24); form.setPadding(pad, dp(8), pad, 0);
         AppUi.text(form, "Enter the other device's mesh IP address. It must be on your network and ready to share.", 15, AppUi.MUTED, false);
@@ -223,6 +262,9 @@ public class MainActivity extends Activity {
         in.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
         in.setMinimumHeight(dp(52));
         AppUi.input(in);
+        in.setText(typedBefore);
+        in.setSelection(in.getText().length());
+        peerInput = in;
         // Android clears an error only on hardware key events. A soft keyboard
         // would leave the complaint about the old text over the corrected one.
         in.addTextChangedListener(new android.text.TextWatcher() {
@@ -254,12 +296,13 @@ public class MainActivity extends Activity {
             startActivity(new Intent(this, ViewerActivity.class).putExtra("peer_ip", address));
             dialog.dismiss();
         }));
+        track(dialog, DIALOG_PEER);
         dialog.show();
     }
 
     // Development notice, not a replacement for the final hosted policy.
     private void showPrivacySupport() {
-        new android.app.AlertDialog.Builder(this)
+        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
                 .setTitle("Privacy and support")
                 .setMessage("Mnet is operated by Fintex Australia Pty Ltd. Support/deletion: contact@fintex.au (monitored). Never email passwords or keys.\n\n" +
                         "Mnet saves enrollment and identity on this phone. The control service processes device/connection data. " +
@@ -281,7 +324,9 @@ public class MainActivity extends Activity {
                     }
                 })
                 .setNegativeButton("Close", null)
-                .show();
+                .create();
+        track(dialog, DIALOG_PRIVACY);
+        dialog.show();
     }
 
     private EditText field(LinearLayout root, String label, int hint) {
@@ -335,24 +380,30 @@ public class MainActivity extends Activity {
             return;
         }
         if (!getSharedPreferences("mnet", MODE_PRIVATE).getBoolean(MnetVpnService.VPN_DISCLOSURE_KEY, false)) {
-            new android.app.AlertDialog.Builder(this)
-                    .setTitle("VPN data disclosure")
-                    .setMessage("Mnet uses Android's VPN service for encrypted private-mesh traffic and remote access. " +
-                            "It processes mesh traffic and DNS queries. " +
-                            "The control service and approved peers receive public device identity and connection metadata to establish and secure connections. " +
-                            "Google and Cloudflare STUN receive source IP/port metadata for NAT discovery. " +
-                            "DNS names outside .mnet, including queries from other apps, go to the configured resolver or Cloudflare 1.1.1.1, which sees those names and connection metadata. " +
-                            "Mnet does not tunnel all internet traffic or use traffic for advertising. " +
-                            "Agree continues to Android's separate VPN permission. Not now leaves the VPN off without saving join details.")
-                    .setPositiveButton("Agree", (d, w) -> {
-                        getSharedPreferences("mnet", MODE_PRIVATE).edit().putBoolean(MnetVpnService.VPN_DISCLOSURE_KEY, true).apply();
-                        connectAfterDisclosure();
-                    })
-                    .setNegativeButton("Not now", null)
-                    .show();
+            showVpnDisclosure();
             return;
         }
         connectAfterDisclosure();
+    }
+
+    private void showVpnDisclosure() {
+        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+                .setTitle("VPN data disclosure")
+                .setMessage("Mnet uses Android's VPN service for encrypted private-mesh traffic and remote access. " +
+                        "It processes mesh traffic and DNS queries. " +
+                        "The control service and approved peers receive public device identity and connection metadata to establish and secure connections. " +
+                        "Google and Cloudflare STUN receive source IP/port metadata for NAT discovery. " +
+                        "DNS names outside .mnet, including queries from other apps, go to the configured resolver or Cloudflare 1.1.1.1, which sees those names and connection metadata. " +
+                        "Mnet does not tunnel all internet traffic or use traffic for advertising. " +
+                        "Agree continues to Android's separate VPN permission. Not now leaves the VPN off without saving join details.")
+                .setPositiveButton("Agree", (d, w) -> {
+                    getSharedPreferences("mnet", MODE_PRIVATE).edit().putBoolean(MnetVpnService.VPN_DISCLOSURE_KEY, true).apply();
+                    connectAfterDisclosure();
+                })
+                .setNegativeButton("Not now", null)
+                .create();
+        track(dialog, DIALOG_DISCLOSURE);
+        dialog.show();
     }
 
     private void connectAfterDisclosure() {
