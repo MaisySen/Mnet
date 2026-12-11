@@ -68,6 +68,7 @@ func main() {
 
 	switch args[0] {
 	case "version":
+		noArguments(args)
 		fmt.Printf("mnet %s\n", version.Version)
 	case "up":
 		upFlags := map[string]any{}
@@ -121,6 +122,7 @@ func main() {
 		}
 		fmt.Printf("up: %s\n", st.IPv4)
 	case "down":
+		noArguments(args)
 		r, err := hc.Post(apiBase()+"/localapi/down", "application/json", nil)
 		must(err)
 		checkResponse(r)
@@ -149,6 +151,7 @@ func main() {
 		defer cancel()
 		must(runDeviceWindow(ctx, hc, apiBase()))
 	case "ip":
+		noArguments(args)
 		st := status(hc)
 		if st.Status != "up" || st.IPv4 == "" {
 			fatal("not up")
@@ -279,6 +282,15 @@ func ping(target string) {
 		fatal("ping: " + err.Error())
 	}
 	fmt.Print(out)
+}
+
+// noArguments refuses trailing words for a command that takes none. The
+// global --state flag is only read before the command; ignoring it afterwards
+// would act on a different daemon than the one the user named.
+func noArguments(args []string) {
+	if len(args) != 1 {
+		fatal("usage: mnet " + args[0] + " (no arguments; put --state DIR before the command)")
+	}
 }
 
 func must(err error) {
