@@ -237,3 +237,24 @@ func TestInviteLinkJoinsTwoComputersEndToEnd(t *testing.T) {
 		t.Fatalf("status --json did not report up:\n%s", printed.String())
 	}
 }
+
+// A refused invite is decided from the words alone: nothing is asked of the
+// daemon, so the answer is about the link even when no daemon is running.
+func TestCLIRefusesABadInviteBeforeAskingTheDaemon(t *testing.T) {
+	empty := t.TempDir()
+	cut, _, _ := strings.Cut(fixtureInvite("https://control.example.com"), "&")
+	for _, args := range [][]string{
+		{"up", "home"},
+		{"up", cut},
+		{"up", fixtureInvite("https://control.example.com"), "--network", "office"},
+		{"up", "--server", fixtureInvite("https://control.example.com")},
+	} {
+		output, err := runInviteCLI(t, append([]string{"--state", empty}, args...)...)
+		if err == nil || !strings.HasPrefix(output, "mnet: ") || !strings.Contains(output, "invite link") {
+			t.Errorf("mnet %q: err=%v output=%q", args, err, output)
+		}
+		if strings.Contains(output, "daemon") || strings.Contains(output, fixtureInviteKey) {
+			t.Errorf("mnet %q reached for the daemon or repeated the key: %q", args, output)
+		}
+	}
+}
