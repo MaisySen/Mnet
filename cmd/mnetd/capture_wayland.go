@@ -4,12 +4,14 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"image"
 	"image/jpeg"
 	"image/png"
 	"os/exec"
 	"strconv"
+	"sync"
 
 	"fintex.au/mnet/internal/session"
 )
@@ -101,6 +103,9 @@ func toRGBADownscale(src image.Image, factor int) *image.RGBA {
 // back up. Note ydotool's absolute moves use a virtual input device:
 // compositors map it to the focused output, matching grim's capture.
 type waylandInjector struct {
+	mu             sync.Mutex
+	closed         bool
+	held           [3]bool // left, right, middle: pressed by a viewer, not yet released
 	scaleX, scaleY float64
 	textMode       string
 }
@@ -110,18 +115,27 @@ func newWaylandInjector() session.Injector {
 	if err != nil || w == 0 {
 		return &waylandInjector{scaleX: 1, scaleY: 1}
 	}
-	long := w
-	if h > long {
-		long = h
-	}
-	scale := 1
-	for long/scale > 1280 {
-		scale++
-	}
+	scale := capScale(w, h)
 	return &waylandInjector{scaleX: float64(scale), scaleY: float64(scale)}
 }
 
+// ydotool's click argument: the button in the low bits, then whether to
+// press it, release it, or both.
+const (
+	ydotoolDown = 0x40
+	ydotoolUp   = 0x80
+)
+
+func ydotoolClick(button, action int) error {
+	return run("ydotool", "click", fmt.Sprintf("0x%02X", button|action))
+}
+
 func (i *waylandInjector) Inject(ev session.InputEvent) error {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.closed {
+		return fmt.Errorf("injector closed")
+	}
 	x := int(float64(ev.X) * i.scaleX)
 	y := int(float64(ev.Y) * i.scaleY)
 	switch ev.Kind {
@@ -133,14 +147,28 @@ func (i *waylandInjector) Inject(ev session.InputEvent) error {
 			if err := run("ydotool", "mousemove", "--absolute", "-x", strconv.Itoa(x), "-y", strconv.Itoa(y)); err != nil {
 				return err
 			}
-			btn := "0xC0"
+			button := 0
 			switch ev.Button {
 			case "right":
-				btn = "0xC1"
+				button = 1
 			case "middle":
-				btn = "0xC2"
+				button = 2
 			}
-			return run("ydotool", "click", btn)
+			switch ev.Action {
+			case "down":
+				if err := ydotoolClick(button, ydotoolDown); err != nil {
+					return err
+				}
+				i.held[button] = true
+				return nil
+			case "up":
+				if err := ydotoolClick(button, ydotoolUp); err != nil {
+					return err
+				}
+				i.held[button] = false
+				return nil
+			}
+			return ydotoolClick(button, ydotoolDown|ydotoolUp)
 		case "scroll":
 			btn := "0xC5" // down
 			if ev.DY < 0 {
@@ -154,6 +182,26 @@ func (i *waylandInjector) Inject(ev session.InputEvent) error {
 		}
 	}
 	return nil
+}
+
+// Close rejects further input and releases the buttons this injector left
+// down, so a viewer's unfinished press does not outlive its session. It is
+// safe for repeated host Stop calls.
+func (i *waylandInjector) Close() error {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.closed = true
+	var failed error
+	for button, down := range i.held {
+		if !down {
+			continue
+		}
+		if err := ydotoolClick(button, ydotoolUp); err != nil {
+			failed = errors.Join(failed, err)
+		}
+		i.held[button] = false
+	}
+	return failed
 }
 
 func run(name string, args ...string) error {

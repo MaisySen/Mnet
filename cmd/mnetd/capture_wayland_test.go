@@ -7,10 +7,14 @@ import (
 	"image"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+
+	"fintex.au/mnet/internal/session"
 )
 
 // fakeWaylandTools puts stand-ins for the Wayland backend's external tools
@@ -89,5 +93,71 @@ func TestWaylandCapturerGeometryMatchesItsFrames(t *testing.T) {
 		if w, h := capturer.Geometry(); w != sent.Width || h != sent.Height {
 			t.Fatalf("%dx%d desktop: geometry %dx%d but frames are %dx%d", desktop[0], desktop[1], w, h, sent.Width, sent.Height)
 		}
+	}
+}
+
+// A viewer's press and release each ran a whole ydotool click, so a drag was
+// two clicks with a move between them and nothing could be held. ydotool's
+// click argument carries the button in its low bits, 0x40 for down and 0x80
+// for up; 0xC0, the only value sent, is both.
+func TestWaylandInjectorPressAndReleaseAreNotClicks(t *testing.T) {
+	tools := newFakeWaylandTools(t, 1280, 16)
+	inject := newWaylandInjector()
+	for _, step := range []struct {
+		action, button, want string
+	}{
+		{"down", "left", "click 0x40"},
+		{"up", "left", "click 0x80"},
+		{"click", "left", "click 0xC0"},
+		{"down", "right", "click 0x41"},
+		{"up", "right", "click 0x81"},
+		{"click", "right", "click 0xC1"},
+		{"down", "middle", "click 0x42"},
+		{"up", "middle", "click 0x82"},
+	} {
+		if err := inject.Inject(session.InputEvent{Kind: "pointer", Action: step.action, Button: step.button, X: 30, Y: 4}); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"mousemove --absolute -x 30 -y 4", step.want}
+		if got := tools.commands(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s %s ran %q, want %q", step.button, step.action, got, want)
+		}
+	}
+}
+
+// Ending a session must not leave the host's pointer button held by a
+// viewer's unfinished press. Close releases exactly the buttons this injector
+// still holds and refuses input afterwards.
+func TestWaylandInjectorCloseReleasesHeldButtons(t *testing.T) {
+	tools := newFakeWaylandTools(t, 1280, 16)
+	inject := newWaylandInjector()
+	for _, event := range []session.InputEvent{
+		{Kind: "pointer", Action: "down", Button: "left", X: 1, Y: 1},
+		{Kind: "pointer", Action: "down", Button: "right", X: 1, Y: 1},
+		{Kind: "pointer", Action: "up", Button: "left", X: 1, Y: 1},
+	} {
+		if err := inject.Inject(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tools.commands()
+	closer, ok := inject.(io.Closer)
+	if !ok {
+		t.Fatal("Wayland injector cannot be closed, so a held button outlives the session")
+	}
+	if err := closer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := tools.commands(), []string{"click 0x81"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Close ran %q, want %q", got, want)
+	}
+	if err := closer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := inject.Inject(session.InputEvent{Kind: "pointer", Action: "down", Button: "left", X: 1, Y: 1}); err == nil {
+		t.Fatal("closed injector accepted a press")
+	}
+	if got := tools.commands(); got != nil {
+		t.Fatalf("closed injector still ran %q", got)
 	}
 }
