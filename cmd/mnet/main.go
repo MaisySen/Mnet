@@ -229,7 +229,16 @@ func writeHumanStatus(out io.Writer, st *daemon.Status) {
 		return
 	}
 	fmt.Fprintf(out, "server:  %s\nnetwork: %s\n", st.Server, st.Network)
-	fmt.Fprintf(out, "this node: %s (%s)\n", st.NodeName, st.IPv4)
+	// Joining and waiting for approval come before any address is assigned.
+	address := st.IPv4
+	if address == "" {
+		address = "no mesh address yet"
+	}
+	if st.NodeName == "" {
+		fmt.Fprintf(out, "this node: (%s)\n", address)
+	} else {
+		fmt.Fprintf(out, "this node: %s (%s)\n", st.NodeName, address)
+	}
 	if st.Interface != "" {
 		fmt.Fprintf(out, "interface: %s\n", st.Interface)
 	}

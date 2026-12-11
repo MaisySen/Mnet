@@ -101,3 +101,26 @@ func TestHumanPeerStatusMissingAndFutureEvidence(t *testing.T) {
 		})
 	}
 }
+
+// A node that is joining or waiting for approval has no mesh address yet.
+// Status printed "this node: name ()", which reads as a broken address.
+func TestHumanStatusWithoutMeshAddress(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		state daemon.Status
+		want  string
+	}{
+		{"joining", daemon.Status{Status: "joining", Server: "https://control.example", Network: "home", NodeName: "laptop"}, "this node: laptop (no mesh address yet)\n"},
+		{"waiting", daemon.Status{Status: "waiting-approval", NodeName: "laptop", ApprovalURL: "https://fixture.invalid/approve"}, "this node: laptop (no mesh address yet)\n"},
+		{"unnamed", daemon.Status{Status: "joining"}, "this node: (no mesh address yet)\n"},
+		{"addressed", daemon.Status{Status: "up", NodeName: "laptop", IPv4: "100.64.0.7"}, "this node: laptop (100.64.0.7)\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var out bytes.Buffer
+			writeHumanStatus(&out, &test.state)
+			if !strings.Contains(out.String(), test.want) || strings.Contains(out.String(), "()") {
+				t.Fatalf("human status node line:\n%s", out.String())
+			}
+		})
+	}
+}
