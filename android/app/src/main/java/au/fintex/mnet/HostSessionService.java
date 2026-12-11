@@ -491,7 +491,28 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         sendBroadcast(event);
     }
 
+    // The hosting page only hears the log broadcast while it is in front, and a
+    // host is usually in the app being shared. Keep the recent lines here so a
+    // returning or recreated page shows what happened meanwhile.
+    private static final int LOG_LINES = 60;
+    private static final java.util.ArrayDeque<String> LOG = new java.util.ArrayDeque<>();
+    static void record(String line) {
+        if (line == null) return;
+        synchronized (LOG) {
+            LOG.addLast(line);
+            while (LOG.size() > LOG_LINES) LOG.removeFirst();
+        }
+    }
+    static String sessionLog() {
+        StringBuilder all = new StringBuilder();
+        synchronized (LOG) {
+            for (String line : LOG) all.append(line).append('\n');
+        }
+        return all.toString();
+    }
+
     private void log(String s) {
+        record(s);
         Intent i = new Intent(ACTION_LOG).putExtra(EXTRA_LOG, s);
         i.setPackage(getPackageName());
         sendBroadcast(i);

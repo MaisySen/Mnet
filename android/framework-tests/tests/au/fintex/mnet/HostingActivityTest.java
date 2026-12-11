@@ -147,6 +147,38 @@ public class HostingActivityTest {
   controller.pause();assertFalse(front.getBoolean(null));
   controller.resume();assertTrue(front.getBoolean(null));
  }
+ private String logText()throws Exception{java.lang.reflect.Field f=HostingActivity.class.getDeclaredField("log");f.setAccessible(true);return((android.widget.TextView)f.get(activity)).getText().toString();}
+ private static int count(String text,String part){int n=0;for(int at=text.indexOf(part);at>=0;at=text.indexOf(part,at+part.length()))n++;return n;}
+ // Log lines are broadcast, and a paused or recreated page is not listening.
+ @Test public void sessionActivityIsKeptWhileThePageIsAwayAndAcrossRecreation()throws Exception{
+  org.robolectric.android.controller.ServiceController<HostSessionService> service=Robolectric.buildService(HostSessionService.class).create();
+  try{
+   controller.pause();
+   service.get().onFile("away-fixture.pdf",12);
+   controller.resume();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertEquals("a line logged while the page was away is missing: "+logText(),1,count(logText(),"away-fixture.pdf"));
+   controller.recreate();activity=controller.get();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertEquals("session activity was lost when the page was recreated: "+logText(),1,count(logText(),"away-fixture.pdf"));
+   // A line that arrives while the page is in front is shown once, not once per source.
+   service.get().onFile("front-fixture.pdf",34);
+   java.lang.reflect.Field receiver=HostingActivity.class.getDeclaredField("receiver");receiver.setAccessible(true);
+   ((android.content.BroadcastReceiver)receiver.get(activity)).onReceive(activity,new Intent(HostSessionService.ACTION_LOG).putExtra(HostSessionService.EXTRA_LOG,"received file: front-fixture.pdf (34 bytes)"));
+   Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertEquals(logText(),1,count(logText(),"front-fixture.pdf"));assertEquals(1,count(logText(),"away-fixture.pdf"));
+   // The page's own lines live in the same place, so they survive too.
+   java.lang.reflect.Field pending=HostingActivity.class.getDeclaredField("capturePending");pending.setAccessible(true);pending.set(activity,true);
+   activity.onActivityResult(42,android.app.Activity.RESULT_CANCELED,null);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertEquals(1,count(logText(),"screen capture permission denied"));
+   controller.recreate();activity=controller.get();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertTrue(logText().indexOf("away-fixture.pdf")<logText().indexOf("front-fixture.pdf"));
+   assertTrue(logText().indexOf("front-fixture.pdf")<logText().lastIndexOf("screen capture permission denied"));
+   // Bounded: a long session cannot grow it without limit, and the newest lines win.
+   for(int i=0;i<500;i++)service.get().onFile("bulk-"+i+".bin",1);
+   controller.pause();controller.resume();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertTrue(logText().contains("bulk-499.bin"));assertFalse(logText().contains("bulk-0.bin"));assertFalse(logText().contains("away-fixture.pdf"));
+   assertTrue("log is not bounded: "+logText().split("\n").length+" lines",logText().split("\n").length<=100);
+  }finally{service.destroy();}
+ }
  @Test public void projectionResultRequiresAndConsumesPendingStart()throws Exception{
   activity.onActivityResult(42,android.app.Activity.RESULT_OK,new Intent());
   assertNull("unrequested result started hosting",Shadows.shadowOf(activity).getNextStartedService());

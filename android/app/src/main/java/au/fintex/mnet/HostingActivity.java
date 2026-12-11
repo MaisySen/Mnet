@@ -36,7 +36,8 @@ public class HostingActivity extends Activity {
                 refreshHostingState();
             }
             if (HostSessionService.ACTION_LOG.equals(intent.getAction())) {
-                append(intent.getStringExtra(HostSessionService.EXTRA_LOG));
+                // The service already kept the line. The broadcast says "read again".
+                showLog();
             } else if (HostSessionService.ACTION_ASK.equals(intent.getAction())) {
                 showSessionRequest(intent.getStringExtra(HostSessionService.EXTRA_PEER),
                         intent.getStringExtra(HostSessionService.EXTRA_REQUEST));
@@ -222,11 +223,15 @@ public class HostingActivity extends Activity {
         }
     }
 
+    // This page's own lines go into the service's log too, so that they are
+    // still there after a rotation or a trip to the app being shared.
     private void append(String s) {
-        if (s == null) {
-            return;
-        }
-        runOnUiThread(() -> log.append(s + "\n"));
+        HostSessionService.record(s);
+        showLog();
+    }
+
+    private void showLog() {
+        runOnUiThread(() -> log.setText(HostSessionService.sessionLog()));
     }
 
     @Override
@@ -240,6 +245,7 @@ public class HostingActivity extends Activity {
         HostSessionService.pageInFront(true);
         starting = false;
         refreshHostingState();
+        showLog();
         String[] missed = HostSessionService.pendingSessionRequest();
         if (missed != null) showSessionRequest(missed[0], missed[1]);
     }
