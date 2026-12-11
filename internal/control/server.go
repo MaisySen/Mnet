@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"fintex.au/mnet/internal/netmap"
+	"fintex.au/mnet/internal/privatefs"
 	"fintex.au/mnet/internal/relay"
 )
 
@@ -113,6 +115,13 @@ func NewServerWithOptions(store *Store, hub *relay.Hub, publicBase, adminPasswor
 		startLim:      newIPLimiters(60, 20),
 		auditPath:     store.Path() + ".audit.jsonl",
 		metrics:       &metrics{StartedAt: time.Now().UTC()},
+	}
+	// Events are dropped, not fatal, when the log cannot be written. Find a
+	// log this server will refuse (a link, a directory) before serving.
+	if _, err := os.Lstat(s.auditPath); err == nil {
+		if err := privatefs.ProtectFile(s.auditPath); err != nil {
+			return nil, "", fmt.Errorf("audit log %s must be a private regular file: %w", s.auditPath, err)
+		}
 	}
 	s.clientAddress = func(r *http.Request) string { return proxyAddress(r, trusted) }
 	onLimited := func() { s.metrics.bump(&s.metrics.RateLimited) }

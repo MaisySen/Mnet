@@ -17,6 +17,8 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/time/rate"
+
+	"fintex.au/mnet/internal/privatefs"
 )
 
 // securityHeaders sets browser hardening headers on every response.
@@ -217,13 +219,52 @@ func (s *Server) audit(r *http.Request, event, actor, detail string, ok bool) {
 	if s.auditPath == "" {
 		return
 	}
-	f, err := os.OpenFile(s.auditPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := s.openAuditLocked()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "mnet-control: audit: %v\n", err)
 		return
 	}
 	defer f.Close()
 	fmt.Fprintln(f, string(b))
+}
+
+// openAuditLocked opens the audit log for appending, with the protection
+// the state file beside it has: a regular file, never a link, readable by
+// its owner only. A log this server creates is private from its first byte.
+// One that already exists (an older build, a restore, a rotation tool) is
+// tightened before it is written to. Caller holds auditMu.
+func (s *Server) openAuditLocked() (*os.File, error) {
+	info, err := os.Lstat(s.auditPath)
+	if os.IsNotExist(err) {
+		created, createErr := privatefs.CreateFile(s.auditPath)
+		if createErr != nil {
+			return nil, createErr
+		}
+		created.Close()
+		info, err = os.Lstat(s.auditPath)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("audit log must be a regular file; nothing was written")
+	}
+	f, err := os.OpenFile(s.auditPath, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		f.Close()
+		return nil, fmt.Errorf("audit log was replaced while it was opened; nothing was written")
+	}
+	// Every time, not once per file: a replacement can reuse the file
+	// identity of the log it replaced, and audit events are human-scale.
+	if err := privatefs.ProtectFile(s.auditPath); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 // Counters for the metrics endpoint. Atomic-free: all increments

@@ -528,6 +528,19 @@ An existing empty/non-object state file, explicit null required map or null netw
 
 Control startup now rejects a symlink/non-regular state file before reading it and restricts an existing regular file through the platform-private-file helper. Saves reject a linked/non-regular destination and apply that helper to the unpredictable temporary file before writing secret bytes. Unlike the daemon's dedicated-directory workflow, control does not tighten an arbitrary shared parent folder. Local tests cover existing permissive files, unchanged shared-parent modes, linked read/write refusal, untouched outside targets and failed-write state rollback. All five jobs passed in [da2ab34 CI](https://github.com/MaisySen/Mnet/actions/runs/43794111765), including native Windows/macOS private-file/shape regressions and three full kernel fixtures with 138/145/152 later loss-profile drops. This is not race-free defense against a malicious local administrator swapping path components; trusted private directory placement and OS access control remain necessary.
 
+### Audit log file
+
+The audit log is `<state file>.audit.jsonl`, one JSON event per line. It
+names devices, networks and client addresses, so it gets the state file's
+protection: a log the server creates is private from its first byte, and an
+existing log (an older build, a restore, an outside rotation tool) is
+tightened to owner-only at startup and again before each event. A link or
+anything else that is not a regular file at that path stops startup; if one
+appears while the server runs, the event is not written and the reason goes
+to standard error. To keep the log elsewhere, place the state file there or
+copy the log, rather than linking it. The Unix mode checks run locally; the
+Windows DACL test for this file compiles here and has not run on Windows.
+
 ## Direct Windows control-state DACL assertion (verified native source)
 
 A Windows-specific control regression starts with an Everyone-readable state file, opens it, checks that inheritance is disabled and grants are limited to its owner, LocalSystem and local administrators, then repeats the check after two actual atomic store replacements and reload. It also verifies the shared parent's security descriptor is unchanged and temporary files are gone. All five jobs passed in [bd9dcf7 CI](https://github.com/MaisySen/Mnet/actions/runs/43794863230), including execution of this assertion on native Windows and three complete kernel fixtures with 126/141/129 later loss-profile drops. This checks descriptors and owner access, not an actual second-user access attempt or malicious-administrator resistance.
