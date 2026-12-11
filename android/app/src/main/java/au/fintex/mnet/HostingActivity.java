@@ -79,6 +79,12 @@ public class HostingActivity extends Activity {
         start.setId(R.id.start_hosting_button);
         start.setOnClickListener(v -> {
             if (capturePending) return;
+            if (MnetVpnService.currentNode() == null) {
+                // Android's capture consent is single-use: do not ask for one that cannot host.
+                hostStatus.setText("Connect to your network first");
+                sharingHint.setText("Screen sharing needs an active Mnet connection. Go back to Mnet, connect, then start hosting.");
+                return;
+            }
             capturePending = true;
             refreshHostingState();
             pendingAutoAccept = autoAccept.isChecked();

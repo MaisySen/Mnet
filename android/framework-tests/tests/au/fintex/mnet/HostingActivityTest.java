@@ -80,6 +80,19 @@ public class HostingActivityTest {
   }finally{service.destroy();MnetAccessibilityService.current=null;}
  }
 
+ // Android's capture consent is single-use. Do not ask for it when no node can host.
+ @Test public void startWithoutNetworkExplainsInsteadOfSpendingCaptureConsent()throws Exception{
+  MnetVpnService.node=null;
+  Button start=(Button)activity.findViewById(R.id.start_hosting_button);start.performClick();
+  assertNull("asked for capture consent that cannot be used",Shadows.shadowOf(activity).getNextStartedActivityForResult());
+  java.lang.reflect.Field status=HostingActivity.class.getDeclaredField("hostStatus");status.setAccessible(true);
+  assertEquals("Connect to your network first",((android.widget.TextView)status.get(activity)).getText().toString());
+  assertTrue("recovery must stay available",start.isEnabled());assertNull(Shadows.shadowOf(activity).getNextStartedService());
+  MnetVpnService.node=new mobile.Node();
+  try{start.performClick();assertNotNull("connected start must ask Android for capture consent",Shadows.shadowOf(activity).getNextStartedActivityForResult());}
+  finally{MnetVpnService.node=null;}
+ }
+
  @Test public void projectionResultRequiresAndConsumesPendingStart()throws Exception{
   activity.onActivityResult(42,android.app.Activity.RESULT_OK,new Intent());
   assertNull("unrequested result started hosting",Shadows.shadowOf(activity).getNextStartedService());
