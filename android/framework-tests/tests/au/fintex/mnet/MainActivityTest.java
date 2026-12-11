@@ -152,6 +152,14 @@ public class MainActivityTest {
   activity.onActivityResult(1,android.app.Activity.RESULT_CANCELED,null);
   toggle.performClick();assertNotNull("retry after refusal must ask again",Shadows.shadowOf(activity).getNextStartedActivityForResult());
  }
+ // The engine keeps running after key expiry. The page must not offer a Connect that does nothing.
+ @Test public void expiredKeyIsExplainedAndCanStillBeDisconnected()throws Exception{
+  acceptDisclosure();status("key-expired",false);Button toggle=activity.findViewById(R.id.connect_button);
+  assertEquals("Access expired",text("connectionTitle"));assertTrue(text("connectionHint").contains("administrator"));
+  assertEquals("Disconnect",toggle.getText().toString());assertTrue(toggle.isEnabled());
+  toggle.performClick();Intent stop=Shadows.shadowOf(activity).getNextStartedService();
+  assertNotNull(stop);assertEquals("disconnect",stop.getAction());
+ }
  @Test public void privacySupportRequiresUserActionAndDoesNotAttachSecrets() {
   ((Button)activity.findViewById(R.id.privacy_support_button)).performClick();
   android.app.AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();

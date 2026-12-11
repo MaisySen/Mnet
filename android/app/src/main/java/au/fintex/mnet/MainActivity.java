@@ -346,10 +346,14 @@ public class MainActivity extends Activity {
             detailsAction.setText("waiting-approval".equals(state) ? "View approval details" :
                     st.optString("last_error").isEmpty() ? "View connection details" : "View error details");
             detailsAction.setVisibility(android.view.View.VISIBLE);
-            connected = "up".equals(state) || "joining".equals(state) || "waiting-approval".equals(state);
+            // The engine and its VPN keep running after this device's key expires.
+            // Offer Disconnect, not a Connect that the running service ignores.
+            boolean expired = "key-expired".equals(state);
+            connected = "up".equals(state) || "joining".equals(state) || "waiting-approval".equals(state) || expired;
             toggle.setText(connected ? "Disconnect" : "Connect");
-            connectionTitle.setText("up".equals(state) ? "Connected" : "joining".equals(state) ? "Connecting" : "waiting-approval".equals(state) ? "Approval needed" : "Not connected");
+            connectionTitle.setText("up".equals(state) ? "Connected" : "joining".equals(state) ? "Connecting" : "waiting-approval".equals(state) ? "Approval needed" : expired ? "Access expired" : "Not connected");
             connectionHint.setText(alwaysOn && connected ? "Android Settings controls this always-on connection." :
+                    expired ? "This device's access to the network has expired. Ask your network administrator to renew it, or disconnect." :
                     "up".equals(state) ? "This device is on your private network." :
                     "joining".equals(state) ? "Joining your private network..." :
                     "waiting-approval".equals(state) ? "See connection details below to approve this device." :
