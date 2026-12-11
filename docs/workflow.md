@@ -43,6 +43,8 @@ Every step ends as `PASS`, `FAIL` or `SKIPPED (reason)`. All steps run even afte
 
 `scripts/test-verify.sh` tests this entry point itself with fake steps and a fake adb; CI runs it.
 
+The Android steps download their test libraries with Maven on first use, from Maven Central and `dl.google.com`. Behind an HTTPS proxy Maven does not read `HTTPS_PROXY`; give it a settings file that names the proxy, for example `MAVEN_ARGS="-s /path/to/settings.xml" sh scripts/verify.sh --only android`. Layout rendering also needs `ANDROID_HOME` to hold platform 36 and build-tools 36.0.0 (`sdkmanager "platforms;android-36" "build-tools;36.0.0"`).
+
 `sh scripts/local-gates.sh` alone is the Go core: workflow invariants, build, Windows and Darwin cross-builds, vet, `govulncheck`, the uncached race suite, bounded fuzzing, both mesh stress runs, the source-gate self-test and the tracked-source credential gate. It stops at the first failure. CI runs each of these with the same command; `scripts/test-workflows.py` fails if one diverges.
 
 ## Hosted workflows

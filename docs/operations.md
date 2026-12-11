@@ -195,6 +195,12 @@ Nodes join with:
 
     mnetd -up -server https://control.example.com -network mynet -auth-key mnet_...
 
+A device name uses lowercase letters, digits and dashes, at most 32
+characters. A device fits its own name to that before joining: `-name
+"Front Desk"` joins as `front-desk`, a machine with no `-name` joins as the
+first label of its hostname, and the Android form shows the fitted name
+(a phone model such as "Pixel 8 Pro" is offered as `pixel-8-pro`).
+
 ## SSO login (OIDC)
 
 Set MNET_OIDC_ISSUER, MNET_OIDC_CLIENT_ID and MNET_OIDC_CLIENT_SECRET
