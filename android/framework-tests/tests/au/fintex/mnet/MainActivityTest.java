@@ -191,6 +191,14 @@ public class MainActivityTest {
    assertEquals("Not connected",text("connectionTitle"));assertTrue(text("status").contains("Join refused while away"));
   }finally{MnetVpnService.lastStatus=null;}
  }
+ @Test public void openSetupFormAndTypedDetailsSurviveRecreation()throws Exception{
+  ((Button)field("setupToggle")).performClick();
+  ((EditText)activity.findViewById(R.id.network_name)).setText("typed-before-rotation");
+  controller.recreate();activity=controller.get();
+  assertEquals("typed-before-rotation",((EditText)activity.findViewById(R.id.network_name)).getText().toString());
+  assertEquals("setup form collapsed while it was being filled in",android.view.View.VISIBLE,((android.view.View)field("setupFields")).getVisibility());
+  assertEquals("Hide connection settings",((Button)field("setupToggle")).getText().toString());
+ }
  @Test public void privacySupportRequiresUserActionAndDoesNotAttachSecrets() {
   ((Button)activity.findViewById(R.id.privacy_support_button)).performClick();
   android.app.AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();

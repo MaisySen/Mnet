@@ -153,6 +153,17 @@ public class MainActivity extends Activity {
         Button privacy = AppUi.button(root, "Privacy and support", false);
         privacy.setId(R.id.privacy_support_button);
         privacy.setOnClickListener(v -> showPrivacySupport());
+        // Android restores the typed field text itself. Keep the form that holds
+        // it open too, or a rotation mid-entry looks like the details were lost.
+        if (saved != null && saved.getBoolean(STATE_SETUP_OPEN)) setSetupOpen(true);
+    }
+
+    private static final String STATE_SETUP_OPEN = "setup_open";
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putBoolean(STATE_SETUP_OPEN, setupFields.getVisibility() == android.view.View.VISIBLE);
     }
 
     private void setSetupOpen(boolean open) {
