@@ -32,6 +32,7 @@ Every step ends as `PASS`, `FAIL` or `SKIPPED (reason)`. All steps run even afte
 | `selftest` | Every `scripts/test-*.py` and gate self-test (`scripts/test-local-gates.sh`, `scripts/test-fuzz-gates.sh`, `scripts/test-release-build.sh`). | python3; javac for three Android policy matrices |
 | `node` | Every `scripts/*.test.mjs` and `prototype/*.test.mjs`. | node |
 | `source` | Android viewer-lifecycle and VPN-log source checks, Shared Desk flag refusal. | python3, go |
+| `native` | The generated systemd unit under `systemd-analyze verify`, daemon state ownership, and CLI peer-status evidence from built binaries. | go, python3; Linux with systemd-analyze for the unit |
 | `android` | `scripts/test-android-policy.sh`, both modes of `scripts/test-android-framework.sh`, layout rendering. | javac; mvn; `ANDROID_HOME` for rendering |
 | `go` | `scripts/local-gates.sh` and the 30 repetition trace race isolation. | go, network access to the Go vulnerability database |
 | `release` | The release matrix compiles (stamped `-dirty` when the tree is not a commit). | go, git, sha256sum |

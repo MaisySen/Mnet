@@ -194,6 +194,29 @@ plan() {
     needs python3 source:android-vpn-logs python3 scripts/check-android-vpn-logs.py
     needs "python3 go" source:desk-flags python3 scripts/desk-flags-validation.py
 
+    # Built binaries against local fixtures only, with the same commands as
+    # the CI go job: the generated systemd unit, and CLI peer-status evidence.
+    if [ "$(uname -s)" != Linux ]; then
+        skip native:systemd-unit 'needs Linux with systemd-analyze'
+    else
+        # shellcheck disable=SC2016 # $1 belongs to the inner sh
+        needs "go python3 systemd-analyze" native:systemd-unit sh -c '
+            set -eu
+            go test -race -count=3 ./cmd/mnetd -run "TestLinuxService|TestUnixDaemonState"
+            go build -o "$1/mnetd-unit" ./cmd/mnetd
+            "$1/mnetd-unit" -state /var/lib/mnet-fixture -service print-unit >"$1/mnetd.service"
+            systemd-analyze verify "$1/mnetd.service"
+            python3 scripts/check-linux-unit.py "$1/mnetd-unit"
+            python3 scripts/check-daemon-ownership.py "$1/mnetd-unit"
+        ' sh "$LOG_DIR"
+    fi
+    # shellcheck disable=SC2016 # $1 belongs to the inner sh
+    needs "go python3" native:status-evidence sh -c '
+        set -eu
+        go build -o "$1/mnet-status-evidence" ./cmd/mnet
+        python3 scripts/status-evidence-validation.py "$1/mnet-status-evidence"
+    ' sh "$LOG_DIR"
+
     # Android without a device: plain JVM, then Robolectric simulations.
     needs "javac java" android:jvm-policy sh scripts/test-android-policy.sh
     needs "mvn java python3" android:framework sh scripts/test-android-framework.sh

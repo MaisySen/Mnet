@@ -116,7 +116,8 @@ exits 2
 verify sh scripts/verify.sh --list
 exits 0
 for name in workflow:invariants selftest:test-local-gates.sh selftest:test-source-gate.py \
-    node:model.test.mjs android:jvm-policy android:framework android:framework-vpn \
+    node:model.test.mjs native:systemd-unit native:status-evidence \
+    android:jvm-policy android:framework android:framework-vpn \
     go:local-gates go:trace-race-30x x11:session release:build-matrix device:acceptance; do
     has "$name"
 done
