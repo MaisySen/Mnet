@@ -35,7 +35,7 @@ public class VpnServiceTest {
  }
  private MnetVpnService service;
  @Before public void create(){MnetVpnService.statusPollMillis=20;FakeBuilder.refused=false;FakeBuilder.addresses.clear();FakeBuilder.routes.clear();FakeBuilder.resolvers.clear();Mode.managed=false;service=Robolectric.buildService(MnetVpnService.class).create().get();}
- @After public void destroy()throws Exception{service.onDestroy();awaitWorker();mobile.Mobile.factory=mobile.Node::new;Mode.managed=false;MnetVpnService.statusPollMillis=1000;}
+ @After public void destroy()throws Exception{service.onDestroy();awaitWorker();closerDone();mobile.Mobile.factory=mobile.Node::new;Mode.managed=false;MnetVpnService.statusPollMillis=1000;}
  private Thread worker()throws Exception{java.lang.reflect.Field f=MnetVpnService.class.getDeclaredField("worker");f.setAccessible(true);return(Thread)f.get(service);}
  // Go's Prepare is a native call: interrupting the Java thread does not end it.
  private static boolean heldLikeNative(java.util.concurrent.CountDownLatch release){
@@ -48,6 +48,8 @@ public class VpnServiceTest {
   }finally{if(interrupted)Thread.currentThread().interrupt();}
  }
  private Thread progress()throws Exception{java.lang.reflect.Field f=MnetVpnService.class.getDeclaredField("progress");f.setAccessible(true);return(Thread)f.get(service);}
+ // A stop asked for on the main thread closes the engine on a thread of its own.
+ private void closerDone()throws Exception{java.lang.reflect.Field f=MnetVpnService.class.getDeclaredField("closer");f.setAccessible(true);Thread t=(Thread)f.get(service);if(t!=null){t.join(5000);assertFalse("engine close must finish",t.isAlive());}}
  private void awaitWorker()throws Exception{Thread w=worker();if(w!=null){long end=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);while(w.isAlive()&&System.nanoTime()<end){Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();w.join(5);}assertFalse("worker must exit",w.isAlive());}}
  private void configure(){service.getSharedPreferences("mnet",0).edit().putBoolean(MnetVpnService.VPN_DISCLOSURE_KEY,true).putString("server","https://test.invalid").putString("network","test").apply();}
  private boolean running()throws Exception{java.lang.reflect.Field f=MnetVpnService.class.getDeclaredField("running");f.setAccessible(true);return f.getBoolean(service);}
@@ -87,7 +89,7 @@ public class VpnServiceTest {
    service.onStartCommand(new Intent(),0,1);assertTrue(entered.await(5,java.util.concurrent.TimeUnit.SECONDS));
    // Duplicate active start must not create a competing worker.
    service.onStartCommand(new Intent(),0,2);assertEquals(1,created.get());
-   assertEquals(Service.START_NOT_STICKY,service.onStartCommand(new Intent().setAction("disconnect"),0,3));assertTrue(node.closed);assertNull(MnetVpnService.currentNode());
+   assertEquals(Service.START_NOT_STICKY,service.onStartCommand(new Intent().setAction("disconnect"),0,3));closerDone();assertTrue(node.closed);assertNull(MnetVpnService.currentNode());
    assertEquals(Service.START_NOT_STICKY,service.onStartCommand(new Intent(),0,4));assertEquals(1,created.get());errorContains("Previous VPN worker is still stopping");
   }finally{release.countDown();awaitWorker();}
   assertFalse(running());assertNull(MnetVpnService.currentNode());
@@ -106,7 +108,7 @@ public class VpnServiceTest {
   try{
    service.onStartCommand(null,0,1);assertTrue(entered.await(5,java.util.concurrent.TimeUnit.SECONDS));assertSame(blocked,MnetVpnService.currentNode());
    if(revoke)service.onRevoke();else service.onDestroy();
-   assertTrue(blocked.closed);assertNull(MnetVpnService.currentNode());assertFalse(running());assertTrue(Shadows.shadowOf(service).isStoppedBySelf());
+   closerDone();assertTrue(blocked.closed);assertNull(MnetVpnService.currentNode());assertFalse(running());assertTrue(Shadows.shadowOf(service).isStoppedBySelf());
    // The gate belongs to the process, not only the stopped service instance.
    assertEquals(Service.START_NOT_STICKY,replacement.onStartCommand(null,0,1));assertEquals(1,creates.get());
    release.countDown();awaitWorker();assertEquals(0,starts.get());
@@ -355,25 +357,51 @@ public class VpnServiceTest {
    assertEquals("tapping the notification would close the page in use",0,launch.getFlags()&(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_CLEAR_TASK));
   }
  }
+ // Android gives the main thread seconds, not as long as the engine takes to stop.
+ // A stop asked for on the main thread must not wait there for the engine.
+ @Test public void stoppingDoesNotWaitForTheEngineOnTheMainThread()throws Exception{
+  configure();java.util.concurrent.CountDownLatch closing=new java.util.concurrent.CountDownLatch(1),release=new java.util.concurrent.CountDownLatch(1);
+  java.util.concurrent.atomic.AtomicReference<Thread> closedOn=new java.util.concurrent.atomic.AtomicReference<>();
+  Thread main=Thread.currentThread();
+  mobile.Mobile.factory=()->new mobile.Node(){
+   @Override public void close(){
+    closedOn.compareAndSet(null,Thread.currentThread());closing.countDown();
+    // A slow engine stop. Held only where holding cannot stall this test.
+    if(Thread.currentThread()!=main)heldLikeNative(release);
+    super.close();
+   }
+  };
+  try{
+   service.onStartCommand(null,0,1);assertTrue(awaitPublished("\"status\":\"up\""));
+   assertEquals(Service.START_NOT_STICKY,service.onStartCommand(new Intent().setAction("disconnect"),0,2));
+   assertTrue("the engine was never asked to stop",closing.await(5,java.util.concurrent.TimeUnit.SECONDS));
+   assertNotSame("the engine was stopped on the main thread",main,closedOn.get());
+   // The page is told at once, while the engine is still stopping.
+   assertFalse(running());assertNull(MnetVpnService.currentNode());assertTrue(Shadows.shadowOf(service).isStoppedBySelf());
+   assertEquals("{\"status\":\"down\"}",MnetVpnService.lastStatus());
+   // And no second connection is built on top of an engine that has not finished stopping.
+   assertEquals(Service.START_NOT_STICKY,service.onStartCommand(null,0,3));errorContains("Previous VPN worker is still stopping");
+  }finally{release.countDown();awaitWorker();closerDone();}
+ }
  @Test public void manualNotificationHasDisconnectAndActionStops()throws Exception{
   Notification n=notification();assertNotNull(n.actions);assertEquals(1,n.actions.length);
   Intent action=Shadows.shadowOf(n.actions[0].actionIntent).getSavedIntent();assertEquals("disconnect",action.getAction());
   mobile.Node node=new mobile.Node();node(node);
-  assertEquals(Service.START_NOT_STICKY,service.onStartCommand(action,0,1));assertTrue(node.closed);assertNull(MnetVpnService.currentNode());assertTrue(Shadows.shadowOf(service).isStoppedBySelf());
+  assertEquals(Service.START_NOT_STICKY,service.onStartCommand(action,0,1));closerDone();assertTrue(node.closed);assertNull(MnetVpnService.currentNode());assertTrue(Shadows.shadowOf(service).isStoppedBySelf());
  }
  @Test public void managedNotificationAndStaleActionFollowApiGuard()throws Exception{
   Mode.managed=true;boolean supported=android.os.Build.VERSION.SDK_INT>=29;
   Notification n=notification();assertEquals(supported?0:1,n.actions==null?0:n.actions.length);
   mobile.Node node=new mobile.Node();node(node);
   assertEquals(supported?Service.START_STICKY:Service.START_NOT_STICKY,service.onStartCommand(new Intent().setAction("disconnect"),0,1));
-  assertEquals(!supported,node.closed);assertEquals(!supported,Shadows.shadowOf(service).isStoppedBySelf());
+  closerDone();assertEquals(!supported,node.closed);assertEquals(!supported,Shadows.shadowOf(service).isStoppedBySelf());
   if(supported){assertSame(node,MnetVpnService.currentNode());assertEquals(1,node.statusReads);Intent b=Shadows.shadowOf((Application)service.getApplicationContext()).getBroadcastIntents().get(0);assertTrue(b.getBooleanExtra(MnetVpnService.EXTRA_ALWAYS_ON,false));}
  }
  @Test public void managedStaleActionWithoutNodeDoesNotCrash()throws Exception{
   Mode.managed=true;assertEquals(android.os.Build.VERSION.SDK_INT>=29?Service.START_STICKY:Service.START_NOT_STICKY,service.onStartCommand(new Intent().setAction("disconnect"),0,1));assertNull(MnetVpnService.currentNode());
  }
  @Test public void managedSystemRevokeStillCleansUp()throws Exception{
-  Mode.managed=true;mobile.Node node=new mobile.Node();node(node);service.onRevoke();assertTrue(node.closed);assertNull(MnetVpnService.currentNode());assertTrue(Shadows.shadowOf(service).isStoppedBySelf());
+  Mode.managed=true;mobile.Node node=new mobile.Node();node(node);service.onRevoke();closerDone();assertTrue(node.closed);assertNull(MnetVpnService.currentNode());assertTrue(Shadows.shadowOf(service).isStoppedBySelf());
  }
  @Test public void upRequiresExplicitDNSListenerReadiness()throws Exception{
   java.lang.reflect.Method m=MnetVpnService.class.getDeclaredMethod("checkedConnectionStatus",String.class);m.setAccessible(true);
@@ -398,7 +426,7 @@ public class VpnServiceTest {
  @Test public void managedStaleActionCannotAdvertiseUnavailableDNS()throws Exception{
   Mode.managed=true;mobile.Node failed=new mobile.Node(){@Override public String status(){return "{\"status\":\"up\",\"dns_ready\":false}";}};node(failed);
   service.onStartCommand(new Intent().setAction("disconnect"),0,1);
-  assertTrue(failed.closed);assertNull(MnetVpnService.currentNode());
+  closerDone();assertTrue(failed.closed);assertNull(MnetVpnService.currentNode());
   if(android.os.Build.VERSION.SDK_INT>=29)errorContains("Private DNS is unavailable");
  }
 }

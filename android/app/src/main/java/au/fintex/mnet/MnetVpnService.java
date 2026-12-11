@@ -234,6 +234,21 @@ public class MnetVpnService extends VpnService {
     }
 
     private volatile Thread progress;
+    private volatile Thread closer;
+
+    // Stopping the engine waits for its loops and its tunnel to finish. Android
+    // allows the main thread seconds before it reports the app as not responding,
+    // so a stop asked for there closes the engine on a thread of its own. The
+    // worker closes it as well before it lets the next run begin.
+    private void closeAside(Node stopping) {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            stopping.close();
+            return;
+        }
+        Thread closing = new Thread(stopping::close, "mnet-vpn-close");
+        closer = closing;
+        closing.start();
+    }
 
     // Prepare blocks until the control server answers, and for up to 90 seconds
     // while an administrator approves this device. Publish the engine's own
@@ -373,7 +388,7 @@ public class MnetVpnService extends VpnService {
         // The next Connect is refused until this worker has exited. Wake it from
         // its status interval instead of leaving that refusal up for a second.
         if (stopped != null && stopped != Thread.currentThread()) stopped.interrupt();
-        if (stopping != null) stopping.close();
+        if (stopping != null) closeAside(stopping);
         clearRunMark();
         stopForeground(true);
         stopSelf();
