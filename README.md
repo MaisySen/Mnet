@@ -31,7 +31,7 @@ The control-plane operator sees device identities, addresses, endpoints and topo
 
 ## Build and try locally (engineering only)
 
-Use the Go version pinned in [go.mod](go.mod), currently Go 1.26.11. Linux needs `iproute2` and access to `/dev/net/tun`; macOS needs a supported utun interface; Windows needs `wintun.dll` beside the daemon. Interface setup requires root or the appropriate administrative capabilities. Native build/CI does not imply every platform's VPN setup has passed.
+Use the Go version pinned in [go.mod](go.mod), currently Go 1.26.12. Linux needs `iproute2` and access to `/dev/net/tun`; macOS needs a supported utun interface; Windows needs `wintun.dll` beside the daemon. Interface setup requires root or the appropriate administrative capabilities. Native build/CI does not imply every platform's VPN setup has passed.
 
 ```sh
 go build -o mnet-control ./cmd/mnet-control
