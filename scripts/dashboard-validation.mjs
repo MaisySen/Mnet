@@ -661,8 +661,76 @@ try{
  await until(()=>js(`location.pathname==='/admin' && document.querySelector('#login') && getComputedStyle(document.querySelector('#login')).display!=='none'`),'second fixture sign-in from /admin/');
  await js(`document.querySelector('#pw').value='local-browser-fixture';document.querySelector('#loginBtn').click()`);
  await until(()=>js(`!document.querySelector('#app').classList.contains('hidden') && stateFresh`),'second fixture signed in');
+
+ // First run without a default network: nothing works until a network
+ // exists, and the page must say so. Every control that depends on a network
+ // is disabled with its reason in visible text, and no select is an empty box.
+ const emptyState=`(()=>{
+  const visible=node=>!!node && getComputedStyle(node).display!=='none' && node.getBoundingClientRect().height>0;
+  const start=document.querySelector('#noNetworks'),problems=[];
+  if(!visible(start) || !/no network/i.test(start.textContent) || !/create/i.test(start.textContent))problems.push('no empty-state explanation');
+  for(const id of ['keyNet','aclNet','memberNet']){const select=document.getElementById(id);if(!select.disabled || select.options.length!==1 || select.selectedOptions[0].textContent!=='No networks yet')problems.push(id+' is an empty or enabled box');}
+  for(const [control,message] of [['#newKey button','#newKeyMsg'],['#aclReload','#aclMsg'],['#aclSave','#aclMsg'],['#aclText','#aclMsg'],['#memberRead','#memberMsg'],['#memberGrant button','#memberMsg']]){
+   if(!document.querySelector(control).disabled)problems.push(control+' is enabled with no network');
+   const reason=document.querySelector(message);if(!visible(reason) || !/Create a network first/.test(reason.textContent))problems.push(control+' gives no visible reason');
+  }
+  if(document.querySelector('#netName').disabled || document.querySelector('#newNet button').disabled)problems.push('network creation is disabled');
+  return problems;
+ })()`;
+ const emptyProblems=await js(emptyState);
+ if(emptyProblems.length)throw new Error('zero-network dashboard is unexplained: '+emptyProblems.join('; '));
+ await js(`document.querySelector('#noNetworksGo').click()`);
+ if(!await js(`document.activeElement.id==='netName'`))throw new Error('empty-state action does not lead to the network name field');
+ for(const [width,height,scale] of [[360,800,''],[412,915,''],[320,720,'200%']]){
+  await cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:true});
+  await js(`document.documentElement.style.fontSize=${JSON.stringify(scale)};document.querySelector('#noNetworks').scrollIntoView({block:'start'})`);
+  const fit=await js(`(()=>{const b=document.querySelector('#noNetworksGo').getBoundingClientRect();return {page:document.documentElement.scrollWidth,left:Math.round(b.left),right:Math.round(b.right),height:Math.round(b.height),selects:['keyNet','aclNet','memberNet'].map(id=>Math.round(document.getElementById(id).getBoundingClientRect().right))};})()`);
+  if(!(fit.page<=width && fit.left>=0 && fit.right<=width && fit.height>=44 && fit.selects.every(right=>right<=width)))throw new Error('zero-network dashboard does not fit '+width+'px'+(scale?' at '+scale+' text':'')+': '+JSON.stringify(fit));
+  await shot('dashboard-no-networks-'+width+(scale?'-large':''),true);
+  await js(`document.querySelector('#policySection').scrollIntoView({block:'start'})`);
+  await shot('dashboard-no-networks-policy-'+width+(scale?'-large':''),true);
+  // "No approved nodes." is an empty-state line, not a device record title.
+  if(!scale){const weights=await js(`({empty:getComputedStyle(document.querySelector('#nodes tbody td')).fontWeight,size:getComputedStyle(document.querySelector('#nodes tbody td')).fontSize,text:document.querySelector('#nodes tbody td').textContent})`);
+   if(!(weights.text==='No approved nodes.' && Number(weights.empty)<=400 && weights.size==='14px'))throw new Error('empty device list is styled as a record title at '+width+'px: '+JSON.stringify(weights));}
+ }
+ await cdp('Emulation.clearDeviceMetricsOverride');
+ await js(`document.documentElement.style.fontSize='';window.scrollTo(0,0)`);
+
+ // Refresh with unchanged data must still confirm that it happened, in text
+ // a screen reader announces. The 10-second background refresh stays silent.
+ if(await js(`document.querySelector('#refreshMsg').textContent`))throw new Error('refresh confirmation shown before any refresh');
+ await js(`window.beforeRefresh=JSON.stringify(state.networks);document.querySelector('#refresh').click()`);
+ await until(()=>js(`/^Dashboard refreshed at \\d/.test(document.querySelector('#refreshMsg').textContent)`),'manual refresh confirmed');
+ if(!await js(`(()=>{const m=document.querySelector('#refreshMsg'),r=m.getBoundingClientRect();return m.getAttribute('aria-live')==='polite' && m.getAttribute('role')==='status' && r.height>0 && r.width>0 && getComputedStyle(m).visibility==='visible' && JSON.stringify(state.networks)===beforeRefresh;})()`))throw new Error('refresh confirmation is not a visible polite live region');
+ await js(`window.refreshNote=document.querySelector('#refreshMsg').firstChild;(async()=>{await load();})()`);
+ await until(()=>js(`stateFresh`),'background refresh');
+ if(!await js(`document.querySelector('#refreshMsg').firstChild===refreshNote`))throw new Error('background refresh rewrote the refresh confirmation');
+ await cdp('Emulation.setDeviceMetricsOverride',{width:320,height:720,deviceScaleFactor:1,mobile:true});
+ await js(`document.documentElement.style.fontSize='200%';window.scrollTo(0,0)`);
+ if(!await js(`document.documentElement.scrollWidth<=320 && document.querySelector('#refreshMsg').getBoundingClientRect().right<=320`))throw new Error('refresh confirmation overflows enlarged phone text');
+ await shot('dashboard-refresh-confirmed-320-large',true);
+ await cdp('Emulation.clearDeviceMetricsOverride');
+ await js(`document.documentElement.style.fontSize=''`);
+ // A failed refresh must not leave a stale "refreshed" claim on screen.
+ await js(`window.refreshFetch=fetch;fetch=(input,options)=>input==='/admin/api/state'?Promise.resolve(new Response('{}',{status:503})):refreshFetch(input,options);document.querySelector('#refresh').click()`);
+ await until(()=>js(`!document.querySelector('#stateReadFeedback').classList.contains('hidden')`),'failed manual refresh reported');
+ if(await js(`document.querySelector('#refreshMsg').textContent`))throw new Error('failed refresh left a refreshed confirmation');
+ await js(`fetch=refreshFetch;document.querySelector('#stateReadRetry').click()`);
+ await until(()=>js(`stateFresh && document.querySelector('#stateReadFeedback').classList.contains('hidden')`),'refresh recovered');
+
  await js(`document.querySelector('#netName').value='queue';document.querySelector('#newNet').requestSubmit()`);
  await until(()=>js(`state.networks.some(network=>network.name==='queue') && document.querySelector('#nets tbody').textContent.includes('queue')`),'queue network created');
+ // The first network turns the dependent sections on and removes the reasons.
+ await until(()=>js(`!document.querySelector('#aclText').disabled && aclTarget`),'policy editor enabled by the first network');
+ const filled=await js(`(()=>{
+  const problems=[];
+  if(getComputedStyle(document.querySelector('#noNetworks')).display!=='none')problems.push('empty-state explanation still shown');
+  for(const id of ['keyNet','aclNet','memberNet']){const select=document.getElementById(id);if(select.disabled || select.options.length!==1 || select.selectedOptions[0].textContent!=='queue' || !select.value)problems.push(id+' not usable');}
+  for(const control of ['#newKey button','#aclReload','#aclSave','#memberRead','#memberGrant button'])if(document.querySelector(control).disabled)problems.push(control+' still disabled');
+  for(const message of ['#newKeyMsg','#aclMsg','#memberMsg'])if(/Create a network first/.test(document.querySelector(message).textContent))problems.push(message+' still says to create a network');
+  return problems;
+ })()`);
+ if(filled.length)throw new Error('first network did not enable the dashboard: '+filled.join('; '));
 
  // A full approval queue refuses the next keyless join. The operator must be
  // able to read why on the page, and when unanswered requests go away.

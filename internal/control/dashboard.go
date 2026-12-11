@@ -123,7 +123,7 @@ const dashboardHTML = `<!doctype html>
   #pending tbody tr,#nodes tbody tr,#keys tbody tr,#members tbody tr{display:block;border:1px solid rgb(0 0 0 / .09);border-radius:10px;background:#f5f5f7;padding:16px;margin-bottom:16px}
   #pending td,#nodes td,#keys td,#members td{display:block;min-width:0;max-width:none;border:0;padding:0 0 16px;overflow-wrap:anywhere}
   #pending td:last-child,#nodes td:last-child,#keys td:last-child,#members td:last-child{padding-bottom:0}
-  #pending td:first-child,#nodes td:first-child{font-size:1rem;font-weight:650}
+  #pending td:first-child:not([colspan]),#nodes td:first-child:not([colspan]){font-size:1rem;font-weight:650}
   .record-label{display:block;font-size:.75rem;font-weight:650;color:#5a5a5f;margin-bottom:6px;line-height:1.5}
   #pending .row-actions,#nodes .row-actions,#keys .row-actions,#members .row-actions{display:flex;flex-wrap:wrap;gap:8px;min-width:0;white-space:normal}
   .row-actions button{flex:1 1 120px;min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;margin:0}
@@ -133,7 +133,7 @@ const dashboardHTML = `<!doctype html>
 <body>
 <header>
 <div><svg aria-hidden="true" width="40" height="40" style="display:block;margin-bottom:12px" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><g transform="translate(0 0.75)"><polyline points="20,79 20,39 50,67 80,39 80,79" fill="none" stroke="#1D1D1F" stroke-width="21" stroke-linecap="round" stroke-linejoin="round"/><circle cx="50" cy="20" r="11" fill="#FF6A1A"/></g></svg><div class="eyebrow">Mnet / Operator</div><h1>Network dashboard</h1></div>
-<div><button class="ghost hidden" id="refresh">Refresh</button> <button class="ghost hidden" id="logout">Sign out</button></div>
+<div><button class="ghost hidden" id="refresh">Refresh</button> <button class="ghost hidden" id="logout">Sign out</button><div class="muted" id="refreshMsg" role="status" aria-live="polite" style="overflow-wrap:anywhere"></div></div>
 </header>
 <noscript><main><section><h2>JavaScript is required</h2><p class="muted">The operator dashboard cannot sign in or show networks without JavaScript. Turn JavaScript on for this site, then reload this page.</p><p><a href="/" style="display:inline-block;padding:13px 0">Back to Mnet</a></p></section></main></noscript>
 <div id="login" class="hidden">
@@ -147,6 +147,7 @@ const dashboardHTML = `<!doctype html>
 <main id="app" class="hidden"><fieldset id="dashboardControls" style="border:0;min-width:0;padding:0;margin:0" aria-label="Dashboard controls">
 <div class="overview"><p class="eyebrow">Control service</p><h2 id="overviewHeading" tabindex="-1">Network overview</h2><p class="muted">Inspect and manage this Mnet control service. Device approval, account membership and current connectivity are separate.</p></div>
 <nav class="admin-nav" aria-label="Dashboard sections"><a href="#networkSection">Networks</a><a href="#approvalSection">Approvals</a><a href="#nodeSection">Devices</a><a href="#keySection">Auth keys</a><a href="#membershipSection">Account access</a><a href="#policySection">ACL policy</a></nav>
+<section id="noNetworks" class="hidden" aria-labelledby="noNetworksHeading"><h2 id="noNetworksHeading">Create a network to start</h2><p class="muted">This control service has no network yet. Devices join a network by its name. Auth keys, account access and ACL policy each belong to one network, so those sections stay disabled until you create one.</p><button id="noNetworksGo" type="button">Name the first network</button></section>
 <div id="rowActionPanel" class="hidden" style="padding:16px 0"><p id="rowActionMsg" class="muted" role="status" aria-live="polite" tabindex="-1"></p><button id="rowActionInspect" class="ghost hidden" type="button">Inspect action result</button></div>
 <section id="networkSection">
 <h2>Networks</h2>
@@ -214,16 +215,20 @@ const api = async (path, body) => {
 let viewGeneration=0, stateRequest=0, signingOut=false, memberRequest=0;
 function clearGrant(){ $('#grantIssuer').value=''; $('#grantSubject').value=''; $('#grantVerified').checked=false; $('#grantDetails').open=false; }
 let memberOperation=null;
+// With no network there is nothing these sections can act on. Each says so
+// in its own status line, because a disabled control explains nothing.
+const needNetwork={newKeyMsg:'Create a network first. An auth key belongs to one network.',memberMsg:'Create a network first. Account access is granted for one network.',aclMsg:'Create a network first. A policy belongs to one network.'};
+function noNetworks(){return !!state && !(state.networks||[]).length;}
 function lockMembership(){
-  const locked=!!memberOperation;
+  const none=noNetworks(), locked=!!memberOperation || none;
   $('#memberGrant').setAttribute('aria-busy',String(!!memberOperation?.busy));
-  $('#memberNet').disabled=locked;$('#memberRead').disabled=!!memberOperation?.busy;
+  $('#memberNet').disabled=locked;$('#memberRead').disabled=!!memberOperation?.busy || none;
   for(const field of $('#memberGrant').elements)field.disabled=locked;
   for(const button of document.querySelectorAll('#members button'))button.disabled=locked;
 }
 function resetMembership(){memberOperation=null;lockMembership();}
 function clearMembers(){ memberRequest++; $('#members tbody').replaceChildren(); $('#memberMsg').textContent=''; }
-function showLogin(){ const ended=!!state; $('#logoutFeedback').classList.add('hidden');$('#logoutMsg').textContent='';viewGeneration++; clearRowAction(); clearCreateForms(); clearACL(); resetMembership(); clearMembers(); clearGrant(); state=null;stateFresh=false;$('#dashboardControls').disabled=false;$('#stateReadFeedback').classList.add('hidden');$('#stateReadMsg').textContent=''; $('#pw').value=''; $('#login').classList.remove('hidden'); $('#app').classList.add('hidden'); $('#refresh').classList.add('hidden'); $('#logout').classList.add('hidden'); for(const selector of ['#nets tbody','#nodes tbody','#keys tbody','#pending tbody']) $(selector).innerHTML=''; $('#aclText').value=''; for(const selector of ['#keyNet','#aclNet','#memberNet']) $(selector).innerHTML=''; if(ended)$('#loginMsg').textContent='Your operator session ended. Sign in again to continue.'; $('#pw').focus(); }
+function showLogin(){ const ended=!!state; $('#refreshMsg').textContent=''; $('#logoutFeedback').classList.add('hidden');$('#logoutMsg').textContent='';viewGeneration++; clearRowAction(); clearCreateForms(); clearACL(); resetMembership(); clearMembers(); clearGrant(); state=null;stateFresh=false;$('#dashboardControls').disabled=false;$('#stateReadFeedback').classList.add('hidden');$('#stateReadMsg').textContent=''; $('#pw').value=''; $('#login').classList.remove('hidden'); $('#app').classList.add('hidden'); $('#refresh').classList.add('hidden'); $('#logout').classList.add('hidden'); for(const selector of ['#nets tbody','#nodes tbody','#keys tbody','#pending tbody']) $(selector).innerHTML=''; $('#aclText').value=''; for(const selector of ['#keyNet','#aclNet','#memberNet']) $(selector).innerHTML=''; if(ended)$('#loginMsg').textContent='Your operator session ended. Sign in again to continue.'; $('#pw').focus(); }
 
 function showApp(){ const entering=$('#app').classList.contains('hidden'); $('#login').classList.add('hidden'); $('#app').classList.remove('hidden'); $('#refresh').classList.remove('hidden'); $('#logout').classList.remove('hidden'); if(entering) $('#overviewHeading').focus(); }
 function esc(s){ const d=document.createElement('div'); d.textContent=s==null?'':String(s); return d.innerHTML.replaceAll('"','&quot;').replaceAll("'",'&#39;'); }
@@ -328,8 +333,10 @@ function render(){
       const label=document.createElement('span');label.className='record-label';label.setAttribute('aria-hidden','true');label.textContent=headers[index];cell.prepend(label);
     }}
   }
+  const none=!nets.length;
+  $('#noNetworks').classList.toggle('hidden',!none);
   const selectedKey=$('#keyNet').value;
-  $('#keyNet').replaceChildren(...nets.map(n=>new Option(n.name,n.id)));
+  $('#keyNet').replaceChildren(...(none?[new Option('No networks yet','')]:nets.map(n=>new Option(n.name,n.id))));
   if(nets.some(n=>n.id===selectedKey)) $('#keyNet').value=selectedKey;
   const selectedACL=$('#aclNet').value;
   $('#aclNet').innerHTML = $('#keyNet').innerHTML;
@@ -342,7 +349,17 @@ function render(){
     $('#memberNet').value=memberOperation.network;
   }else if($('#memberNet').value!==selectedMember){ clearMembers(); clearGrant(); }
   lockMembership();
-  if($('#aclNet').value!==aclReadFor) loadACL();
+  if(!createStates.newKey.busy && !createStates.newKey.uncertain)enableCreateForm('newKey',!none);
+  if(none){
+    if(!aclNone){clearACL();aclNone=true;}
+    $('#aclNet').disabled=true;$('#aclReload').disabled=true;
+  }else if(aclNone){aclNone=false;$('#aclNet').disabled=false;$('#aclReload').disabled=false;}
+  for(const [id,reason] of Object.entries(needNetwork)){
+    const message=$('#'+id);
+    if(none){if(message.textContent!==reason)message.textContent=reason;}
+    else if(message.textContent===reason)message.textContent='';
+  }
+  if(!none && $('#aclNet').value!==aclReadFor) loadACL();
   lockRowActions();
   requestedRow()?.classList.add('requested');
   if(focusedAction){
@@ -428,8 +445,8 @@ $('#memberGrant').onsubmit=async event=>{
   if(current())await changeMembership(network,issuer,subject,true,generation,request);
 };
 $('#memberRead').onclick=loadMembers;
-let aclRequest=0, aclTarget='', aclReadFor='', aclDirty=false, aclSaving=false;
-function clearACL(){aclRequest++;aclTarget='';aclReadFor='';aclDirty=false;aclSaving=false;$('#aclText').value='';$('#aclText').disabled=true;$('#aclText').removeAttribute('aria-invalid');$('#aclSave').disabled=true;$('#aclReload').disabled=false;$('#aclNet').disabled=false;$('#aclMsg').textContent='';}
+let aclRequest=0, aclTarget='', aclReadFor='', aclDirty=false, aclSaving=false, aclNone=false;
+function clearACL(){aclNone=false;aclRequest++;aclTarget='';aclReadFor='';aclDirty=false;aclSaving=false;$('#aclText').value='';$('#aclText').disabled=true;$('#aclText').removeAttribute('aria-invalid');$('#aclSave').disabled=true;$('#aclReload').disabled=false;$('#aclNet').disabled=false;$('#aclMsg').textContent='';}
 async function loadACL(){
   if(signingOut || !state || aclSaving)return;
   const generation=viewGeneration, request=++aclRequest, id=$('#aclNet').value;
@@ -535,7 +552,13 @@ $('#loginBtn').onclick = async ()=>{
 };
 $('#pw').addEventListener('input',()=>$('#pw').removeAttribute('aria-invalid'));
 $('#pw').addEventListener('keydown', e=>{ if(e.key==='Enter') $('#loginBtn').click(); });
-$('#refresh').onclick = load;
+// A refresh that changes nothing on screen still has to confirm it ran. Only
+// the button says so; the background refresh must not talk every ten seconds.
+$('#refresh').onclick = async ()=>{
+  $('#refreshMsg').textContent='';
+  if(await load()===true)$('#refreshMsg').textContent='Dashboard refreshed at '+new Date().toLocaleTimeString()+'.';
+};
+$('#noNetworksGo').onclick=()=>{$('#netName').scrollIntoView({block:'center'});$('#netName').focus({preventScroll:true});};
 async function signOut(){
   if(signingOut)return;
   const generation=++viewGeneration;signingOut=true;
