@@ -152,7 +152,7 @@ func dialCapabilities(conn net.Conn, nodeName string, verify func(HelloReply, ne
 		return nil, fmt.Errorf("session: protocol version %d, want %d", rep.Version, protoVersion)
 	}
 	if !rep.Accepted {
-		return nil, fmt.Errorf("session: refused: %s", remoteReasonText(rep.Reason))
+		return nil, &RefusedError{Reason: remoteReasonText(rep.Reason)}
 	}
 	if attended && !rep.AttendedView {
 		return nil, errors.New("session: host does not support required attended viewing")
@@ -166,6 +166,13 @@ func dialCapabilities(conn net.Conn, nodeName string, verify func(HelloReply, ne
 	success = true
 	return m, nil
 }
+
+// RefusedError is the host's explicit answer to a hello: it read the request
+// and declined it. It is a decision, not a transport failure, so a caller
+// must not treat it as a reason to dial again. Reason is bounded host text.
+type RefusedError struct{ Reason string }
+
+func (e *RefusedError) Error() string { return "session: refused: " + e.Reason }
 
 // remoteReasonText bounds explanation text written by the other endpoint
 // before it becomes local error text. A reply may fill a 1 MiB frame and carry

@@ -309,37 +309,11 @@ func sessionConnect(peer, saveDir, sendPath string) {
 	lines := make(chan string, 16)
 	go func() { defer cancel(); scanSessionLines(ctx, os.Stdin, os.Stdout, lines) }()
 
-	backoff := 500 * time.Millisecond
-	first := true
 	sentFile := false
-	for {
-		if !first {
-			fmt.Printf("\nreconnecting in %s...\n", backoff)
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(backoff):
-			}
-			backoff *= 2
-			if backoff > 15*time.Second {
-				backoff = 15 * time.Second
-			}
-		}
-		m, err := dialSessionTryAuthorizedContext(ctx, access, name)
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			if access.denied.Load() {
-				fmt.Println("session ended: current peer authorization unavailable or changed")
-				return
-			}
-			fmt.Printf("session connect failed: %v\n", err)
-			first = false
-			continue
-		}
-		backoff = 500 * time.Millisecond
-		first = false
+	dial := func(ctx context.Context) (*session.Mux, error) {
+		return dialSessionTryAuthorizedContext(ctx, access, name)
+	}
+	serve := func(m *session.Mux) bool {
 		fmt.Printf("session to %s established (chat lines go to the host; ctrl-c ends)\n", peer)
 		v := session.ConnectViewer(m)
 		wireViewerAuthorized(v, name, saveDir, access)
@@ -360,29 +334,94 @@ func sessionConnect(peer, saveDir, sendPath string) {
 		// Pump chat until the session drops or stdin closes. A drop
 		// loops back to a redial; the host sends a fresh keyframe, so
 		// the picture resumes on its own.
-		dead := false
-		for !dead {
+		for {
 			select {
 			case <-ctx.Done():
 				m.Close()
 				fmt.Println("\nsession ended")
-				return
+				return false
 			case line := <-lines:
 				if ctx.Err() != nil {
 					m.Close()
-					return
+					return false
 				}
 				if !access.check() {
 					m.Close()
-					return
+					return false
 				}
 				if err := v.SendChat(name, line); err != nil {
 					fmt.Printf("\nchat failed: %v\n", err)
 				}
 			case <-m.Closed():
 				fmt.Println("\nconnection lost")
-				dead = true
+				return true
 			}
+		}
+	}
+	if err := sessionConnectLoop(ctx, os.Stdout, dial, access.denied.Load, sessionConnectPause, serve); err != nil {
+		fatal(sessionConnectFailure(err))
+	}
+}
+
+// sessionConnectFailure is the one-line reason a connect run ended in error.
+func sessionConnectFailure(err error) string {
+	var refused *session.RefusedError
+	if errors.As(err, &refused) {
+		return "the host refused this session, not retrying: " + refused.Reason
+	}
+	return err.Error()
+}
+
+func sessionConnectPause(ctx context.Context, wait time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(wait):
+		return true
+	}
+}
+
+// sessionConnectLoop owns the redial policy of `mnet session connect`. Only a
+// failed transport is redialed; a host refusal is returned as the run's error.
+// serve runs one established session and reports whether its transport was
+// lost (redial) rather than ended by this side. pause reports false once the
+// run is canceled.
+func sessionConnectLoop(ctx context.Context, out io.Writer, dial func(context.Context) (*session.Mux, error), denied func() bool, pause func(context.Context, time.Duration) bool, serve func(*session.Mux) bool) error {
+	backoff := 500 * time.Millisecond
+	first := true
+	for {
+		if !first {
+			fmt.Fprintf(out, "\nreconnecting in %s...\n", backoff)
+			if !pause(ctx, backoff) {
+				return nil
+			}
+			backoff *= 2
+			if backoff > 15*time.Second {
+				backoff = 15 * time.Second
+			}
+		}
+		first = false
+		m, err := dial(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			if denied() {
+				fmt.Fprintln(out, "session ended: current peer authorization unavailable or changed")
+				return nil
+			}
+			// The host answered and declined. Asking again would only repeat the
+			// question (an attended host is prompted on every hello).
+			var refused *session.RefusedError
+			if errors.As(err, &refused) {
+				return err
+			}
+			fmt.Fprintf(out, "session connect failed: %v\n", err)
+			continue
+		}
+		backoff = 500 * time.Millisecond
+		if !serve(m) {
+			return nil
 		}
 	}
 }
