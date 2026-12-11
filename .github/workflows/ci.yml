@@ -29,8 +29,10 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: local gate command and failure-propagation self-test (fake tools)
-        run: sh scripts/test-local-gates.sh
+      - name: gate and verify script self-tests (fake tools, nothing compiled)
+        run: |
+          sh scripts/test-local-gates.sh
+          sh scripts/test-verify.sh
       - name: build
         run: go build ./...
       - name: read-only Linux saved-state systemd unit verification
