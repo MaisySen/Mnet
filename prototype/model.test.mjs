@@ -56,6 +56,13 @@ test('device removal has exact confirmation and cannot be replayed through stale
  assert.equal(s.removed,true);assert.equal(s.session,false);assert.equal(s.screen,'devices');
  s=walk(enrolled(),'DETAIL','REMOVE','CANCEL');assert.equal(s.removed,false);assert.equal(s.screen,'device');
 });
+test('signing out and back in cannot restore a removed device',()=>{
+ let s=walk(enrolled(),'DETAIL','REMOVE','CONFIRM_REMOVE'); assert.equal(s.removed,true);
+ s=walk(s,'SETTINGS','SIGN_OUT','SIGN_IN','RETURN','CHOOSE');
+ assert.equal(s.screen,'devices'); assert.equal(s.enrolled,true,'own enrollment is separate from sign-in');
+ assert.equal(s.removed,true,'removal needs fresh authorization, not a new sign-in');
+ assert.equal(walk(s,'DETAIL','CONNECT','REQUEST','HOST_REPLY','VIEW').session,false);
+});
 test('navigation cannot abandon setup or an active session',()=>{
  for(const s of [walk(initial(),'SIGN_IN'),walk(initial(),'SIGN_IN','RETURN','CHOOSE','ADD'),active()]) {
   assert.equal(step(s,'NAV_DEVICES').screen,s.screen);assert.equal(step(s,'NAV_SETTINGS').screen,s.screen);

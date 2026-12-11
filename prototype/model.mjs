@@ -14,7 +14,7 @@ export function step(s, action) {
 }
 function transition(s, action) {
   if (action === 'RESET') return initial(s.scenario);
-  if (action === 'SIGN_OUT') return { ...initial(s.scenario), enrolled: s.enrolled, screen: 'welcome', notice: 'Signed out in this simulation. Existing device enrollment is separate from sign-in; no real account changed.' };
+  if (action === 'SIGN_OUT') return { ...initial(s.scenario), enrolled: s.enrolled, removed: s.removed, screen: 'welcome', notice: 'Signed out in this simulation. Existing device enrollment is separate from sign-in; no real account changed.' };
   if (action === 'MEMBERSHIP_REMOVED') return { ...s, screen: 'blocked', session: false, capture: false, control: false, notice: 'Workspace access was removed. New access is blocked and the simulated session has ended.' };
   if (s.screen === 'blocked') return s;
   if (action === 'NAV_DEVICES' || action === 'NAV_SETTINGS') {
