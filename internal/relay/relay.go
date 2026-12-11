@@ -24,9 +24,14 @@ const (
 	// MaxPacket bounds a single relayed datagram.
 	MaxPacket = 2048
 
+	// PingInterval is how often the hub pings every relay connection. A
+	// client that has heard nothing for well over this long has lost the
+	// path and should reconnect rather than wait for TCP to notice.
+	PingInterval = 45 * time.Second
+
 	writeWait = 10 * time.Second
 	pongWait  = 60 * time.Second
-	pingEvery = 45 * time.Second
+	pingEvery = PingInterval
 	// A short, bounded wait absorbs scheduler bursts without unbounded
 	// queues or holding the hub lock while a destination is slow.
 	forwardQueueWait = 100 * time.Millisecond

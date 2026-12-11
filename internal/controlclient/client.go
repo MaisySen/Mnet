@@ -166,6 +166,11 @@ func (c *Client) ReportEndpoints(ctx context.Context, eps []string) error {
 	return c.do(r, nil)
 }
 
+// relayReadWindow is how long the relay reader waits for any frame. The hub
+// pings every relay.PingInterval, so this allows one lost ping plus the
+// hub's own write deadline before the connection is treated as dead.
+var relayReadWindow = 2*relay.PingInterval + 10*time.Second
+
 // Relay is one live relay connection.
 type Relay struct {
 	ws   *websocket.Conn
@@ -189,17 +194,29 @@ func (c *Client) DialRelay(ctx context.Context, selfPubkey string, onPacket func
 		return nil, transportError{cause: err}
 	}
 	r := &Relay{ws: ws, done: make(chan struct{})}
+	window := relayReadWindow
 	go func() {
 		defer close(r.done)
 		// ReadMessage errors do not close TCP. Release this reader's socket
 		// before Done allows the daemon to reconnect. Repeated Close is safe.
 		defer ws.Close()
 		ws.SetReadLimit(relay.MaxPacket + relay.KeyLen + 16)
+		// TCP alone can take minutes to hours to report a path that went
+		// silent. Any frame from the hub, a ping included, renews the wait.
+		ws.SetReadDeadline(time.Now().Add(window))
+		ws.SetPingHandler(func(data string) error {
+			ws.SetReadDeadline(time.Now().Add(window))
+			// The reply gorilla's default handler sends. A failed write
+			// is left for the next read or Send to report.
+			ws.WriteControl(websocket.PongMessage, []byte(data), time.Now().Add(10*time.Second))
+			return nil
+		})
 		for {
 			mt, msg, err := ws.ReadMessage()
 			if err != nil {
 				return
 			}
+			ws.SetReadDeadline(time.Now().Add(window))
 			if mt != websocket.BinaryMessage || len(msg) < relay.KeyLen+1 {
 				continue
 			}

@@ -433,6 +433,13 @@ change while offline. Maps with no expiry retain their legacy behavior.
 This is not per-packet application-port enforcement. Existing ACLs operate at
 peer-pair and advertised-route visibility level.
 
+The relay hub pings each connection every 45 seconds. A daemon's relay
+reader now ends a connection on which nothing at all, ping or packet, has
+arrived for 100 seconds (two ping intervals plus the hub's write deadline)
+and reconnects, instead of waiting for TCP keepalive to notice a path that
+went silent. A proxy in front of the relay must pass WebSocket pings and
+must not have an idle timeout shorter than the ping interval.
+
 
 ### Local daemon API authentication
 
