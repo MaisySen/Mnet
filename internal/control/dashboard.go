@@ -123,6 +123,7 @@ const dashboardHTML = `<!doctype html>
 <div><svg aria-hidden="true" width="40" height="40" style="display:block;margin-bottom:12px" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><g transform="translate(0 0.75)"><polyline points="20,79 20,39 50,67 80,39 80,79" fill="none" stroke="#1D1D1F" stroke-width="21" stroke-linecap="round" stroke-linejoin="round"/><circle cx="50" cy="20" r="11" fill="#FF6A1A"/></g></svg><div class="eyebrow">Mnet / Operator</div><h1>Network dashboard</h1></div>
 <div><button class="ghost hidden" id="refresh">Refresh</button> <button class="ghost hidden" id="logout">Sign out</button></div>
 </header>
+<noscript><main><section><h2>JavaScript is required</h2><p class="muted">The operator dashboard cannot sign in or show networks without JavaScript. Turn JavaScript on for this site, then reload this page.</p><p><a href="/" style="display:inline-block;padding:13px 0">Back to Mnet</a></p></section></main></noscript>
 <div id="login" class="hidden">
 <div class="eyebrow">Operator access</div><h2>Sign in to manage networks</h2><p class="muted">Use your assigned operator password. Member access is separate.</p><label for="pw">Admin password</label>
 <input id="pw" type="password" placeholder="Admin password" autocomplete="current-password" aria-describedby="loginMsg">
