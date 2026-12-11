@@ -73,7 +73,7 @@ func main() {
 		deskRunFile  = new(deskPathFlag)
 		showVer      = flag.Bool("version", false, "print version and exit")
 		up           = flag.Bool("up", false, "join immediately using saved state, an invite or the flags below")
-		inviteLink   = flag.String("invite", "", "invite link to join with, in double quotes; replaces -server, -network and -auth-key")
+		inviteLink   = flag.String("invite", "", "invite link to join with, in double quotes; replaces -server, -network and -auth-key, implies -up")
 		fakeTun      = flag.Bool("fake-tun", false, "validation rigs: in-memory TUN, no root needed")
 		selfTest     = flag.String("self-test", "", "validation rigs: ping this peer mesh IP and exit")
 		server       = flag.String("server", "", "control plane URL, needed on first join")
@@ -94,6 +94,7 @@ func main() {
 	)
 	flag.Var(deskInspect, "desk-inspect", "read-only Linux X11 geometry/keyboard and public certificate evidence; no approval or listener")
 	flag.Var(deskRunFile, "desk-run", "Linux X11: explicit one-shot Shared Desk engineering run JSON; no daemon/network membership implied")
+	flag.Usage = usage
 	flag.Parse()
 	if deskInspect.seen {
 		if flag.NFlag() != 1 || flag.NArg() != 0 {
@@ -153,6 +154,22 @@ func main() {
 	if err := dispatch(o); err != nil {
 		log.Fatalf("mnetd: %v", err)
 	}
+}
+
+// usage answers -h and a flag that does not parse: how to join first, then
+// every flag.
+func usage() {
+	fmt.Fprint(flag.CommandLine.Output(), `mnetd - the Mnet node daemon (run as root or Administrator)
+
+  mnetd -up -invite "INVITE-LINK" [-name NAME]  (join with the link you were sent; keep the quotes, it contains # and &)
+  mnetd -up -server https://control.example.com -network mynet [-auth-key KEY] [-name NAME]
+  mnetd -up  (start again from the saved state of an earlier join)
+
+Without -up the daemon waits for the mnet command line: mnet up, mnet down, mnet status.
+
+Flags:
+`)
+	flag.PrintDefaults()
 }
 
 // dispatch routes the run: explicit service control, an implicit

@@ -211,3 +211,30 @@ func TestInviteFlagRefusalStartsNothing(t *testing.T) {
 		}
 	}
 }
+
+// `mnetd -h` shows how to join before it lists every flag: the quoted
+// invite form first, the older flags on the line after it.
+func TestDaemonHelpLeadsWithTheInviteForm(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	command, output := inviteDaemonCommand(t, ctx, "-h")
+	if err := command.Run(); err != nil {
+		t.Fatalf("mnetd -h: %v\n%s", err, output.String())
+	}
+	lines := strings.Split(output.String(), "\n")
+	if len(lines) < 4 || !strings.HasPrefix(lines[0], "mnetd - the Mnet node daemon") || lines[1] != "" {
+		t.Fatalf("unexpected start of mnetd -h: %q", lines[:min(len(lines), 4)])
+	}
+	if !strings.HasPrefix(lines[2], `  mnetd -up -invite "INVITE-LINK" [-name NAME]`) || !strings.Contains(lines[2], "quotes") {
+		t.Errorf("first usage line is not the quoted invite form: %q", lines[2])
+	}
+	if !strings.HasPrefix(lines[3], "  mnetd -up -server https://control.example.com -network mynet [-auth-key KEY] [-name NAME]") {
+		t.Errorf("second usage line is not the flag form: %q", lines[3])
+	}
+	// The full flag list still follows.
+	for _, flag := range []string{"\n  -invite string\n", "\n  -state string\n", "\n  -up\n"} {
+		if !strings.Contains(output.String(), flag) {
+			t.Errorf("mnetd -h no longer lists %q", strings.TrimSpace(flag))
+		}
+	}
+}
