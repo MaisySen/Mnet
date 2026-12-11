@@ -69,6 +69,9 @@ func (d *Daemon) refreshPaths() {
 
 func (d *Daemon) applyMapLocked(m *netmap.Map) {
 	m = unexpiredMap(m, time.Now())
+	for i := range m.Peers {
+		m.Peers[i].Routes = acceptedPeerRoutes(m.Peers[i].Routes)
+	}
 	d.deviceMu.RLock()
 	defer d.deviceMu.RUnlock()
 	if d.dev == nil {
@@ -167,6 +170,28 @@ func (d *Daemon) applyMapLocked(m *netmap.Map) {
 	if d.dns != nil {
 		d.dns.Update(m)
 	}
+}
+
+// acceptedPeerRoutes keeps the advertised routes this device will give a
+// peer. Each becomes a WireGuard allowed IP, and a prefix belongs to one peer
+// only, so a route inside the mesh range would move another peer's address
+// (or all of them) to the advertiser. The control plane drops such routes at
+// join, but this device does not rely on that: an older server, or state
+// saved before the filter existed, can still send them. An unparseable entry
+// is dropped too, because the device refuses the whole configuration for it
+// and every peer would lose its update. The result is a new slice; the
+// received map is not modified.
+func acceptedPeerRoutes(routes []string) []string {
+	mesh := netip.MustParsePrefix("100.64.0.0/10")
+	var kept []string
+	for _, raw := range routes {
+		p, err := netip.ParsePrefix(raw)
+		if err != nil || p.Masked().Overlaps(mesh) {
+			continue
+		}
+		kept = append(kept, raw)
+	}
+	return kept
 }
 
 // Never choose an underlay endpoint that the current mesh routes back
