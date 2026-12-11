@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
 	"github.com/jezek/xgb/xtest"
 )
@@ -79,13 +80,21 @@ func (x *x11Host) TypeText(s string) error {
 	return nil
 }
 
-// typeRune presses one rune. Characters missing from the current
+// typeRune presses one rune. A symbol on a key's shifted level is typed with
+// Shift held, since a bare keycode selects the unshifted symbol. Line break
+// and tab are the Return and Tab keys. Characters missing from the current
 // keyboard layout are produced by remapping a spare keycode, the same
 // technique xdotool uses: the remapped keycode is kept and reused for
 // later unmapped characters.
 func (x *x11Host) typeRune(r rune) error {
 	sym := keysymForRune(r)
-	kc := keycodeFor(x.conn, sym)
+	switch r {
+	case '\n':
+		sym = 0xff0d // Return
+	case '\t':
+		sym = 0xff09 // Tab
+	}
+	kc, shifted := keycodeLevelFor(x.conn, sym)
 	if kc == 0 {
 		var err error
 		kc, err = x.remapKeycode(sym)
@@ -93,9 +102,39 @@ func (x *x11Host) typeRune(r rune) error {
 			return err
 		}
 	}
+	var shift byte
+	if shifted {
+		if shift = keycodeFor(x.conn, 0xffe1); shift == 0 { // Shift_L
+			return fmt.Errorf("no Shift keycode in layout")
+		}
+		xtest.FakeInput(x.conn, xproto.KeyPress, shift, 0, x.root, 0, 0, 0)
+	}
 	xtest.FakeInput(x.conn, xproto.KeyPress, kc, 0, x.root, 0, 0, 0)
 	xtest.FakeInput(x.conn, xproto.KeyRelease, kc, 0, x.root, 0, 0, 0)
+	if shifted {
+		xtest.FakeInput(x.conn, xproto.KeyRelease, shift, 0, x.root, 0, 0, 0)
+	}
 	return nil
+}
+
+// keycodeLevelFor finds a key that produces a keysym on its own or with Shift
+// alone. Symbols that exist only on deeper levels count as missing.
+func keycodeLevelFor(c *xgb.Conn, sym xproto.Keysym) (code byte, shifted bool) {
+	setup := xproto.Setup(c)
+	min, max := setup.MinKeycode, setup.MaxKeycode
+	mapping, err := xproto.GetKeyboardMapping(c, min, byte(max-min+1)).Reply()
+	if err != nil {
+		return 0, false
+	}
+	per := int(mapping.KeysymsPerKeycode)
+	for level := 0; level < 2 && level < per; level++ {
+		for kc := int(min); kc <= int(max); kc++ {
+			if mapping.Keysyms[(kc-int(min))*per+level] == sym {
+				return byte(kc), level == 1
+			}
+		}
+	}
+	return 0, false
 }
 
 // remapKeycode binds a keysym to a spare keycode (all-NoSymbol slot),

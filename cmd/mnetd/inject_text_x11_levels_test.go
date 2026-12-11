@@ -141,3 +141,21 @@ func TestX11HeadlessTextTypesCharacterOutsideLayout(t *testing.T) {
 		requireX11Symbols(t, string(r), got, []xproto.Keysym{'a', keysymForRune(r), 'b'})
 	}
 }
+
+// A keycode alone selects the unshifted symbol of its key, so a symbol on the
+// shifted level needs Shift held around it.
+func TestX11HeadlessTextKeepsShiftedCharacters(t *testing.T) {
+	const text = "Hi, World! 2+2=4?"
+	var want []xproto.Keysym
+	for _, r := range text {
+		want = append(want, keysymForRune(r))
+	}
+	requireX11Symbols(t, text, typeAndObserveX11Text(t, text), want)
+}
+
+// A line break or tab is the Return or Tab key, not a control-character
+// keysym bound to a spare keycode.
+func TestX11HeadlessTextUsesReturnAndTabKeys(t *testing.T) {
+	const text = "a\n\tb"
+	requireX11Symbols(t, text, typeAndObserveX11Text(t, text), []xproto.Keysym{'a', 0xff0d, 0xff09, 'b'})
+}
