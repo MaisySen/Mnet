@@ -606,7 +606,10 @@ func (s *Store) SetEndpoints(nodeID string, eps []string) error {
 	if err := s.commitLocked(func() { n.LastSeen = oldSeen; n.Endpoints = oldEndpoints }); err != nil {
 		return err
 	}
-	s.bumpLocked(n.NetworkID)
+	// A device awaiting approval is in no peer's map; approval publishes it.
+	if n.Approved {
+		s.bumpLocked(n.NetworkID)
+	}
 	return nil
 }
 

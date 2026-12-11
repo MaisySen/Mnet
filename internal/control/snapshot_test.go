@@ -1,6 +1,7 @@
 package control
 
 import (
+	"fmt"
 	"os"
 	"reflect"
 	"testing"
@@ -124,5 +125,30 @@ func TestMapWaitIgnoresChangesInOtherNetworks(t *testing.T) {
 	started = time.Now()
 	if got := s.WaitForChange("scale", seen, 30*time.Second); time.Since(started) > 5*time.Second || got != s.Version() {
 		t.Fatal("own-network change between polls was missed")
+	}
+}
+
+// A device that is still waiting for approval appears in nobody's map, and
+// anyone who knows a network name can create one. Its endpoint reports must
+// not make every approved device in the network fetch its map again.
+func TestPendingDeviceEndpointsDoNotWakeTheNetwork(t *testing.T) {
+	s := scaleStore(t, 2)
+	s.data.Nodes["node-000001"].Approved = false
+	version := s.Version()
+	for port := 40000; port < 40003; port++ {
+		if err := s.SetEndpoints("node-000001", []string{fmt.Sprintf("192.0.2.9:%d", port)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s.Version() != version {
+		t.Fatalf("pending device's endpoint reports published %d map changes", s.Version()-version)
+	}
+	// The reports are kept, and approval publishes them with the device.
+	if err := s.ApproveNode("node-000001"); err != nil {
+		t.Fatal(err)
+	}
+	m, err := s.Map("node-000000")
+	if err != nil || s.Version() == version || len(m.Peers) != 1 || !reflect.DeepEqual(m.Peers[0].Endpoints, []string{"192.0.2.9:40002"}) {
+		t.Fatalf("approval did not publish the device with its endpoints: %v %+v", err, m)
 	}
 }
