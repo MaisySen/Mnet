@@ -14,7 +14,8 @@ print('PASS Android viewer lifecycle wiring source checks; no Activity/runtime e
 
 host = (Path(__file__).resolve().parents[1] / 'android/app/src/main/java/au/fintex/mnet/HostSessionService.java').read_text()
 activity = (Path(__file__).resolve().parents[1] / 'android/app/src/main/java/au/fintex/mnet/HostingActivity.java').read_text()
-for required in ('CONSENT.begin(this)', 'CONSENT.await(request, 60, TimeUnit.SECONDS)', 'CONSENT.cancel(this)', 'EXTRA_REQUEST, request.id'):
+for required in ('CONSENT.begin(this)', 'static volatile long consentWaitMillis = 60_000;',
+                 'CONSENT.await(request, consentWaitMillis, TimeUnit.MILLISECONDS)', 'CONSENT.cancel(this)', 'EXTRA_REQUEST, request.id'):
     assert required in host, required
 assert 'pendingLatch' not in host and 'pendingAnswer' not in host
 for required in ('EXTRA_REQUEST', 'consentPending(requestId)', 'answerSession(requestId, true)', 'answerSession(requestId, false)'):

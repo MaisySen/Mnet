@@ -14,15 +14,25 @@ final class VpnPlatform {
     private VpnPlatform() {}
 
     static Notification.Builder notification(Context context, String channel, String label) {
+        return notification(context, channel, label, false);
+    }
+
+    // An urgent notification may appear over the app in front, for a person
+    // who is waiting on an answer. Everything else stays quiet.
+    static Notification.Builder notification(Context context, String channel, String label, boolean urgent) {
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationManager manager = context.getSystemService(NotificationManager.class);
             if (manager.getNotificationChannel(channel) == null) {
-                manager.createNotificationChannel(new NotificationChannel(
-                        channel, label, NotificationManager.IMPORTANCE_LOW));
+                manager.createNotificationChannel(new NotificationChannel(channel, label,
+                        urgent ? NotificationManager.IMPORTANCE_HIGH : NotificationManager.IMPORTANCE_LOW));
             }
             return new Notification.Builder(context, channel);
         }
-        return new Notification.Builder(context).setPriority(Notification.PRIORITY_LOW);
+        Notification.Builder builder = new Notification.Builder(context)
+                .setPriority(urgent ? Notification.PRIORITY_HIGH : Notification.PRIORITY_LOW);
+        // Before channels, Android shows a notification over other apps only if it also alerts.
+        if (urgent) builder.setDefaults(Notification.DEFAULT_ALL);
+        return builder;
     }
 
     // Engine error text can quote a request address, and an address can carry

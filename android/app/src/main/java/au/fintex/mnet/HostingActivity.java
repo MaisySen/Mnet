@@ -237,6 +237,7 @@ public class HostingActivity extends Activity {
         f.addAction(HostSessionService.ACTION_STATE);
         f.addAction(HostSessionService.ACTION_ASK);
         VpnPlatform.registerPrivateReceiver(this, receiver, f);
+        HostSessionService.pageInFront(true);
         starting = false;
         refreshHostingState();
         String[] missed = HostSessionService.pendingSessionRequest();
@@ -246,6 +247,7 @@ public class HostingActivity extends Activity {
     @Override
     protected void onPause() {
         unregisterReceiver(receiver);
+        HostSessionService.pageInFront(false);
         super.onPause();
     }
 

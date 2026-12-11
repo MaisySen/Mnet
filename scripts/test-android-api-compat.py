@@ -60,29 +60,36 @@ public class Context {
 }''',
 'android/app/NotificationChannel.java': '''package android.app; import android.os.Build;
 public class NotificationChannel {
+ public final String id; public final int importance;
  public NotificationChannel(String id, String name, int priority) {
   if (Build.VERSION.SDK_INT < 26) throw new AssertionError("channel on legacy API");
+  this.id=id; importance=priority;
  }
 }''',
 'android/app/NotificationManager.java': '''package android.app; import android.os.Build;
 public class NotificationManager {
- public static final int IMPORTANCE_LOW=2; public int creates; private NotificationChannel channel;
+ public static final int IMPORTANCE_LOW=2, IMPORTANCE_HIGH=4; public int creates;
+ public final java.util.Map<String,NotificationChannel> channels = new java.util.HashMap<>();
  public NotificationChannel getNotificationChannel(String id) {
   if (Build.VERSION.SDK_INT < 26) throw new AssertionError("channel lookup on legacy API");
-  return channel;
+  return channels.get(id);
  }
- public void createNotificationChannel(NotificationChannel c) { channel=c; creates++; }
+ public void createNotificationChannel(NotificationChannel c) { channels.put(c.id,c); creates++; }
 }''',
 'android/app/Notification.java': '''package android.app; import android.content.Context; import android.os.Build;
 public class Notification {
- public static final int PRIORITY_LOW=-1;
+ public static final int PRIORITY_LOW=-1, PRIORITY_HIGH=1, DEFAULT_ALL=-1;
  public static class Builder {
-  public boolean modern; public int priority;
+  public boolean modern; public int priority, defaults;
   public Builder(Context c) { if (Build.VERSION.SDK_INT >= 26) throw new AssertionError("missing channel"); }
   public Builder(Context c, String id) {
    if (Build.VERSION.SDK_INT < 26) throw new AssertionError("channel builder on legacy API"); modern=true;
   }
   public Builder setPriority(int p) { priority=p; return this; }
+  public Builder setDefaults(int d) {
+   if (Build.VERSION.SDK_INT >= 26) throw new AssertionError("per-notification alert on a channel API");
+   defaults=d; return this;
+  }
  }
 }''',
 'au/fintex/mnet/VpnPlatformTest.java': '''package au.fintex.mnet;
@@ -94,7 +101,14 @@ public class VpnPlatformTest {
    Notification.Builder b=VpnPlatform.notification(c,"mesh","Mnet");
    VpnPlatform.notification(c,"mesh","Mnet");
    if (b.modern != (sdk>=26) || c.manager.creates != (sdk>=26 ? 1 : 0)) throw new AssertionError("channel policy");
-   if (sdk<26 && b.priority != Notification.PRIORITY_LOW) throw new AssertionError("legacy priority");
+   if (sdk<26 && (b.priority != Notification.PRIORITY_LOW || b.defaults != 0)) throw new AssertionError("legacy priority");
+   if (sdk>=26 && c.manager.channels.get("mesh").importance != NotificationManager.IMPORTANCE_LOW) throw new AssertionError("status channel must stay quiet");
+   // A viewing request must be able to appear over the app being shared.
+   Notification.Builder urgent=VpnPlatform.notification(c,"session_request","Viewing requests",true);
+   VpnPlatform.notification(c,"session_request","Viewing requests",true);
+   if (urgent.modern != (sdk>=26) || c.manager.creates != (sdk>=26 ? 2 : 0)) throw new AssertionError("urgent channel policy");
+   if (sdk>=26 && c.manager.channels.get("session_request").importance != NotificationManager.IMPORTANCE_HIGH) throw new AssertionError("request channel importance");
+   if (sdk<26 && (urgent.priority != Notification.PRIORITY_HIGH || urgent.defaults != Notification.DEFAULT_ALL)) throw new AssertionError("legacy heads-up needs priority and an alert");
    VpnPlatform.registerPrivateReceiver(c,new BroadcastReceiver(),new IntentFilter());
    if (!"au.fintex.mnet.permission.PRIVATE_STATUS".equals(c.permission)) throw new AssertionError("receiver permission");
    if (c.oldCalls!=(sdk<33?1:0) || c.newCalls!=(sdk>=33?1:0)) throw new AssertionError("receiver branch");

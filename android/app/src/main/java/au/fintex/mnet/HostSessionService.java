@@ -124,6 +124,47 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         return ask != null && CONSENT.pending(ask[1]) ? ask : null;
     }
 
+    // How long a viewer waits for this phone's answer. Tests shorten it.
+    static volatile long consentWaitMillis = 60_000;
+    // Set by the hosting page: only a page in front can show its request dialog.
+    private static volatile boolean pageInFront;
+    static void pageInFront(boolean inFront) {
+        pageInFront = inFront;
+        // A request left unanswered on the page must not disappear with it.
+        HostSessionService host = currentHost;
+        if (!inFront && host != null) host.notifyPendingRequest();
+    }
+
+    private static final String REQUEST_CHANNEL = "session_request";
+    private static final int REQUEST_NOTIF_ID = 3;
+    private final Object requestNotice = new Object();
+
+    // Someone is waiting for an answer, and this phone is usually showing the
+    // app being shared, not Mnet. The notification only opens the hosting page.
+    // The decision is made there, where declining is the default; nothing here
+    // can allow viewing.
+    private void notifyPendingRequest() {
+        synchronized (requestNotice) {
+            String[] ask = pendingSessionRequest();
+            if (ask == null) return;
+            Notification.Builder builder = VpnPlatform.notification(this, REQUEST_CHANNEL, "Viewing requests", true)
+                    .setContentTitle("Viewing request")
+                    .setContentText(ask[0] + " wants to view this phone. Open Mnet to allow or refuse.")
+                    .setSmallIcon(R.drawable.multies_notification)
+                    .setAutoCancel(true)
+                    .setContentIntent(openHostingPage());
+            // If this process dies, Android still clears it when the wait is over.
+            if (Build.VERSION.SDK_INT >= 26) builder.setTimeoutAfter(consentWaitMillis);
+            getSystemService(android.app.NotificationManager.class).notify(REQUEST_NOTIF_ID, builder.build());
+        }
+    }
+
+    private void clearRequestNotification() {
+        synchronized (requestNotice) {
+            getSystemService(android.app.NotificationManager.class).cancel(REQUEST_NOTIF_ID);
+        }
+    }
+
     private Node node;
     private MediaProjection projection;
     private ProjectionGuard projectionGuard;
@@ -385,12 +426,14 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         }
         if (request == null) return false;
         lastAsk = new String[]{peerNodeName, request.id};
+        // The broadcast below only reaches the hosting page while it is in front.
+        if (!pageInFront) notifyPendingRequest();
         Intent ask = new Intent(ACTION_ASK).putExtra(EXTRA_PEER, peerNodeName)
                 .putExtra(EXTRA_REQUEST, request.id);
         ask.setPackage(getPackageName());
         sendBroadcast(ask);
         try {
-            boolean accepted=CONSENT.await(request, 60, TimeUnit.SECONDS);
+            boolean accepted=CONSENT.await(request, consentWaitMillis, TimeUnit.MILLISECONDS);
             synchronized(hostLifecycle){
                 if(!accepted||!running)return false;
                 control.begin();clearWireControl();MnetAccessibilityService.setHosting(false);
@@ -399,6 +442,9 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             }
         } catch (InterruptedException ignored) {
             Thread.currentThread().interrupt();
+        } finally {
+            // Answered, timed out, or ended by stopping: nobody is waiting any more.
+            clearRequestNotification();
         }
         return false;
     }

@@ -140,6 +140,13 @@ public class HostingActivityTest {
   }finally{worker.shutdownNow();service.destroy();}
  }
 
+ // The service raises a notification for a viewing request only while this page cannot show its dialog.
+ @Test public void pageTellsTheServiceWhetherItCanShowARequest()throws Exception{
+  java.lang.reflect.Field front=HostSessionService.class.getDeclaredField("pageInFront");front.setAccessible(true);
+  assertTrue(front.getBoolean(null));
+  controller.pause();assertFalse(front.getBoolean(null));
+  controller.resume();assertTrue(front.getBoolean(null));
+ }
  @Test public void projectionResultRequiresAndConsumesPendingStart()throws Exception{
   activity.onActivityResult(42,android.app.Activity.RESULT_OK,new Intent());
   assertNull("unrequested result started hosting",Shadows.shadowOf(activity).getNextStartedService());

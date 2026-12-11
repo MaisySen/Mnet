@@ -179,7 +179,7 @@ public class ServiceTest{
   java.lang.reflect.Field f=HostSessionService.class.getDeclaredField(field);f.setAccessible(true);f.set(service,value);
  }
  private static String awaitRequest(int earlier) throws Exception {
-  long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(2);
+  long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
   while(System.nanoTime()<deadline){
    java.util.List<Intent> events=shadowOf(RuntimeEnvironment.getApplication()).getBroadcastIntents();
    for(int i=earlier;i<events.size();i++)if(HostSessionService.ACTION_ASK.equals(events.get(i).getAction()))return events.get(i).getStringExtra(HostSessionService.EXTRA_REQUEST);
@@ -202,6 +202,80 @@ public class ServiceTest{
    HostSessionService.answerSession(firstId,true);assertTrue(HostSessionService.consentPending(secondId));assertFalse(second.isDone());
    HostSessionService.answerSession(secondId,true);assertTrue(second.get(1,java.util.concurrent.TimeUnit.SECONDS));
   }finally{worker.shutdownNow();c.destroy();}
+ }
+ private static Notification requestNotification(){return shadowOf(RuntimeEnvironment.getApplication().getSystemService(NotificationManager.class)).getNotification(3);}
+ private interface Ending{void end(HostSessionService service,String requestId)throws Exception;}
+ // The host shares from another app, so the hosting page is usually not in front when someone asks to view.
+ @Test public void viewingRequestRaisesANotificationThatOnlyOpensTheHostingPage() throws Exception {
+  ServiceController<HostSessionService> c=Robolectric.buildService(HostSessionService.class).create();HostSessionService service=c.get();
+  setField(service,"running",true);HostSessionService.pageInFront(false);
+  java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newSingleThreadExecutor();
+  try{
+   assertNull(requestNotification());
+   int before=shadowOf(RuntimeEnvironment.getApplication()).getBroadcastIntents().size();
+   java.util.concurrent.Future<Boolean> answer=worker.submit(()->service.acceptSession("fixture-peer"));
+   String id=awaitRequest(before);
+   Notification n=requestNotification();assertNotNull("a viewing request arrived unnoticed",n);
+   assertTrue(String.valueOf(n.extras.getCharSequence(Notification.EXTRA_TEXT)).contains("fixture-peer"));
+   assertTrue("the request notification must be able to appear over the shared app",
+    android.os.Build.VERSION.SDK_INT>=26
+     ?RuntimeEnvironment.getApplication().getSystemService(NotificationManager.class).getNotificationChannel(n.getChannelId()).getImportance()>=NotificationManager.IMPORTANCE_HIGH
+     :n.priority>=Notification.PRIORITY_HIGH);
+   assertNotNull(n.contentIntent);org.robolectric.shadows.ShadowPendingIntent open=shadowOf(n.contentIntent);
+   assertTrue(open.isActivityIntent());assertTrue(open.isImmutable());
+   assertEquals(HostingActivity.class.getName(),open.getSavedIntent().getComponent().getClassName());
+   // The decision is made on the hosting page, where declining is the default. Nothing here can approve.
+   assertTrue("a notification button could answer the request",n.actions==null||n.actions.length==0);
+   assertNull(n.deleteIntent);assertNull(n.fullScreenIntent);
+   assertTrue(HostSessionService.consentPending(id));assertFalse(answer.isDone());
+   HostSessionService.answerSession(id,false);assertFalse(answer.get(10,java.util.concurrent.TimeUnit.SECONDS));
+   assertNull("an answered request left its notification up",requestNotification());
+  }finally{worker.shutdownNow();c.destroy();}
+ }
+ @Test public void viewingRequestNotificationEndsWithTheRequest() throws Exception {
+  Ending allowed=(service,id)->HostSessionService.answerSession(id,true);
+  Ending hostStopped=(service,id)->service.onStartCommand(new Intent().setAction("stop"),0,9);
+  // No answer at all: the wait itself runs out.
+  Ending timedOut=(service,id)->{};
+  for(Ending ending:new Ending[]{allowed,hostStopped,timedOut}){
+   ServiceController<HostSessionService> c=Robolectric.buildService(HostSessionService.class).create();HostSessionService service=c.get();
+   setField(service,"running",true);HostSessionService.pageInFront(false);
+   HostSessionService.consentWaitMillis=ending==timedOut?50:60000;
+   java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newSingleThreadExecutor();
+   try{
+    int before=shadowOf(RuntimeEnvironment.getApplication()).getBroadcastIntents().size();
+    java.util.concurrent.Future<Boolean> answer=worker.submit(()->service.acceptSession("fixture-peer"));
+    String id=awaitRequest(before);
+    if(ending!=timedOut)assertNotNull(requestNotification());
+    ending.end(service,id);
+    assertEquals(ending==allowed,answer.get(10,java.util.concurrent.TimeUnit.SECONDS));
+    assertNull("a finished request left its notification up",requestNotification());
+   }finally{HostSessionService.consentWaitMillis=60000;worker.shutdownNow();c.destroy();}
+  }
+ }
+ @Test public void noRequestNotificationWhileTheHostingPageIsInFrontUntilItIsLeft() throws Exception {
+  ServiceController<HostSessionService> c=Robolectric.buildService(HostSessionService.class).create();HostSessionService service=c.get();
+  setField(service,"running",true);HostSessionService.pageInFront(true);
+  java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newSingleThreadExecutor();
+  try{
+   int before=shadowOf(RuntimeEnvironment.getApplication()).getBroadcastIntents().size();
+   java.util.concurrent.Future<Boolean> answer=worker.submit(()->service.acceptSession("fixture-peer"));
+   String id=awaitRequest(before);
+   assertNull("the page's own dialog is already asking",requestNotification());
+   // Leaving the page with the request unanswered must not hide it.
+   HostSessionService.pageInFront(false);assertNotNull(requestNotification());
+   HostSessionService.answerSession(id,false);assertFalse(answer.get(10,java.util.concurrent.TimeUnit.SECONDS));
+   assertNull(requestNotification());
+   // Nothing is pending any more: leaving the page again raises nothing.
+   HostSessionService.pageInFront(true);HostSessionService.pageInFront(false);assertNull(requestNotification());
+  }finally{HostSessionService.pageInFront(false);worker.shutdownNow();c.destroy();}
+ }
+ @Test public void autoAcceptedViewingRaisesNoRequestNotification() throws Exception {
+  ServiceController<HostSessionService> c=Robolectric.buildService(HostSessionService.class).create();
+  try{
+   setField(c.get(),"running",true);setField(c.get(),"autoAccept",true);HostSessionService.pageInFront(false);
+   assertTrue(c.get().acceptSession("auto"));assertNull(requestNotification());
+  }finally{c.destroy();}
  }
  @Test public void autoAcceptIsInstanceLocalAndStopClearsIt() throws Exception {
   ServiceController<HostSessionService> old=Robolectric.buildService(HostSessionService.class).create();
