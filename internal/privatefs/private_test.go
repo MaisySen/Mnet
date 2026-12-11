@@ -2,6 +2,7 @@ package privatefs
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -55,5 +56,79 @@ func TestRejectSymlinkStateDestination(t *testing.T) {
 	got, _ := os.ReadFile(outside)
 	if string(got) != "keep" {
 		t.Fatal("outside file modified")
+	}
+}
+
+func TestNewPrivateFileIsPublishedOnceAndNeverReplaced(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	target := filepath.Join(dir, "capability")
+	if err := WriteNewFile(target, []byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	err := WriteNewFile(target, []byte("second"))
+	if !errors.Is(err, os.ErrExist) {
+		t.Fatalf("existing file: %v", err)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil || string(got) != "first" {
+		t.Fatalf("existing file was replaced: %q %v", got, err)
+	}
+	if runtime.GOOS != "windows" {
+		info, _ := os.Stat(target)
+		if info.Mode().Perm() != 0600 {
+			t.Fatal("not private")
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("temporary files leaked: %v %v", entries, err)
+	}
+	// A link or directory under the name is not a file to adopt or replace.
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := os.WriteFile(outside, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "linked")
+	if err := os.Symlink(outside, link); err == nil {
+		if err := WriteNewFile(link, []byte("overwrite")); !errors.Is(err, os.ErrExist) {
+			t.Fatalf("symlink destination: %v", err)
+		}
+		if got, _ := os.ReadFile(outside); string(got) != "keep" {
+			t.Fatal("outside file modified")
+		}
+	}
+	folder := filepath.Join(dir, "folder")
+	if err := os.Mkdir(folder, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteNewFile(folder, []byte("overwrite")); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("directory destination: %v", err)
+	}
+}
+
+func TestNewPrivateFileHasOneWinnerAmongConcurrentCreators(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	target := filepath.Join(dir, "capability")
+	const creators = 16
+	results := make(chan error, creators)
+	for i := range creators {
+		go func() { results <- WriteNewFile(target, []byte{byte('a' + i)}) }()
+	}
+	won := 0
+	for range creators {
+		err := <-results
+		switch {
+		case err == nil:
+			won++
+		case !errors.Is(err, os.ErrExist):
+			t.Fatal(err)
+		}
+	}
+	if won != 1 {
+		t.Fatalf("%d creators published", won)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("temporary files leaked: %v %v", entries, err)
 	}
 }
