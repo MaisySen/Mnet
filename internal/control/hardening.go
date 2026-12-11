@@ -49,6 +49,8 @@ type ipLimiters struct {
 	onLimit   func() // optional, called on every 429
 	address   func(*http.Request) string
 	nextSweep time.Time
+	// maxBuckets bounds the table; 0 means maxIPBuckets.
+	maxBuckets int
 }
 
 type ipBucket struct {
@@ -82,7 +84,11 @@ func (l *ipLimiters) allow(ip string) bool {
 	if !ok {
 		// Fail closed under address churn instead of evicting active buckets
 		// (which would let a caller reset its admission budget).
-		if len(l.m) >= maxIPBuckets {
+		limit := l.maxBuckets
+		if limit == 0 {
+			limit = maxIPBuckets
+		}
+		if len(l.m) >= limit {
 			return false
 		}
 		bkt = &ipBucket{lim: rate.NewLimiter(l.r, l.b)}

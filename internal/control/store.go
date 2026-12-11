@@ -621,8 +621,21 @@ func cleanRoutes(in []string) []string {
 	return out
 }
 
+// ErrEndpointChurn refuses an endpoint change from a device that has changed
+// its endpoints too often.
+var ErrEndpointChurn = errors.New("endpoints changed too often")
+
 // SetEndpoints stores a node's candidate endpoints, at most maxNodeEndpoints.
 func (s *Store) SetEndpoints(nodeID string, eps []string) error {
+	return s.SetEndpointsAdmitted(nodeID, eps, nil)
+}
+
+// SetEndpointsAdmitted is SetEndpoints with a say over changes. Every change
+// saves the whole state and wakes the device's peers, so admit is asked
+// before one is applied, and only then: reporting the stored endpoints again
+// costs nothing and is never refused. A refused change returns
+// ErrEndpointChurn and leaves the stored endpoints as they were.
+func (s *Store) SetEndpointsAdmitted(nodeID string, eps []string, admit func() bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := s.data.Nodes[nodeID]
@@ -648,6 +661,9 @@ func (s *Store) SetEndpoints(nodeID string, eps []string) error {
 	n.LastSeen = time.Now().UTC()
 	if slices.Equal(previous, clean) {
 		return nil
+	}
+	if admit != nil && !admit() {
+		return ErrEndpointChurn
 	}
 	n.Endpoints = clean
 	if err := s.commitLocked(func() { n.LastSeen = oldSeen; n.Endpoints = oldEndpoints }); err != nil {

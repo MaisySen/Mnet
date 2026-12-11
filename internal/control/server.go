@@ -47,6 +47,7 @@ type Server struct {
 
 	loginLim      *ipLimiters // admin login brute-force protection
 	joinLim       *ipLimiters // join flood protection
+	endpointLim   *ipLimiters // per device: endpoint changes, each a full state save
 	startLim      *ipLimiters // login starts: 20 + 60/min over a state's 10 minutes stays under maxPendingOIDCStates
 	auditPath     string      // append-only audit log, <store>.audit.jsonl
 	auditMu       sync.Mutex
@@ -115,6 +116,7 @@ func NewServerWithOptions(store *Store, hub *relay.Hub, publicBase, adminPasswor
 		loginLim:      newIPLimiters(10, 5),
 		joinLim:       newIPLimiters(60, 20),
 		startLim:      newIPLimiters(60, 20),
+		endpointLim:   newIPLimiters(endpointChangesPerMinute, endpointChangeBurst),
 		auditPath:     store.Path() + ".audit.jsonl",
 		metrics:       &metrics{StartedAt: time.Now().UTC()},
 	}
@@ -131,6 +133,8 @@ func NewServerWithOptions(store *Store, hub *relay.Hub, publicBase, adminPasswor
 		lim.address = s.clientAddress
 		lim.onLimit = onLimited
 	}
+	// Keyed by device, not address: only devices in the store have a bucket.
+	s.endpointLim.maxBuckets = math.MaxInt
 	return s, generated, nil
 }
 
@@ -338,6 +342,15 @@ func fmt_Sscanf(s string, v *int64) {
 	*v = n
 }
 
+// A device reports its endpoints every 45 seconds and when its network
+// changes, and most reports repeat the stored list. Each real change saves
+// the whole state and wakes the device's peers, so one device gets a burst
+// for roaming and then a slow refill.
+const (
+	endpointChangeBurst      = 8
+	endpointChangesPerMinute = 4
+)
+
 func (s *Server) handleEndpoints(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "POST only")
@@ -352,7 +365,14 @@ func (s *Server) handleEndpoints(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &up) {
 		return
 	}
-	if err := s.store.SetEndpoints(node.ID, up.Endpoints); err != nil {
+	err := s.store.SetEndpointsAdmitted(node.ID, up.Endpoints, func() bool { return s.endpointLim.allow(node.ID) })
+	if errors.Is(err, ErrEndpointChurn) {
+		s.metrics.bump(&s.metrics.RateLimited)
+		w.Header().Set("Retry-After", "60")
+		writeErr(w, http.StatusTooManyRequests, "endpoints changed too often; the last accepted endpoints are kept, retry later")
+		return
+	}
+	if err != nil {
 		log.Printf("endpoints: %v", err)
 		writeErr(w, http.StatusInternalServerError, "endpoints could not be saved; try again later")
 		return

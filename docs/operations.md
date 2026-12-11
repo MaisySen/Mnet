@@ -294,6 +294,13 @@ capacity expires; it does not evict active callers to reset their budgets.
 These in-process limits are defense in depth, not a distributed DDoS
 service. Use network edge limits for public deployments.
 
+Endpoint reports are limited per device, not per address. A device reports
+its endpoints every 45 seconds and when its network changes; a report that
+repeats the stored list is always accepted. Each real change saves the whole
+state file, so one device may make 8 changes at once and then 4 per minute.
+Further changes get HTTP 429 with `Retry-After: 60`, the last accepted
+endpoints stay in force, and the refusal counts in the `rate_limited` metric.
+
 ### Pending approval requests
 
 A join without an auth key needs only a network name and waits for
