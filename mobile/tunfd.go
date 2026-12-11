@@ -103,13 +103,16 @@ func (n *Node) Start(tunFD int, server, network, name, authKey string) error {
 	n.diagMu.Unlock()
 	if err := n.d.SetTUN(t); err != nil {
 		t.Close()
+		n.recordFailure(err, false)
 		return err
 	}
 	if err := n.d.Up(server, network, name, authKey); err != nil {
 		n.d.Down()
 		t.Close()
+		n.recordFailure(err, authKey != "")
 		return err
 	}
+	n.recordFailure(nil, false)
 	return nil
 }
 

@@ -24,6 +24,7 @@ type Node struct {
 	d               *daemon.Daemon
 	diagMu          sync.Mutex
 	packetDiag      interface{ packetDiagnostics() string }
+	failure         string                       // last Prepare/Start failure code, guarded by diagMu
 	sessionClosed   bool                         // guarded by sessMu
 	sessionConnects map[*SessionConnect]struct{} // pending dial/hello handles, guarded by sessMu
 	viewers         map[net.Conn]struct{}        // pending and active, guarded by sessMu
@@ -48,7 +49,9 @@ func NewNode(stateDir string) (*Node, error) {
 // StartFlow). server, network and authKey are only needed on first join.
 // If the node needs admin approval, Prepare blocks until it arrives.
 func (n *Node) Prepare(server, network, name, authKey string) (string, error) {
-	return n.d.Prepare(server, network, name, authKey)
+	ip, err := n.d.Prepare(server, network, name, authKey)
+	n.recordFailure(err, authKey != "")
+	return ip, err
 }
 
 // SetUseExitNode updates the saved exit-node setting. Exit routing is
