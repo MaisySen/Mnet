@@ -96,6 +96,8 @@ try{
   if(!await js(`document.querySelector('#login').hidden && !document.querySelector('#sessionRecovery').hidden && document.querySelector('#devices').hidden && !document.querySelector('#deviceRows').textContent && document.activeElement.id==='sessionRecoveryHeading'`))throw new Error('read unavailable incorrectly signed out or left stale private data');
  }
  await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+ const shortAccountTargets=await js(`JSON.stringify(Array.from(document.querySelectorAll('header>a,button')).filter(el=>el.getBoundingClientRect().height>0).map(el=>({target:el.textContent.trim(),height:Math.round(el.getBoundingClientRect().height)})).filter(target=>target.height<44))`);
+ if(shortAccountTargets!=='[]')throw new Error('member phone tap targets under 44px: '+shortAccountTargets);
  await js(`document.querySelector('#sessionRecovery').scrollIntoView({block:'start'})`);
  await shot('account-device-read-retry-390',true);
  await cdp('Emulation.setDeviceMetricsOverride',{width:320,height:720,deviceScaleFactor:1,mobile:true});

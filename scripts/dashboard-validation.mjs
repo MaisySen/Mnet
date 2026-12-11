@@ -582,5 +582,18 @@ try{
  if(!await js(`denyPaths.length===1 && denyPaths[0]==='/admin/api/nodes/deny' && !state.nodes.some(node=>node.name==='fixture-earlier-a') && state.nodes.some(node=>node.name==='fixture-requested')`))throw new Error('deny did not remove exactly the reviewed request');
  await js(`fetch=denyFetch;confirm=denyConfirm`);
 
+ // Phone-width tap targets: section links, the grant disclosure and checkbox labels.
+ await cdp('Emulation.setDeviceMetricsOverride',{width:360,height:800,deviceScaleFactor:1,mobile:true});
+ await js(`document.querySelector('#grantDetails').open=true`);
+ const shortTargets=await js(`JSON.stringify(Array.from(document.querySelectorAll('.admin-nav a,#grantDetails summary,#keyReusable,#grantVerified')).map(el=>el.matches('input')?el.closest('label'):el).map(el=>({target:el.textContent.trim().slice(0,28),height:Math.round(el.getBoundingClientRect().height)})).filter(target=>target.height<44))`);
+ if(shortTargets!=='[]')throw new Error('phone tap targets under 44px: '+shortTargets);
+ if(!await js(`document.documentElement.scrollWidth<=360 && Array.from(document.querySelectorAll('.admin-nav a')).every(a=>a.getBoundingClientRect().right<=360)`))throw new Error('section links overflow the phone viewport');
+ await js(`document.querySelector('.admin-nav').scrollIntoView({block:'start'})`);
+ await shot('operator-tap-targets-360',true);
+ await js(`document.querySelector('#grantDetails').scrollIntoView({block:'center'})`);
+ await shot('operator-grant-tap-targets-360',true);
+ await js(`document.querySelector('#grantDetails').open=false;window.scrollTo(0,0)`);
+ await cdp('Emulation.clearDeviceMetricsOverride');
+
  console.log('PASS real Chrome dashboard: persistent operator sign-out/retry, pending duplicate guard, no backend-detail feedback and actual committed-logout/lost-response inactive-session recovery, membership pending duplicate/read/refresh locks, rejected-draft recovery, failed inspection and failed-sign-out/late-write guard, mobile labeled device/pending/key records and desktop table/AX-role preservation, literal ID listeners, failed-sign-out action recovery, initial read recovery, stale/malformed latest-state locking with draft retention and explicit retry, older-failure suppression, reviewed/cancelled/stale device-key actions, pending/rerender/duplicate guards, rejected and uncertain states, failed and explicit inspection, real committed-key-deletion lost-response inspection without repeat, guarded creation/rejection/uncertain-outcome inspection and draft cleanup, key draft-target retention, contextual accessibility-tree action names, row refresh/removal focus retention, actual malformed-rule refusal with prior-policy and rejected-draft retention, policy read/edit/refresh/target/reload/save-uncertainty/logout guards, keyboard/focus transitions, pending-submit guard, rejected-password versus unavailable-service recovery, enlarged retry button, refresh focus retention, login visibility, same-origin sign-in, network/key render, actual scoped membership reads, reviewed manual grant/cancel/unchecked rejection, cancel/confirmed removal and refresh, lost-committed-response inspection, stale row/confirmation guard, HTML-as-text, empty grants, failed-read clear/retry, invalid-response handling, same-network out-of-order reads, network-switch/logout late-result suppression, expiry boundaries, sign-out, cleared populated private UI, delayed-refresh suppression and logged-out token replay and non-authorizing device-request guidance');
 }finally{ws?.close();await Promise.all([stopChild(chrome),stopChild(control)]);rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
