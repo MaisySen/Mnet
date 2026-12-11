@@ -24,6 +24,32 @@ public class ViewerActivityTest {
   android.view.MotionEvent e=android.view.MotionEvent.obtain(1,2,action,x,y,0);
   screen.dispatchTouchEvent(e);e.recycle();
  }
+ // The manifest keeps this Activity across rotation and window resizing (source-checked by
+ // check-android-viewer-lifecycle.py). Recreating it would end the session and ask the host again.
+ @Test public void rotationKeepsTheSessionAndRefitsThePicture() throws Exception {
+  mobile.SessionViewer viewer=new mobile.SessionViewer();
+  MnetVpnService.node=new mobile.Node(){@Override public mobile.SessionViewer connectSessionWithControl(String peer,mobile.ViewerCallbacks cb,mobile.ControlCallbacks control){return viewer;}};
+  ActivityController<ViewerActivity> controller=Robolectric.buildActivity(ViewerActivity.class,new Intent().putExtra("peer_ip","100.64.0.2")).create().start().resume();
+  try {
+   ViewerActivity activity=controller.get();
+   java.lang.reflect.Field screenField=ViewerActivity.class.getDeclaredField("screen");screenField.setAccessible(true);
+   View picture=(View)((ImageView)screenField.get(activity)).getParent();
+   java.lang.reflect.Field gateField=ViewerActivity.class.getDeclaredField("viewers");gateField.setAccessible(true);
+   @SuppressWarnings("unchecked") ViewerGate<mobile.SessionViewer> gate=(ViewerGate<mobile.SessionViewer>)gateField.get(activity);
+   long publishedBy=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+   while(gate.current()==null&&System.nanoTime()<publishedBy){Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();Thread.sleep(1);}
+   assertSame(viewer,gate.current());
+   android.content.res.Configuration landscape=new android.content.res.Configuration(activity.getResources().getConfiguration());
+   landscape.orientation=android.content.res.Configuration.ORIENTATION_LANDSCAPE;landscape.screenWidthDp=740;landscape.screenHeightDp=360;
+   activity.onConfigurationChanged(landscape);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertEquals("picture kept its portrait height in a 360dp-high window",AppUi.dp(activity,200),picture.getLayoutParams().height);
+   android.content.res.Configuration tall=new android.content.res.Configuration(landscape);
+   tall.orientation=android.content.res.Configuration.ORIENTATION_PORTRAIT;tall.screenWidthDp=360;tall.screenHeightDp=800;
+   activity.onConfigurationChanged(tall);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertEquals(AppUi.dp(activity,416),picture.getLayoutParams().height);
+   assertSame("session must survive the change",viewer,gate.current());assertFalse(viewer.closed);
+  } finally {controller.pause().stop().destroy();MnetVpnService.node=null;}
+ }
  @Test public void completedMotionEventInjectsOnceAndCancelDragDoNot() throws Exception {
   mobile.SessionViewer viewer=new mobile.SessionViewer();
   java.util.concurrent.atomic.AtomicReference<mobile.ViewerCallbacks> callbacks=new java.util.concurrent.atomic.AtomicReference<>();

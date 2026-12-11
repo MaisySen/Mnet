@@ -54,8 +54,11 @@
         <activity
             android:name=".HostingActivity"
             android:exported="false" />
+        <!-- Rotation, folding and window resizing must not recreate the viewer:
+             that would end the session and ask the host to approve again. -->
         <activity
             android:name=".ViewerActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden"
             android:exported="false" />
 
         <service

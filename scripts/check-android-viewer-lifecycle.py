@@ -68,3 +68,20 @@ assert 'connecting.connectWithControl(peerIp, callbacks(attempt)' in text
 assert text.count('pendingConnect.cancel()') == 2, 'failure and terminal teardown cancel their own pending attempt'
 assert 'if(pendingConnect==connecting)pendingConnect=null;' in text
 print('PASS per-attempt pending connect cancellation wiring; Go ownership tests and framework fakes are separate evidence')
+
+# Recreating the viewer ends the session: the host must approve viewing and
+# control again. Rotation, folding and window resizing are handled in place.
+import xml.etree.ElementTree as ET
+ANDROID = '{http://schemas.android.com/apk/res/android}'
+manifest = ET.parse(Path(__file__).resolve().parents[1] / 'android/app/src/main/AndroidManifest.xml').getroot()
+viewer = [node for node in manifest.iter('activity') if node.get(ANDROID + 'name') == '.ViewerActivity']
+assert len(viewer) == 1, 'one ViewerActivity declaration'
+handled = set((viewer[0].get(ANDROID + 'configChanges') or '').split('|'))
+for change in ('orientation', 'screenSize', 'screenLayout', 'smallestScreenSize', 'keyboard', 'keyboardHidden'):
+    assert change in handled, 'ViewerActivity is recreated on ' + change
+# Sizes are computed from density and font scale once: those changes must still recreate.
+assert not handled & {'density', 'fontScale', 'uiMode', 'locale'}, 'unsupported in-place configuration change'
+assert viewer[0].get(ANDROID + 'exported') == 'false'
+assert 'public void onConfigurationChanged(android.content.res.Configuration' in text
+assert 'config.screenHeightDp' in text and 'closeViewer(viewers.close())' in text
+print('PASS viewer survives rotation/resize in place by manifest and source wiring; no physical rotation or fold proof')

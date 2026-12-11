@@ -57,12 +57,10 @@ public class ViewerActivity extends Activity {
         sessionStatus.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
         AppUi.gap(root, 16);
 
-        android.widget.FrameLayout picture = new android.widget.FrameLayout(this);
+        picture = new android.widget.FrameLayout(this);
         picture.setBackground(AppUi.shape(this, android.graphics.Color.rgb(29,29,31), 0));
         picture.setClipToOutline(true);
-        int screenHeight = getResources().getConfiguration().screenHeightDp;
-        int pictureHeight = AppUi.dp(this, Math.max(200, Math.min(480, Math.round(screenHeight * .52f))));
-        root.addView(picture, new LinearLayout.LayoutParams(-1, pictureHeight));
+        root.addView(picture, new LinearLayout.LayoutParams(-1, pictureHeight(getResources().getConfiguration().screenHeightDp)));
         screen = new ImageView(this);
         screen.setScaleType(ImageView.ScaleType.FIT_CENTER);
         screen.setContentDescription("Remote screen. Input requires the host's separate approval.");
@@ -199,6 +197,26 @@ public class ViewerActivity extends Activity {
         });
 
         connectWithRetry();
+    }
+
+    private android.widget.FrameLayout picture;
+
+    private int pictureHeight(int screenHeightDp) {
+        return AppUi.dp(this, Math.max(200, Math.min(480, Math.round(screenHeightDp * .52f))));
+    }
+
+    // The manifest keeps this Activity across rotation, folding and window
+    // resizing. Recreating it would close the session, and the host would have
+    // to approve viewing and control again. Only the picture height depends on
+    // the window; a pending tap belongs to the old geometry.
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        if (picture == null) return;
+        ViewGroup.LayoutParams size = picture.getLayoutParams();
+        size.height = pictureHeight(config.screenHeightDp);
+        picture.setLayoutParams(size);
+        taps.cancel();
     }
 
     // Reconnect state: a dropped session redials with capped backoff
