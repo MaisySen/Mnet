@@ -110,3 +110,51 @@ func TestFirstJoinWithoutATargetAsksForAnInvite(t *testing.T) {
 		t.Fatalf("first-join refusal should name the invite link before the flags: %s", message)
 	}
 }
+
+// The usual moment someone tries an invite for another network is while
+// the computer is connected to the one it belongs to. "already up" alone
+// reads as success; the refusal has to say that the invite was not used
+// and why. The running connection is left exactly as it was.
+func TestInviteForAnotherNetworkWhileConnectedSaysWhereTheDeviceBelongs(t *testing.T) {
+	for _, status := range []string{"up", "joining", "waiting-approval", "key-expired"} {
+		t.Run(status, func(t *testing.T) {
+			d, err := New(Config{StateDir: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.mu.Lock()
+			d.status = status
+			d.state.Server, d.state.Network, d.state.NodeName = "https://control.example.com", "home", "laptop"
+			d.state.NodeID, d.state.NodeToken = "saved-node-id", "saved-node-token"
+			generation := d.stopGeneration
+			d.mu.Unlock()
+			defer d.Close()
+			server, network, key, err := invite.Parse(invite.Link("https://other.example.com", "office", fixtureInviteKey))
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.runLocalUp(localUpRequest{Server: server, Network: network, AuthKey: key}, generation)
+			st := d.Status()
+			if st.Status != status || !strings.Contains(st.LastError, `already enrolled in network "home" on control.example.com`) {
+				t.Fatalf("status %q error %q", st.Status, st.LastError)
+			}
+			for _, secret := range []string{fixtureInviteKey, "saved-node-id", "saved-node-token"} {
+				if strings.Contains(st.LastError, secret) {
+					t.Fatalf("refusal repeats a credential: %s", st.LastError)
+				}
+			}
+			if state := d.State(); state.Server != "https://control.example.com" || state.Network != "home" || state.NodeToken != "saved-node-token" {
+				t.Fatal("refused invite changed the running target")
+			}
+			// The same invite network again, or only a new name, is still the
+			// plain "already running" answer.
+			d.mu.Lock()
+			d.lastErr = ""
+			d.mu.Unlock()
+			d.runLocalUp(localUpRequest{Name: "desk"}, generation)
+			if st := d.Status(); !strings.Contains(st.LastError, "already "+status) {
+				t.Fatalf("a different name while running: %q", st.LastError)
+			}
+		})
+	}
+}

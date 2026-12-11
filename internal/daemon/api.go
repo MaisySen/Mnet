@@ -335,6 +335,17 @@ func (d *Daemon) startOnce(req localUpRequest, generation uint64, own *startRetr
 			log.Printf("mnetd: up: %v; repeated request left it unchanged", err)
 			return false
 		}
+		if errors.As(err, &started) {
+			// Asked, while running, for a server or network other than the
+			// one this device is enrolled in, as an invite for another
+			// network does. "already up" alone would read as success.
+			d.mu.Lock()
+			elsewhere := d.state.validateJoinTarget(req.Server, req.Network)
+			d.mu.Unlock()
+			if elsewhere != nil {
+				err = elsewhere
+			}
+		}
 		return d.failStart(fmt.Errorf("up: %w", err), own)
 	}
 	return false
