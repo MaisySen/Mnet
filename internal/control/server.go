@@ -25,6 +25,7 @@ type Server struct {
 	store      *Store
 	hub        *relay.Hub
 	publicBase string
+	origin     string // publicBase as a browser serializes its Origin header
 	relayURL   string // public WS URL advertised to clients
 	upgrader   websocket.Upgrader
 	sessions   map[string]time.Time // admin session token -> expiry
@@ -77,6 +78,15 @@ func NewServerWithOptions(store *Store, hub *relay.Hub, publicBase, adminPasswor
 		return nil, "", fmt.Errorf("public base URL must be an absolute http(s) origin without credentials, path, query or fragment")
 	}
 	publicBase = strings.TrimRight(baseURL.String(), "/")
+	// Browsers send a lowercase host and omit the scheme's default port.
+	origin := strings.ToLower(baseURL.Hostname())
+	if strings.Contains(origin, ":") {
+		origin = "[" + origin + "]"
+	}
+	origin = baseURL.Scheme + "://" + origin
+	if port := baseURL.Port(); port != "" && !(baseURL.Scheme == "http" && port == "80") && !(baseURL.Scheme == "https" && port == "443") {
+		origin += ":" + port
+	}
 	generated := ""
 	if adminPassword == "" {
 		b := make([]byte, 12)
@@ -86,6 +96,7 @@ func NewServerWithOptions(store *Store, hub *relay.Hub, publicBase, adminPasswor
 	}
 	s := &Server{
 		publicBase: publicBase,
+		origin:     origin,
 		store:      store,
 		hub:        hub,
 		relayURL:   strings.TrimRight(publicBase, "/") + "/api/relay/ws",

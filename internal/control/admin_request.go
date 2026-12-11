@@ -15,7 +15,7 @@ func (s *Server) requireAdminJSON(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	origin, site := r.Header.Get("Origin"), r.Header.Get("Sec-Fetch-Site")
-	if (origin != "" && origin != s.publicBase) || (site != "" && site != "same-origin" && site != "none") {
+	if (origin != "" && origin != s.origin) || (site != "" && site != "same-origin" && site != "none") {
 		writeErr(w, http.StatusForbidden, "same-origin request required")
 		return false
 	}
