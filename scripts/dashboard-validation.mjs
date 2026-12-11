@@ -605,6 +605,22 @@ try{
  if(!await js(`(()=>{const text=document.querySelector('#newNetMsg').textContent;return /letters, digits/i.test(text) && /hyphens/i.test(text) && /32/.test(text) && /no spaces/i.test(text) && document.querySelector('#netName').value==='My Home Network' && !state.networks.some(network=>network.name.includes('home'));})()`))throw new Error('rejected network name gives no guidance: '+await js(`document.querySelector('#newNetMsg').textContent`));
  await js(`document.querySelector('#netName').value='';document.querySelector('#newNetMsg').textContent=''`);
 
+ // The sticky stale-data notice must not bury the dashboard at enlarged text
+ // on a short phone screen; its retry action must stay reachable.
+ await js(`window.stickyFetch=fetch;fetch=(input,options)=>input==='/admin/api/state'?Promise.resolve(new Response('{}',{status:503})):stickyFetch(input,options);document.querySelector('#refresh').click()`);
+ await until(()=>js(`!document.querySelector('#stateReadFeedback').classList.contains('hidden') && document.querySelector('#stateReadMsg').textContent.includes('out of date')`),'stale notice shown');
+ await cdp('Emulation.setDeviceMetricsOverride',{width:320,height:658,deviceScaleFactor:1,mobile:true});
+ await js(`document.documentElement.style.fontSize='200%';document.querySelector('#approvalSection').scrollIntoView({block:'start'})`);
+ const sticky=await js(`(()=>{const r=document.querySelector('#stateReadFeedback').getBoundingClientRect();return {top:Math.round(r.top),height:Math.round(r.height),viewport:innerHeight};})()`);
+ if(!(sticky.top<=1 && sticky.height>0 && sticky.height<=sticky.viewport/2))throw new Error('sticky stale notice covers the enlarged phone view: '+JSON.stringify(sticky));
+ await shot('operator-stale-notice-320-large',true);
+ await js(`document.querySelector('#stateReadRetry').focus()`);
+ if(!await js(`(()=>{const b=document.querySelector('#stateReadRetry').getBoundingClientRect(),n=document.querySelector('#stateReadFeedback').getBoundingClientRect();return document.activeElement.id==='stateReadRetry' && b.top>=n.top && b.bottom<=n.bottom+1 && b.bottom<=innerHeight;})()`))throw new Error('retry action is clipped inside the stale notice');
+ await js(`document.documentElement.style.fontSize='';fetch=stickyFetch;document.querySelector('#stateReadRetry').click()`);
+ await until(()=>js(`stateFresh && document.querySelector('#stateReadFeedback').classList.contains('hidden')`),'stale notice cleared by retry');
+ await cdp('Emulation.clearDeviceMetricsOverride');
+ await js(`window.scrollTo(0,0)`);
+
  // A session that ends while the dashboard is open (expiry, restart, sign-out
  // elsewhere) must say why the sign-in form replaced the operator's work.
  if(!await js(`!!state && !document.querySelector('#app').classList.contains('hidden')`))throw new Error('session-end fixture is not signed in');

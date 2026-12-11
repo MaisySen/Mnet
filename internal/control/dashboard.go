@@ -142,7 +142,7 @@ const dashboardHTML = `<!doctype html>
 <button id="loginBtn">Sign in</button>
 <div class="muted" id="loginMsg" role="status" aria-live="polite"></div>
 </div>
-<section id="stateReadFeedback" class="hidden" style="position:sticky;top:0;z-index:10;max-width:1160px;margin:12px auto;background:#fff" aria-label="Dashboard refresh status"><p id="stateReadMsg" role="status" aria-live="polite"></p><button id="stateReadRetry" type="button">Retry dashboard refresh</button></section>
+<section id="stateReadFeedback" class="hidden" style="position:sticky;top:0;z-index:10;max-width:1160px;margin:12px auto;background:#fff;max-height:50vh;overflow-y:auto" aria-label="Dashboard refresh status"><p id="stateReadMsg" role="status" aria-live="polite"></p><button id="stateReadRetry" type="button">Retry dashboard refresh</button></section>
 <section id="logoutFeedback" class="hidden" style="max-width:1160px;margin:16px auto" aria-label="Sign-out status"><p id="logoutMsg" class="muted" role="status" aria-live="polite" tabindex="-1"></p><button id="logoutRetry" class="ghost" type="button">Retry sign-out</button></section>
 <main id="app" class="hidden"><fieldset id="dashboardControls" style="border:0;min-width:0;padding:0;margin:0" aria-label="Dashboard controls">
 <div class="overview"><p class="eyebrow">Control service</p><h2 id="overviewHeading" tabindex="-1">Network overview</h2><p class="muted">Inspect and manage this Mnet control service. Device approval, account membership and current connectivity are separate.</p></div>
