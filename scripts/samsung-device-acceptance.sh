@@ -14,7 +14,9 @@
 # never taps a system dialog. It never asks for, reads, prints or stores
 # enrollment details: screenshots and UI dumps are taken only on the freshly
 # installed app, before the operator enters anything, and password-field text
-# is redacted from every stored dump as a second guard.
+# is redacted from every stored dump as a second guard. The one link it opens
+# is a fixed dummy that is nobody's invite, and it answers Mnet's question
+# about that link with Not now. It never taps Join.
 #
 # Every step prints PASS, FAIL or NOT-RUN. NOT-RUN steps are not evidence.
 # WARN is an observation about the phone that can explain a later problem. It
@@ -24,11 +26,14 @@ set -u
 
 PACKAGE=au.fintex.mnet
 ACTIVITY=au.fintex.mnet/.MainActivity
-DUMMY_PEER=100.64.0.254
+# Text that is not an invite, and a link that is nobody's invite: its host
+# cannot exist and a label stands where a key would be.
+DUMMY_TEXT=not-an-invite-link
+DUMMY_LINK='mnet://invite?s=https%3A%2F%2Facceptance.invalid&n=acceptance&k=mnet_acceptance-dummy-not-a-key'
 ADB=${ADB:-adb}
 POLL=${MNET_ACCEPTANCE_POLL_SECONDS:-3}
 SETTLE=${MNET_ACCEPTANCE_SETTLE_SECONDS:-2}
-STEPS="preflight-single-device preflight-samsung device-info install launch-home screen-home screen-setup-form screen-privacy-dialog screen-peer-dialog screen-viewer-without-network screen-hosting hosting-start-without-network rotation-landscape font-scale-1.3 vpn-foreground-service vpn-notification hosting-notification-stop viewing-request-notification standby-bucket no-crash-or-anr uninstall"
+STEPS="preflight-single-device preflight-samsung device-info install launch-home screen-home screen-setup-form screen-privacy-dialog screen-hosting hosting-start-without-network rotation-landscape font-scale-1.3 screen-invite-field screen-invite-refused screen-invite-link vpn-foreground-service vpn-notification hosting-notification-stop viewing-request-notification standby-bucket no-crash-or-anr uninstall"
 
 any_device=0
 replace_existing=0
@@ -141,6 +146,9 @@ await_foreground() { # service seconds
     return 1
 }
 
+# True while Android lists Mnet's VPN service at all, foreground or not.
+vpn_listed() { a shell dumpsys activity services "$PACKAGE" 2>/dev/null | tr -d '\r' | grep -q '/\.MnetVpnService'; }
+
 restore_settings() {
     if [ "$restore_rotation" -eq 1 ]; then
         a shell settings put system user_rotation "$old_user_rotation" >/dev/null 2>&1
@@ -232,7 +240,8 @@ launch() { a shell am start -W -a android.intent.action.MAIN -c android.intent.c
 id() { printf 'resource-id="%s:id/%s"' "$PACKAGE" "$1"; }
 missing_controls() {
     missing=
-    for control in connect_button view_peer_button host_session_button privacy_support_button; do
+    # The device list, and view_peer_button in it, exist only once connected.
+    for control in connect_button host_session_button privacy_support_button; do
         find_node "$(id "$control")" || missing="$missing $control"
     done
     printf '%s' "$missing"
@@ -314,14 +323,14 @@ if reached launch-home && grep -q '^PASS *launch-home ' "$RESULTS"; then
     missing=$(missing_controls)
     for _ in 1 2 3; do swipe down; refresh; done
     if [ -z "$missing" ] && capture 01-home; then
-        record PASS screen-home 'Connect, View another device, Share this screen and Privacy are reachable (01-home)'
+        record PASS screen-home 'Join with an invite, Share this screen and Privacy are reachable (01-home)'
     else
         record FAIL screen-home "not reachable or not captured:${missing:- screenshot}"
     fi
 
-    if find_node 'text="Edit connection settings"' && tap 'text="Edit connection settings"' \
+    if find_node 'text="Advanced: set up manually"' && tap 'text="Advanced: set up manually"' \
         && find_node "$(id server_url)" && capture 02-setup-form; then
-        record PASS screen-setup-form 'empty setup form opens (02-setup-form)'
+        record PASS screen-setup-form 'manual setup form opens (02-setup-form)'
     else
         record FAIL screen-setup-form 'the setup form did not open'
     fi
@@ -334,31 +343,10 @@ if reached launch-home && grep -q '^PASS *launch-home ' "$RESULTS"; then
     fi
     refresh && ours && shown 'resource-id="android:id/alertTitle"' && back
 
-    peer_open=0
-    if find_node "$(id view_peer_button)" && tap "$(id view_peer_button)" && refresh && ours \
-        && shown 'class="android.widget.EditText"' && shown 'resource-id="android:id/button1"' && capture 04-peer-dialog; then
-        peer_open=1
-        record PASS screen-peer-dialog 'peer address dialog opens (04-peer-dialog)'
-    else
-        record FAIL screen-peer-dialog 'the peer address dialog did not open'
-    fi
-    if [ "$peer_open" -eq 1 ]; then
-        # A fixed unreachable mesh address; no enrollment detail is typed anywhere.
-        if tap 'class="android.widget.EditText"' && ours && a shell input text "$DUMMY_PEER" >/dev/null 2>&1 \
-            && pause "$SETTLE" && refresh && tap 'resource-id="android:id/button1"' && refresh && ours \
-            && shown 'text="Network connection needed"' && capture 05-viewer-without-network; then
-            record PASS screen-viewer-without-network 'viewer explains that a network connection is needed (05-viewer-without-network)'
-        else
-            record FAIL screen-viewer-without-network 'the viewer did not show its not-connected state'
-        fi
-        refresh && ours && back
-    fi
-    refresh && ours && shown 'resource-id="android:id/alertTitle"' && back
-
     hosting_open=0
-    if find_node "$(id host_session_button)" && tap "$(id host_session_button)" && find_node "$(id start_hosting_button)" && capture 06-hosting; then
+    if find_node "$(id host_session_button)" && tap "$(id host_session_button)" && find_node "$(id start_hosting_button)" && capture 04-hosting; then
         hosting_open=1
-        record PASS screen-hosting 'sharing page opens (06-hosting)'
+        record PASS screen-hosting 'sharing page opens (04-hosting)'
     else
         record FAIL screen-hosting 'the sharing page did not open'
     fi
@@ -370,8 +358,8 @@ if reached launch-home && grep -q '^PASS *launch-home ' "$RESULTS"; then
             back
         elif [ "$(app_pid)" != "$pid" ]; then
             record FAIL hosting-start-without-network 'the Mnet process ended after Start hosting without a network'
-        elif shown 'text="Connect to your network first"' && capture 07-hosting-start-without-network; then
-            record PASS hosting-start-without-network 'explained on the page, no system prompt, process still running (07-hosting-start-without-network)'
+        elif shown 'text="Connect to your network first"' && capture 05-hosting-start-without-network; then
+            record PASS hosting-start-without-network 'explained on the page, no system prompt, process still running (05-hosting-start-without-network)'
         else
             record FAIL hosting-start-without-network 'no explanation was shown'
         fi
@@ -392,8 +380,8 @@ if reached launch-home && grep -q '^PASS *launch-home ' "$RESULTS"; then
                 a shell settings put system user_rotation 1 >/dev/null 2>&1
                 pause "$SETTLE"
                 missing=$(missing_controls)
-                if [ -n "$pid" ] && [ "$(app_pid)" = "$pid" ] && [ -z "$missing" ] && capture 08-rotation-landscape; then
-                    record PASS rotation-landscape 'home survived landscape in the same process, controls reachable (08-rotation-landscape)'
+                if [ -n "$pid" ] && [ "$(app_pid)" = "$pid" ] && [ -z "$missing" ] && capture 06-rotation-landscape; then
+                    record PASS rotation-landscape 'home survived landscape in the same process, controls reachable (06-rotation-landscape)'
                 else
                     record FAIL rotation-landscape "after rotating: process changed or not reachable:${missing:- none}"
                 fi
@@ -413,8 +401,8 @@ if reached launch-home && grep -q '^PASS *launch-home ' "$RESULTS"; then
                 pause "$SETTLE"
                 missing=$(missing_controls)
                 for _ in 1 2 3; do swipe down; refresh; done
-                if [ -z "$missing" ] && capture 09-font-scale-1.3; then
-                    record PASS font-scale-1.3 'relaunched at font scale 1.3, controls reachable; judge text fit from 09-font-scale-1.3.png'
+                if [ -z "$missing" ] && capture 07-font-scale-1.3; then
+                    record PASS font-scale-1.3 'relaunched at font scale 1.3, controls reachable; judge text fit from 07-font-scale-1.3.png'
                 else
                     record FAIL font-scale-1.3 "at font scale 1.3 not reachable or not captured:${missing:- screenshot}"
                 fi
@@ -427,14 +415,61 @@ if reached launch-home && grep -q '^PASS *launch-home ' "$RESULTS"; then
         record NOT-RUN font-scale-1.3 '--no-settings-changes given'
     fi
 
+    # Invite links, last of the scripted steps: the invite field stays open
+    # once it is asked for, and the earlier steps look for the button it replaces.
+    launch >/dev/null
+    pause "$SETTLE"
+    pid=$(app_pid)
+    invite_open=0
+    if find_node "$(id connect_button)" && tap "$(id connect_button)" && find_node "$(id invite_link)" \
+        && find_node "$(id invite_continue_button)" && capture 08-invite-field; then
+        invite_open=1
+        record PASS screen-invite-field 'Join with an invite opens the invite field (08-invite-field)'
+    else
+        record FAIL screen-invite-field 'the invite field did not open'
+    fi
+    if [ "$invite_open" -eq 1 ]; then
+        if find_node "$(id invite_link)" && tap "$(id invite_link)" && ours && a shell input text "$DUMMY_TEXT" >/dev/null 2>&1 \
+            && pause "$SETTLE" && find_node "$(id invite_continue_button)" && tap "$(id invite_continue_button)" && refresh && ours \
+            && ! shown 'resource-id="android:id/alertTitle"' && find_node "$(id invite_link)" && [ "$(app_pid)" = "$pid" ] \
+            && capture 09-invite-refused; then
+            record PASS screen-invite-refused 'text that is not an invite opened nothing and the field is still there; read the message in 09-invite-refused.png'
+        else
+            record FAIL screen-invite-refused "text that is not an invite did not stay on the invite field (in front: $(front_package))"
+        fi
+        refresh && ours && shown 'resource-id="android:id/alertTitle"' && back
+    fi
+    # Any app or web page can send this link. Mnet must ask, and Not now must
+    # leave it as it was: no Android VPN request and no VPN service.
+    vpn_before=0
+    vpn_listed && vpn_before=1
+    opened=$(a shell "am start -W -a android.intent.action.VIEW -d '$DUMMY_LINK' -p $PACKAGE" 2>&1 | tr -d '\r')
+    pause "$SETTLE"
+    if ! printf '%s\n' "$opened" | grep -q 'Status: ok'; then
+        record FAIL screen-invite-link 'Android found nothing in Mnet to open an mnet://invite link'
+    elif ! refresh || ! ours; then
+        record FAIL screen-invite-link "the link left Mnet for $(front_package) without asking; nothing there was tapped"
+        back
+    elif shown 'text="Join acceptance?"' && shown 'resource-id="android:id/button2"' && capture 10-invite-question \
+        && tap 'resource-id="android:id/button2"' && refresh && ours && ! shown 'resource-id="android:id/alertTitle"' \
+        && [ "$(app_pid)" = "$pid" ] && { [ "$vpn_before" -eq 1 ] || ! vpn_listed; }; then
+        record PASS screen-invite-link 'the link only asked, and Not now started nothing (10-invite-question)'
+    else
+        record FAIL screen-invite-link 'the link did not ask first, or something was started after Not now'
+        refresh && ours && shown 'resource-id="android:id/alertTitle"' && back
+    fi
+
     # Operator-attended. From here on nothing is captured and nothing is tapped.
     if [ "$vpn_wait" -gt 0 ]; then
         launch >/dev/null
         cat <<EOF
 
-On the phone, within $vpn_wait seconds: open Edit connection settings, enter your
-details, tap Review & connect, agree to the disclosure and allow Android's VPN
-request. Do not type them here. No screenshot or UI dump is taken from now on.
+On the phone, within $vpn_wait seconds: tap Join with an invite (the field may
+already be open), tap Paste to put your invite link in it, tap Continue, then
+Join, agree to the disclosure and allow Android's VPN request. Without an
+invite link: open Advanced: set up manually, enter your details and tap
+Connect with these details. Do not type them here. No screenshot or UI dump
+is taken from now on.
 EOF
         foreground=0
         # Only the VPN service's own record counts, not another Mnet service.

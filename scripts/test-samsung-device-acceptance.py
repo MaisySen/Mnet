@@ -18,6 +18,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / 'scripts/samsung-device-acceptance.sh'
 PACKAGE = 'au.fintex.mnet'
+# Nobody's invite: a host that cannot exist and a label where a key would be.
+DUMMY_LINK = 'mnet://invite?s=https%3A%2F%2Facceptance.invalid&n=acceptance&k=mnet_acceptance-dummy-not-a-key'
 
 FAKE_ADB = r'''#!/usr/bin/env python3
 """Scripted stand-in for adb. Records every invocation; models one small app."""
@@ -51,8 +53,14 @@ def screen_nodes():
         return [node('Start recording or casting?', pkg='com.android.systemui')], 'com.android.systemui'
     if screen == 'home':
         scrolled = state.get('scroll', 0)
-        top = [node('Not connected'), button('Connect', 'connect_button', 0), button('View another device', 'view_peer_button', 1)]
-        low = [button('Share this screen', 'host_session_button', 0), button('Edit connection settings', '', 1),
+        # Before a network is joined there is no device list, and so no view_peer_button.
+        if state.get('invite_open'):
+            top = [node('Not connected'),
+                   node(state.get('invite_text', ''), PKG + ':id/invite_link', 'android.widget.EditText', bounds=(60, 300, W - 60, 440)),
+                   button('Paste', 'invite_paste_button', 1), button('Continue', 'invite_continue_button', 2)]
+        else:
+            top = [node('Not connected'), button('Join with an invite', 'connect_button', 0)]
+        low = [button('Share this screen', 'host_session_button', 0), button('Advanced: set up manually', '', 1),
                button('Privacy and support', 'privacy_support_button', 2)]
         if state.get('setup_open'):
             low += [node('', PKG + ':id/server_url', 'android.widget.EditText', bounds=(60, 900, W - 60, 1000)),
@@ -60,13 +68,12 @@ def screen_nodes():
         return (low if scrolled else top), PKG
     if screen == 'privacy':
         return [node('Privacy and support', 'android:id/alertTitle'), node('Close', 'android:id/button2', 'android.widget.Button', bounds=(100, 1500, 400, 1600))], PKG
-    if screen == 'peer':
-        return [node('View another device', 'android:id/alertTitle'),
-                node(state.get('peer_text', ''), '', 'android.widget.EditText', bounds=(100, 1000, 900, 1100)),
-                node('Cancel', 'android:id/button2', 'android.widget.Button', bounds=(100, 1500, 400, 1600)),
-                node('Connect', 'android:id/button1', 'android.widget.Button', bounds=(500, 1500, 900, 1600))], PKG
-    if screen == 'viewer':
-        return [node('Screen session'), node('Network connection needed'), button('End viewing', '', 6)], PKG
+    if screen == 'invite-question':
+        return [node('Join acceptance?', 'android:id/alertTitle'),
+                node('Not now', 'android:id/button2', 'android.widget.Button', bounds=(100, 1500, 400, 1600)),
+                node('Join', 'android:id/button1', 'android.widget.Button', bounds=(500, 1500, 900, 1600))], PKG
+    if screen == 'system-vpn':
+        return [node('Connection request', pkg='com.android.vpndialogs')], 'com.android.vpndialogs'
     if screen == 'hosting':
         status = 'Connect to your network first' if state.get('host_refused') else 'Not sharing'
         return [node('Share this screen'), node(status), button('Start hosting', 'start_hosting_button', 1), button('Stop hosting', '', 6)], PKG
@@ -93,20 +100,20 @@ def tap(x, y):
         state['foreign_taps'] = state.get('foreign_taps', 0) + 1
     elif screen == 'home':
         if rid.endswith('privacy_support_button'): state['screen'] = 'privacy'
-        elif rid.endswith('view_peer_button'): state['screen'] = 'peer'
+        elif rid.endswith('connect_button'): state['invite_open'] = True
         elif rid.endswith('host_session_button'): state['screen'] = 'hosting'
-        elif text == 'Edit connection settings': state['setup_open'] = True
-    elif screen == 'peer' and rid == 'android:id/button1' and state.get('peer_text'):
-        state['screen'] = 'viewer'
-    elif screen == 'peer' and rid == 'android:id/button2':
+        elif text == 'Advanced: set up manually': state['setup_open'] = True
+        # A build that takes any text for an invite asks about it.
+        elif rid.endswith('invite_continue_button') and state.get('accepts_anything'): state['screen'] = 'invite-question'
+    elif screen == 'invite-question' and rid == 'android:id/button1':
+        state['vpn'] = True; state['screen'] = 'home'
+    elif screen == 'invite-question' and rid == 'android:id/button2':
         state['screen'] = 'home'
     elif screen == 'privacy' and rid == 'android:id/button2':
         state['screen'] = 'home'
     elif screen == 'hosting' and rid.endswith('start_hosting_button'):
         if state.get('old_build'): state['screen'] = 'system-capture'
         else: state['host_refused'] = True
-    elif screen == 'viewer' and text == 'End viewing':
-        state['screen'] = 'home'
     state['scroll'] = 0 if state['screen'] != 'home' else state.get('scroll', 0)
 def shell(cmd):
     words = cmd.split()
@@ -123,10 +130,21 @@ def shell(cmd):
             if len(words) == 3 or words[3] in package: out('package:' + package)
         return
     if words[0] == 'date': out('12-11 10:00:00.000'); return
+    if words[:2] == ['am', 'start'] and 'android.intent.action.VIEW' in words:
+        state.setdefault('links', []).append(cmd)
+        if PKG not in state['packages'] or state.get('no_invite_filter'):
+            out('Error: Activity not started, unable to resolve Intent'); save(); return
+        # A build that acts on a link without asking: Android's VPN request appears, or it just connects.
+        if state.get('link_joins') == 'prompt': state['screen'] = 'system-vpn'
+        elif state.get('link_joins') == 'silently': state['vpn'] = True
+        else: state['screen'] = 'invite-question'
+        # Asks, and connects behind the question.
+        if state.get('link_joins') == 'after-asking': state['vpn'] = True
+        save(); out('Status: ok'); return
     if words[:2] == ['am', 'start']:
         if PKG not in state['packages']: out('Error: Activity class does not exist.'); sys.exit(1)
         if state.get('locked'): out('Status: ok'); return
-        state.update(screen='home', scroll=0, setup_open=False, host_refused=False); state['pid'] = state.get('pid', 4000) + 1
+        state.update(screen='home', scroll=0, setup_open=False, host_refused=False, invite_open=False); state['pid'] = state.get('pid', 4000) + 1
         save(); out('Status: ok'); out('LaunchState: COLD'); return
     if words[:2] == ['am', 'force-stop']:
         state['screen'] = 'launcher'; save(); return
@@ -141,10 +159,10 @@ def shell(cmd):
         # A finger moving up reveals the lower part of the page.
         state['scroll'] = 1 if int(words[5]) < int(words[3]) else 0; save(); return
     if words[:2] == ['input', 'keyevent']:
-        back = {'privacy': 'home', 'peer': 'home', 'viewer': 'home', 'hosting': 'home', 'system-capture': 'hosting', 'home': 'launcher'}
+        back = {'privacy': 'home', 'invite-question': 'home', 'system-vpn': 'home', 'hosting': 'home', 'system-capture': 'hosting', 'home': 'launcher'}
         state['screen'] = back.get(state['screen'], state['screen']); state['scroll'] = 0; save(); return
     if words[:2] == ['input', 'text']:
-        state['peer_text'] = words[2]; save(); return
+        state['invite_text'] = words[2]; save(); return
     if words[0] == 'dumpsys':
         if words[1] == 'deviceidle': out('system-excidle,com.android.providers.downloads,10100'); return
         if words[1] == 'package': out('      android.permission.POST_NOTIFICATIONS: granted=%s' % ('true' if state.get('notifications', True) else 'false')); return
@@ -343,9 +361,9 @@ class SamsungAcceptanceRunner(unittest.TestCase):
         result = self.run_runner()
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         for step in ('preflight-single-device', 'preflight-samsung', 'device-info', 'install', 'launch-home',
-                     'screen-home', 'screen-setup-form', 'screen-privacy-dialog', 'screen-peer-dialog',
-                     'screen-viewer-without-network', 'screen-hosting', 'hosting-start-without-network',
-                     'rotation-landscape', 'font-scale-1.3', 'standby-bucket', 'no-crash-or-anr', 'uninstall'):
+                     'screen-home', 'screen-setup-form', 'screen-privacy-dialog', 'screen-hosting',
+                     'hosting-start-without-network', 'rotation-landscape', 'font-scale-1.3', 'screen-invite-field',
+                     'screen-invite-refused', 'screen-invite-link', 'standby-bucket', 'no-crash-or-anr', 'uninstall'):
             self.assertRegex(result.stdout, r'(?m)^PASS\s+' + step + r'\b', step + '\n' + result.stdout)
         for step in ('vpn-foreground-service', 'vpn-notification', 'hosting-notification-stop', 'viewing-request-notification'):
             self.assertRegex(result.stdout, r'(?m)^NOT-RUN\s+' + step + r'\b')
@@ -355,8 +373,15 @@ class SamsungAcceptanceRunner(unittest.TestCase):
         self.assertEqual({'system:font_scale': '1.1', 'system:accelerometer_rotation': '1', 'system:user_rotation': '0'}, final['settings'])
         self.assertNotIn(PACKAGE, final['packages'])
         self.assertEqual(0, final.get('foreign_taps', 0))
-        for name in ('device-info.txt', 'results.txt', '01-home.png', '01-home.xml'):
+        for name in ('device-info.txt', 'results.txt', '01-home.png', '01-home.xml', '08-invite-field.png',
+                     '09-invite-refused.png', '10-invite-question.png', '10-invite-question.xml'):
             self.assertTrue((self.out / name).is_file(), name)
+        self.assertIn('Join acceptance?', (self.out / '10-invite-question.xml').read_text())
+        # The question is answered with Not now. Join is never tapped, on any page.
+        taps = final['taps']
+        self.assertIn(['invite-question', 'Not now', 'android:id/button2', PACKAGE], taps)
+        self.assertFalse([tap for tap in taps if tap[1] == 'Join'], taps)
+        self.assertFalse(final.get('vpn'), 'the scripted part of a run must not connect')
         info = (self.out / 'device-info.txt').read_text()
         for expected in ('SM-S911B', 'One UI 7.0', 'Android 15', 'font scale: 1.1', '1080x2340', 'battery'):
             self.assertIn(expected, info)
@@ -376,9 +401,14 @@ class SamsungAcceptanceRunner(unittest.TestCase):
             if call.startswith('shell settings put'):
                 self.assertIn(' '.join(call.split()[3:5]), allowed_settings, call)
             if call.startswith('shell input text'):
-                self.assertEqual('shell input text 100.64.0.254', call)
+                self.assertEqual('shell input text not-an-invite-link', call)
+            if call.startswith('shell am start'):
+                # The launcher start, or the one fixed link that is nobody's invite.
+                self.assertIn(call, ('shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ' + PACKAGE + '/.MainActivity',
+                                     "shell am start -W -a android.intent.action.VIEW -d '" + DUMMY_LINK + "' -p " + PACKAGE), call)
             if call.startswith('uninstall'):
                 self.assertEqual('uninstall ' + PACKAGE, call)
+        self.assertEqual(1, len([c for c in self.flat() if 'android.intent.action.VIEW' in c]))
         self.assertTrue(all(call[:2] == ['-s', 'R58M12345AB'] for call in self.calls()[2:] if call[0] != 'devices'))
 
     def test_no_settings_changes_option_skips_rotation_and_font(self):
@@ -403,6 +433,39 @@ class SamsungAcceptanceRunner(unittest.TestCase):
         self.assertNotIn(b'tskey-fixture-SECRET', stored)
         self.assertNotIn('tskey-fixture-SECRET', result.stdout + result.stderr)
         self.assertIn(b'[redacted]', (self.out / '02-setup-form.xml').read_bytes())
+
+    # Invite links
+
+    def test_the_fixed_link_is_an_invite_by_the_apps_rules_and_nobodys(self):
+        self.assertIn("DUMMY_LINK='" + DUMMY_LINK + "'", RUNNER.read_text())
+        self.assertRegex(DUMMY_LINK, r'^mnet://invite\?s=https%3A%2F%2F[a-z0-9.-]+\.invalid&n=[a-z0-9-]+&k=mnet_[A-Za-z0-9_-]{16,128}$')
+        self.assertIn('not-a-key', DUMMY_LINK)
+
+    def test_text_that_is_not_an_invite_must_not_open_the_question(self):
+        result = self.run_runner(state={'accepts_anything': True})
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r'(?m)^FAIL\s+screen-invite-refused')
+        self.assertFalse([tap for tap in self.final()['taps'] if tap[1] == 'Join'])
+
+    def test_a_link_that_cannot_be_opened_fails(self):
+        result = self.run_runner(state={'no_invite_filter': True})
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r'(?m)^FAIL\s+screen-invite-link')
+
+    def test_a_link_that_joins_without_asking_fails_and_no_system_dialog_is_tapped(self):
+        for how in ('prompt', 'silently', 'after-asking'):
+            with self.subTest(how):
+                result = self.run_runner(state={'link_joins': how})
+                self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+                self.assertRegex(result.stdout, r'(?m)^FAIL\s+screen-invite-link')
+                self.assertEqual(0, self.final().get('foreign_taps', 0), 'tapped outside Mnet')
+
+    def test_operator_is_told_the_names_the_app_shows(self):
+        result = self.run_runner(vpn_wait='1')
+        for words in ('Join with an invite', 'Advanced: set up manually', 'Connect with these details'):
+            self.assertIn(words, ' '.join(result.stdout.split()), words)
+        self.assertNotIn('Edit connection settings', result.stdout)
+        self.assertNotIn('Review & connect', result.stdout)
 
     def test_crash_and_anr_lines_fail_and_keep_only_this_package(self):
         result = self.run_runner(state={'crash': True, 'anr': True})
@@ -463,7 +526,9 @@ class SamsungAcceptanceRunner(unittest.TestCase):
         self.assertNotIn(b'secret-text', stored, 'notification contents must not be stored')
         self.assertNotIn('secret-text', result.stdout)
         flat = self.flat()
-        waited = next(i for i, c in enumerate(flat) if c.startswith('shell dumpsys activity services'))
+        # The last launch hands the phone to the operator.
+        waited = max(i for i, c in enumerate(flat) if c.startswith('shell am start'))
+        self.assertTrue([c for c in flat[waited:] if c.startswith('shell dumpsys activity services')])
         self.assertFalse([c for c in flat[waited:] if 'screencap' in c or 'uiautomator' in c or c.startswith('shell input')],
                          'no capture or input once enrollment details may be on screen')
 
@@ -500,7 +565,9 @@ class SamsungAcceptanceRunner(unittest.TestCase):
         self.assertNotIn(b'secret-text', stored, 'notification contents must not be stored')
         self.assertNotIn('secret-text', result.stdout + result.stderr)
         flat = self.flat()
-        waited = next(i for i, c in enumerate(flat) if c.startswith('shell dumpsys activity services'))
+        # The last launch hands the phone to the operator.
+        waited = max(i for i, c in enumerate(flat) if c.startswith('shell am start'))
+        self.assertTrue([c for c in flat[waited:] if c.startswith('shell dumpsys activity services')])
         self.assertFalse([c for c in flat[waited:] if 'screencap' in c or 'uiautomator' in c or c.startswith('shell input')],
                          'no capture or input while the operator is using the phone: the system capture prompt is theirs to answer')
 
