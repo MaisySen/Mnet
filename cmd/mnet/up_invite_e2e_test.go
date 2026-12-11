@@ -201,6 +201,9 @@ func TestInviteLinkJoinsTwoComputersEndToEnd(t *testing.T) {
 		if first, _, _ := strings.Cut(output, "\n"); first != "Joining home on "+host {
 			t.Fatalf("first line for %s = %q, want %q", name, first, "Joining home on "+host)
 		}
+		if !strings.Contains(output, "\nConnected to home as "+name+" (100.") {
+			t.Fatalf("mnet up for %s did not say it connected:\n%s", name, output)
+		}
 	}
 	status := func(name string, extra ...string) string {
 		t.Helper()
@@ -256,5 +259,30 @@ func TestCLIRefusesABadInviteBeforeAskingTheDaemon(t *testing.T) {
 		if strings.Contains(output, "daemon") || strings.Contains(output, fixtureInviteKey) {
 			t.Errorf("mnet %q reached for the daemon or repeated the key: %q", args, output)
 		}
+	}
+}
+
+// An invite works once. Using it again on another computer must fail out
+// loud: a non-zero exit and a sentence about the invite, not "starting up".
+func TestUsedInviteFailsOutLoud(t *testing.T) {
+	logs := &lockedLog{}
+	previous := log.Writer()
+	log.SetOutput(logs)
+	defer log.SetOutput(previous)
+
+	controlPlane := newInviteControl(t)
+	link, key := controlPlane.invite()
+	if output, err := runInviteCLI(t, "--state", startInviteDaemon(t), "up", link, "--name", "first"); err != nil {
+		t.Fatalf("first use of the invite: %v\n%s", err, output)
+	}
+	output, err := runInviteCLI(t, "--state", startInviteDaemon(t), "up", link, "--name", "second")
+	if err == nil {
+		t.Fatalf("a used invite exited successfully:\n%s", output)
+	}
+	if !strings.Contains(output, "mnet: this invite has already been used or has expired") {
+		t.Fatalf("a used invite was not explained:\n%s", output)
+	}
+	if strings.Contains(output, "Connected") || strings.Contains(output, key) || strings.Contains(output, "auth key") {
+		t.Fatalf("a used invite printed the wrong thing:\n%s", output)
 	}
 }

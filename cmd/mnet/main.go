@@ -77,19 +77,31 @@ func main() {
 		if notice != "" {
 			fmt.Println(notice)
 		}
+		watch := upWatch{before: *status(hc), fromInvite: notice != ""}
+		watch.network, _ = request["network"].(string)
 		b, _ := json.Marshal(request)
 		r, err := hc.Post(apiBase()+"/localapi/up", "application/json", bytes.NewReader(b))
 		mustReach(err)
 		checkResponse(r)
 		r.Body.Close()
-		fmt.Println("starting up - watch `mnet status`")
-		// Give it a beat, then surface an approval link if there is one.
-		time.Sleep(1500 * time.Millisecond)
-		st := status(hc)
-		if st.Status == "waiting-approval" {
-			fmt.Println("\nlog in / approve this device here:")
-			fmt.Println(st.ApprovalURL)
+		// The daemon has only taken the request. Follow it for a short
+		// while so a join that works, waits for approval or is refused is
+		// said here, not left for a later `mnet status`.
+		acknowledged := time.Now()
+		var st *daemon.Status
+		verdict, message := upPending, ""
+		for verdict == upPending && time.Since(acknowledged) < upWatchTime {
+			time.Sleep(150 * time.Millisecond)
+			st = status(hc)
+			verdict, message = watch.observe(st, time.Since(acknowledged))
 		}
+		if verdict == upPending {
+			verdict, message = watch.giveUp(st)
+		}
+		if verdict == upFailed {
+			fatal(message)
+		}
+		fmt.Println(message)
 	case "wait":
 		timeout, err := waitTimeout(args[1:])
 		must(err)
