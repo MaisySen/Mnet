@@ -187,9 +187,11 @@ func (s *Store) WaitForChange(networkID string, since int64, timeout time.Durati
 }
 
 // WaitForChangeContext releases its watcher promptly when a client leaves.
+// The version is not persisted: a since above the current version is from
+// before a restart and is as stale as one below it.
 func (s *Store) WaitForChangeContext(ctx context.Context, networkID string, since int64, timeout time.Duration) int64 {
 	s.mu.Lock()
-	if s.version > since {
+	if s.version != since {
 		v := s.version
 		s.mu.Unlock()
 		return v

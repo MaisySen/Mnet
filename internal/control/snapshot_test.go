@@ -4,6 +4,7 @@ import (
 	"os"
 	"reflect"
 	"testing"
+	"time"
 
 	"fintex.au/mnet/internal/netmap"
 )
@@ -63,5 +64,30 @@ func TestEndpointSetNoopAvoidsWriteAndWake(t *testing.T) {
 	}
 	if s.Version() <= version {
 		t.Fatal("changed endpoints did not publish a version")
+	}
+}
+
+// The map version restarts from zero with the process. A device that kept
+// polling across a control-plane restart presents a version from the earlier
+// run; it must get the current map at once, not sit out the long poll while a
+// change made since the restart goes unseen.
+func TestMapWaitAnswersVersionFromEarlierRunImmediately(t *testing.T) {
+	s := scaleStore(t, 2)
+	if err := s.SetEndpoints("node-000001", []string{"192.0.2.9:40000"}); err != nil {
+		t.Fatal(err)
+	}
+	current := s.Version()
+	done := make(chan int64, 1)
+	go func() { done <- s.WaitForChange("scale", current+56, 30*time.Second) }()
+	select {
+	case got := <-done:
+		if got != current {
+			t.Fatalf("version %d, want %d", got, current)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("poll with a version from an earlier run waited for the timeout")
+	}
+	if len(s.watchers["scale"]) != 0 {
+		t.Fatal("stale poll left a watcher")
 	}
 }
