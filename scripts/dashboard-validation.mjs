@@ -8,7 +8,7 @@ import {join} from 'node:path';
 import {createServer} from 'node:net';
 import {setTimeout as delay} from 'node:timers/promises';
 const dir=mkdtempSync(join(tmpdir(),'mnet-dashboard-'));
-let control,second,chrome,ws;let sequence=0;const pending=new Map(),requests=[],sent=new Map();
+let control,second,third,chrome,ws;let sequence=0;const pending=new Map(),requests=[],sent=new Map();
 async function port(){const s=createServer();await new Promise(r=>s.listen(0,'127.0.0.1',r));const p=s.address().port;await new Promise(r=>s.close(r));return p;}
 async function until(fn,description,budget=15000){const end=Date.now()+budget;let last;while(Date.now()<end){try{const value=await fn();if(value)return value;}catch(e){last=e;}await delay(50);}throw new Error('Timed out: '+description+(last?' '+last.message:''));}
 async function cdp(method,params={}){const id=++sequence;const p=new Promise((resolve,reject)=>pending.set(id,{resolve,reject}));ws.send(JSON.stringify({id,method,params}));return p;}
@@ -31,7 +31,11 @@ try{
  await cdp('Browser.grantPermissions',{origin:base,permissions:['clipboardReadWrite','clipboardSanitizedWrite']});
  await cdp('Emulation.setFocusEmulationEnabled',{enabled:true});
  // A click Chrome treats as the person's own: real pointer input at the control.
- const realClick=async selector=>{const p=await js(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};})()`);for(const type of ['mousePressed','mouseReleased'])await cdp('Input.dispatchMouseEvent',{type,x:p.x,y:p.y,button:'left',clickCount:1});};
+ // A resized viewport is laid out a moment after Chrome is told about it, so
+ // the point is taken only once the control has held still for two frames
+ // and is the topmost thing there.
+ const realClick=async selector=>{const p=await until(()=>js(`(async()=>{const e=document.querySelector(${JSON.stringify(selector)});e.scrollIntoView({block:'center'});const at=()=>{const r=e.getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2,innerWidth,innerHeight];};const frame=()=>new Promise(r=>requestAnimationFrame(()=>r()));await frame();const a=at();await frame();await frame();const b=at();return a.join()===b.join() && document.elementFromPoint(b[0],b[1])===e?{x:b[0],y:b[1]}:null;})()`),'a steady place to click '+selector);for(const type of ['mousePressed','mouseReleased'])await cdp('Input.dispatchMouseEvent',{type,x:p.x,y:p.y,button:'left',clickCount:1});};
+ const desktop=async()=>{await cdp('Emulation.clearDeviceMetricsOverride');await until(()=>js(`innerWidth>600`),'desktop viewport restored');};
  // An invite link read the way internal/invite reads it: this server, one network, one key.
  const inviteParts=link=>{const u=new URL(link),v=new URLSearchParams(u.hash.slice(1));if(u.pathname!=='/invite' || u.search || v.getAll('n').length!==1 || v.getAll('k').length!==1 || !/^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/.test(v.get('n')) || !/^mnet_[A-Za-z0-9_-]{16,128}$/.test(v.get('k')) || link.length>512)throw new Error('not an invite link: '+link.replace(/k=.*/,'k=...'));return {server:u.origin,network:v.get('n'),key:v.get('k')};};
  // The modules the page drew, read back from the SVG, with the light border removed.
@@ -125,7 +129,7 @@ try{
  await js(`document.querySelector('#inviteQR').scrollIntoView({block:'center'})`);
  await shot('add-device-invite-forced-colors-320',true);
  await cdp('Emulation.setEmulatedMedia',{features:[]});
- await cdp('Emulation.clearDeviceMetricsOverride');
+ await desktop();
  await js(`window.scrollTo(0,0)`);
  await shot('add-device-invite-desktop');
  await js(`window.addClipboard=navigator.clipboard.writeText.bind(navigator.clipboard);navigator.clipboard.writeText=()=>Promise.reject(new Error('fixture refusal'));void 0`);
@@ -770,13 +774,19 @@ try{
  await js(`document.querySelector('#pw').value='local-browser-fixture';document.querySelector('#loginBtn').click()`);
  await until(()=>js(`!document.querySelector('#app').classList.contains('hidden') && stateFresh`),'second fixture signed in');
 
- // First run without a default network: nothing works until a network
- // exists, and the page must say so. Every control that depends on a network
- // is disabled with its reason in visible text, and no select is an empty box.
+ // First run without a default network: the page starts with one step, a
+ // name already filled in and one button, and Add a device follows at once.
+ // Every other control that depends on a network is disabled with its
+ // reason in visible text, and no select is an empty box.
  const emptyState=`(()=>{
   const visible=node=>!!node && getComputedStyle(node).display!=='none' && node.getBoundingClientRect().height>0;
   const start=document.querySelector('#noNetworks'),problems=[];
   if(!visible(start) || !/no network/i.test(start.textContent) || !/create/i.test(start.textContent))problems.push('no empty-state explanation');
+  if(Array.from(document.querySelectorAll('#dashboardControls section')).find(visible)!==start)problems.push('first-run step is not the first thing on the page');
+  const name=document.querySelector('#firstNetName'),actions=Array.from(start.querySelectorAll('button,a')).filter(visible);
+  if(!name || name.value!=='home' || !/name/i.test(name.labels[0]?.textContent||'') || name.disabled)problems.push('network name is not a labelled field prefilled with home');
+  if(actions.length!==1 || actions[0].id!=='noNetworksGo' || actions[0].textContent!=='Create network' || actions[0].disabled || getComputedStyle(actions[0]).backgroundColor!=='rgb(0, 102, 204)')problems.push('first run does not offer exactly one primary button: '+actions.map(a=>a.textContent).join('/'));
+  if(visible(document.querySelector('#addDeviceSection')))problems.push('Add a device is offered with no network to add to');
   for(const id of ['keyNet','aclNet','memberNet']){const select=document.getElementById(id);if(!select.disabled || select.options.length!==1 || select.selectedOptions[0].textContent!=='No networks yet')problems.push(id+' is an empty or enabled box');}
   for(const [control,message] of [['#newKey button','#newKeyMsg'],['#aclReload','#aclMsg'],['#aclSave','#aclMsg'],['#aclText','#aclMsg'],['#memberRead','#memberMsg'],['#memberGrant button','#memberMsg']]){
    if(!document.querySelector(control).disabled)problems.push(control+' is enabled with no network');
@@ -787,14 +797,12 @@ try{
  })()`;
  const emptyProblems=await js(emptyState);
  if(emptyProblems.length)throw new Error('zero-network dashboard is unexplained: '+emptyProblems.join('; '));
- await js(`document.querySelector('#noNetworksGo').click()`);
- if(!await js(`document.activeElement.id==='netName'`))throw new Error('empty-state action does not lead to the network name field');
  for(const [width,height,scale] of [[360,800,''],[412,915,''],[320,720,'200%']]){
   await cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:true});
   await js(`document.documentElement.style.fontSize=${JSON.stringify(scale)};document.querySelector('#noNetworks').scrollIntoView({block:'start'})`);
-  const fit=await js(`(()=>{const b=document.querySelector('#noNetworksGo').getBoundingClientRect();return {page:document.documentElement.scrollWidth,left:Math.round(b.left),right:Math.round(b.right),height:Math.round(b.height),selects:['keyNet','aclNet','memberNet'].map(id=>Math.round(document.getElementById(id).getBoundingClientRect().right))};})()`);
-  if(!(fit.page<=width && fit.left>=0 && fit.right<=width && fit.height>=44 && fit.selects.every(right=>right<=width)))throw new Error('zero-network dashboard does not fit '+width+'px'+(scale?' at '+scale+' text':'')+': '+JSON.stringify(fit));
-  await shot('dashboard-no-networks-'+width+(scale?'-large':''),true);
+  const fit=await js(`(()=>{const b=document.querySelector('#noNetworksGo').getBoundingClientRect(),f=document.querySelector('#firstNetName').getBoundingClientRect();return {page:document.documentElement.scrollWidth,left:Math.round(b.left),right:Math.round(b.right),height:Math.round(b.height),field:{left:Math.round(f.left),right:Math.round(f.right),height:Math.round(f.height)},selects:['keyNet','aclNet','memberNet'].map(id=>Math.round(document.getElementById(id).getBoundingClientRect().right))};})()`);
+  if(!(fit.page<=width && fit.left>=0 && fit.right<=width && fit.height>=44 && fit.field.left>=0 && fit.field.right<=width && fit.field.height>=44 && fit.selects.every(right=>right<=width)))throw new Error('zero-network dashboard does not fit '+width+'px'+(scale?' at '+scale+' text':'')+': '+JSON.stringify(fit));
+  await shot('dashboard-simple-first-run-'+width+(scale?'-large':''),true);
   await js(`document.querySelector('#policySection').scrollIntoView({block:'start'})`);
   await shot('dashboard-no-networks-policy-'+width+(scale?'-large':''),true);
   // "No approved nodes." is an empty-state line, not a device record title.
@@ -826,14 +834,51 @@ try{
  await js(`fetch=refreshFetch;document.querySelector('#stateReadRetry').click()`);
  await until(()=>js(`stateFresh && document.querySelector('#stateReadFeedback').classList.contains('hidden')`),'refresh recovered');
 
- await js(`document.querySelector('#netName').value='queue';document.querySelector('#newNet').requestSubmit()`);
- await until(()=>js(`state.networks.some(network=>network.name==='queue') && document.querySelector('#nets tbody').textContent.includes('queue')`),'queue network created');
+ // A name the server refuses says what a valid name is and keeps what was typed.
+ await js(`window.scrollTo(0,0);document.querySelector('#firstNetName').value='   ';document.querySelector('#firstNet').requestSubmit()`);
+ if(!await js(`document.querySelector('#firstNetMsg').textContent==='Enter a network name.' && document.activeElement.id==='firstNetName'`))throw new Error('blank first network name not recovered');
+ await js(`document.querySelector('#firstNetName').value='My Home Network';document.querySelector('#firstNet').requestSubmit()`);
+ await until(()=>js(`!document.querySelector('#firstNetName').disabled && document.querySelector('#firstNetMsg').textContent.startsWith('Not created')`),'real invalid first network name rejected');
+ if(!await js(`(()=>{const text=document.querySelector('#firstNetMsg').textContent;return /letters, digits/i.test(text) && /no spaces/i.test(text) && document.querySelector('#firstNetName').value==='My Home Network' && !(state.networks||[]).length && document.querySelector('#firstNetMsg').getAttribute('aria-live')==='polite';})()`))throw new Error('rejected first network name gives no guidance: '+await js(`document.querySelector('#firstNetMsg').textContent`));
+ // An answer that never arrives is not a refusal: the page checks before it lets the name be sent again.
+ await js(`window.firstFetch=window.fetch;window.firstCalls=0;window.fetch=(input,options)=>input==='/admin/api/networks'?(firstCalls++,Promise.resolve(new Response('{}',{status:503}))):firstFetch(input,options);document.querySelector('#firstNetName').value='home';document.querySelector('#firstNet').requestSubmit();document.querySelector('#firstNet').requestSubmit()`);
+ await until(()=>js(`document.querySelector('#firstNetInspect').getBoundingClientRect().height>0`),'unanswered first network offers a check');
+ if(!await js(`firstCalls===1 && document.querySelector('#firstNetName').disabled && document.querySelector('#noNetworksGo').disabled && /could not confirm/i.test(document.querySelector('#firstNetMsg').textContent) && !/not created/i.test(document.querySelector('#firstNetMsg').textContent) && document.querySelector('#firstNetInspect').getBoundingClientRect().height>=44`))throw new Error('unanswered first network was repeated or reported as refused: '+await js(`document.querySelector('#firstNetMsg').textContent`));
+ await cdp('Emulation.setDeviceMetricsOverride',{width:320,height:720,deviceScaleFactor:1,mobile:true});
+ await js(`document.documentElement.style.fontSize='200%';document.querySelector('#noNetworks').scrollIntoView({block:'start'})`);
+ if(!await js(`document.documentElement.scrollWidth<=320 && document.querySelector('#firstNetInspect').getBoundingClientRect().right<=320`))throw new Error('first-run check overflows enlarged text');
+ await shot('dashboard-simple-first-run-unconfirmed-320-large',true);
+ await js(`document.documentElement.style.fontSize=''`);
+ await desktop();
+ await js(`window.fetch=firstFetch;window.scrollTo(0,0);document.querySelector('#firstNetInspect').click()`);
+ await until(()=>js(`!document.querySelector('#firstNetName').disabled && /no network was created/i.test(document.querySelector('#firstNetMsg').textContent)`),'first network check found nothing and allows a retry');
+ if(!await js(`document.querySelector('#firstNetInspect').getBoundingClientRect().height===0 && document.querySelector('#firstNetName').value==='home' && document.activeElement.id==='firstNetName' && !(state.networks||[]).length`))throw new Error('first network retry is not ready after the check');
+ // One real press with the name as offered: the network exists and Add a
+ // device is ready with the keyboard already on it.
+ requests.length=0;
+ await realClick('#noNetworksGo');
+ await until(()=>js(`state.networks.length===1 && document.querySelector('#addDeviceSection').getBoundingClientRect().height>0`),'first network created from the first-run step');
+ const firstRun=await js(`({name:state.networks[0].name,gone:document.querySelector('#noNetworks').getBoundingClientRect().height===0,focus:document.activeElement.id,said:document.querySelector('#addDeviceMsg').textContent,picker:document.querySelector('#inviteNetRow').getBoundingClientRect().height>0,first:Array.from(document.querySelectorAll('#dashboardControls section')).find(e=>e.getBoundingClientRect().height>0)?.id,table:document.querySelector('#nets tbody').textContent.includes('home')})`);
+ if(!(firstRun.name==='home' && firstRun.gone && firstRun.focus==='addDeviceBtn' && /home/.test(firstRun.said) && /created/i.test(firstRun.said) && !firstRun.picker && firstRun.first==='addDeviceSection' && firstRun.table))throw new Error('first network did not lead straight to Add a device: '+JSON.stringify(firstRun));
+ if(requests.filter(r=>r.url===secondBase+'/admin/api/networks' && r.method==='POST').length!==1)throw new Error('first network was not created by exactly one request');
+ await cdp('Emulation.setDeviceMetricsOverride',{width:360,height:800,deviceScaleFactor:1,mobile:true});
+ await shot('dashboard-simple-network-created-360',true);
+ await desktop();
+ await realClick('#addDeviceBtn');
+ await until(()=>js(`!!document.querySelector('#inviteLink').value && !!document.querySelector('#inviteQR svg')`),'first invite after first run');
+ const firstInvite=inviteParts(await js(`document.querySelector('#inviteLink').value`));
+ if(firstInvite.server!==secondBase || firstInvite.network!=='home' || !finders((await drawnQR()).rows))throw new Error('first-run invite is not for this server and the new network');
+ await cdp('Emulation.setDeviceMetricsOverride',{width:360,height:800,deviceScaleFactor:1,mobile:true});
+ await js(`document.querySelector('#addDeviceSection').scrollIntoView({block:'start'})`);
+ await shot('add-device-first-invite-360',true);
+ await cdp('Emulation.clearDeviceMetricsOverride');
+ await js(`window.scrollTo(0,0)`);
  // The first network turns the dependent sections on and removes the reasons.
  await until(()=>js(`!document.querySelector('#aclText').disabled && aclTarget`),'policy editor enabled by the first network');
  const filled=await js(`(()=>{
   const problems=[];
   if(getComputedStyle(document.querySelector('#noNetworks')).display!=='none')problems.push('empty-state explanation still shown');
-  for(const id of ['keyNet','aclNet','memberNet']){const select=document.getElementById(id);if(select.disabled || select.options.length!==1 || select.selectedOptions[0].textContent!=='queue' || !select.value)problems.push(id+' not usable');}
+  for(const id of ['keyNet','aclNet','memberNet']){const select=document.getElementById(id);if(select.disabled || select.options.length!==1 || select.selectedOptions[0].textContent!=='home' || !select.value)problems.push(id+' not usable');}
   for(const control of ['#newKey button','#aclReload','#aclSave','#memberRead','#memberGrant button'])if(document.querySelector(control).disabled)problems.push(control+' still disabled');
   for(const message of ['#newKeyMsg','#aclMsg','#memberMsg'])if(/Create a network first/.test(document.querySelector(message).textContent))problems.push(message+' still says to create a network');
   return problems;
@@ -842,7 +887,7 @@ try{
 
  // A full approval queue refuses the next keyless join. The operator must be
  // able to read why on the page, and when unanswered requests go away.
- const queueJoin=name=>fetch(secondBase+'/api/join',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({network:'queue',name,pubkey:Buffer.from(name.padEnd(32,'.')).toString('base64')})});
+ const queueJoin=name=>fetch(secondBase+'/api/join',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({network:'home',name,pubkey:Buffer.from(name.padEnd(32,'.')).toString('base64')})});
  if(!await js(`document.querySelector('#pendingFull').classList.contains('hidden') && !document.querySelector('#pendingFull').textContent && /removed after 2 days/.test(document.querySelector('#pendingPolicy').textContent)`))throw new Error('approval queue note wrong before the queue is full: '+await js(`document.querySelector('#approvalSection').textContent`));
  for(const name of ['queue-a','queue-b'])if(!(await queueJoin(name)).ok)throw new Error('queue fixture join failed');
  const refused=await queueJoin('queue-c');
@@ -850,7 +895,7 @@ try{
  await js(`document.querySelector('#refresh').click()`);
  await until(()=>js(`!document.querySelector('#pendingFull').classList.contains('hidden')`),'full approval queue explained');
  const fullNote=await js(`document.querySelector('#pendingFull').textContent`);
- if(!(/network queue\b/.test(fullNote) && /at most 2 requests/.test(fullNote) && /auth key/.test(fullNote) && /approve or deny/.test(fullNote)))throw new Error('full approval queue note is unclear: '+fullNote);
+ if(!(/network home\b/.test(fullNote) && /at most 2 requests/.test(fullNote) && /auth key/.test(fullNote) && /approve or deny/.test(fullNote)))throw new Error('full approval queue note is unclear: '+fullNote);
  if(!await js(`document.querySelector('#pendingFull').getAttribute('aria-live')==='polite' && document.querySelectorAll('#pending tbody tr').length===2`))throw new Error('full approval queue note is not announced or the queue is not listed');
  for(const [width,height,scale] of [[360,800,''],[412,915,''],[320,720,'200%']]){
   await cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:true});
@@ -915,6 +960,22 @@ try{
  if(!existsSync(secondState))throw new Error('recovered approval was not written to the state file');
 
 
+ // First run again on a third disposable service, this time losing the
+ // answer after the server has created the network. Checking finds it and
+ // goes on to Add a device without creating a second one.
+ const thirdPort=await port(),thirdBase='http://127.0.0.1:'+thirdPort;
+ third=spawn(binary,['-listen','127.0.0.1:'+thirdPort,'-base-url',thirdBase,'-data',join(dir,'third','state.json'),'-admin-password','local-browser-fixture'],{stdio:'ignore'});
+ await until(async()=> (await fetch(thirdBase+'/healthz')).ok,'third control ready');
+ await cdp('Page.navigate',{url:thirdBase+'/admin'});
+ await until(()=>js(`location.origin===${JSON.stringify(thirdBase)} && document.querySelector('#login') && getComputedStyle(document.querySelector('#login')).display!=='none'`),'third fixture sign-in');
+ await js(`document.querySelector('#pw').value='local-browser-fixture';document.querySelector('#loginBtn').click()`);
+ await until(()=>js(`!document.querySelector('#app').classList.contains('hidden') && stateFresh && document.querySelector('#noNetworks').getBoundingClientRect().height>0`),'third fixture first run');
+ await js(`window.lostFetch=window.fetch;window.lostCalls=0;window.fetch=async(input,options)=>{if(input==='/admin/api/networks'){lostCalls++;const r=await lostFetch(input,options);if(!r.ok)throw new Error('fixture network was refused');throw new TypeError('fixture lost answer');}return lostFetch(input,options);};document.querySelector('#firstNet').requestSubmit()`);
+ await until(()=>js(`document.querySelector('#firstNetInspect').getBoundingClientRect().height>0`),'lost first network answer offers a check');
+ await js(`window.fetch=lostFetch;document.querySelector('#firstNetInspect').click()`);
+ await until(()=>js(`document.querySelector('#addDeviceSection').getBoundingClientRect().height>0 && document.activeElement.id==='addDeviceBtn'`),'check after a lost answer finds the network');
+ if(!await js(`lostCalls===1 && state.networks.length===1 && state.networks[0].name==='home' && document.querySelector('#noNetworks').getBoundingClientRect().height===0 && /created/i.test(document.querySelector('#addDeviceMsg').textContent) && !createStates.firstNet.uncertain`))throw new Error('lost first network answer was not settled by checking');
+
  // The invite page is what the other person opens. The network and key sit
  // after '#', so the server never receives them: the page is static and
  // decides in the browser. It must build the app link and the one command
@@ -944,7 +1005,7 @@ try{
  if(!await js(`['open','copyCommand','copyLink'].every(id=>getComputedStyle(document.getElementById(id)).borderTopStyle==='solid')`))throw new Error('invite page actions lose their outline in forced colors');
  await shot('invite-page-valid-forced-colors-320');
  await cdp('Emulation.setEmulatedMedia',{features:[]});
- await cdp('Emulation.clearDeviceMetricsOverride');
+ await desktop();
  await shot('invite-page-valid-desktop');
  await realClick('#copyCommand');
  await until(()=>js(`/copied/i.test(document.getElementById('copied').textContent)`),'command copy confirmed');
@@ -1003,4 +1064,4 @@ try{
  if(inviteHead.headers.get('content-security-policy')!=="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'" || inviteHead.headers.get('cache-control')!=='no-store' || inviteHead.headers.get('referrer-policy')!=='no-referrer')throw new Error('invite page headers are wrong');
 
  console.log('PASS real Chrome dashboard: persistent operator sign-out/retry, pending duplicate guard, no backend-detail feedback and actual committed-logout/lost-response inactive-session recovery, membership pending duplicate/read/refresh locks, rejected-draft recovery, failed inspection and failed-sign-out/late-write guard, mobile labeled device/pending/key records and desktop table/AX-role preservation, literal ID listeners, failed-sign-out action recovery, initial read recovery, stale/malformed latest-state locking with draft retention and explicit retry, older-failure suppression, reviewed/cancelled/stale device-key actions, pending/rerender/duplicate guards, rejected and uncertain states, failed and explicit inspection, real committed-key-deletion lost-response inspection without repeat, guarded creation/rejection/uncertain-outcome inspection and draft cleanup, key draft-target retention, contextual accessibility-tree action names, row refresh/removal focus retention, actual malformed-rule refusal with prior-policy and rejected-draft retention, policy read/edit/refresh/target/reload/save-uncertainty/logout guards, keyboard/focus transitions, pending-submit guard, rejected-password versus unavailable-service recovery, enlarged retry button, refresh focus retention, login visibility, same-origin sign-in, network/key render, actual scoped membership reads, reviewed manual grant/cancel/unchecked rejection, cancel/confirmed removal and refresh, lost-committed-response inspection, stale row/confirmation guard, HTML-as-text, empty grants, failed-read clear/retry, invalid-response handling, same-network out-of-order reads, network-switch/logout late-result suppression, expiry boundaries, sign-out, cleared populated private UI, delayed-refresh suppression and logged-out token replay and non-authorizing device-request guidance');
-}finally{ws?.close();await Promise.all([stopChild(chrome),stopChild(control),stopChild(second)]);rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
+}finally{ws?.close();await Promise.all([stopChild(chrome),stopChild(control),stopChild(second),stopChild(third)]);rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100});}

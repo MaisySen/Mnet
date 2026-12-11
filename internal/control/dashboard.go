@@ -155,7 +155,11 @@ label[for=inviteLink],label[for=inviteNet]{font-size:.875rem;font-weight:650}
 <main id="app" class="hidden"><fieldset id="dashboardControls" style="border:0;min-width:0;padding:0;margin:0" aria-label="Dashboard controls">
 <div class="overview"><p class="eyebrow">Control service</p><h2 id="overviewHeading" tabindex="-1">Network overview</h2><p class="muted">Inspect and manage this Mnet control service. Device approval, account membership and current connectivity are separate.</p></div>
 <nav class="admin-nav" aria-label="Dashboard sections"><a href="#networkSection">Networks</a><a href="#approvalSection">Approvals</a><a href="#nodeSection">Devices</a><a href="#keySection">Auth keys</a><a href="#membershipSection">Account access</a><a href="#policySection">ACL policy</a></nav>
-<section id="noNetworks" class="hidden" aria-labelledby="noNetworksHeading"><h2 id="noNetworksHeading">Create a network to start</h2><p class="muted">This control service has no network yet. Devices join a network by its name. Auth keys, account access and ACL policy each belong to one network, so those sections stay disabled until you create one.</p><button id="noNetworksGo" type="button">Name the first network</button></section>
+<section id="noNetworks" class="hidden" aria-labelledby="noNetworksHeading"><h2 id="noNetworksHeading">Name your network</h2><p class="muted">There is no network yet. Create one and you can start adding devices. People you invite will see its name.</p>
+<form class="inline" id="firstNet">
+<label for="firstNetName">Network name<input id="firstNetName" value="home" required maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="firstNetMsg"></label>
+<button id="noNetworksGo">Create network</button>
+</form><p id="firstNetMsg" tabindex="-1" class="muted" role="status" aria-live="polite"></p><button id="firstNetInspect" class="ghost hidden" type="button">Check again</button></section>
 <div id="rowActionPanel" class="hidden" style="padding:16px 0"><p id="rowActionMsg" class="muted" role="status" aria-live="polite" tabindex="-1"></p><button id="rowActionInspect" class="ghost hidden" type="button">Inspect action result</button></div>
 <section id="addDeviceSection" aria-labelledby="addDeviceHeading">
 <h2 id="addDeviceHeading">Add a device</h2>
@@ -636,7 +640,6 @@ $('#refresh').onclick = async ()=>{
   $('#refreshMsg').textContent='';
   if(await load()===true)$('#refreshMsg').textContent='Dashboard refreshed at '+new Date().toLocaleTimeString()+'.';
 };
-$('#noNetworksGo').onclick=()=>{$('#netName').scrollIntoView({block:'center'});$('#netName').focus({preventScroll:true});};
 async function signOut(){
   if(signingOut)return;
   const generation=++viewGeneration;signingOut=true;
@@ -658,24 +661,25 @@ async function signOut(){
 }
 $('#logout').onclick=signOut;
 $('#logoutRetry').onclick=signOut;
-const createStates={newNet:{busy:false,uncertain:false},newKey:{busy:false,uncertain:false}};
+const createStates={newNet:{busy:false,uncertain:false},newKey:{busy:false,uncertain:false},firstNet:{busy:false,uncertain:false}};
 function enableCreateForm(id,enabled){document.querySelectorAll('#'+id+' input,#'+id+' select,#'+id+' button').forEach(control=>control.disabled=!enabled);}
-function clearCreateForms(){for(const id of ['newNet','newKey']){createStates[id].busy=false;createStates[id].uncertain=false;enableCreateForm(id,true);$('#'+id).reset();$('#'+id+'Msg').textContent='';$('#'+id+'Inspect').classList.add('hidden');$('#'+id+'Inspect').disabled=false;}}
+function clearCreateForms(){for(const id of ['newNet','newKey','firstNet']){createStates[id].busy=false;createStates[id].uncertain=false;enableCreateForm(id,true);$('#'+id).reset();$('#'+id+'Msg').textContent='';$('#'+id+'Inspect').classList.add('hidden');$('#'+id+'Inspect').disabled=false;}}
 async function createFromForm(id,path,body){
   const operation=createStates[id];
   if(operation.busy || operation.uncertain || signingOut || !state || !stateFresh)return;
   const generation=viewGeneration;operation.busy=true;enableCreateForm(id,false);$('#'+id+'Msg').textContent='Creating...';
   try{
-    await api(path,body);
+    const made=await api(path,body);
     if(generation!==viewGeneration || signingOut)return;
     if(id==='newNet')$('#netName').value='';
-    else{$('#keyNote').value='';$('#keyTTL').value='';}
-    $('#'+id+'Msg').textContent=id==='newNet'?'Network created. Inspect the Networks table.':'Auth key created. Inspect the Auth keys table and keep it private.';
-    await load();
+    else if(id==='newKey'){$('#keyNote').value='';$('#keyTTL').value='';}
+    $('#'+id+'Msg').textContent=id==='newNet'?'Network created. Inspect the Networks table.':id==='newKey'?'Auth key created. Inspect the Auth keys table and keep it private.':'';
+    const loaded=await load();
+    if(id==='firstNet' && loaded===true && generation===viewGeneration && !signingOut)firstNetworkReady('Network '+(typeof made.name==='string'?made.name:body.name)+' created. Add your first device.');
   }catch(error){
     if(generation!==viewGeneration || signingOut)return;
-    if(error.responseReceived){$('#'+id+'Msg').textContent='Not created: '+error.message+(id==='newNet' && error.message==='invalid name'?'. Use 1 to 32 letters, digits or hyphens with no spaces, starting and ending with a letter or digit.':'');}
-    else{operation.uncertain=true;$('#'+id+'Inspect').classList.remove('hidden');$('#'+id+'Msg').textContent='Could not confirm creation. Inspect the result before retrying. Reload this page after checking.';}
+    if(error.responseReceived){$('#'+id+'Msg').textContent='Not created: '+error.message+(id!=='newKey' && error.message==='invalid name'?'. Use 1 to 32 letters, digits or hyphens with no spaces, starting and ending with a letter or digit.':'');}
+    else{operation.uncertain=true;$('#'+id+'Inspect').classList.remove('hidden');$('#'+id+'Msg').textContent=id==='firstNet'?'Could not confirm the network was created. Check again before sending the name once more.':'Could not confirm creation. Inspect the result before retrying. Reload this page after checking.';}
   }finally{
     if(generation===viewGeneration && !signingOut){operation.busy=false;if(!operation.uncertain)enableCreateForm(id,true);if(document.activeElement===document.body)$('#'+id+'Msg').focus({preventScroll:true});}
   }
@@ -687,6 +691,27 @@ for(const id of ['newNet','newKey'])$('#'+id+'Inspect').onclick=async()=>{
   $('#'+id+'Inspect').disabled=false;
   if(!loaded){$('#'+id+'Msg').textContent='Could not inspect the result. Creation remains unconfirmed. Try inspection again.';return;}
   const table=$(id==='newNet'?'#nets':'#keys');table.focus();table.scrollIntoView({block:'center'});
+};
+// First run: once the network exists the step is gone, so the result is said
+// in the Add a device card and the keyboard is put on its button.
+function firstNetworkReady(message){if(noNetworks())return;$('#addDeviceMsg').textContent=message;$('#addDeviceBtn').focus();}
+$('#firstNet').onsubmit=e=>{
+  e.preventDefault();
+  const name=$('#firstNetName').value.trim();
+  if(!name){$('#firstNetMsg').textContent='Enter a network name.';$('#firstNetName').focus();return;}
+  createFromForm('firstNet','/admin/api/networks',{name});
+};
+// Checking settles an unanswered creation either way: the network is there
+// and Add a device is ready, or it is not and the name can be sent again.
+$('#firstNetInspect').onclick=async()=>{
+  const generation=viewGeneration;$('#firstNetInspect').disabled=true;
+  const loaded=await load();
+  if(generation!==viewGeneration || signingOut)return;
+  $('#firstNetInspect').disabled=false;
+  if(loaded!==true){$('#firstNetMsg').textContent='Could not check. The network may or may not exist. Check again.';return;}
+  createStates.firstNet.uncertain=false;$('#firstNetInspect').classList.add('hidden');enableCreateForm('firstNet',true);
+  if(noNetworks()){$('#firstNetMsg').textContent='No network was created. You can send the name again.';$('#firstNetName').focus();}
+  else{$('#firstNetMsg').textContent='';firstNetworkReady('Your network was created. Add your first device.');}
 };
 $('#newNet').onsubmit=e=>{
   e.preventDefault();
