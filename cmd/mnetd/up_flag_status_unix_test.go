@@ -74,7 +74,7 @@ func TestUpFlagFailureIsVisibleInLocalStatus(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if status.Status != "down" || !strings.Contains(status.LastError, "need --server") {
+	if status.Status != "down" || !strings.Contains(status.LastError, "for the first join") {
 		t.Fatalf("failed -up start left status %q error %q", status.Status, status.LastError)
 	}
 }

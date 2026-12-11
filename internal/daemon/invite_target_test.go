@@ -92,3 +92,21 @@ func TestInviteForTheSavedNetworkIsNotAMove(t *testing.T) {
 		t.Error("another server was recognised as the saved target")
 	}
 }
+
+// A plain `mnet up` on a computer that has never joined: most people hold
+// an invite link, not a server address and a network name.
+func TestFirstJoinWithoutATargetAsksForAnInvite(t *testing.T) {
+	d, err := New(Config{StateDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = d.Up("", "", "", "")
+	if err == nil {
+		t.Fatal("first join with no target succeeded")
+	}
+	message := err.Error()
+	invitePart, flagPart := strings.Index(message, "invite link"), strings.Index(message, "--server and --network")
+	if invitePart < 0 || flagPart < invitePart || !strings.Contains(message, "for the first join") {
+		t.Fatalf("first-join refusal should name the invite link before the flags: %s", message)
+	}
+}

@@ -280,7 +280,7 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 			d.state.NodeName = nodeName
 		}
 		if d.state.Server == "" || d.state.Network == "" {
-			return fmt.Errorf("need --server and --network for the first join")
+			return fmt.Errorf("need an invite link (or --server and --network) for the first join")
 		}
 		if d.state.NodeName == "" {
 			host, _ := os.Hostname()

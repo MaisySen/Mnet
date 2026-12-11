@@ -29,7 +29,7 @@ func TestSavedUnsupportedRoutingRefusalNamesTheRecovery(t *testing.T) {
 	}
 	// The named recovery works.
 	d.runLocalUp(localUpRequest{ResetRouting: true}, d.stopGeneration)
-	if got := d.Status().LastError; !strings.Contains(got, "need --server") {
+	if got := d.Status().LastError; !strings.Contains(got, "for the first join") {
 		t.Fatalf("reset did not reach ordinary startup: %q", got)
 	}
 }
@@ -65,7 +65,7 @@ func TestLocalUpDoesNotSaveRoutingItWillRefuse(t *testing.T) {
 			}
 			// The next plain start is an ordinary start, not another refusal.
 			d.runLocalUp(localUpRequest{}, d.stopGeneration)
-			if got := d.Status().LastError; !strings.Contains(got, "need --server") {
+			if got := d.Status().LastError; !strings.Contains(got, "for the first join") {
 				t.Fatalf("plain start after a refused routing request: %q", got)
 			}
 		})
