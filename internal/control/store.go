@@ -537,12 +537,21 @@ func (s *Store) ExpireNode(nodeID string) error {
 	return nil
 }
 
+// Bounds on what one device may self-report. Both lists are copied into
+// every peer's map; the reference client serves at most 256 routes and
+// reports a handful of endpoints.
+const (
+	maxNodeRoutes    = 256
+	maxNodeEndpoints = 64
+	maxEndpointBytes = 128
+)
+
 var _, meshNetwork, _ = net.ParseCIDR(netmap.VPNNetwork)
 
-// cleanRoutes keeps only valid CIDRs outside the mesh range. Peers install
-// advertised routes as WireGuard allowed IPs, so a prefix that overlaps the
-// addresses this store assigns (including an IPv4 default route) would let
-// one device claim another device's mesh address.
+// cleanRoutes keeps the first maxNodeRoutes valid CIDRs outside the mesh
+// range. Peers install advertised routes as WireGuard allowed IPs, so a
+// prefix that overlaps the addresses this store assigns (including an IPv4
+// default route) would let one device claim another device's mesh address.
 func cleanRoutes(in []string) []string {
 	var out []string
 	for _, r := range in {
@@ -554,11 +563,14 @@ func cleanRoutes(in []string) []string {
 			continue
 		}
 		out = append(out, r)
+		if len(out) == maxNodeRoutes {
+			break
+		}
 	}
 	return out
 }
 
-// SetEndpoints stores a node's candidate endpoints.
+// SetEndpoints stores a node's candidate endpoints, at most maxNodeEndpoints.
 func (s *Store) SetEndpoints(nodeID string, eps []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -569,12 +581,15 @@ func (s *Store) SetEndpoints(nodeID string, eps []string) error {
 
 	clean := make([]string, 0, len(eps))
 	for _, endpoint := range eps {
-		if _, _, err := net.SplitHostPort(endpoint); err == nil {
+		if _, _, err := net.SplitHostPort(endpoint); err == nil && len(endpoint) <= maxEndpointBytes {
 			clean = append(clean, endpoint)
 		}
 	}
 	sort.Strings(clean)
 	clean = slices.Compact(clean)
+	if len(clean) > maxNodeEndpoints {
+		clean = clean[:maxNodeEndpoints]
+	}
 	previous := append([]string(nil), n.Endpoints...)
 	sort.Strings(previous)
 	previous = slices.Compact(previous)
