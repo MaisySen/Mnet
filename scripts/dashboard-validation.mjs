@@ -8,7 +8,7 @@ import {join} from 'node:path';
 import {createServer} from 'node:net';
 import {setTimeout as delay} from 'node:timers/promises';
 const dir=mkdtempSync(join(tmpdir(),'mnet-dashboard-'));
-let control,second,chrome,ws;let sequence=0;const pending=new Map(),requests=[];
+let control,second,chrome,ws;let sequence=0;const pending=new Map(),requests=[],sent=new Map();
 async function port(){const s=createServer();await new Promise(r=>s.listen(0,'127.0.0.1',r));const p=s.address().port;await new Promise(r=>s.close(r));return p;}
 async function until(fn,description,budget=15000){const end=Date.now()+budget;let last;while(Date.now()<end){try{const value=await fn();if(value)return value;}catch(e){last=e;}await delay(50);}throw new Error('Timed out: '+description+(last?' '+last.message:''));}
 async function cdp(method,params={}){const id=++sequence;const p=new Promise((resolve,reject)=>pending.set(id,{resolve,reject}));ws.send(JSON.stringify({id,method,params}));return p;}
@@ -26,8 +26,17 @@ try{
  let target;
  try{target=await until(async()=>{if(chrome.exitCode!==null)throw new Error('Chrome exited '+chrome.exitCode);const tabs=await(await fetch('http://127.0.0.1:'+debugPort+'/json')).json();return tabs.find(t=>t.type==='page');},'Chrome target',30000);}
  catch(error){throw new Error(error.message+'; Chrome startup diagnostics: '+chromeErrors);}
- ws=new WebSocket(target.webSocketDebuggerUrl);await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j;});ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id&&pending.has(m.id)){const p=pending.get(m.id);pending.delete(m.id);m.error?p.reject(new Error(m.error.message)):p.resolve(m.result);}else if(m.method==='Network.requestWillBeSent')requests.push(m.params.request);};
+ ws=new WebSocket(target.webSocketDebuggerUrl);await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j;});ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id&&pending.has(m.id)){const p=pending.get(m.id);pending.delete(m.id);m.error?p.reject(new Error(m.error.message)):p.resolve(m.result);}else if(m.method==='Network.requestWillBeSent')requests.push({...m.params.request,requestId:m.params.requestId});else if(m.method==='Network.requestWillBeSentExtraInfo')sent.set(m.params.requestId,m.params.headers);};
  await cdp('Page.enable');await cdp('Runtime.enable');await cdp('Network.enable');
+ await cdp('Browser.grantPermissions',{origin:base,permissions:['clipboardReadWrite','clipboardSanitizedWrite']});
+ await cdp('Emulation.setFocusEmulationEnabled',{enabled:true});
+ // A click Chrome treats as the person's own: real pointer input at the control.
+ const realClick=async selector=>{const p=await js(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};})()`);for(const type of ['mousePressed','mouseReleased'])await cdp('Input.dispatchMouseEvent',{type,x:p.x,y:p.y,button:'left',clickCount:1});};
+ // An invite link read the way internal/invite reads it: this server, one network, one key.
+ const inviteParts=link=>{const u=new URL(link),v=new URLSearchParams(u.hash.slice(1));if(u.pathname!=='/invite' || u.search || v.getAll('n').length!==1 || v.getAll('k').length!==1 || !/^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/.test(v.get('n')) || !/^mnet_[A-Za-z0-9_-]{16,128}$/.test(v.get('k')) || link.length>512)throw new Error('not an invite link: '+link.replace(/k=.*/,'k=...'));return {server:u.origin,network:v.get('n'),key:v.get('k')};};
+ // The modules the page drew, read back from the SVG, with the light border removed.
+ const drawnQR=()=>js(`(()=>{const svg=document.querySelector('#inviteQR svg');if(!svg)return null;const box=svg.getAttribute('viewBox').split(' ').map(Number),path=svg.querySelector('path'),bg=svg.querySelector('rect');const size=box[2]-8,cells=Array.from({length:size},()=>Array(size).fill('0'));for(const m of path.getAttribute('d').matchAll(/M(\\d+) (\\d+)h1v1h-1z/g))cells[m[2]-4][m[1]-4]='1';return {ns:svg.namespaceURI,square:box[0]===0&&box[1]===0&&box[2]===box[3],role:svg.getAttribute('role'),label:svg.getAttribute('aria-label'),rows:cells.map(r=>r.join('')),fill:getComputedStyle(path).fill,back:getComputedStyle(bg).fill,width:Math.round(svg.getBoundingClientRect().width),height:Math.round(svg.getBoundingClientRect().height),left:Math.round(svg.getBoundingClientRect().left),right:Math.round(svg.getBoundingClientRect().right)};})()`);
+ const finders=rows=>{const n=rows.length,at=(l,t)=>{for(let y=0;y<7;y++)for(let x=0;x<7;x++){const ring=Math.max(Math.abs(x-3),Math.abs(y-3));if((rows[t+y][l+x]==='1')!==(ring===3||ring<=1))return false;}return true;};return n>=21 && (n-21)%4===0 && rows.every(r=>r.length===n) && at(0,0) && at(n-7,0) && at(0,n-7) && !at(n-7,n-7);};
  const initialFault=await cdp('Page.addScriptToEvaluateOnNewDocument',{source:`window.initialStateFetch=fetch;window.fetch=(input,options)=>input==='/admin/api/state'?Promise.resolve(new Response('{}',{status:503})):initialStateFetch(input,options);`});
  await cdp('Page.navigate',{url:base+'/admin'});
  await until(()=>js(`document.querySelector('#stateReadMsg')?.textContent.includes('does not confirm sign-out')`),'first-read service recovery');
@@ -69,6 +78,91 @@ try{
  await until(()=>js(`getComputedStyle(document.querySelector('#app')).display!=='none' && getComputedStyle(document.querySelector('#login')).display==='none'`),'signed-in app only');
  if(!await js(`document.activeElement.id==='overviewHeading'`))throw new Error('signed-in focus remained in hidden login');
  await until(()=>js(`document.querySelector('#nets tbody').textContent.includes('fixture')`),'real network rendered');if(!await js(`document.querySelector('#app').textContent.includes('Exit-node selection and internet routing are unsupported') && !document.querySelector('#app').textContent.includes('0.0.0.0/0 for exit-node internet access')`))throw new Error('ACL help implies unsupported exit routing');await shot('dashboard-signed-in');
+
+ // Add a device is the first thing on the page: one button, no questions
+ // while there is one network. It answers with a link, the QR code for that
+ // link and how long it works. The POST is sent by the real page, so this
+ // also proves the server's same-origin rule accepts what Chrome sends.
+ const addStart=await js(`(()=>{const visible=e=>!!e && e.getBoundingClientRect().height>0;const b=document.querySelector('#addDeviceBtn');return {first:Array.from(document.querySelectorAll('#dashboardControls section')).find(visible)?.id,heading:document.querySelector('#addDeviceSection h2')?.textContent,label:b?.textContent,height:Math.round(b?.getBoundingClientRect().height||0),primary:b?getComputedStyle(b).backgroundColor:'',picker:visible(document.querySelector('#inviteNetRow')),result:visible(document.querySelector('#inviteResult')),above:Math.round(b?.getBoundingClientRect().bottom||9999)<=innerHeight};})()`);
+ if(!(addStart.first==='addDeviceSection' && addStart.heading==='Add a device' && addStart.label==='Add a device' && addStart.height>=44 && addStart.primary==='rgb(0, 102, 204)' && !addStart.picker && !addStart.result && addStart.above))throw new Error('Add a device is not the first, single-button step: '+JSON.stringify(addStart));
+ requests.length=0;
+ await realClick('#addDeviceBtn');
+ await until(()=>js(`document.querySelector('#inviteResult').getBoundingClientRect().height>0 && !!document.querySelector('#inviteQR svg')`),'invite link and QR code shown');
+ const inviteCall=requests.filter(r=>r.url===base+'/admin/api/invites');
+ if(inviteCall.length!==1 || inviteCall[0].method!=='POST')throw new Error('Add a device did not send exactly one invite request: '+JSON.stringify(inviteCall.map(r=>r.method)));
+ const inviteWire=await until(()=>sent.get(inviteCall[0].requestId),'invite request headers');
+ const wire=name=>Object.entries(inviteWire).find(([key])=>key.toLowerCase()===name)?.[1];
+ if(wire('origin')!==base || wire('sec-fetch-site')!=='same-origin' || !/^application\/json/.test(wire('content-type')) || wire('referer'))throw new Error('invite request is not the same-origin JSON request the server requires: '+JSON.stringify({origin:wire('origin'),site:wire('sec-fetch-site'),type:wire('content-type'),referer:wire('referer')}));
+ const inviteAnswer=JSON.parse((await cdp('Network.getResponseBody',{requestId:inviteCall[0].requestId})).body);
+ const made=await js(`({link:document.querySelector('#inviteLink').value,readOnly:document.querySelector('#inviteLink').readOnly,labelled:document.querySelector('label[for=inviteLink]')?.textContent,text:document.querySelector('#inviteResult').innerText,button:document.querySelector('#addDeviceBtn').textContent,status:document.querySelector('#addDeviceMsg').textContent,live:document.querySelector('#addDeviceMsg').getAttribute('aria-live'),disabled:document.querySelector('#addDeviceBtn').disabled})`);
+ const madeParts=inviteParts(made.link);
+ if(made.link!==inviteAnswer.link || madeParts.server!==base || madeParts.network!=='fixture')throw new Error('shown invite is not for this server and the fixture network');
+ if(!made.readOnly || !/invite link/i.test(made.labelled||'') || !made.text.includes('Works once, for 24 hours.') || made.live!=='polite' || !made.status || made.disabled || made.button!=='Add another device')throw new Error('invite result is incomplete: '+JSON.stringify({...made,link:'...'}));
+ const lasts=new Date(inviteAnswer.expires_at)-Date.now();
+ if(!(lasts>23.9*3600e3 && lasts<=24*3600e3))throw new Error('invite does not last 24 hours: '+lasts);
+ const drawn=await drawnQR();
+ if(!(drawn && drawn.ns==='http://www.w3.org/2000/svg' && drawn.square && drawn.role==='img' && /QR code/.test(drawn.label) && finders(drawn.rows) && drawn.rows.join()===inviteAnswer.qr.join() && drawn.fill==='rgb(0, 0, 0)' && drawn.back==='rgb(255, 255, 255)' && drawn.width>=200 && drawn.width===drawn.height))throw new Error('QR code is not the server matrix drawn square, dark on light: '+JSON.stringify({...drawn,rows:drawn?.rows.length}));
+ if(await js(`!!document.querySelector('#inviteQR').querySelector('img,script,foreignObject,a') || document.querySelector('#inviteQR').children.length!==1`))throw new Error('QR code holds something other than one drawing');
+ // The key behind the link is an ordinary one-time key and is listed as an invite.
+ await js(`(async()=>{await load();})()`);
+ if(!await js(`(()=>{const k=state.auth_keys.filter(k=>k.note==='invite');return k.length===1 && !k[0].reusable && k[0].uses===0 && k[0].key===new URLSearchParams(document.querySelector('#inviteLink').value.split('#')[1]).get('k') && !!document.querySelector('#inviteQR svg');})()`))throw new Error('background refresh cleared the invite, or its key is not a one-time invite key');
+ await realClick('#inviteCopy');
+ await until(()=>js(`/copied/i.test(document.querySelector('#inviteCopyMsg').textContent)`),'invite link copy confirmed');
+ if(await js(`navigator.clipboard.readText()`)!==made.link || !await js(`document.querySelector('#inviteCopyMsg').getAttribute('role')==='status'`))throw new Error('Copy did not put the invite link on the clipboard');
+ for(const [width,height,scale] of [[320,720,''],[360,800,''],[412,915,''],[320,720,'200%']]){
+  await cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:true});
+  await js(`document.documentElement.style.fontSize=${JSON.stringify(scale)};document.querySelector('#addDeviceSection').scrollIntoView({block:'start'})`);
+  const fit=await js(`({page:document.documentElement.scrollWidth,targets:['addDeviceBtn','inviteLink','inviteCopy'].map(id=>{const r=document.getElementById(id).getBoundingClientRect();return {id,left:Math.round(r.left),right:Math.round(r.right),height:Math.round(r.height)};})})`),code=await drawnQR();
+  if(!(fit.page<=width && fit.targets.every(t=>t.left>=0 && t.right<=width && t.height>=44) && code.left>=0 && code.right<=width && code.width===code.height && code.width>=200))throw new Error('Add a device does not fit '+width+'px'+(scale?' at '+scale+' text':'')+': '+JSON.stringify({...fit,code:{...code,rows:0}}));
+  await shot('add-device-invite-'+width+(scale?'-large':''),true);
+  await js(`document.querySelector('#inviteQR').scrollIntoView({block:'center'})`);
+  await shot('add-device-qr-'+width+(scale?'-large':''),true);
+ }
+ await js(`document.documentElement.style.fontSize=''`);
+ await cdp('Emulation.setEmulatedMedia',{features:[{name:'forced-colors',value:'active'}]});
+ const forcedQR=await drawnQR();
+ if(!(forcedQR.fill==='rgb(0, 0, 0)' && forcedQR.back==='rgb(255, 255, 255)' && await js(`getComputedStyle(document.querySelector('#addDeviceBtn')).borderTopStyle==='solid' && getComputedStyle(document.querySelector('#inviteCopy')).borderTopStyle==='solid'`)))throw new Error('forced colors change the QR code or drop button outlines: '+JSON.stringify({fill:forcedQR.fill,back:forcedQR.back}));
+ await js(`document.querySelector('#inviteQR').scrollIntoView({block:'center'})`);
+ await shot('add-device-invite-forced-colors-320',true);
+ await cdp('Emulation.setEmulatedMedia',{features:[]});
+ await cdp('Emulation.clearDeviceMetricsOverride');
+ await js(`window.scrollTo(0,0)`);
+ await shot('add-device-invite-desktop');
+ await js(`window.addClipboard=navigator.clipboard.writeText.bind(navigator.clipboard);navigator.clipboard.writeText=()=>Promise.reject(new Error('fixture refusal'));void 0`);
+ await realClick('#inviteCopy');
+ await until(()=>js(`/select/i.test(document.querySelector('#inviteCopyMsg').textContent)`),'refused invite copy explained');
+ if(!await js(`document.activeElement.id==='inviteLink' && document.activeElement.selectionStart===0 && document.activeElement.selectionEnd===document.activeElement.value.length`))throw new Error('refused copy did not leave the link selected');
+ await js(`navigator.clipboard.writeText=addClipboard;getSelection().removeAllRanges();document.activeElement.blur()`);
+ // The invite joins one real device without approval, then never again, and
+ // the device shows up in the list.
+ const inviteJoin=name=>fetch(base+'/api/join',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({network:madeParts.network,name,auth_key:madeParts.key,pubkey:Buffer.from(name.padEnd(32,'.')).toString('base64')})});
+ const joined=await inviteJoin('invited-phone');
+ if(!joined.ok || !(await joined.json()).approved)throw new Error('invite key did not join a device: '+joined.status);
+ if((await inviteJoin('second-phone')).status!==403)throw new Error('invite key worked twice');
+ await js(`document.querySelector('#refresh').click()`);
+ await until(()=>js(`document.querySelector('#nodes tbody').textContent.includes('invited-phone') && !document.querySelector('#pending tbody').textContent.includes('invited-phone')`),'invited device listed as approved');
+ // Each press makes a new invite. A second press while one is on its way is ignored.
+ await js(`window.addFetch=window.fetch;window.addCalls=0;window.fetch=(input,options)=>input==='/admin/api/invites'?(addCalls++,new Promise(resolve=>window.releaseAdd=async()=>resolve(await addFetch(input,options)))):addFetch(input,options);document.querySelector('#addDeviceBtn').click();document.querySelector('#addDeviceBtn').click()`);
+ if(!await js(`addCalls===1 && document.querySelector('#addDeviceBtn').disabled && /getting/i.test(document.querySelector('#addDeviceMsg').textContent)`))throw new Error('pending invite request duplicated or not shown as pending');
+ await js(`releaseAdd()`);
+ await until(()=>js(`!document.querySelector('#addDeviceBtn').disabled`),'second invite answered');
+ const another=await js(`document.querySelector('#inviteLink').value`);
+ if(another===made.link || inviteParts(another).network!=='fixture' || !finders((await drawnQR()).rows))throw new Error('Add another device did not make a fresh invite');
+ // A refusal says so and shows no stale link; a lost answer offers a plain retry.
+ await js(`window.fetch=(input,options)=>input==='/admin/api/invites'?Promise.resolve(new Response(JSON.stringify({error:'fixture refusal'}),{status:409})):addFetch(input,options);document.querySelector('#addDeviceBtn').click()`);
+ await until(()=>js(`/not created/i.test(document.querySelector('#addDeviceMsg').textContent)`),'refused invite explained');
+ if(!await js(`document.querySelector('#addDeviceMsg').textContent.includes('fixture refusal') && document.querySelector('#inviteResult').getBoundingClientRect().height===0 && !document.querySelector('#inviteLink').value && !document.querySelector('#inviteQR svg') && !document.querySelector('#addDeviceBtn').disabled`))throw new Error('refused invite left a stale link or a locked button');
+ for(const lost of [`Promise.reject(new TypeError('fixture offline'))`,`Promise.resolve(new Response('{}',{status:503}))`,`Promise.resolve(new Response(JSON.stringify({link:'javascript:alert(1)',expires_at:'never',qr:['<svg onload=alert(1)>']}),{status:200}))`]){
+  await js(`document.querySelector('#addDeviceMsg').textContent='';window.fetch=(input,options)=>input==='/admin/api/invites'?${lost}:addFetch(input,options);document.querySelector('#addDeviceBtn').click()`);
+  await until(()=>js(`/try again/i.test(document.querySelector('#addDeviceMsg').textContent)`),'unanswered invite offers a retry');
+  if(!await js(`document.querySelector('#inviteResult').getBoundingClientRect().height===0 && !document.querySelector('#inviteLink').value && !document.querySelector('#inviteQR').children.length && !document.querySelector('#addDeviceBtn').disabled && !/not created/i.test(document.querySelector('#addDeviceMsg').textContent)`))throw new Error('lost or malformed invite answer shown as a link or as a refusal');
+ }
+ await cdp('Emulation.setDeviceMetricsOverride',{width:360,height:800,deviceScaleFactor:1,mobile:true});
+ await js(`document.querySelector('#addDeviceSection').scrollIntoView({block:'start'})`);
+ if(!await js(`document.documentElement.scrollWidth<=360`))throw new Error('invite error overflows 360px');
+ await shot('add-device-error-360',true);
+ await cdp('Emulation.clearDeviceMetricsOverride');
+ await js(`window.fetch=addFetch;window.scrollTo(0,0)`);
  await cdp('Emulation.setDeviceMetricsOverride',{width:320,height:720,deviceScaleFactor:1,mobile:true});
  if(!await js(`document.documentElement.scrollWidth<=320`))throw new Error('operator page overflows compact viewport');
  await js(`(async()=>{document.querySelector('#keyNote').focus();await load();})()`);
@@ -156,6 +250,17 @@ try{
  await until(()=>js(`!document.querySelector('#aclText').disabled && aclTarget===policyNet`),'stored policy inspected after lost response');
  await js(`(async()=>{const other=await api('/admin/api/networks',{name:'policy-other-fixture'});window.policyOther=other.id;await load();})()`);
  if(!await js(`document.querySelector('#aclNet').value===policyNet`))throw new Error('refresh switched policy network');
+ // With a second network the card asks which one, and only then.
+ if(!await js(`(()=>{const row=document.querySelector('#inviteNetRow'),pick=document.querySelector('#inviteNet');return row.getBoundingClientRect().height>0 && pick.options.length===2 && pick.value===policyNet && pick.labels[0]?.textContent.includes('Network') && pick.getBoundingClientRect().height>=44;})()`))throw new Error('network picker missing with two networks');
+ await js(`document.querySelector('#inviteNet').value=policyOther;document.querySelector('#inviteNet').dispatchEvent(new Event('change'));document.querySelector('#addDeviceBtn').click()`);
+ await until(()=>js(`!!document.querySelector('#inviteLink').value && !document.querySelector('#addDeviceBtn').disabled`),'invite for the chosen network');
+ if(inviteParts(await js(`document.querySelector('#inviteLink').value`)).network!=='policy-other-fixture')throw new Error('invite is not for the chosen network');
+ await js(`(async()=>{await load();})()`);
+ if(!await js(`document.querySelector('#inviteNet').value===policyOther && !!document.querySelector('#inviteLink').value`))throw new Error('refresh changed the chosen network or cleared its invite');
+ await js(`document.querySelector('#inviteNet').value=policyNet;document.querySelector('#inviteNet').dispatchEvent(new Event('change'))`);
+ if(!await js(`!document.querySelector('#inviteLink').value && !document.querySelector('#inviteQR svg') && document.querySelector('#inviteResult').getBoundingClientRect().height===0`))throw new Error('changing the network left the other network\'s invite on screen');
+ await js(`document.querySelector('#addDeviceBtn').click()`);
+ await until(()=>js(`!!document.querySelector('#inviteLink').value`),'invite shown before sign-out checks');
  await js(`document.querySelector('#keyNet').value=policyOther;document.querySelector('#keyNote').value='unsaved-key-note';`);
  await js(`(async()=>{await load();})()`);
  if(!await js(`document.querySelector('#keyNet').value===policyOther && document.querySelector('#keyNote').value==='unsaved-key-note'`))throw new Error('refresh changed draft key network or note');
@@ -624,10 +729,13 @@ try{
  // A session that ends while the dashboard is open (expiry, restart, sign-out
  // elsewhere) must say why the sign-in form replaced the operator's work.
  if(!await js(`!!state && !document.querySelector('#app').classList.contains('hidden')`))throw new Error('session-end fixture is not signed in');
+ await js(`document.querySelector('#addDeviceBtn').click()`);
+ await until(()=>js(`!!document.querySelector('#inviteLink').value && !!document.querySelector('#inviteQR svg')`),'invite on screen before the session ends');
  await cdp('Network.deleteCookies',{name:'mnet_admin',url:base});
  await js(`document.querySelector('#loginMsg').textContent='';document.querySelector('#refresh').click()`);
  await until(()=>js(`getComputedStyle(document.querySelector('#login')).display!=='none' && document.querySelector('#app').classList.contains('hidden')`),'ended session returns to sign-in');
  if(!await js(`/session ended/i.test(document.querySelector('#loginMsg').textContent) && /sign in again/i.test(document.querySelector('#loginMsg').textContent) && document.activeElement.id==='pw' && state===null`))throw new Error('ended session returned to sign-in without explanation: '+JSON.stringify(await js(`document.querySelector('#loginMsg').textContent`)));
+ if(!await js(`!document.querySelector('#inviteLink').value && !document.querySelector('#inviteQR').children.length && !document.querySelector('#inviteCopyMsg').textContent`))throw new Error('ended session left an invite link or QR code in the page');
  await cdp('Emulation.setDeviceMetricsOverride',{width:360,height:640,deviceScaleFactor:1,mobile:true});
  await shot('operator-session-ended-360',true);
  await cdp('Emulation.clearDeviceMetricsOverride');
@@ -813,10 +921,7 @@ try{
  // from its own address, refuse a damaged link without offering a button,
  // and send nothing anywhere. The key here only has the right shape.
  const inviteKey='mnet_'+'Ab3_-'.repeat(7),inviteLink=base+'/invite#n=fixture&k='+inviteKey;
- const realClick=async selector=>{const p=await js(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};})()`);for(const type of ['mousePressed','mouseReleased'])await cdp('Input.dispatchMouseEvent',{type,x:p.x,y:p.y,button:'left',clickCount:1});};
  const inviteState=()=>js(`(()=>{const shown=id=>{const e=document.getElementById(id);return !!e && !e.hidden && e.getBoundingClientRect().height>0;};const open=document.getElementById('open');return {ready:shown('ready'),broken:shown('broken'),heading:document.querySelector('h1').textContent,href:open?open.getAttribute('href'):null,command:document.getElementById('command')?.textContent||'',actions:Array.from(document.querySelectorAll('main a,main button')).filter(e=>e.getBoundingClientRect().height>0).map(e=>e.textContent.trim()),text:document.querySelector('main').innerText};})()`);
- await cdp('Browser.grantPermissions',{origin:base,permissions:['clipboardReadWrite','clipboardSanitizedWrite']});
- await cdp('Emulation.setFocusEmulationEnabled',{enabled:true});
  requests.length=0;
  await cdp('Page.navigate',{url:inviteLink});
  await until(async()=>(await inviteState()).ready,'invite page shows a usable invite');

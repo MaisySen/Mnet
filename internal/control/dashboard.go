@@ -114,6 +114,14 @@ const dashboardHTML = `<!doctype html>
 <style>
 :root{color-scheme:light;font:100% -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,Inter,system-ui,sans-serif;color:#1d1d1f;background:#f5f5f7}*{box-sizing:border-box}h1,h2,p,label{overflow-wrap:anywhere}input,select{min-width:0}body{margin:0}header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:24px max(24px,calc((100vw - 1160px)/2));border-bottom:1px solid rgb(0 0 0 / 0.09);background:white}h1{font-size:1.438rem;letter-spacing:-.03em;margin:0}main{padding:28px;max-width:1216px;margin:auto}section{margin-bottom:24px;background:white;border:1px solid rgb(0 0 0 / 0.09);border-radius:16px;padding:24px;min-width:0}h2{font-size:1.438rem;margin:0 0 16px;letter-spacing:-.025em}p{line-height:1.65}a{color:#0066cc;text-underline-offset:4px}table{scroll-padding-inline:8px;display:block;width:100%;max-width:100%;overflow-x:auto;border-collapse:collapse;font-size:0.875rem;margin:20px 0;scrollbar-color:#a1a1a6 #f5f5f7}th,td{text-align:left;padding:14px 12px;border-bottom:1px solid rgb(0 0 0 / 0.09);vertical-align:middle;min-width:90px;max-width:320px;overflow-wrap:anywhere}th{color:#5a5a5f;font-size:0.8125rem;font-weight:650;white-space:nowrap}code{background:#e8e8ed;padding:3px 6px;border-radius:6px;font-size:0.8125rem;overflow-wrap:anywhere}button{background:#0066cc;border:0;color:white;padding:12px 16px;border-radius:10px;cursor:pointer;font:600 .875rem system-ui;min-height:46px}button:hover{background:#0058b0}.row-actions{white-space:nowrap;min-width:180px}.row-actions button{white-space:nowrap;margin:4px 6px 4px 0}button.danger{background:#b00017}button.ghost{background:#e8e8ed;color:#1d1d1f}button:disabled{background:#e8e8ed;color:#5a5a5f;cursor:wait}input,select,textarea{background:white;border:1px solid rgb(0 0 0 / 0.16);color:#1d1d1f;padding:12px;border-radius:10px;font:inherit;min-height:46px;max-width:100%}input[type=checkbox]{min-height:0;accent-color:#0066cc;width:18px;height:18px}form.inline{display:flex;gap:12px;flex-wrap:wrap;align-items:center}form.inline>label{line-height:1.6;font-size:.875rem}form.inline>label>input:not([type=checkbox]),form.inline>label>select{display:block;width:100%;margin-top:6px}form.inline>label.check{display:flex;align-items:center;gap:10px;min-height:44px}label.check>input{flex:0 0 18px}textarea{resize:vertical}.badge{display:inline-block;padding:4px 10px;border-radius:999px;font-size:0.75rem;white-space:nowrap}.badge.on{background:#e5f1e8;color:#17692c}.badge.off{background:#e8e8ed;color:#5a5a5f}.badge.wait{background:#fff0d8;color:#8a4b00}.hidden,#login.hidden{display:none!important}#login{max-width:440px;margin:60px auto;padding:28px;border:1px solid rgb(0 0 0 / 0.09);border-radius:16px;background:white;display:flex;flex-direction:column;gap:14px}#login label{font-size:0.875rem;font-weight:650}.key{font-family:ui-monospace,monospace;word-break:break-all}.muted{color:#5a5a5f;font-size:0.875rem;line-height:1.65}footer{padding:24px 28px;color:#5a5a5f;font-size:0.875rem;line-height:1.65;max-width:1216px;margin:auto}details{background:#f5f5f7;border-radius:10px;padding:16px}summary{cursor:pointer;font-weight:600;color:#0066cc;min-height:44px;padding:11px 0}.admin-nav{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:24px}.admin-nav a{background:#e8e8ed;padding:10px 14px;border-radius:10px;text-decoration:none;display:inline-flex;align-items:center;min-height:44px}.overview{padding:4px 0 20px}.overview h2{font-size:1.875rem}.overview p{max-width:760px;margin:8px 0}.eyebrow{font-size:0.75rem;letter-spacing:.08em;text-transform:uppercase;color:#0066cc;font-weight:700}:focus-visible{outline:3px solid #0066cc;outline-offset:4px}@media(max-width:600px){header{padding:18px;align-items:flex-start;flex-wrap:wrap}main{padding:20px 14px}section{padding:20px 16px}h2{font-size:1.375rem}#login{margin:30px 18px}.overview h2{font-size:1.75rem}form.inline{align-items:stretch}.policy-actions>button{width:100%;min-width:0;overflow-wrap:anywhere}form.inline>input:not([type=checkbox]),form.inline>select,form.inline>button,form.inline>label{width:100%}th,td{padding:12px 10px}.admin-nav a{font-size:0.875rem}footer{padding:20px 18px}}
 #memberRead{scroll-margin-block:16px}
+.copy-row{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:6px}
+.copy-row input{flex:1 1 220px;font-family:ui-monospace,monospace;font-size:.875rem}
+label[for=inviteLink],label[for=inviteNet]{font-size:.875rem;font-weight:650}
+#inviteNet{display:block;margin-top:6px}
+#inviteResult{margin-top:20px}
+#inviteQR{margin:20px 0 12px;forced-color-adjust:none}
+#inviteQR svg{display:block;width:240px;max-width:100%;height:auto;border:1px solid rgb(0 0 0 / .16);border-radius:10px}
+#inviteNote{font-weight:650;margin:0}
 #pending tbody tr.requested{outline:3px solid #0066cc;outline-offset:-3px}
 .record-label{display:none}
 @media(max-width:600px){
@@ -149,6 +157,21 @@ const dashboardHTML = `<!doctype html>
 <nav class="admin-nav" aria-label="Dashboard sections"><a href="#networkSection">Networks</a><a href="#approvalSection">Approvals</a><a href="#nodeSection">Devices</a><a href="#keySection">Auth keys</a><a href="#membershipSection">Account access</a><a href="#policySection">ACL policy</a></nav>
 <section id="noNetworks" class="hidden" aria-labelledby="noNetworksHeading"><h2 id="noNetworksHeading">Create a network to start</h2><p class="muted">This control service has no network yet. Devices join a network by its name. Auth keys, account access and ACL policy each belong to one network, so those sections stay disabled until you create one.</p><button id="noNetworksGo" type="button">Name the first network</button></section>
 <div id="rowActionPanel" class="hidden" style="padding:16px 0"><p id="rowActionMsg" class="muted" role="status" aria-live="polite" tabindex="-1"></p><button id="rowActionInspect" class="ghost hidden" type="button">Inspect action result</button></div>
+<section id="addDeviceSection" aria-labelledby="addDeviceHeading">
+<h2 id="addDeviceHeading">Add a device</h2>
+<p class="muted">Get a link for a phone or computer. Opening the link on that device adds it to your network.</p>
+<p id="inviteNetRow" class="hidden"><label for="inviteNet">Network<select id="inviteNet"></select></label></p>
+<button id="addDeviceBtn" type="button">Add a device</button>
+<p id="addDeviceMsg" class="muted" role="status" aria-live="polite" tabindex="-1"></p>
+<div id="inviteResult" class="hidden">
+<label for="inviteLink">Invite link</label>
+<div class="copy-row"><input id="inviteLink" readonly aria-describedby="inviteNote"><button id="inviteCopy" class="ghost" type="button" aria-label="Copy invite link">Copy</button></div>
+<p id="inviteCopyMsg" class="muted" role="status" aria-live="polite"></p>
+<div id="inviteQR"></div>
+<p id="inviteNote">Works once, for 24 hours.</p>
+<p class="muted">Send the link to the device, or point its camera at the code.</p>
+</div>
+</section>
 <section id="networkSection">
 <h2>Networks</h2>
 <table id="nets" tabindex="0" aria-label="Networks, scroll horizontally for all columns"><thead><tr><th>Name</th><th>ID</th><th>Created</th></tr></thead><tbody></tbody></table>
@@ -228,7 +251,7 @@ function lockMembership(){
 }
 function resetMembership(){memberOperation=null;lockMembership();}
 function clearMembers(){ memberRequest++; $('#members tbody').replaceChildren(); $('#memberMsg').textContent=''; }
-function showLogin(){ const ended=!!state; $('#refreshMsg').textContent=''; $('#logoutFeedback').classList.add('hidden');$('#logoutMsg').textContent='';viewGeneration++; clearRowAction(); clearCreateForms(); clearACL(); resetMembership(); clearMembers(); clearGrant(); state=null;stateFresh=false;$('#dashboardControls').disabled=false;$('#stateReadFeedback').classList.add('hidden');$('#stateReadMsg').textContent=''; $('#pw').value=''; $('#login').classList.remove('hidden'); $('#app').classList.add('hidden'); $('#refresh').classList.add('hidden'); $('#logout').classList.add('hidden'); for(const selector of ['#nets tbody','#nodes tbody','#keys tbody','#pending tbody']) $(selector).innerHTML=''; $('#aclText').value=''; for(const selector of ['#keyNet','#aclNet','#memberNet']) $(selector).innerHTML=''; if(ended)$('#loginMsg').textContent='Your operator session ended. Sign in again to continue.'; $('#pw').focus(); }
+function showLogin(){ const ended=!!state; $('#refreshMsg').textContent=''; clearInvite(); $('#addDeviceMsg').textContent=''; $('#logoutFeedback').classList.add('hidden');$('#logoutMsg').textContent='';viewGeneration++; clearRowAction(); clearCreateForms(); clearACL(); resetMembership(); clearMembers(); clearGrant(); state=null;stateFresh=false;$('#dashboardControls').disabled=false;$('#stateReadFeedback').classList.add('hidden');$('#stateReadMsg').textContent=''; $('#pw').value=''; $('#login').classList.remove('hidden'); $('#app').classList.add('hidden'); $('#refresh').classList.add('hidden'); $('#logout').classList.add('hidden'); for(const selector of ['#nets tbody','#nodes tbody','#keys tbody','#pending tbody']) $(selector).innerHTML=''; $('#aclText').value=''; for(const selector of ['#keyNet','#aclNet','#memberNet','#inviteNet']) $(selector).innerHTML=''; if(ended)$('#loginMsg').textContent='Your operator session ended. Sign in again to continue.'; $('#pw').focus(); }
 
 function showApp(){ const entering=$('#app').classList.contains('hidden'); $('#login').classList.add('hidden'); $('#app').classList.remove('hidden'); $('#refresh').classList.remove('hidden'); $('#logout').classList.remove('hidden'); if(entering) $('#overviewHeading').focus(); }
 function esc(s){ const d=document.createElement('div'); d.textContent=s==null?'':String(s); return d.innerHTML.replaceAll('"','&quot;').replaceAll("'",'&#39;'); }
@@ -335,6 +358,12 @@ function render(){
   }
   const none=!nets.length;
   $('#noNetworks').classList.toggle('hidden',!none);
+  $('#addDeviceSection').classList.toggle('hidden',none);
+  const selectedInvite=$('#inviteNet').value;
+  $('#inviteNet').replaceChildren(...nets.map(n=>new Option(n.name,n.id)));
+  if(nets.some(n=>n.id===selectedInvite)) $('#inviteNet').value=selectedInvite;
+  $('#inviteNetRow').classList.toggle('hidden',nets.length<2);
+  if(inviteFor && !nets.some(n=>n.id===inviteFor)) clearInvite();
   const selectedKey=$('#keyNet').value;
   $('#keyNet').replaceChildren(...(none?[new Option('No networks yet','')]:nets.map(n=>new Option(n.name,n.id))));
   if(nets.some(n=>n.id===selectedKey)) $('#keyNet').value=selectedKey;
@@ -497,6 +526,55 @@ $('#aclSave').onclick=async ()=>{
     if(current()){aclSaving=false;$('#aclNet').disabled=false;$('#aclReload').disabled=false;}
   }
 };
+// Add a device. An invite is a link that names this server and the network
+// and carries a key that works once. It is shown until the next invite, a
+// network change or sign-out, and is never kept anywhere else in the page.
+let inviteBusy=false, inviteFor='';
+function clearInvite(){inviteFor='';$('#inviteResult').classList.add('hidden');$('#inviteLink').value='';$('#inviteQR').replaceChildren();$('#inviteCopyMsg').textContent='';$('#addDeviceBtn').textContent='Add a device';}
+function validInvite(j){
+  if(!j || typeof j.link!=='string' || typeof j.expires_at!=='string' || !Number.isFinite(Date.parse(j.expires_at)) || !Array.isArray(j.qr))return false;
+  if(!/^https?:\/\/[^\s\/#?]+\/invite#n=[a-z0-9-]{1,32}&k=mnet_[A-Za-z0-9_-]{16,128}$/.test(j.link))return false;
+  const size=j.qr.length;
+  return size>=21 && size<=177 && j.qr.every(row=>typeof row==='string' && row.length===size && /^[01]+$/.test(row));
+}
+// rows is the server's QR matrix, one string of 0 and 1 per row. It is drawn
+// with DOM calls only; the four light modules around it are what a camera
+// needs to find the code.
+function drawQR(rows){
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),back=document.createElementNS('http://www.w3.org/2000/svg','rect'),dark=document.createElementNS('http://www.w3.org/2000/svg','path');
+  const quiet=4,size=rows.length+2*quiet;let d='';
+  rows.forEach((row,y)=>{for(let x=0;x<row.length;x++)if(row[x]==='1')d+='M'+(x+quiet)+' '+(y+quiet)+'h1v1h-1z';});
+  svg.setAttribute('viewBox','0 0 '+size+' '+size);svg.setAttribute('width','240');svg.setAttribute('height','240');svg.setAttribute('role','img');svg.setAttribute('aria-label','QR code for the invite link');svg.setAttribute('shape-rendering','crispEdges');
+  back.setAttribute('width',String(size));back.setAttribute('height',String(size));back.setAttribute('fill','#fff');
+  dark.setAttribute('d',d);dark.setAttribute('fill','#000');
+  svg.append(back,dark);return svg;
+}
+async function addDevice(){
+  if(inviteBusy || signingOut || !state || !stateFresh)return;
+  const nets=state.networks||[], network=nets.length===1?nets[0].id:$('#inviteNet').value;
+  if(!network)return;
+  const generation=viewGeneration;inviteBusy=true;$('#addDeviceBtn').disabled=true;clearInvite();$('#addDeviceMsg').textContent='Getting an invite...';
+  try{
+    const invite=await api('/admin/api/invites',{network_id:network});
+    if(generation!==viewGeneration || signingOut)return;
+    if(!validInvite(invite))throw new Error('invalid invite');
+    $('#inviteLink').value=invite.link;$('#inviteQR').replaceChildren(drawQR(invite.qr));$('#inviteResult').classList.remove('hidden');$('#addDeviceBtn').textContent='Add another device';inviteFor=network;
+    $('#addDeviceMsg').textContent='Invite ready'+(nets.length>1?' for '+netName(network):'')+'.';
+    load();
+  }catch(error){
+    if(generation!==viewGeneration || signingOut || error.message==='auth')return;
+    $('#addDeviceMsg').textContent=error.responseReceived?'Invite was not created: '+error.message+'.':'Could not get an invite. Check your connection and try again.';
+  }finally{inviteBusy=false;$('#addDeviceBtn').disabled=false;}
+}
+$('#addDeviceBtn').onclick=addDevice;
+$('#inviteNet').onchange=()=>{clearInvite();$('#addDeviceMsg').textContent='';};
+$('#inviteLink').addEventListener('focus',()=>$('#inviteLink').select());
+$('#inviteCopy').onclick=async()=>{
+  const link=$('#inviteLink').value;if(!link)return;
+  $('#inviteCopyMsg').textContent='';
+  try{await navigator.clipboard.writeText(link);if($('#inviteLink').value===link)$('#inviteCopyMsg').textContent='Link copied.';}
+  catch{if($('#inviteLink').value!==link)return;$('#inviteLink').focus();$('#inviteLink').select();$('#inviteCopyMsg').textContent='Could not copy for you. The link is selected, so you can copy it yourself.';}
+};
 let rowAction=null;
 function clearRowAction(){rowAction=null;$('#rowActionPanel').classList.add('hidden');$('#rowActionMsg').textContent='';$('#rowActionInspect').classList.add('hidden');$('#rowActionInspect').disabled=false;}
 function lockRowActions(){document.querySelectorAll('#pending button,#nodes button,#keys button').forEach(button=>button.disabled=!!rowAction);}
@@ -563,7 +641,7 @@ async function signOut(){
   if(signingOut)return;
   const generation=++viewGeneration;signingOut=true;
   if(memberOperation)memberOperation={network:memberOperation.network,allow:memberOperation.allow,busy:false};
-  clearMembers();clearGrant();lockMembership();
+  clearMembers();clearGrant();lockMembership();clearInvite();$('#addDeviceMsg').textContent='';
   $('#logoutFeedback').classList.remove('hidden');$('#logoutMsg').textContent='Signing out...';
   $('#logout').disabled=true;$('#logoutRetry').disabled=true;$('#dashboardControls').disabled=true;
   try{await api('/admin/api/logout',{});showLogin();$('#loginMsg').textContent='Signed out.';}

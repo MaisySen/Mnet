@@ -94,3 +94,32 @@ func TestDeviceSignInFailureIsAReadablePage(t *testing.T) {
 		t.Errorf("busy approval link is not a readable retry page: %d %q %s", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
 	}
 }
+
+// The Add a device card states how long an invite works. Keep that sentence
+// true to the server, and keep the QR code drawn from DOM calls: the matrix
+// comes from a response and must never be parsed as markup.
+func TestDashboardInviteCardMatchesTheServer(t *testing.T) {
+	if !strings.Contains(dashboardHTML, "Works once, for 24 hours.") || inviteLifetime != 24*time.Hour {
+		t.Fatalf("dashboard sentence and the %s invite lifetime disagree", inviteLifetime)
+	}
+	if !strings.Contains(dashboardHTML, "api('/admin/api/invites',") {
+		t.Fatal("Add a device does not use the invite endpoint through the dashboard's JSON helper")
+	}
+	start := strings.Index(dashboardHTML, "function drawQR(")
+	if start < 0 {
+		t.Fatal("dashboard has no drawQR function")
+	}
+	end := strings.Index(dashboardHTML[start:], "\nfunction ")
+	if end < 0 {
+		t.Fatal("drawQR is not followed by another function")
+	}
+	draw := dashboardHTML[start : start+end]
+	if !strings.Contains(draw, "createElementNS('http://www.w3.org/2000/svg'") {
+		t.Error("the QR code is not built with createElementNS")
+	}
+	for _, banned := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "DOMParser"} {
+		if strings.Contains(draw, banned) {
+			t.Errorf("drawQR uses %s", banned)
+		}
+	}
+}
