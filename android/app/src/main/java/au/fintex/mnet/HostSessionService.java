@@ -148,17 +148,18 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         }
         // Never consume another single-use consent token while already hosting.
         if (running) return START_NOT_STICKY;
-        if (stopping) { stopSelf(); return START_NOT_STICKY; }
         if (intent == null || !intent.hasExtra("resultCode")) {
             stopSelf();
             return START_NOT_STICKY;
         }
-        node = MnetVpnService.currentNode();
-        if (node == null) {
-            log("connect the mesh first");
-            stopSelf();
+        Node current = stopping ? null : MnetVpnService.currentNode();
+        if (current == null) {
+            // HostingActivity uses startForegroundService(). Android 8+ kills the
+            // whole app when that request is stopped before startForeground().
+            refuseStart(stopping ? null : "Not connected. Connect Mnet to your network, then start hosting again.");
             return START_NOT_STICKY;
         }
+        node = current;
         try {
             diagnosticInstance = new java.lang.ref.WeakReference<>(this);
             startFg();
@@ -198,6 +199,14 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         }
         // Projection consent cannot be replayed after process restart.
         return START_NOT_STICKY;
+    }
+
+    // Keeps the foreground promise for a consented start that cannot host.
+    private void refuseStart(String reason) {
+        try { startFg(); } catch (RuntimeException unavailable) { }
+        stopForeground(true);
+        if (reason != null) log(reason);
+        stopSelf();
     }
 
     private void startFg() {

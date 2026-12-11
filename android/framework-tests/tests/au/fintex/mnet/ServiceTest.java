@@ -62,6 +62,26 @@ public class ServiceTest{
   BroadcastReceiver r=new BroadcastReceiver(){public void onReceive(Context c,Intent i){}};
   VpnPlatform.registerPrivateReceiver(app,r,new IntentFilter("fixture"));app.unregisterReceiver(r);
  }
+ // HostingActivity starts this service with startForegroundService() on API26+.
+ // Android crashes the whole app ("did not then call Service.startForeground()")
+ // when such a start is stopped before the service entered the foreground.
+ @Test public void consentedStartWithoutNetworkKeepsForegroundPromiseBeforeStopping(){
+  ServiceController<HostSessionService> c=Robolectric.buildService(HostSessionService.class).create();HostSessionService s=c.get();
+  MnetVpnService.node=null;
+  try{
+   Intent start=new Intent().putExtra("resultCode",android.app.Activity.RESULT_OK).putExtra("data",new Intent());
+   assertEquals(Service.START_NOT_STICKY,s.onStartCommand(start,0,1));
+   assertTrue(shadowOf(s).isStoppedBySelf());assertFalse(HostSessionService.isHosting());
+   assertEquals("stopped a startForegroundService() request without startForeground()",2,shadowOf(s).getLastForegroundNotificationId());
+   assertTrue("foreground notification must not outlive the refused start",shadowOf(s).isForegroundStopped());
+   boolean explained=false;
+   for(Intent intent:shadowOf(RuntimeEnvironment.getApplication()).getBroadcastIntents()){
+    String line=intent.getStringExtra(HostSessionService.EXTRA_LOG);
+    if(HostSessionService.ACTION_LOG.equals(intent.getAction())&&line!=null&&line.contains("Connect Mnet to your network"))explained=true;
+   }
+   assertTrue("refusal must tell the user what to do",explained);
+  }finally{c.destroy();}
+ }
  @Test public void missingConsentNeverStartsHost(){
   ServiceController<HostSessionService> c=Robolectric.buildService(HostSessionService.class).create();HostSessionService s=c.get();
   MnetVpnService.node=new mobile.Node();
