@@ -180,6 +180,39 @@ public class MainActivity extends Activity {
         setupToggle.setText(open ? "Hide connection settings" : "Edit connection settings");
     }
 
+    // The engine dials only an IPv4 address inside the private network's own
+    // range, 100.64.0.0/10. Returns it in plain form, or null.
+    static String networkAddress(String typed) {
+        if (!typed.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")) return null;
+        String[] part = typed.split("\\.");
+        int[] n = new int[4];
+        for (int i = 0; i < 4; i++) {
+            n[i] = Integer.parseInt(part[i]);
+            if (n[i] > 255) return null;
+        }
+        if (n[0] != 100 || n[1] < 64 || n[1] > 127) return null;
+        return n[0] + "." + n[1] + "." + n[2] + "." + n[3];
+    }
+
+    // Device names use lowercase letters, numbers and dashes (the server's rule).
+    private static boolean deviceName(String typed) {
+        return typed.matches("[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?");
+    }
+
+    // The address of the named device in the service's latest status, or null.
+    private static String addressOfDevice(String name, String statusJson) {
+        if (statusJson == null) return null;
+        try {
+            JSONArray peers = new JSONObject(statusJson).optJSONArray("peers");
+            for (int i = 0; peers != null && i < peers.length(); i++) {
+                JSONObject peer = peers.getJSONObject(i);
+                if (name.equals(peer.optString("name"))) return networkAddress(peer.optString("ipv4"));
+            }
+        } catch (Exception unreadable) {
+        }
+        return null;
+    }
+
     private void showPeerDialog() {
         LinearLayout form = AppUi.column(this);
         int pad = dp(24); form.setPadding(pad, dp(8), pad, 0);
@@ -190,14 +223,35 @@ public class MainActivity extends Activity {
         in.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
         in.setMinimumHeight(dp(52));
         AppUi.input(in);
+        // Android clears an error only on hardware key events. A soft keyboard
+        // would leave the complaint about the old text over the corrected one.
+        in.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) { }
+            @Override public void afterTextChanged(android.text.Editable text) { if (in.getError() != null) in.setError(null); }
+        });
         form.addView(in);
         android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
                 .setTitle("View another device").setView(form)
                 .setPositiveButton("Connect", null).setNegativeButton("Cancel", null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            String ip = in.getText().toString().trim();
-            if (ip.isEmpty()) { in.setError("Enter a mesh IP address"); return; }
-            startActivity(new Intent(this, ViewerActivity.class).putExtra("peer_ip", ip));
+            // Names are matched without regard to capitals, as people type them.
+            String typed = in.getText().toString().trim();
+            String name = typed.toLowerCase(java.util.Locale.ROOT);
+            String address = networkAddress(typed);
+            if (address == null && deviceName(name)) {
+                address = addressOfDevice(name, MnetVpnService.lastStatus());
+                if (address == null) {
+                    in.setError("No device named \"" + typed + "\" is on your network right now. Check the name, or enter its address.");
+                    return;
+                }
+            }
+            if (address == null) {
+                in.setError(typed.isEmpty() ? "Enter a mesh IP address"
+                        : "Enter the device's Mnet address, such as 100.64.0.3, or its name. Mnet addresses start with 100.64 to 100.127.");
+                return;
+            }
+            startActivity(new Intent(this, ViewerActivity.class).putExtra("peer_ip", address));
             dialog.dismiss();
         }));
         dialog.show();

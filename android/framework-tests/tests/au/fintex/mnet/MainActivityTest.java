@@ -78,6 +78,40 @@ public class MainActivityTest {
   assertEquals(ViewerActivity.class.getName(),view.getComponent().getClassName());
   assertNull(Shadows.shadowOf(activity).getNextStartedService());
  }
+ private android.app.AlertDialog openPeerDialog(){
+  activity.findViewById(R.id.view_peer_button).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  return org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+ }
+ // The engine dials only an address inside the private network's own range.
+ @Test public void peerDialogRefusesWhatCannotBeADeviceAndKeepsWhatWasTyped(){
+  android.app.AlertDialog dialog=openPeerDialog();android.widget.EditText input=findInput(dialog.getWindow().getDecorView());
+  for(String typed:new String[]{"hello world","192.168.1.5","100.128.0.1","100.63.255.255","100.64.0.999","100.64.0","1.2.3.4.5","http://100.64.0.3","100.64.0.3:7474","-laptop","laptop-","Office_Laptop","fe80::1"}){
+   input.setText(typed);dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertNull("started a session to \""+typed+"\"",Shadows.shadowOf(activity).getNextStartedActivity());
+   assertTrue("dialog closed on \""+typed+"\"",dialog.isShowing());
+   assertNotNull("no inline error for \""+typed+"\"",input.getError());
+   assertEquals("typed text was lost",typed,input.getText().toString());
+  }
+  // Correcting the text clears the complaint about the old text.
+  input.setText("100.64.0.3");assertNull(input.getError());
+  input.setText(" 100.127.255.254 ");dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+  assertEquals("100.127.255.254",Shadows.shadowOf(activity).getNextStartedActivity().getStringExtra("peer_ip"));assertFalse(dialog.isShowing());
+ }
+ // People know their devices by name. The latest status lists the names on the network.
+ @Test public void peerDialogAcceptsTheNameOfADeviceOnTheNetwork(){
+  try{
+   MnetVpnService.lastStatus="{\"status\":\"up\",\"ipv4\":\"100.64.0.2\",\"peers\":[{\"name\":\"office-laptop\",\"ipv4\":\"100.64.0.7\",\"online\":true},{\"name\":\"tablet\",\"ipv4\":\"not-an-address\",\"online\":true}]}";
+   android.app.AlertDialog dialog=openPeerDialog();android.widget.EditText input=findInput(dialog.getWindow().getDecorView());
+   for(String unknown:new String[]{"kitchen-tv","tablet"}){
+    input.setText(unknown);dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+    assertNull(Shadows.shadowOf(activity).getNextStartedActivity());assertTrue(dialog.isShowing());
+    assertTrue(String.valueOf(input.getError()),String.valueOf(input.getError()).contains(unknown));assertEquals(unknown,input.getText().toString());
+   }
+   input.setText("Office-Laptop ");dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+   Intent view=Shadows.shadowOf(activity).getNextStartedActivity();assertNotNull("a device on the network could not be chosen by name",view);
+   assertEquals("100.64.0.7",view.getStringExtra("peer_ip"));assertEquals(ViewerActivity.class.getName(),view.getComponent().getClassName());
+  }finally{MnetVpnService.lastStatus=null;}
+ }
  private android.widget.EditText findInput(android.view.View v){
   if(v instanceof android.widget.EditText)return (android.widget.EditText)v;
   if(v instanceof android.view.ViewGroup){android.view.ViewGroup g=(android.view.ViewGroup)v;for(int i=0;i<g.getChildCount();i++){android.widget.EditText input=findInput(g.getChildAt(i));if(input!=null)return input;}}
