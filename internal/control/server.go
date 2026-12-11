@@ -42,6 +42,7 @@ type Server struct {
 
 	loginLim      *ipLimiters // admin login brute-force protection
 	joinLim       *ipLimiters // join flood protection
+	startLim      *ipLimiters // login starts: 20 + 60/min over a state's 10 minutes stays under maxPendingOIDCStates
 	auditPath     string      // append-only audit log, <store>.audit.jsonl
 	auditMu       sync.Mutex
 	clientAddress func(*http.Request) string
@@ -96,15 +97,16 @@ func NewServerWithOptions(store *Store, hub *relay.Hub, publicBase, adminPasswor
 		adminPassword: adminPassword,
 		loginLim:      newIPLimiters(10, 5),
 		joinLim:       newIPLimiters(60, 20),
+		startLim:      newIPLimiters(60, 20),
 		auditPath:     store.Path() + ".audit.jsonl",
 		metrics:       &metrics{StartedAt: time.Now().UTC()},
 	}
 	s.clientAddress = func(r *http.Request) string { return proxyAddress(r, trusted) }
-	s.loginLim.address = s.clientAddress
-	s.joinLim.address = s.clientAddress
 	onLimited := func() { s.metrics.bump(&s.metrics.RateLimited) }
-	s.loginLim.onLimit = onLimited
-	s.joinLim.onLimit = onLimited
+	for _, lim := range []*ipLimiters{s.loginLim, s.joinLim, s.startLim} {
+		lim.address = s.clientAddress
+		lim.onLimit = onLimited
+	}
 	return s, generated, nil
 }
 
@@ -116,14 +118,14 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.handleHealthz)
 	mux.HandleFunc("/account/", s.handleAccountPage)
-	mux.HandleFunc("/account/api/login", s.handleAccountLogin)
+	mux.HandleFunc("/account/api/login", s.startLim.limit(s.handleAccountLogin))
 	mux.HandleFunc("/account/oidc/callback", s.handleAccountCallback)
 	mux.HandleFunc("/account/api/devices", s.handleAccountDevices)
 	mux.HandleFunc("/account/api/logout", s.handleAccountLogout)
 	mux.HandleFunc("/", s.handleLanding)
 	mux.HandleFunc("/admin", s.handleDashboardPage)
 	mux.HandleFunc("/join/approve", s.handleApprovePage)
-	mux.HandleFunc("/oidc/start", s.handleOIDCStart)
+	mux.HandleFunc("/oidc/start", s.startLim.limit(s.handleOIDCStart))
 	mux.HandleFunc("/oidc/callback", s.handleOIDCCallback)
 	mux.HandleFunc("/api/join", s.joinLim.limit(s.handleJoin))
 	mux.HandleFunc("/api/join/status", s.handleJoinStatus)
