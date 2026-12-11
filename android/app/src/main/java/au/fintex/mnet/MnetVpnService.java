@@ -302,13 +302,18 @@ public class MnetVpnService extends VpnService {
     // final broadcast so the activity shows it instead of a bare down.
     private void stopMesh(String lastError, String approvalUrl) {
         Node stopping;
+        Thread stopped;
         synchronized (this) {
             WORKERS.cancel(ticket);
             running = false;
             stopping = node;
             if (sharedNode == stopping) sharedNode = null;
             node = null;
+            stopped = worker;
         }
+        // The next Connect is refused until this worker has exited. Wake it from
+        // its status interval instead of leaving that refusal up for a second.
+        if (stopped != null && stopped != Thread.currentThread()) stopped.interrupt();
         if (stopping != null) stopping.close();
         stopForeground(true);
         stopSelf();

@@ -35,6 +35,16 @@ public class VpnServiceTest {
  @Before public void create(){MnetVpnService.statusPollMillis=20;FakeBuilder.addresses.clear();FakeBuilder.routes.clear();FakeBuilder.resolvers.clear();Mode.managed=false;service=Robolectric.buildService(MnetVpnService.class).create().get();}
  @After public void destroy()throws Exception{service.onDestroy();awaitWorker();mobile.Mobile.factory=mobile.Node::new;Mode.managed=false;MnetVpnService.statusPollMillis=1000;}
  private Thread worker()throws Exception{java.lang.reflect.Field f=MnetVpnService.class.getDeclaredField("worker");f.setAccessible(true);return(Thread)f.get(service);}
+ // Go's Prepare is a native call: interrupting the Java thread does not end it.
+ private static boolean heldLikeNative(java.util.concurrent.CountDownLatch release){
+  boolean interrupted=false;long end=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+  try{
+   while(true){
+    long left=end-System.nanoTime();if(left<=0)return false;
+    try{return release.await(left,java.util.concurrent.TimeUnit.NANOSECONDS);}catch(InterruptedException stillBlocked){interrupted=true;}
+   }
+  }finally{if(interrupted)Thread.currentThread().interrupt();}
+ }
  private Thread progress()throws Exception{java.lang.reflect.Field f=MnetVpnService.class.getDeclaredField("progress");f.setAccessible(true);return(Thread)f.get(service);}
  private void awaitWorker()throws Exception{Thread w=worker();if(w!=null){long end=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);while(w.isAlive()&&System.nanoTime()<end){Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();w.join(5);}assertFalse("worker must exit",w.isAlive());}}
  private void configure(){service.getSharedPreferences("mnet",0).edit().putBoolean(MnetVpnService.VPN_DISCLOSURE_KEY,true).putString("server","https://test.invalid").putString("network","test").apply();}
@@ -69,7 +79,7 @@ public class VpnServiceTest {
  @Test public void canceledBlockedWorkerHoldsOwnershipUntilItExits()throws Exception{
   configure();java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(1),release=new java.util.concurrent.CountDownLatch(1);
   java.util.concurrent.atomic.AtomicInteger created=new java.util.concurrent.atomic.AtomicInteger();
-  mobile.Node node=new mobile.Node(){@Override public String prepare(String a,String b,String c,String d){entered.countDown();try{if(!release.await(5,java.util.concurrent.TimeUnit.SECONDS))throw new AssertionError("release timed out");}catch(InterruptedException e){throw new AssertionError(e);}return "100.64.0.2";}@Override public void start(long fd,String a,String b,String c,String d){throw new AssertionError("canceled worker must not start tunnel");}};
+  mobile.Node node=new mobile.Node(){@Override public String prepare(String a,String b,String c,String d){entered.countDown();if(!heldLikeNative(release))throw new AssertionError("release timed out");return "100.64.0.2";}@Override public void start(long fd,String a,String b,String c,String d){throw new AssertionError("canceled worker must not start tunnel");}};
   mobile.Mobile.factory=()->{created.incrementAndGet();return node;};
   try{
    service.onStartCommand(new Intent(),0,1);assertTrue(entered.await(5,java.util.concurrent.TimeUnit.SECONDS));
@@ -88,7 +98,7 @@ public class VpnServiceTest {
   configure();Mode.managed=true;
   java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(1),release=new java.util.concurrent.CountDownLatch(1);
   java.util.concurrent.atomic.AtomicInteger starts=new java.util.concurrent.atomic.AtomicInteger(),creates=new java.util.concurrent.atomic.AtomicInteger();
-  mobile.Node blocked=new mobile.Node(){@Override public String prepare(String a,String b,String c,String d){entered.countDown();try{if(!release.await(5,java.util.concurrent.TimeUnit.SECONDS))throw new AssertionError("release timed out");}catch(InterruptedException e){throw new AssertionError(e);}return "100.64.0.2";}@Override public void start(long fd,String a,String b,String c,String d){starts.incrementAndGet();}};
+  mobile.Node blocked=new mobile.Node(){@Override public String prepare(String a,String b,String c,String d){entered.countDown();if(!heldLikeNative(release))throw new AssertionError("release timed out");return "100.64.0.2";}@Override public void start(long fd,String a,String b,String c,String d){starts.incrementAndGet();}};
   mobile.Mobile.factory=()->{creates.incrementAndGet();return blocked;};
   MnetVpnService replacement=Robolectric.buildService(MnetVpnService.class).create().get();
   try{
@@ -131,7 +141,7 @@ public class VpnServiceTest {
  @Test public void approvalWaitIsPublishedWhilePreparationBlocks()throws Exception{
   configure();java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(1),release=new java.util.concurrent.CountDownLatch(1);
   mobile.Node waiting=new mobile.Node(){
-   @Override public String prepare(String a,String b,String c,String d){entered.countDown();try{if(!release.await(5,java.util.concurrent.TimeUnit.SECONDS))throw new AssertionError("release timed out");}catch(InterruptedException e){throw new AssertionError(e);}return "100.64.0.2";}
+   @Override public String prepare(String a,String b,String c,String d){entered.countDown();if(!heldLikeNative(release))throw new AssertionError("release timed out");return "100.64.0.2";}
    @Override public String status(){return "{\"status\":\"waiting-approval\",\"approval_url\":\"https://control.invalid/approve/fixture\"}";}
    @Override public void start(long fd,String a,String b,String c,String d){throw new IllegalStateException("fixture ends after preparation");}
   };
@@ -147,7 +157,7 @@ public class VpnServiceTest {
  @Test public void approvalTimeoutKeepsTheLinkAndSaysWhatToDo()throws Exception{
   configure();java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(1),release=new java.util.concurrent.CountDownLatch(1);
   mobile.Node waiting=new mobile.Node(){
-   @Override public String prepare(String a,String b,String c,String d){entered.countDown();try{if(!release.await(5,java.util.concurrent.TimeUnit.SECONDS))throw new AssertionError("release timed out");}catch(InterruptedException e){throw new AssertionError(e);}throw new IllegalStateException("join: context deadline exceeded");}
+   @Override public String prepare(String a,String b,String c,String d){entered.countDown();if(!heldLikeNative(release))throw new AssertionError("release timed out");throw new IllegalStateException("join: context deadline exceeded");}
    @Override public String status(){return "{\"status\":\"waiting-approval\",\"approval_url\":\"https://control.invalid/approve/fixture\"}";}
   };
   mobile.Mobile.factory=()->waiting;
@@ -161,7 +171,7 @@ public class VpnServiceTest {
  @Test public void disconnectDuringApprovalWaitEndsWithDown()throws Exception{
   configure();java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(1),release=new java.util.concurrent.CountDownLatch(1);
   mobile.Node waiting=new mobile.Node(){
-   @Override public String prepare(String a,String b,String c,String d){entered.countDown();try{release.await(5,java.util.concurrent.TimeUnit.SECONDS);}catch(InterruptedException e){throw new AssertionError(e);}return "100.64.0.2";}
+   @Override public String prepare(String a,String b,String c,String d){entered.countDown();heldLikeNative(release);return "100.64.0.2";}
    @Override public String status(){return "{\"status\":\"waiting-approval\",\"approval_url\":\"https://control.invalid/approve/fixture\"}";}
    @Override public void start(long fd,String a,String b,String c,String d){throw new AssertionError("canceled worker must not start tunnel");}
   };
@@ -178,7 +188,7 @@ public class VpnServiceTest {
  @Test public void notificationPointsToTheApprovalLinkWhileWaiting()throws Exception{
   configure();java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(1),release=new java.util.concurrent.CountDownLatch(1);
   mobile.Node waiting=new mobile.Node(){
-   @Override public String prepare(String a,String b,String c,String d){entered.countDown();try{release.await(5,java.util.concurrent.TimeUnit.SECONDS);}catch(InterruptedException e){throw new AssertionError(e);}throw new IllegalStateException("fixture ends");}
+   @Override public String prepare(String a,String b,String c,String d){entered.countDown();heldLikeNative(release);throw new IllegalStateException("fixture ends");}
    @Override public String status(){return "{\"status\":\"waiting-approval\",\"approval_url\":\"https://control.invalid/approve/fixture\"}";}
   };
   mobile.Mobile.factory=()->waiting;
@@ -192,7 +202,7 @@ public class VpnServiceTest {
   configure();java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(1),release=new java.util.concurrent.CountDownLatch(1),started=new java.util.concurrent.CountDownLatch(1);
   mobile.Node node=new mobile.Node(){
    volatile boolean up;
-   @Override public String prepare(String a,String b,String c,String d){entered.countDown();try{release.await(5,java.util.concurrent.TimeUnit.SECONDS);}catch(InterruptedException e){throw new AssertionError(e);}return "100.64.0.2";}
+   @Override public String prepare(String a,String b,String c,String d){entered.countDown();heldLikeNative(release);return "100.64.0.2";}
    @Override public void start(long fd,String a,String b,String c,String d){up=true;started.countDown();}
    @Override public String status(){return up?"{\"status\":\"up\",\"dns_ready\":true,\"ipv4\":\"100.64.0.2\"}":"{\"status\":\"preparing\",\"dns_ready\":false}";}
   };
@@ -210,7 +220,7 @@ public class VpnServiceTest {
   java.util.concurrent.atomic.AtomicInteger starts=new java.util.concurrent.atomic.AtomicInteger();
   mobile.Node early=new mobile.Node(){
    // Hold the join until a whole progress cycle has finished: the second read follows the first publication.
-   @Override public String prepare(String a,String b,String c,String d){try{if(!polled.await(5,java.util.concurrent.TimeUnit.SECONDS))throw new IllegalStateException("fixture: join progress was not read twice");}catch(InterruptedException e){throw new IllegalStateException(e);}return "100.64.0.2";}
+   @Override public String prepare(String a,String b,String c,String d){if(!heldLikeNative(polled))throw new IllegalStateException("fixture: join progress was not read twice");return "100.64.0.2";}
    @Override public void start(long fd,String a,String b,String c,String d){starts.incrementAndGet();}
    @Override public String status(){polled.countDown();return "{\"status\":\"up\",\"dns_ready\":false}";}
   };
@@ -225,7 +235,7 @@ public class VpnServiceTest {
   configure();java.util.concurrent.CountDownLatch release=new java.util.concurrent.CountDownLatch(1);
   java.util.concurrent.atomic.AtomicInteger reads=new java.util.concurrent.atomic.AtomicInteger();
   mobile.Node approved=new mobile.Node(){
-   @Override public String prepare(String a,String b,String c,String d){try{if(!release.await(5,java.util.concurrent.TimeUnit.SECONDS))throw new IllegalStateException("fixture: approval never arrived");}catch(InterruptedException e){throw new IllegalStateException(e);}return "100.64.0.2";}
+   @Override public String prepare(String a,String b,String c,String d){if(!heldLikeNative(release))throw new IllegalStateException("fixture: approval never arrived");return "100.64.0.2";}
    @Override public String status(){
     if(reads.incrementAndGet()==2){
      // Approve now, and return this older answer only after the service has moved on.
@@ -241,6 +251,17 @@ public class VpnServiceTest {
   assertEquals("down",last.getString("status"));
   assertTrue(last.getString("last_error"),last.getString("last_error").contains("fixture ends after preparation"));
   assertFalse("an approved join was reported with its old approval link",last.has("approval_url"));
+ }
+ // One worker may exist at a time, and the next Connect is refused until the stopped one has exited.
+ @Test public void stoppedWorkerExitsWithoutSleepingOutItsStatusInterval()throws Exception{
+  configure();MnetVpnService.statusPollMillis=60000;
+  java.util.concurrent.CountDownLatch first=new java.util.concurrent.CountDownLatch(1),second=new java.util.concurrent.CountDownLatch(2);
+  mobile.Mobile.factory=()->new mobile.Node(){@Override public void start(long fd,String a,String b,String c,String d){first.countDown();second.countDown();}};
+  service.onStartCommand(null,0,1);assertTrue(first.await(5,java.util.concurrent.TimeUnit.SECONDS));assertTrue(awaitPublished("\"status\":\"up\""));
+  service.onStartCommand(new Intent().setAction("disconnect"),0,2);
+  awaitWorker();
+  assertEquals(Service.START_STICKY,service.onStartCommand(null,0,3));
+  assertTrue("reconnect after a disconnect did not start",second.await(5,java.util.concurrent.TimeUnit.SECONDS));assertFalse(published("Previous VPN worker is still stopping"));
  }
  @Test public void manualNotificationHasDisconnectAndActionStops()throws Exception{
   Notification n=notification();assertNotNull(n.actions);assertEquals(1,n.actions.length);
