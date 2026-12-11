@@ -1,8 +1,10 @@
 # Mnet
 
-A development companion for Multies, intended to let eligible Multies users connect their devices and start approved remote sessions. The intended setup is install, sign in through Multies, choose an eligible workspace and approve the relevant OS permissions. No separate Mnet signup or guest service, and no server, network or enrollment-key chores in the consumer journey.
+A private network for your own devices, with remote screen viewing. Mnet is a development companion for Multies.
 
-**That integrated journey is not implemented yet.** Current engineering builds still use a mesh VPN and remote-session stack with manual enrollment. Devices use WireGuard-encrypted direct UDP or an encrypted relay. Existing test enrollment/account routes are not production Multies-only enforcement. The control-plane/server instructions below are developer tooling, not the intended consumer setup.
+Setting it up takes one link. Whoever runs the network clicks **Add a device** on the dashboard and gets an invite link and a QR code. The other device opens the link, confirms once, and is connected. Nobody types a server address, a network name or a key. The manual controls still exist under **Advanced** for the people who want them.
+
+The longer-term plan is sign-in through Multies with no invite at all. **That is not implemented yet.** Today's builds are engineering builds: a mesh VPN and remote-session stack where devices use WireGuard-encrypted direct UDP or an encrypted relay. Existing test enrollment/account routes are not production Multies-only enforcement, and you still run the control server yourself.
 
 **Test builds only. Do not use Mnet for sensitive traffic or important file transfers yet.** It is not complete, independently audited, or a demonstrated replacement for Tailscale or a production remote-desktop service.
 
@@ -22,7 +24,7 @@ The current product direction separates Mnet private networking, Remote Desktop 
 
 | Component | Purpose |
 | --- | --- |
-| `mnet-control` | Node registry, approvals, enrollment keys, maps, OIDC, admin dashboard and encrypted-packet relay. |
+| `mnet-control` | Node registry, invite links, approvals, enrollment keys, maps, OIDC, admin dashboard and encrypted-packet relay. |
 | `mnetd` | WireGuard device, endpoint discovery, direct/relay selection, Magic DNS and optional session host. |
 | `mnet` | Local authenticated daemon controls and session CLI. |
 | `mobile`, `android`, `ios` | Shared Go engine, Android app and iOS source integration. Platform readiness differs. |
@@ -42,16 +44,21 @@ go build -o mnet ./cmd/mnet
 ./mnet-control -listen 127.0.0.1:8080 -base-url http://127.0.0.1:8080
 ```
 
-Open the dashboard at `http://127.0.0.1:8080/admin`, create a test network, then start a daemon on the same machine:
+Then add this computer to a network:
+
+1. Open the dashboard at `http://127.0.0.1:8080/admin` and sign in. On first run it asks for a network name, already filled in as `home`.
+2. Click **Add a device**. The dashboard shows an invite link and a QR code. The link works once, for 24 hours.
+3. Start the daemon and hand it the link:
 
 ```sh
 sudo ./mnetd -state /var/lib/mnet-test
-# In another elevated terminal:
-sudo ./mnet --state /var/lib/mnet-test up --server http://127.0.0.1:8080 --network home
-sudo ./mnet --state /var/lib/mnet-test status
+# In another elevated terminal. Keep the double quotes around the link.
+sudo ./mnet --state /var/lib/mnet-test up "INVITE-LINK"
 ```
 
-Approve the pending device in the dashboard. For multiple machines, use a reachable control-plane URL behind HTTPS, not loopback; see [operations](docs/operations.md). Enrollment keys are secrets. Do not copy them into documentation or service commands. Use a dedicated private state directory consistently for both CLI and daemon.
+`mnet up` prints `Connected to home as NAME (ADDRESS)` when the join worked, and says why when it did not. The device then shows under **Devices** on the dashboard. For each further device, click **Add another device** and open the new link there: on a phone the invite page has an **Open in Mnet** button, on a computer it shows the same one-line command.
+
+For multiple machines, use a reachable control-plane URL behind HTTPS, not loopback; invite links are refused over plain HTTP anywhere else. See [operations](docs/operations.md#invite-links). An invite link is a secret until it has been used. Use a dedicated private state directory consistently for both CLI and daemon. The older flags (`mnet up --server URL --network NAME [--auth-key KEY]`) and dashboard approval of a device that joined without an invite still work.
 
 Addresses come from `100.64.0.0/10`. This range can conflict with an existing VPN or carrier network; check your environment. Desktop Magic DNS uses a mesh-IP listener and requires resolver configuration. Mobile source uses a routed userspace DNS endpoint instead; Android default-network reliability is still a release blocker. See [status](docs/STATUS.md).
 
