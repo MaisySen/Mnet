@@ -280,7 +280,7 @@ function render(){
   $('#keys tbody').innerHTML = keys.map(k=>'<tr><td class="key"><code>'+esc(k.key)+'</code></td><td>'+esc(netName(k.network_id))+'</td><td>'+esc(k.note)+'</td><td>'+(k.reusable?'yes':'no')+'</td><td>'+k.uses+'</td><td>'+expires(k.expires_at)+'</td><td class="row-actions"><button class="danger">Delete</button></td></tr>').join('') || '<tr><td colspan="7" class="muted">No keys.</td></tr>';
   // Set contextual names through DOM attributes, never interpolate names into HTML.
   for(const [selector,items,label,actions] of [
-    ['#pending tbody tr',pending,n=>n.name+', '+n.ipv4,['approve','remove']],
+    ['#pending tbody tr',pending,n=>n.name+', '+n.ipv4,['approve','deny']],
     ['#nodes tbody tr',approved,n=>n.name+', '+n.ipv4,['expire','remove']],
     ['#keys tbody tr',keys,k=>(k.note||'auth key')+', network '+netName(k.network_id),['deleteKey']]
   ]) document.querySelectorAll(selector).forEach((row,index)=>{
@@ -466,15 +466,15 @@ async function runRowAction(kind,id){
   const generation=viewGeneration, identity=JSON.stringify(item);
   const table=key?'keys':item.approved?'nodes':'pending';
   const label=key?(item.note||'Auth key')+', network '+netName(item.network_id)+', key ID '+item.id:item.name+', '+item.ipv4+', network '+netName(item.network_id);
-  const verb={approve:'Approve device',remove:'Remove device',expire:'Expire device key',deleteKey:'Delete auth key'}[kind];
-  const consequence={approve:'This approves this VPN device, not account membership.',remove:'This removes this device from the network.',expire:'The device must rejoin.',deleteKey:'This prevents future joins with this auth key. Existing device credentials are separate.'}[kind];
+  const verb={approve:'Approve device',deny:'Deny device',remove:'Remove device',expire:'Expire device key',deleteKey:'Delete auth key'}[kind];
+  const consequence={approve:'This approves this VPN device, not account membership.',deny:'This removes the pending request without approving the device. The device can ask to join again.',remove:'This removes this device from the network.',expire:'The device must rejoin.',deleteKey:'This prevents future joins with this auth key. Existing device credentials are separate.'}[kind];
   if(!confirm(verb+'?\n'+label+'\n'+consequence))return;
   if(generation!==viewGeneration || signingOut || !stateFresh || rowAction || JSON.stringify(list()?.find(item=>item.id===id))!==identity)return;
   const operation={kind,id,label};rowAction=operation;lockRowActions();
   const target=$('#'+table);target.parentNode.insertBefore($('#rowActionPanel'),target);$('#rowActionPanel').classList.remove('hidden');$('#rowActionInspect').classList.add('hidden');$('#rowActionMsg').textContent=verb+' pending: '+label+'.';
   const current=()=>rowAction===operation && generation===viewGeneration && !signingOut;
   try{
-    const path={approve:'/admin/api/nodes/approve',remove:'/admin/api/nodes/delete',expire:'/admin/api/nodes/expire',deleteKey:'/admin/api/authkeys/delete'}[kind];
+    const path={approve:'/admin/api/nodes/approve',deny:'/admin/api/nodes/deny',remove:'/admin/api/nodes/delete',expire:'/admin/api/nodes/expire',deleteKey:'/admin/api/authkeys/delete'}[kind];
     await api(path,key?{id}:{node_id:id});if(!current())return;
     const refreshed=await load();if(!current())return;
     if(!refreshed){rowActionStatus(verb+' request accepted, but the list could not be refreshed. Inspect the result before another action. '+label+'.',true);return;}
