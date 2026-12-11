@@ -738,7 +738,11 @@ func (m *Mux) readLoop() {
 		m.lastRead.Store(time.Now().UnixNano())
 		switch f.Type {
 		case msgPing:
-			m.send(f.StreamID, msgPong, PriInteractive, f.Payload)
+			// Never wait for outbound capacity here: a peer that has stopped
+			// reading would park this loop, and with it every frame the peer
+			// sends next. A skipped PONG costs one RTT sample; the peer's own
+			// liveness check counts any frame it receives.
+			_ = m.sendWithWait(f.StreamID, msgPong, PriInteractive, f.Payload, false)
 			continue
 		case msgPong:
 			if len(f.Payload) == 8 {
