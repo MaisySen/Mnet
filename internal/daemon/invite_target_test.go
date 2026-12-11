@@ -44,3 +44,51 @@ func TestInviteForAnotherNetworkSaysWhereTheDeviceBelongs(t *testing.T) {
 		t.Fatalf("incomplete saved target: %v", err)
 	}
 }
+
+// An invite always spells the server's host in lower case with no trailing
+// slash. A computer that joined with --server typed another way is still in
+// the same place: using an invite for its own network must not be refused
+// as a move. Anything that really is another server still is.
+func TestInviteForTheSavedNetworkIsNotAMove(t *testing.T) {
+	saved := &State{Server: "https://Control.Example.com/", Network: "home", NodeName: "laptop", NodeID: "saved-node-id", NodeToken: "saved-node-token"}
+	server, network, _, err := invite.Parse(invite.Link("https://control.example.com", "home", fixtureInviteKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saved.validateJoinTarget(server, network); err != nil {
+		t.Fatalf("invite for the saved network refused: %v", err)
+	}
+	for _, other := range []string{
+		"http://control.example.com",
+		"https://control.example.com:8443",
+		"https://control.example.org",
+		"https://control.example.com/other",
+		"https://control.example.com/?tenant=other",
+		"https://user@control.example.com",
+		"control.example.com",
+	} {
+		if err := saved.validateJoinTarget(other, "home"); err == nil {
+			t.Errorf("%s was treated as the saved server", other)
+		}
+	}
+	// The same rule decides whether a repeated Up names the running target.
+	dir := t.TempDir()
+	onDisk := &State{Server: saved.Server, Network: saved.Network, NodeName: saved.NodeName}
+	if err := onDisk.EnsureKey(dir); err != nil {
+		t.Fatal(err)
+	}
+	onDisk.NodeID, onDisk.NodeToken = saved.NodeID, saved.NodeToken
+	if err := onDisk.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	d, err := New(Config{StateDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !d.repeatsSavedTarget(localUpRequest{Server: server, Network: network, AuthKey: fixtureInviteKey}) {
+		t.Error("an invite for the saved network was not recognised as the saved target")
+	}
+	if d.repeatsSavedTarget(localUpRequest{Server: "https://control.example.org", Network: network}) {
+		t.Error("another server was recognised as the saved target")
+	}
+}

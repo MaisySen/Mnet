@@ -377,7 +377,7 @@ func (d *Daemon) failStart(err error, own *startRetry) (again bool) {
 func (d *Daemon) repeatsSavedTarget(req localUpRequest) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return (req.Server == "" || strings.TrimRight(req.Server, "/") == strings.TrimRight(d.state.Server, "/")) &&
+	return (req.Server == "" || sameServer(req.Server, d.state.Server)) &&
 		(req.Network == "" || req.Network == d.state.Network) &&
 		(req.Name == "" || joinName(req.Name) == d.state.NodeName)
 }

@@ -149,7 +149,7 @@ func (s *State) validateJoinTarget(server, network string) error {
 	if s.NodeID == "" && s.NodeToken == "" {
 		return nil
 	}
-	if (server != "" && strings.TrimRight(server, "/") != strings.TrimRight(s.Server, "/")) || (network != "" && network != s.Network) {
+	if (server != "" && !sameServer(server, s.Server)) || (network != "" && network != s.Network) {
 		// The person may hold only an invite link: say where the device
 		// belongs, not that some "target" differs.
 		if s.Server == "" || s.Network == "" {
@@ -158,6 +158,24 @@ func (s *State) validateJoinTarget(server, network string) error {
 		return fmt.Errorf("this device is already enrolled in network %q on %s, and was asked to join a different one; reconnect to %q with a plain `mnet up`, or use a separate state directory to join the other network as a new device", s.Network, serverHost(s.Server), s.Network)
 	}
 	return nil
+}
+
+// sameServer reports whether two control server addresses name the same
+// place. A trailing slash and the letter case of the scheme and host do not
+// matter: an invite always writes the host in lower case, a person typing
+// --server may not have. Everything else must match exactly.
+func sameServer(a, b string) bool {
+	a, b = strings.TrimRight(a, "/"), strings.TrimRight(b, "/")
+	if a == b {
+		return true
+	}
+	ua, errA := url.Parse(a)
+	ub, errB := url.Parse(b)
+	if errA != nil || errB != nil || ua.Host == "" || ub.Host == "" {
+		return false
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host) &&
+		ua.User.String() == ub.User.String() && ua.Path == ub.Path && ua.RawQuery == ub.RawQuery && ua.Fragment == ub.Fragment
 }
 
 // serverHost is the part of a control server address a person recognises.
