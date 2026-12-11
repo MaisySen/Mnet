@@ -74,9 +74,8 @@ func (l *lockedLog) String() string {
 	return l.buf.String()
 }
 
-// inviteControl is a real control plane with one network named home. It
-// hands out a fresh one-time key as an invite link, the way the dashboard
-// does.
+// inviteControl is a real control plane with one network named home. Its
+// invites come from the same endpoint the dashboard uses.
 type inviteControl struct {
 	t         *testing.T
 	base      string
@@ -90,11 +89,15 @@ func newInviteControl(t *testing.T) *inviteControl {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, _, err := control.NewServer(store, relay.NewHub(), "http://placeholder", "pw")
+	// The server writes its own address into each invite, so it must know
+	// that address before it starts.
+	listener := httptest.NewUnstartedServer(nil)
+	server, _, err := control.NewServer(store, relay.NewHub(), "http://"+listener.Listener.Addr().String(), "pw")
 	if err != nil {
 		t.Fatal(err)
 	}
-	listener := httptest.NewServer(server.Handler())
+	listener.Config.Handler = server.Handler()
+	listener.Start()
 	t.Cleanup(listener.Close)
 	c := &inviteControl{t: t, base: listener.URL}
 	body, _ := json.Marshal(map[string]string{"password": "pw"})
@@ -133,15 +136,19 @@ func (c *inviteControl) post(path string, body, out any) {
 	}
 }
 
-// invite returns a share link for a new one-time key, and that key.
+// invite asks for an invite the way the dashboard's Add a device button
+// does, and returns the link and the one-time key inside it.
 func (c *inviteControl) invite() (link, key string) {
 	c.t.Helper()
-	var created netmap.AuthKey
-	c.post("/admin/api/authkeys", map[string]any{"network_id": c.networkID}, &created)
-	if created.Key == "" || created.Reusable {
-		c.t.Fatalf("want a one-time key, got reusable=%v empty=%v", created.Reusable, created.Key == "")
+	var created struct {
+		Link string `json:"link"`
 	}
-	return invite.Link(c.base, "home", created.Key), created.Key
+	c.post("/admin/api/invites", map[string]any{"network_id": c.networkID}, &created)
+	server, network, key, err := invite.Parse(created.Link)
+	if err != nil || server != c.base || network != "home" {
+		c.t.Fatalf("dashboard invite: server=%q network=%q err=%v", server, network, err)
+	}
+	return created.Link, key
 }
 
 // startInviteDaemon runs a real daemon on an in-memory tunnel with its own
