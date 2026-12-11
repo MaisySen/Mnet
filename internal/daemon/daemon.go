@@ -283,6 +283,9 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 	}
 
 	if err := d.startDevice(); err != nil {
+		// A device that was created but not configured or brought up is
+		// already closed. Do not leave it installed behind a down status.
+		d.stopDevice()
 		d.setDown()
 		cancel()
 		return err
@@ -593,6 +596,8 @@ func (d *Daemon) stopDevice() {
 		d.dev.Close()
 		d.dev = nil
 	}
+	// The device owned and closed both; the next start installs its own.
+	d.tun, d.bind = nil, nil
 	if d.dns != nil {
 		d.dns.Close()
 		d.dns = nil
