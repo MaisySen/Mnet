@@ -119,7 +119,23 @@ public class HostingActivity extends Activity {
         log.setHintTextColor(AppUi.MUTED);
         log.setMinHeight(AppUi.dp(this, 52));
         log.setTextIsSelectable(true);
+        if (saved != null) {
+            // Android's capture prompt is still open across a rotation, fold or
+            // display change. Its one result must find the Start that owns it.
+            capturePending = saved.getBoolean(STATE_CAPTURE_PENDING);
+            pendingAutoAccept = saved.getBoolean(STATE_PENDING_AUTO_ACCEPT);
+        }
         refreshHostingState();
+    }
+
+    private static final String STATE_CAPTURE_PENDING = "capture_pending";
+    private static final String STATE_PENDING_AUTO_ACCEPT = "pending_auto_accept";
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putBoolean(STATE_CAPTURE_PENDING, capturePending);
+        out.putBoolean(STATE_PENDING_AUTO_ACCEPT, capturePending && pendingAutoAccept);
     }
 
     private void refreshHostingState() {

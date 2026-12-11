@@ -92,6 +92,25 @@ public class HostingActivityTest {
   try{start.performClick();assertNotNull("connected start must ask Android for capture consent",Shadows.shadowOf(activity).getNextStartedActivityForResult());}
   finally{MnetVpnService.node=null;}
  }
+ // Rotation, a fold or a font/display change while Android's dialog is open recreates the Activity.
+ @Test public void captureConsentGrantedAfterRecreationStillStartsHosting()throws Exception{
+  MnetVpnService.node=new mobile.Node();
+  try{
+   java.lang.reflect.Field auto=HostingActivity.class.getDeclaredField("autoAccept");auto.setAccessible(true);
+   ((android.widget.Switch)auto.get(activity)).setChecked(true);
+   activity.findViewById(R.id.start_hosting_button).performClick();
+   assertNotNull(Shadows.shadowOf(activity).getNextStartedActivityForResult());
+   controller.recreate();activity=controller.get();
+   assertFalse("consent prompt is still open",activity.findViewById(R.id.start_hosting_button).isEnabled());
+   activity.onActivityResult(42,android.app.Activity.RESULT_OK,new Intent());
+   Intent service=Shadows.shadowOf(activity).getNextStartedService();
+   assertNotNull("granted capture consent was dropped after recreation",service);
+   assertEquals(HostSessionService.class.getName(),service.getComponent().getClassName());
+   assertTrue("the choice made before the prompt must survive",service.getBooleanExtra(HostSessionService.EXTRA_AUTO_ACCEPT,false));
+   activity.onActivityResult(42,android.app.Activity.RESULT_OK,new Intent());
+   assertNull("duplicate result reused projection",Shadows.shadowOf(activity).getNextStartedService());
+  }finally{MnetVpnService.node=null;}
+ }
 
  @Test public void projectionResultRequiresAndConsumesPendingStart()throws Exception{
   activity.onActivityResult(42,android.app.Activity.RESULT_OK,new Intent());
