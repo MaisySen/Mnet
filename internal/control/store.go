@@ -457,6 +457,14 @@ func (s *Store) uniqueNodeNameLocked(networkID, want string) string {
 			taken[n.Name] = true
 		}
 	}
+	// A name that a policy rule still refers to stays reserved after its
+	// device is deleted: a later joiner choosing it would inherit the rule.
+	if network := s.data.Networks[networkID]; network != nil && network.ACL != nil {
+		for _, rule := range network.ACL.Rules {
+			taken[strings.ToLower(rule.Src)] = true
+			taken[strings.ToLower(rule.Dst)] = true
+		}
+	}
 	if !taken[want] {
 		return want
 	}
