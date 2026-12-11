@@ -419,7 +419,18 @@ public class MainActivity extends Activity {
         Intent consent = VpnService.prepare(this);
         if (consent != null) {
             vpnPromptOpen = true;
-            startActivityForResult(consent, 1);
+            try {
+                startActivityForResult(consent, 1);
+            } catch (android.content.ActivityNotFoundException missing) {
+                // Some devices, work profiles and restricted users have no such screen.
+                vpnPromptOpen = false;
+                awaitingService = true;
+                connected = false;
+                toggle.setText("Connect");
+                connectionTitle.setText("Not connected");
+                connectionHint.setText("This device has no Android VPN permission screen for Mnet to open, so it cannot connect here. "
+                        + "A work profile or device policy can remove it. Ask whoever manages this device, or use Mnet from your personal profile.");
+            }
         } else {
             onActivityResult(1, RESULT_OK, null);
         }

@@ -355,6 +355,20 @@ public class MainActivityTest {
   statusJson("{not json \"authkey\":\"fixture-secret\"");
   assertFalse(text("status").contains("fixture-secret"));assertFalse(text("status").contains("{"));
  }
+ // Some devices, work profiles and restricted users have no Android VPN permission screen to open.
+ @Test public void missingAndroidVpnDialogIsExplainedInsteadOfCrashing()throws Exception{
+  acceptDisclosure();Button toggle=activity.findViewById(R.id.connect_button);
+  org.robolectric.shadows.ShadowVpnService.setPrepareResult(new Intent("fixture.vpn.dialog.that.does.not.exist"));
+  Shadows.shadowOf(RuntimeEnvironment.getApplication()).checkActivities(true);
+  try{
+   toggle.performClick();
+   assertNull(Shadows.shadowOf(activity).getNextStartedService());assertFalse((Boolean)field("connected"));
+   assertEquals("Not connected",text("connectionTitle"));assertEquals("Connect",toggle.getText().toString());assertTrue(toggle.isEnabled());
+   assertTrue(text("connectionHint"),text("connectionHint").contains("VPN permission screen"));
+   Shadows.shadowOf(RuntimeEnvironment.getApplication()).checkActivities(false);
+   toggle.performClick();assertNotNull("a later try must still be able to ask",Shadows.shadowOf(activity).getNextStartedActivityForResult());
+  }finally{Shadows.shadowOf(RuntimeEnvironment.getApplication()).checkActivities(false);}
+ }
  @Test public void privacySupportRequiresUserActionAndDoesNotAttachSecrets() {
   ((Button)activity.findViewById(R.id.privacy_support_button)).performClick();
   android.app.AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();

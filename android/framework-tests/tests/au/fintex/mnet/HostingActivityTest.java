@@ -179,6 +179,26 @@ public class HostingActivityTest {
    assertTrue("log is not bounded: "+logText().split("\n").length+" lines",logText().split("\n").length<=100);
   }finally{service.destroy();}
  }
+ // A device without Android's capture prompt or Accessibility settings page must not crash the app.
+ @Test public void missingAndroidCapturePromptIsExplainedAndStartStaysAvailable()throws Exception{
+  MnetVpnService.node=new mobile.Node();Shadows.shadowOf(RuntimeEnvironment.getApplication()).checkActivities(true);
+  try{
+   Button start=(Button)activity.findViewById(R.id.start_hosting_button);start.performClick();
+   java.lang.reflect.Field pending=HostingActivity.class.getDeclaredField("capturePending");pending.setAccessible(true);
+   assertFalse("a prompt that never opened is still awaited",pending.getBoolean(activity));assertTrue(start.isEnabled());
+   java.lang.reflect.Field status=HostingActivity.class.getDeclaredField("hostStatus");status.setAccessible(true);
+   assertEquals("Screen sharing is not available",((android.widget.TextView)status.get(activity)).getText().toString());
+   assertNull(Shadows.shadowOf(activity).getNextStartedService());
+  }finally{Shadows.shadowOf(RuntimeEnvironment.getApplication()).checkActivities(false);MnetVpnService.node=null;}
+ }
+ @Test public void missingAccessibilitySettingsPageIsExplained(){
+  AlertDialog dialog=disclosure();Shadows.shadowOf(RuntimeEnvironment.getApplication()).checkActivities(true);
+  try{
+   dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
+   assertTrue(String.valueOf(org.robolectric.shadows.ShadowToast.getTextOfLatestToast()).contains("Accessibility"));
+  }finally{Shadows.shadowOf(RuntimeEnvironment.getApplication()).checkActivities(false);}
+ }
  @Test public void projectionResultRequiresAndConsumesPendingStart()throws Exception{
   activity.onActivityResult(42,android.app.Activity.RESULT_OK,new Intent());
   assertNull("unrequested result started hosting",Shadows.shadowOf(activity).getNextStartedService());

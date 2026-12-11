@@ -99,7 +99,16 @@ public class HostingActivity extends Activity {
             refreshHostingState();
             pendingAutoAccept = autoAccept.isChecked();
             MediaProjectionManager mpm = getSystemService(MediaProjectionManager.class);
-            startActivityForResult(mpm.createScreenCaptureIntent(), 42);
+            try {
+                startActivityForResult(mpm.createScreenCaptureIntent(), 42);
+            } catch (android.content.ActivityNotFoundException missing) {
+                // No prompt opened, so no result will come back to release the Start.
+                capturePending = false;
+                pendingAutoAccept = false;
+                refreshHostingState();
+                hostStatus.setText("Screen sharing is not available");
+                sharingHint.setText("This device has no Android screen-sharing prompt for Mnet to open. A work profile or device policy can remove it.");
+            }
         });
         stop = AppUi.button(footer, "Stop hosting", false);
         stop.setTextColor(new android.content.res.ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{}},
@@ -191,8 +200,13 @@ public class HostingActivity extends Activity {
                         "If you decline, remote taps and scrolling will not work; VPN and viewing " +
                         "remain available. Agree to open Android Settings? You must still choose " +
                         "whether to enable Mnet there.")
-                .setPositiveButton("Agree", (d, w) ->
-                        startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)))
+                .setPositiveButton("Agree", (d, w) -> {
+                    try {
+                        startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                    } catch (android.content.ActivityNotFoundException missing) {
+                        android.widget.Toast.makeText(this, "Open Android Settings, then Accessibility, and turn on Mnet there.", android.widget.Toast.LENGTH_LONG).show();
+                    }
+                })
                 .setNegativeButton("Not now", (d, w) -> { })
                 .show();
     }
