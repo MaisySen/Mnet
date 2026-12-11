@@ -174,6 +174,8 @@ plan() {
             test-android-framework.sh|test-android-policy.sh) ;; # the android: steps below
             test-ios-source.sh|test-ios-linked-build.sh)
                 needs "xcrun xcodebuild" "ios:${file##*/}" sh "$file" ;;
+            test-release-build.sh)
+                needs "git sha256sum" "selftest:${file##*/}" sh "$file" ;;
             *) step "selftest:${file##*/}" sh "$file" ;;
         esac
     done
