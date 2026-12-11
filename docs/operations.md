@@ -184,7 +184,12 @@ https://control.example.com/admin.
 Smoke tested end to end through a free pinggy tunnel
 (ssh -p 443 -R0:127.0.0.1:18080 a.pinggy.io): two mnetd processes joined
 over the public https URL and exchanged WireGuard traffic both ways in
-about 7 seconds. scripts/public-validation.sh reproduces this.
+about 7 seconds. scripts/public-validation.sh reproduces this as a manual
+experiment. It publishes a temporary control plane on the internet, so it
+refuses to run unless MNET_PUBLIC_VALIDATION=1 is set, uses a random admin
+password for each run, and needs the tunnel host key in known_hosts already.
+It was rewritten after that smoke test and has not been run against the real
+tunnel since; only its safety envelope is tested, with fake tools.
 
 Nodes join with:
 

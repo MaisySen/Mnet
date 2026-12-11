@@ -34,6 +34,7 @@ jobs:
           sh scripts/test-local-gates.sh
           sh scripts/test-verify.sh
           sh scripts/test-release-build.sh
+          sh scripts/test-public-validation.sh
       - name: build
         run: go build ./...
       - name: read-only Linux saved-state systemd unit verification
