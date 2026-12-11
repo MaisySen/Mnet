@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -363,6 +364,9 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 	return nil
 }
 
+// errApprovalDenied ends an approval wait whose pending request no longer exists.
+var errApprovalDenied = errors.New("approval request was denied or removed on the control plane; start again to submit a new request")
+
 // join registers and waits for approval when needed.
 // postJoin sends one join request.
 func (d *Daemon) postJoin(ctx context.Context, authKey string) (*netmap.JoinResponse, error) {
@@ -428,6 +432,14 @@ func (d *Daemon) joinLocked(ctx context.Context, authKey string) error {
 		case <-time.After(3 * time.Second):
 		}
 		st, err := (&controlclient.Client{Base: d.state.Server}).JoinStatus(ctx, resp.NodeID, resp.NodeToken)
+		if errors.Is(err, controlclient.ErrUnauthorized) {
+			// Deny deletes the pending request: its link is dead and no later
+			// poll can succeed. Transient failures below keep waiting.
+			d.mu.Lock()
+			d.approvalURL = ""
+			d.mu.Unlock()
+			return errApprovalDenied
+		}
 		if err != nil {
 			continue
 		}
