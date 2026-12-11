@@ -225,6 +225,9 @@ try{
  await until(()=>js(`document.querySelector('#deviceRows').textContent.includes('personal-laptop')`),'third real member login before operator removal');
  await cdp('Page.navigate',{url:base+'/admin'});
  await until(()=>js(`state && document.querySelector('#memberNet').options.length>=2`),'existing operator session restored');
+ // Account access sits under Advanced settings on the operator dashboard.
+ await js(`document.querySelector('#advancedSettings').open=true`);
+ if(!await js(`document.querySelector('#memberRead').checkVisibility()`))throw new Error('account access controls are not reachable under Advanced settings');
  await js(`document.querySelector('#memberNet').value=${JSON.stringify(network)};document.querySelector('#memberNet').dispatchEvent(new Event('change'));document.querySelector('#memberRead').click()`);
  await until(()=>js(`document.querySelector('#members tbody button')`),'granted principal visible for removal');
  await js(`window.confirm=()=>true;document.querySelector('#members tbody button').click()`);

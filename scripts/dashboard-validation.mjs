@@ -83,12 +83,49 @@ try{
  if(!await js(`document.activeElement.id==='overviewHeading'`))throw new Error('signed-in focus remained in hidden login');
  await until(()=>js(`document.querySelector('#nets tbody').textContent.includes('fixture')`),'real network rendered');if(!await js(`document.querySelector('#app').textContent.includes('Exit-node selection and internet routing are unsupported') && !document.querySelector('#app').textContent.includes('0.0.0.0/0 for exit-node internet access')`))throw new Error('ACL help implies unsupported exit routing');await shot('dashboard-signed-in');
 
+ // What an owner sees first: Add a device and Devices, in plain words, with
+ // one primary button. Networks, auth keys, account access and the access
+ // rules are all still there, folded into Advanced settings.
+ const jargon=/\b(nodes?|auth keys?|ACL|relay|endpoints?|pubkey|IP|control service|mesh|membership|issuer|JSON)\b/i;
+ const moved=['networkSection','keySection','membershipSection','policySection'];
+ const plainView=()=>js(`(()=>{const shown=e=>!!e && e.checkVisibility() && e.getBoundingClientRect().height>0;const adv=document.querySelector('#advancedSettings');return {tag:adv?.tagName,open:adv?.open,summary:adv?.querySelector(':scope>summary')?.textContent,summaryHeight:Math.round(adv?.querySelector(':scope>summary')?.getBoundingClientRect().height||0),inside:${JSON.stringify(moved)}.every(id=>adv?.contains(document.getElementById(id))),sections:Array.from(document.querySelectorAll('#dashboardControls section')).filter(shown).map(e=>e.id),primary:Array.from(document.querySelectorAll('#app button')).filter(b=>shown(b) && getComputedStyle(b).backgroundColor==='rgb(0, 102, 204)').map(b=>b.textContent),chips:Array.from(document.querySelectorAll('.admin-nav a')).filter(shown).map(a=>a.textContent+' '+a.getAttribute('href')),nested:document.querySelectorAll('section section').length,flat:adv?getComputedStyle(adv).backgroundColor+' '+getComputedStyle(adv).borderTopWidth:'',text:document.querySelector('#app').innerText};})()`);
+ const plainStart=await plainView();
+ if(!(plainStart.tag==='DETAILS' && plainStart.open===false && plainStart.summary==='Advanced settings' && plainStart.summaryHeight>=44 && plainStart.inside && plainStart.sections.join()==='addDeviceSection,deviceSection' && plainStart.primary.join()==='Add a device' && plainStart.chips.join()==='Add a device #addDeviceSection,Devices #deviceSection,Advanced settings #advancedSettings' && plainStart.nested===0 && plainStart.flat==='rgba(0, 0, 0, 0) 0px' && !jargon.test(plainStart.text)))throw new Error('default view is not the plain two-card dashboard: '+JSON.stringify(plainStart));
+ for(const [width,height] of [[320,720],[360,800],[412,915]]){
+  await cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:true});
+  await js(`window.scrollTo(0,0)`);
+  const fit=await js(`({page:document.documentElement.scrollWidth,targets:Array.from(document.querySelectorAll('.admin-nav a,#advancedSettings>summary,#addDeviceBtn')).map(e=>{const r=e.getBoundingClientRect();return {text:e.textContent,left:Math.round(r.left),right:Math.round(r.right),height:Math.round(r.height)};})})`);
+  if(!(fit.page<=width && fit.targets.length===5 && fit.targets.every(t=>t.left>=0 && t.right<=width && t.height>=44)))throw new Error('plain dashboard does not fit '+width+'px: '+JSON.stringify(fit));
+  await shot('dashboard-simple-default-'+width);
+ }
+ await desktop();
+ await cdp('Emulation.setEmulatedMedia',{features:[{name:'forced-colors',value:'active'}]});
+ if(!await js(`getComputedStyle(document.querySelector('#advancedSettings>summary')).borderTopStyle==='solid'`))throw new Error('Advanced settings loses its outline in forced colors');
+ await cdp('Emulation.setEmulatedMedia',{features:[]});
+ // The chip opens the folded part and puts the keyboard on it; the summary
+ // itself folds it again, by pointer or by keyboard.
+ await realClick('.admin-nav a[href="#advancedSettings"]');
+ await until(()=>js(`document.querySelector('#advancedSettings').open`),'Advanced settings opened from its chip');
+ const unfolded=await plainView();
+ if(!(unfolded.sections.join()==='addDeviceSection,deviceSection,'+moved.join() && unfolded.nested===0 && await js(`document.activeElement===document.querySelector('#advancedSettings>summary') && document.querySelector('#advancedSettings>summary').getBoundingClientRect().top>=0 && document.querySelector('#advancedSettings>summary').getBoundingClientRect().top<innerHeight`)))throw new Error('Advanced settings chip did not open and focus the folded sections: '+JSON.stringify(unfolded.sections));
+ await cdp('Emulation.setDeviceMetricsOverride',{width:360,height:800,deviceScaleFactor:1,mobile:true});
+ await js(`document.querySelector('#advancedSettings').scrollIntoView({block:'start'})`);
+ if(!await js(`document.documentElement.scrollWidth<=360`))throw new Error('open Advanced settings overflows 360px');
+ await shot('dashboard-simple-advanced-open-360',true);
+ await desktop();
+ for(const key of ['Enter',' ']){
+  const was=await js(`document.querySelector('#advancedSettings>summary').focus();document.querySelector('#advancedSettings').open`);
+  await cdp('Input.dispatchKeyEvent',{type:'keyDown',key,code:key===' '?'Space':'Enter',windowsVirtualKeyCode:key===' '?32:13,text:key===' '?' ':'\r'});
+  await cdp('Input.dispatchKeyEvent',{type:'keyUp',key,code:key===' '?'Space':'Enter',windowsVirtualKeyCode:key===' '?32:13});
+  await until(async()=>(await js(`document.querySelector('#advancedSettings').open`))===!was,'Advanced settings toggled from the keyboard');
+ }
+
  // Devices is one card in plain words. With nothing in it, it says what
  // will be here and where to start, without an empty table.
- const jargon=/\b(nodes?|auth keys?|ACL|relay|endpoints?|pubkey|IP|control service|mesh)\b/i;
  const noDevices=await js(`(()=>{const shown=e=>!!e && e.getBoundingClientRect().height>0;const empty=document.querySelector('#noDevices');return {card:shown(document.querySelector('#deviceSection')),heading:document.querySelector('#devicesHeading')?.textContent,empty:shown(empty)?empty.textContent:'',weight:empty?getComputedStyle(empty).fontWeight:'',size:empty?getComputedStyle(empty).fontSize:'',table:shown(document.querySelector('#nodes')),waiting:shown(document.querySelector('#approvalSection')),text:document.querySelector('#deviceSection')?.innerText||''};})()`);
  if(!(noDevices.card && noDevices.heading==='Devices' && /No devices/.test(noDevices.empty) && /Add a device/.test(noDevices.empty) && Number(noDevices.weight)<=400 && noDevices.size==='14px' && !noDevices.table && !noDevices.waiting && !jargon.test(noDevices.text)))throw new Error('empty device list is not a plain next step: '+JSON.stringify(noDevices));
 
+ await js(`document.querySelector('#advancedSettings').open=false`);
  // Add a device is the first thing on the page: one button, no questions
  // while there is one network. It answers with a link, the QR code for that
  // link and how long it works. The POST is sent by the real page, so this
@@ -213,6 +250,9 @@ try{
  await shot('add-device-error-360',true);
  await cdp('Emulation.clearDeviceMetricsOverride');
  await js(`window.fetch=addFetch;window.scrollTo(0,0)`);
+ // Everything below works in the folded sections, so they are opened the way a person opens them.
+ await realClick('#advancedSettings>summary');
+ await until(()=>js(`document.querySelector('#advancedSettings').open`),'Advanced settings opened from its summary');
  await cdp('Emulation.setDeviceMetricsOverride',{width:320,height:720,deviceScaleFactor:1,mobile:true});
  if(!await js(`document.documentElement.scrollWidth<=320`))throw new Error('operator page overflows compact viewport');
  await js(`(async()=>{document.querySelector('#keyNote').focus();await load();})()`);
@@ -735,7 +775,8 @@ try{
  await js(`(async()=>{await load();})()`);
  if(!await js(`document.getElementById(${JSON.stringify('pending-'+requestedID)}).contains(document.activeElement)`))throw new Error('refresh dropped focus from the requested device');
  if(!await js(marked))throw new Error('refresh dropped the linked request marker');
- await js(`window.scrollTo(0,0);document.querySelector('#netName').focus({preventScroll:true});window.requestScroll=scrollY;`);
+ if(await js(`document.querySelector('#advancedSettings').open`))throw new Error('approval link opened Advanced settings');
+ await js(`document.querySelector('#advancedSettings').open=true;window.scrollTo(0,0);document.querySelector('#netName').focus({preventScroll:true});window.requestScroll=scrollY;`);
  if(!await js(`(async()=>{await load();return scrollY===requestScroll && document.activeElement.id==='netName';})()`))throw new Error('later refresh scrolled back to the requested device');
  await cdp('Emulation.clearDeviceMetricsOverride');
 
@@ -750,8 +791,8 @@ try{
 
  // Phone-width tap targets: section links, the grant disclosure and checkbox labels.
  await cdp('Emulation.setDeviceMetricsOverride',{width:360,height:800,deviceScaleFactor:1,mobile:true});
- await js(`document.querySelector('#grantDetails').open=true`);
- const shortTargets=await js(`JSON.stringify(Array.from(document.querySelectorAll('.admin-nav a,#grantDetails summary,#keyReusable,#grantVerified')).map(el=>el.matches('input')?el.closest('label'):el).map(el=>({target:el.textContent.trim().slice(0,28),height:Math.round(el.getBoundingClientRect().height)})).filter(target=>target.height<44))`);
+ await js(`document.querySelector('#advancedSettings').open=true;document.querySelector('#grantDetails').open=true`);
+ const shortTargets=await js(`JSON.stringify(Array.from(document.querySelectorAll('.admin-nav a,#advancedSettings>summary,#grantDetails summary,#keyReusable,#grantVerified')).map(el=>el.matches('input')?el.closest('label'):el).map(el=>({target:el.textContent.trim().slice(0,28),height:Math.round(el.getBoundingClientRect().height)})).filter(target=>target.height<44))`);
  if(shortTargets!=='[]')throw new Error('phone tap targets under 44px: '+shortTargets);
  if(!await js(`document.documentElement.scrollWidth<=360 && Array.from(document.querySelectorAll('.admin-nav a')).every(a=>a.getBoundingClientRect().right<=360)`))throw new Error('section links overflow the phone viewport');
  await js(`document.querySelector('.admin-nav').scrollIntoView({block:'start'})`);
@@ -848,6 +889,8 @@ try{
   if(document.querySelector('#netName').disabled || document.querySelector('#newNet button').disabled)problems.push('network creation is disabled');
   return problems;
  })()`;
+ if(await js(`document.querySelector('#advancedSettings').open`))throw new Error('Advanced settings is open on a fresh first run');
+ await js(`document.querySelector('#advancedSettings').open=true`);
  const emptyProblems=await js(emptyState);
  if(emptyProblems.length)throw new Error('zero-network dashboard is unexplained: '+emptyProblems.join('; '));
  for(const [width,height,scale] of [[360,800,''],[412,915,''],[320,720,'200%']]){
@@ -1018,10 +1061,13 @@ try{
  const thirdPort=await port(),thirdBase='http://127.0.0.1:'+thirdPort;
  third=spawn(binary,['-listen','127.0.0.1:'+thirdPort,'-base-url',thirdBase,'-data',join(dir,'third','state.json'),'-admin-password','local-browser-fixture'],{stdio:'ignore'});
  await until(async()=> (await fetch(thirdBase+'/healthz')).ok,'third control ready');
- await cdp('Page.navigate',{url:thirdBase+'/admin'});
+ // The address is one saved before Auth keys was folded into Advanced
+ // settings: it must still land on that section once signed in.
+ await cdp('Page.navigate',{url:thirdBase+'/admin#keySection'});
  await until(()=>js(`location.origin===${JSON.stringify(thirdBase)} && document.querySelector('#login') && getComputedStyle(document.querySelector('#login')).display!=='none'`),'third fixture sign-in');
  await js(`document.querySelector('#pw').value='local-browser-fixture';document.querySelector('#loginBtn').click()`);
  await until(()=>js(`!document.querySelector('#app').classList.contains('hidden') && stateFresh && document.querySelector('#noNetworks').getBoundingClientRect().height>0`),'third fixture first run');
+ await until(()=>js(`(()=>{const r=document.querySelector('#keySection').getBoundingClientRect();return document.querySelector('#advancedSettings').open && document.querySelector('#keySection').checkVisibility() && r.top>-1 && r.top<innerHeight;})()`),'old section address opens Advanced settings at its section');
  await js(`window.lostFetch=window.fetch;window.lostCalls=0;window.fetch=async(input,options)=>{if(input==='/admin/api/networks'){lostCalls++;const r=await lostFetch(input,options);if(!r.ok)throw new Error('fixture network was refused');throw new TypeError('fixture lost answer');}return lostFetch(input,options);};document.querySelector('#firstNet').requestSubmit()`);
  await until(()=>js(`document.querySelector('#firstNetInspect').getBoundingClientRect().height>0`),'lost first network answer offers a check');
  await js(`window.fetch=lostFetch;document.querySelector('#firstNetInspect').click()`);

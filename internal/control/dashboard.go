@@ -129,6 +129,10 @@ details.row-details dl{display:grid;gap:10px;margin:4px 0 12px}
 details.row-details dt{font-size:.75rem;font-weight:650;color:#5a5a5f}
 details.row-details dd{margin:2px 0 0;overflow-wrap:anywhere}
 .row-more{min-width:130px}
+#advancedSettings{background:none;border-radius:0;padding:0;margin-bottom:24px}
+#advancedSettings>summary{background:#e8e8ed;color:#1d1d1f;border-radius:10px;padding:13px 16px;min-height:46px}
+#advancedSettings>p{margin:16px 0 20px}
+#addDeviceSection,#deviceSection,#advancedSettings>summary{scroll-margin-block:16px}
 @media(min-width:601px){#pending td,#nodes td{vertical-align:top}#pending td:not(.row-more):not(.row-actions),#nodes td:not(.row-more):not(.row-actions){padding-top:27px}}
 #pending tbody tr.requested{outline:3px solid #0066cc;outline-offset:-3px}
 .record-label{display:none}
@@ -146,7 +150,7 @@ details.row-details dd{margin:2px 0 0;overflow-wrap:anywhere}
   #pending .row-actions,#nodes .row-actions,#keys .row-actions,#members .row-actions{display:flex;flex-wrap:wrap;gap:8px;min-width:0;white-space:normal}
   .row-actions button{flex:1 1 120px;min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;margin:0}
 }
-@media(forced-colors:active){button,.button{border:1px solid ButtonText}button:disabled{border-color:GrayText;color:GrayText}:focus-visible{outline-color:Highlight}}</style>
+@media(forced-colors:active){button,.button,#advancedSettings>summary{border:1px solid ButtonText}button:disabled{border-color:GrayText;color:GrayText}:focus-visible{outline-color:Highlight}}</style>
 </head>
 <body>
 <header>
@@ -163,8 +167,8 @@ details.row-details dd{margin:2px 0 0;overflow-wrap:anywhere}
 <section id="stateReadFeedback" class="hidden" style="position:sticky;top:0;z-index:10;max-width:1160px;margin:12px auto;background:#fff;max-height:50vh;overflow-y:auto" aria-label="Dashboard refresh status"><p id="stateReadMsg" role="status" aria-live="polite"></p><button id="stateReadRetry" type="button">Retry dashboard refresh</button></section>
 <section id="logoutFeedback" class="hidden" style="max-width:1160px;margin:16px auto" aria-label="Sign-out status"><p id="logoutMsg" class="muted" role="status" aria-live="polite" tabindex="-1"></p><button id="logoutRetry" class="ghost" type="button">Retry sign-out</button></section>
 <main id="app" class="hidden"><fieldset id="dashboardControls" style="border:0;min-width:0;padding:0;margin:0" aria-label="Dashboard controls">
-<div class="overview"><p class="eyebrow">Control service</p><h2 id="overviewHeading" tabindex="-1">Network overview</h2><p class="muted">Inspect and manage this Mnet control service. Device approval, account membership and current connectivity are separate.</p></div>
-<nav class="admin-nav" aria-label="Dashboard sections"><a href="#networkSection">Networks</a><a href="#approvalSection">Approvals</a><a href="#nodeSection">Devices</a><a href="#keySection">Auth keys</a><a href="#membershipSection">Account access</a><a href="#policySection">ACL policy</a></nav>
+<div class="overview"><p class="eyebrow">Your private network</p><h2 id="overviewHeading" tabindex="-1">Your network</h2><p class="muted">Add a device with an invite link. It appears under Devices once it has joined.</p></div>
+<nav class="admin-nav" aria-label="Dashboard sections"><a href="#addDeviceSection">Add a device</a><a href="#deviceSection">Devices</a><a href="#advancedSettings">Advanced settings</a></nav>
 <section id="noNetworks" class="hidden" aria-labelledby="noNetworksHeading"><h2 id="noNetworksHeading">Name your network</h2><p class="muted">There is no network yet. Create one and you can start adding devices. People you invite will see its name.</p>
 <form class="inline" id="firstNet">
 <label for="firstNetName">Network name<input id="firstNetName" value="home" required maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="firstNetMsg"></label>
@@ -172,7 +176,7 @@ details.row-details dd{margin:2px 0 0;overflow-wrap:anywhere}
 </form><p id="firstNetMsg" tabindex="-1" class="muted" role="status" aria-live="polite"></p><button id="firstNetInspect" class="ghost hidden" type="button">Check again</button></section>
 <div id="rowActionPanel" class="hidden" style="padding:16px 0"><p id="rowActionMsg" class="muted" role="status" aria-live="polite" tabindex="-1"></p><button id="rowActionInspect" class="ghost hidden" type="button">Inspect action result</button></div>
 <section id="addDeviceSection" aria-labelledby="addDeviceHeading">
-<h2 id="addDeviceHeading">Add a device</h2>
+<h2 id="addDeviceHeading" tabindex="-1">Add a device</h2>
 <p class="muted">Get a link for a phone or computer. Opening the link on that device adds it to your network.</p>
 <p id="inviteNetRow" class="hidden"><label for="inviteNet">Network<select id="inviteNet"></select></label></p>
 <button id="addDeviceBtn" type="button">Add a device</button>
@@ -201,6 +205,9 @@ details.row-details dd{margin:2px 0 0;overflow-wrap:anywhere}
 <p class="muted hidden" id="noDevices">No devices on your network yet. Use Add a device above and it will appear here.</p>
 </div>
 </section>
+<details id="advancedSettings">
+<summary>Advanced settings</summary>
+<p class="muted">Networks, auth keys, account access and access rules. Most networks never need these.</p>
 <section id="networkSection">
 <h2>Networks</h2>
 <table id="nets" tabindex="0" aria-label="Networks, scroll horizontally for all columns"><thead><tr><th>Name</th><th>ID</th><th>Created</th></tr></thead><tbody></tbody></table>
@@ -242,6 +249,7 @@ details.row-details dd{margin:2px 0 0;overflow-wrap:anywhere}
 <label for="aclText">Rules (JSON)</label><textarea id="aclText" aria-describedby="aclMsg" disabled rows="8" style="width:100%;font-family:monospace"></textarea>
 <div class="policy-actions" style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:20px 0 0"><button id="aclSave" disabled>Save policy</button> <button id="aclReload" class="ghost" type="button">Reload policy</button> <span id="aclMsg" class="muted" style="flex-basis:100%;min-width:0;overflow-wrap:anywhere" role="status"></span></div>
 </section>
+</details>
 </fieldset></main>
 <footer>Mnet is provided by Fintex Australia Pty Ltd (ABN 60 688 406 108), New South Wales, Australia. Contact: contact@fintex.au.</footer>
 <script>
@@ -310,7 +318,7 @@ async function load(){
     return false;
   }
   if(generation!==viewGeneration || request!==stateRequest) return;
-  const retryFocused=document.activeElement.id==='stateReadRetry';state=next;stateFresh=true;$('#dashboardControls').disabled=false;$('#stateReadFeedback').classList.add('hidden');$('#stateReadMsg').textContent='';showApp();render();revealRequested();if(retryFocused)$('#overviewHeading').focus();return true;
+  const retryFocused=document.activeElement.id==='stateReadRetry';state=next;stateFresh=true;$('#dashboardControls').disabled=false;$('#stateReadFeedback').classList.add('hidden');$('#stateReadMsg').textContent='';showApp();render();revealRequested();revealSection();if(retryFocused)$('#overviewHeading').focus();return true;
 }
 $('#stateReadRetry').addEventListener('click',load);
 // The approval link ends in #pending-<node id>. That row only exists after the
@@ -327,6 +335,26 @@ function revealRequested(){
   requestRevealed=true;
   const row=requestedRow();if(!row)return;
   row.scrollIntoView({block:'center'});row.querySelector('button')?.focus({preventScroll:true});
+}
+// Networks, auth keys, account access and the access rules are folded into
+// Advanced settings. Going to one of them, from a chip or from an address
+// saved before they were folded, opens it first.
+function goToSection(id){
+  const target=document.getElementById(id),advanced=$('#advancedSettings');
+  if(!target || !$('#app').contains(target))return false;
+  if(target===advanced || advanced.contains(target))advanced.open=true;
+  target.scrollIntoView({block:'start'});
+  (target===advanced?advanced.querySelector('summary'):target.querySelector('h2[tabindex]')||target).focus({preventScroll:true});
+  return true;
+}
+for(const link of document.querySelectorAll('.admin-nav a'))link.addEventListener('click',event=>{if(goToSection(link.getAttribute('href').slice(1)))event.preventDefault();});
+let sectionRevealed=false;
+function revealSection(){
+  if(sectionRevealed)return;
+  sectionRevealed=true;
+  const id=location.hash.slice(1),advanced=$('#advancedSettings');
+  if(!/^[A-Za-z]+$/.test(id) || !advanced.contains(document.getElementById(id)) || document.getElementById(id)===advanced)return;
+  advanced.open=true;document.getElementById(id).scrollIntoView({block:'start'});
 }
 function netName(id){ const n=(state.networks||[]).find(n=>n.id===id); return n?n.name:id; }
 function render(){
