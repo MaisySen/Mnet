@@ -429,6 +429,9 @@ public class MeshInstrumentation extends Instrumentation {
             try (FileOutputStream file = new FileOutputStream(new File(getTargetContext().getFilesDir(), "fixture-launch.png"))) {
                 if (launchImage == null || !launchImage.compress(Bitmap.CompressFormat.PNG, 100, file)) throw new IOException("screenshot unavailable");
             }
+            // This fixture does not drive Android's notification-permission prompt.
+            // Mark it as already asked so it cannot cover the consent dialogs below.
+            getTargetContext().getSharedPreferences("mnet", 0).edit().putBoolean("notifications_asked", true).commit();
             // Exercise decline before any enrollment values enter the UI.
             click(R.id.connect_button);
             vpnDisclosure(false, true);

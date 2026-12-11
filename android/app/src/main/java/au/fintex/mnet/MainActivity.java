@@ -323,6 +323,7 @@ public class MainActivity extends Activity {
             connectionHint.setText("Joining your private network...");
             status.setText("Joining...");
             startService(new Intent(this, MnetVpnService.class));
+            askForNotificationsOnce();
         } else if (req == 1 && res != RESULT_OK) {
             // A refused prompt, and a prompt Android closed because another VPN
             // is locked on, both arrive here. Do not leave the tap unanswered.
@@ -334,6 +335,21 @@ public class MainActivity extends Activity {
                     + "If no prompt appeared, another VPN set to always-on in Android Settings may be blocking it.");
         }
     }
+
+    // Android 13+ keeps the VPN status notification and its Disconnect action
+    // out of the notification shade until the user allows notifications. The
+    // manifest declares the permission; ask once, with the first connect.
+    private void askForNotificationsOnce() {
+        if (android.os.Build.VERSION.SDK_INT < 33) return;
+        SharedPreferences prefs = getSharedPreferences("mnet", MODE_PRIVATE);
+        if (prefs.getBoolean(NOTIFICATIONS_ASKED_KEY, false)) return;
+        if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+        prefs.edit().putBoolean(NOTIFICATIONS_ASKED_KEY, true).apply();
+        requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 2);
+    }
+
+    private static final String NOTIFICATIONS_ASKED_KEY = "notifications_asked";
 
     private void render(String json) {
         try {

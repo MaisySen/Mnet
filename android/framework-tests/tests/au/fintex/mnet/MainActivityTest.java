@@ -214,6 +214,20 @@ public class MainActivityTest {
    status("down",false);assertEquals("Connect when you are ready.",text("connectionHint"));
   }finally{MnetVpnService.lastStatus=null;}
  }
+ // Android 13+ hides the VPN status notification and its Disconnect action until this is granted.
+ @Test public void notificationPermissionIsRequestedOnceWithTheFirstConnect()throws Exception{
+  acceptDisclosure();vpnAlreadyPermitted();Button toggle=activity.findViewById(R.id.connect_button);toggle.performClick();
+  assertNotNull(Shadows.shadowOf(activity).getNextStartedService());
+  org.robolectric.shadows.ShadowActivity.PermissionsRequest request=Shadows.shadowOf(activity).getLastRequestedPermission();
+  if(android.os.Build.VERSION.SDK_INT<33){assertNull("permission does not exist before Android 13",request);return;}
+  assertNotNull("POST_NOTIFICATIONS is declared but never requested",request);
+  assertArrayEquals(new String[]{"android.permission.POST_NOTIFICATIONS"},request.requestedPermissions);
+  assertTrue(activity.getSharedPreferences("mnet",0).getBoolean("notifications_asked",false));
+  controller.recreate();activity=controller.get();android.os.SystemClock.sleep(1500);
+  status("down",false);((Button)activity.findViewById(R.id.connect_button)).performClick();
+  assertNotNull(Shadows.shadowOf(activity).getNextStartedService());
+  assertNull("a declined request must not be repeated on every connect",Shadows.shadowOf(activity).getLastRequestedPermission());
+ }
  @Test public void privacySupportRequiresUserActionAndDoesNotAttachSecrets() {
   ((Button)activity.findViewById(R.id.privacy_support_button)).performClick();
   android.app.AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
