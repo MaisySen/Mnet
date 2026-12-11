@@ -127,9 +127,145 @@ public class LayoutRenderTest {
             android.graphics.Rect supportBounds=new android.graphics.Rect();support.getDrawingRect(supportBounds);
             scroll.offsetDescendantRectToMyCoords(support,supportBounds);
             assertTrue("support not reachable",supportBounds.bottom-scroll.getScrollY()<=scroll.getHeight());
-            a.findViewById(R.id.view_peer_button).performClick();
-            assertNotNull(org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog());
             assertNull(Shadows.shadowOf(a).getNextStartedService());
+        }
+    }
+    // A dialog is its own window. It is drawn here over a dimmed page, at the width Android would give it.
+    private static void captureDialog(android.app.AlertDialog dialog,String name,int width,int height)throws Exception {
+        View decor=dialog.getWindow().getDecorView();
+        int inside=width-32;
+        decor.measure(View.MeasureSpec.makeMeasureSpec(inside,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(height-48,View.MeasureSpec.AT_MOST));
+        decor.layout(0,0,decor.getMeasuredWidth(),decor.getMeasuredHeight());
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        Bitmap bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
+        Canvas canvas=new Canvas(bitmap);canvas.drawColor(android.graphics.Color.rgb(110,110,114));
+        canvas.translate((width-inside)/2f,(height-decor.getMeasuredHeight())/2f);
+        android.graphics.Paint sheet=new android.graphics.Paint();sheet.setColor(android.graphics.Color.WHITE);
+        canvas.drawRect(0,0,decor.getMeasuredWidth(),decor.getMeasuredHeight(),sheet);
+        decor.draw(canvas);
+        File file=new File(System.getProperty("mnet.layout.output"),name+".png");
+        try(FileOutputStream out=new FileOutputStream(file)){assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,out));}
+        bitmap.recycle();
+    }
+    private static void texts(View view,java.util.List<TextView> out){
+        if(view.getVisibility()!=View.VISIBLE)return;
+        if(view instanceof TextView)out.add((TextView)view);
+        if(view instanceof ViewGroup){ViewGroup group=(ViewGroup)view;for(int i=0;i<group.getChildCount();i++)texts(group.getChildAt(i),out);}
+    }
+    // Whole words on the page: nothing cut short and nothing pushed outside its card.
+    private static void assertWhole(String where,View within){
+        java.util.List<TextView> all=new java.util.ArrayList<>();texts(within,all);assertFalse(where+": nothing to look at",all.isEmpty());
+        android.graphics.Rect bounds=new android.graphics.Rect();
+        for(TextView text:all){
+            android.text.Layout lines=text.getLayout();if(lines==null||text.getText().length()==0)continue;
+            String name=where+": \""+text.getText()+"\"";
+            for(int i=0;i<lines.getLineCount();i++)assertEquals(name+" is cut short",0,lines.getEllipsisCount(i));
+            assertTrue(name+" does not fit its own height",lines.getHeight()<=text.getHeight()-text.getCompoundPaddingTop()-text.getCompoundPaddingBottom());
+            text.getDrawingRect(bounds);((ViewGroup)within).offsetDescendantRectToMyCoords(text,bounds);
+            assertTrue(name+" runs outside its card",bounds.left>=0&&bounds.right<=within.getWidth()&&bounds.top>=0&&bounds.bottom<=within.getHeight());
+            if(text instanceof Button)assertTrue(name+" is smaller than a 48dp touch target",text.getWidth()>=48&&text.getHeight()>=48);
+        }
+    }
+    private static final String INVITE="https://control.example.com/invite#n=home&k=mnet_AbC-123_xyzAbC-123_xyzAbC-123_x";
+    // The way in for a new person, and what they see once connected.
+    private void joining(String prefix,int width,int height,float fontScale)throws Exception {
+        android.content.res.Configuration config=RuntimeEnvironment.getApplication().getResources().getConfiguration();
+        config.fontScale=fontScale;
+        RuntimeEnvironment.getApplication().getResources().updateConfiguration(config,null);
+        try(var c=Robolectric.buildActivity(MainActivity.class).setup()){
+            MainActivity a=c.get();layout(a,width,height);
+            ScrollView scroll=(ScrollView)((ViewGroup)root(a)).getChildAt(0);
+            android.graphics.Rect rect=new android.graphics.Rect();
+            Button join=a.findViewById(R.id.connect_button);
+            assertEquals("Join with an invite",join.getText().toString());
+            join.getDrawingRect(rect);scroll.offsetDescendantRectToMyCoords(join,rect);
+            assertTrue("the one thing to do on the first page is below the fold",rect.bottom<=scroll.getHeight());
+            join.performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            capture(a,prefix+"-invite-field",width,height);
+            android.widget.EditText link=a.findViewById(R.id.invite_link);Button next=a.findViewById(R.id.invite_continue_button);
+            assertTrue(link.isShown());assertTrue(link.hasFocus());assertTrue(next.isShown());assertFalse(join.isShown());
+            assertWhole(prefix+" invite field",(View)link.getParent().getParent());
+            float hint=link.getPaint().measureText(link.getHint().toString());
+            assertTrue("the hint in the invite field is cut off: it needs "+hint+"px of "+(link.getWidth()-link.getCompoundPaddingLeft()-link.getCompoundPaddingRight()),
+                hint<=link.getWidth()-link.getCompoundPaddingLeft()-link.getCompoundPaddingRight());
+            link.setText("https://example.invalid/not-an-invite");next.performClick();
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertEquals(Invite.REFUSAL,String.valueOf(link.getError()));assertTrue(link.hasFocus());
+            assertNull(org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog());
+            link.setText(INVITE);next.performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            android.app.AlertDialog question=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(question);assertTrue(question.isShowing());
+            captureDialog(question,prefix+"-invite-question",width,height);
+            View decor=question.getWindow().getDecorView();
+            assertTrue("the question is taller than the screen",decor.getMeasuredHeight()<=height-48);
+            for(int which:new int[]{android.app.AlertDialog.BUTTON_POSITIVE,android.app.AlertDialog.BUTTON_NEGATIVE}){
+                Button answer=question.getButton(which);assertTrue(answer.isShown());
+                android.text.Layout words=answer.getLayout();assertNotNull(words);
+                for(int i=0;i<words.getLineCount();i++)assertEquals(answer.getText()+" is cut short",0,words.getEllipsisCount(i));
+                answer.getDrawingRect(rect);((ViewGroup)decor).offsetDescendantRectToMyCoords(answer,rect);
+                assertTrue(answer.getText()+" is outside the dialog",rect.left>=0&&rect.right<=decor.getWidth()&&rect.bottom<=decor.getHeight());
+            }
+            assertEquals("Join",question.getButton(android.app.AlertDialog.BUTTON_POSITIVE).getText().toString());
+            question.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick();
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertFalse(a.getSharedPreferences("mnet",0).contains("network"));
+            assertNull(Shadows.shadowOf(a).getNextStartedService());
+
+            View devices=(View)field(a,"devicesCard");assertFalse(devices.isShown());
+            status(a,"{\"status\":\"up\",\"ipv4\":\"100.64.0.2\"}",false);scroll.scrollTo(0,0);
+            capture(a,prefix+"-devices-empty",width,height);
+            assertTrue(devices.isShown());assertTrue(((View)field(a,"devicesEmpty")).isShown());
+            assertWhole(prefix+" empty device list",devices);
+            status(a,"{\"status\":\"up\",\"ipv4\":\"100.64.0.2\",\"peers\":[{\"name\":\"office-laptop\",\"ipv4\":\"100.64.0.3\",\"online\":true},"
+                +"{\"name\":\"old-phone\",\"ipv4\":\"100.64.0.5\",\"online\":false},"
+                +"{\"name\":\"a-device-with-quite-a-long-name-on-this-network\",\"ipv4\":\"100.64.0.4\",\"online\":true,\"relay\":true}]}",false);
+            capture(a,prefix+"-devices",width,height);
+            assertFalse(((View)field(a,"devicesEmpty")).isShown());
+            assertWhole(prefix+" device list",devices);
+            ViewGroup rows=(ViewGroup)field(a,"deviceRows");assertEquals(3,rows.getChildCount());
+            int buttons=0;
+            for(int i=0;i<rows.getChildCount();i++){
+                Button view=findButton(rows.getChildAt(i),"View screen");if(view==null||!view.isShown())continue;
+                buttons++;
+                TextView name=null;java.util.List<TextView> inRow=new java.util.ArrayList<>();texts(rows.getChildAt(i),inRow);name=inRow.get(0);
+                android.graphics.Rect nameAt=new android.graphics.Rect(),buttonAt=new android.graphics.Rect();
+                name.getDrawingRect(nameAt);rows.offsetDescendantRectToMyCoords(name,nameAt);
+                view.getDrawingRect(buttonAt);rows.offsetDescendantRectToMyCoords(view,buttonAt);
+                assertFalse("View screen overlaps "+name.getText(),android.graphics.Rect.intersects(nameAt,buttonAt));
+                assertTrue(name.getText()+" is squeezed to "+nameAt.width()+"px",nameAt.width()>=120);
+            }
+            assertEquals(2,buttons);
+            // A row is as tall as what is in it: a second line of a name is not cut off by the next row.
+            for(int i=0;i<rows.getChildCount();i++){
+                java.util.List<TextView> inRow=new java.util.ArrayList<>();texts(rows.getChildAt(i),inRow);
+                for(TextView text:inRow){
+                    text.getDrawingRect(rect);((ViewGroup)rows.getChildAt(i)).offsetDescendantRectToMyCoords(text,rect);
+                    assertTrue("\""+text.getText()+"\" runs "+(rect.bottom-rows.getChildAt(i).getHeight())+"px out of its row",rect.top>=0&&rect.bottom<=rows.getChildAt(i).getHeight());
+                }
+            }
+            // The whole list can be reached, with the last device's button on screen.
+            devices.getDrawingRect(rect);scroll.offsetDescendantRectToMyCoords(devices,rect);
+            scroll.scrollTo(0,Math.max(0,rect.top-16));layout(a,width,height);
+            capture(a,prefix+"-devices-list",width,height);
+            Button typed=a.findViewById(R.id.view_peer_button);assertTrue(typed.isShown());
+            typed.performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            android.app.AlertDialog peer=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            assertNotSame(question,peer);assertTrue(peer.isShowing());peer.dismiss();
+            assertNull(Shadows.shadowOf(a).getNextStartedService());assertNull(Shadows.shadowOf(a).getNextStartedActivity());
+        }
+    }
+    @Test public void standardJoin()throws Exception{joining("390",390,844,1f);}
+    @Test @Config(qualifiers="w320dp-h720dp-mdpi") public void compactLargeTextJoin()throws Exception{joining("320-large",320,720,1.6f);}
+    @Test public void viewerNamesTheDevice()throws Exception{
+        MnetVpnService.node=null;
+        try(var c=Robolectric.buildActivity(ViewerActivity.class,new Intent().putExtra("peer_ip","100.64.0.4").putExtra("peer_name","a-device-with-quite-a-long-name-on-this-network")).setup()){
+            ViewerActivity a=c.get();capture(a,"390-viewer-named",390,844);
+            java.util.List<TextView> all=new java.util.ArrayList<>();texts(root(a),all);
+            boolean named=false;
+            for(TextView text:all)if("a-device-with-quite-a-long-name-on-this-network".contentEquals(text.getText())){
+                named=true;for(int i=0;i<text.getLayout().getLineCount();i++)assertEquals(0,text.getLayout().getEllipsisCount(i));
+            }
+            assertTrue(named);
         }
     }
     @Test @Config(qualifiers="w390dp-h844dp-night-mdpi")

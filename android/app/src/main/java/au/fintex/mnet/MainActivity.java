@@ -573,10 +573,13 @@ public class MainActivity extends Activity {
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(beside ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         content.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        // The button sits level with the middle of the name and its state. The
+        // space above them is the row's own, so the taller of the two sets its height.
+        content.setBaselineAligned(false);
+        content.setPadding(0, dp(10), 0, 0);
         row.addView(content, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout words = AppUi.column(this);
         LinearLayout.LayoutParams wordsSize = beside ? new LinearLayout.LayoutParams(0, -2, 1) : new LinearLayout.LayoutParams(-1, -2);
-        wordsSize.topMargin = dp(10);
         content.addView(words, wordsSize);
         AppUi.text(words, device.name, 16, AppUi.INK, true);
         device.state = AppUi.text(words, device.online ? "Online" : "Offline", 14, AppUi.MUTED, false);
@@ -585,6 +588,7 @@ public class MainActivity extends Activity {
         if (beside) {
             LinearLayout.LayoutParams size = (LinearLayout.LayoutParams) device.view.getLayoutParams();
             size.width = -2;
+            size.topMargin = 0;
             size.setMarginStart(dp(12));
         }
         device.view.setVisibility(device.viewable() ? android.view.View.VISIBLE : android.view.View.GONE);

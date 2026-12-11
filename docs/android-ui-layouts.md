@@ -2,11 +2,39 @@
 
 19 November 2026. Implemented application screens, not a separate web mockup.
 
+## Invite and device list, 11 December 2026
+
+The home page now starts from one action and ends in a list of devices. This section describes the current pages. Where an older paragraph below disagrees, this one is current.
+
+**First run.** The status card reads "Not connected" and "Join with an invite to get started." Its one primary button is "Join with an invite". Under the card are three quiet buttons: "Share this screen", "Advanced: set up manually" and "Privacy and support". Nothing else is on the page.
+
+**Invite field.** "Join with an invite" opens one field, "Invite link", with "Paste" and "Continue". Paste reads the clipboard only when it is tapped. A link that is not a Mnet invite puts this sentence on the field, keeps what was typed and starts nothing: "That is not a Mnet invite link. Ask whoever invited you to send it again." The app reads `https://HOST/invite#n=NETWORK&k=KEY` and `mnet://invite?s=...&n=...&k=...` by the same rules as `internal/invite`. `android/tests/au/fintex/mnet/InviteTest.java` holds the Go table and the cases where the Java reader is stricter.
+
+**One question.** A good link, typed, pasted or opened from another app, leads to one dialog: "Join NETWORK?", the server's host, the name this device will use, and "Only continue if someone you trust sent you this link." The buttons are "Join" and "Not now". The key is not shown. Nothing is saved until Join, and then the existing VPN disclosure and Android's own VPN request still follow. Declining the disclosure leaves nothing saved. An `mnet://invite` link can come from any app or web page, so opening one only ever asks. A device that is already set up for another network is told so and nothing changes: "This device is already on NETWORK. Disconnect and remove that connection before joining another." The app has no button that removes a connection yet. That is open work.
+
+**Devices on your network.** While connected, a card lists the other devices by name with "Online" or "Offline". A device that is online has a "View screen" button, which opens the viewer on that device and shows its name there. With no other devices the card says "No other devices yet. Add one from your network's dashboard." "Enter an address instead" opens the dialog for typing a name or address. A status arrives about once a second: the list changes only the rows that differ, so focus and a screen reader's place stay put. On a narrow screen or with large text the button sits under the name.
+
+**Advanced and details.** The server, network, key and device-name form is under "Advanced: set up manually", closed by default, with its own "Connect with these details" button. There is no exit-node field. Addresses, connection paths and the engine's wording are in "Connection details", closed until "View connection details" (or approval or error details) is tapped, and closed again with "Hide details".
+
+Rendered on Robolectric API 33 from the production Views and packaged resources, as described under Inspected pixels below. They are not pictures of a phone.
+
+- [First run, 390x844](ui/android/invite/390-home.png)
+- [Invite field open, 390x844](ui/android/invite/390-invite-field.png)
+- [Invite field open, 320x720 at 160% text](ui/android/invite/320-large-invite-field.png)
+- [The question, 390x844](ui/android/invite/390-invite-question.png). The dialog is drawn in Robolectric's default theme, so its button colours are not the app's.
+- [Connected with a device list, 390x844](ui/android/invite/390-devices.png)
+- [Device list, 320x720 at 160% text](ui/android/invite/320-large-devices-list.png)
+- [Connected with no other devices, 390x844](ui/android/invite/390-devices-empty.png)
+- [Advanced open, 390x844](ui/android/invite/390-settings.png)
+- [Viewer opened from the list, showing the device's name](ui/android/invite/390-viewer-named.png)
+
+The error text on a refused invite is an Android popup, which this capture does not draw. `MainActivityTest`, `AccessibilityTest` and `LayoutRenderTest` assert it is set.
+
 ## Journey and scope
 
-The home screen puts connection state first, then distinct actions to view another device and share this screen. Manual connection settings are available in an expandable section. Multies sign-in is explicitly unavailable in this development build. This work does not supply enrollment, a workspace device registry, entitlement or a new integration policy.
+This is the 19 November checkpoint. The home screen put connection state first, then distinct actions to view another device and share this screen, with manual connection settings in an expandable section. The section above replaces that journey. This work does not supply a workspace device registry, entitlement or a new integration policy.
 
-On an empty form, the primary action reveals the actual settings and a required-field error. It does not save settings, mark the disclosure accepted, request VPN permission or start a service. After required details are present, the existing disclosure and Android VPN consent still apply. Auth-key text is masked. Field labels persist above entered values.
+The manual form's own button names a missing detail on its field. It does not save settings, mark the disclosure accepted, request VPN permission or start a service. After required details are present, the existing disclosure and Android VPN consent still apply. Auth-key text is masked. Field labels persist above entered values.
 
 The sharing screen separates viewing from optional remote control and Accessibility. The existing view-only auto-accept option remains off by default and applies to the next hosting start only. Existing exact-request consent and control decisions are unchanged. Start/Stop availability follows service-owned running state. An app-local state notification asks the UI to re-read that state; log messages do not establish whether sharing is active. Stop hosting stays in a fixed footer while the rest scrolls.
 
@@ -16,7 +44,7 @@ The actual viewer now uses the same native screen/card/button styling. It has ex
 
 The image canvas retains FIT_CENTER mapping and frame-readiness/gesture gating. A framework regression dispatches a completed tap and a multi-move scroll through the actual nested root: the tap sends one fake remote click, scrolling moves the local viewport without becoming remote input. Existing resize/cancel/revocation/late-publication tests remain passing. The first new scroll fixture contained only one move, which initiated parent interception but did not produce a subsequent drag delta; a realistic multi-move sequence passes. That failed fixture is not a passing scroll result.
 
-The exit-node hint is shortened to an example; its persistent label keeps the meaning. No exit-node policy changes.
+The exit-node field has since been removed from the form. `VpnStartupConfig` still refuses a saved exit node, and the app saves an empty one.
 
 ## Inspected pixels
 
@@ -50,7 +78,7 @@ sh scripts/test-android-framework.sh
 sh scripts/test-android-framework.sh vpn
 ```
 
-`MVN` may select the Maven executable and `MNET_MAVEN_REPO` its dependency cache. The layout script builds a fresh isolated project with generated app resources, runs nine fixtures and emits57PNG views of home/setup/approval/managed/error/hosting/viewer states. It creates no APK, installs nothing and does not start a real VPN or contact the example device URL. The functional framework suite continues to use placeholder resources; only the layout suite packages the actual app resources.
+`MVN` may select the Maven executable and `MNET_MAVEN_REPO` its dependency cache. The layout script builds a fresh isolated project with generated app resources. As of 11 December it runs 14 tests and writes 101 PNG views of home, invite, device list, setup, approval, managed, error, hosting and viewer states. It creates no APK, installs nothing and does not start a real VPN or contact the example device URL. The functional framework suite continues to use placeholder resources; only the layout suite packages the actual app resources.
 
 At the viewer checkpoint, fresh local results are168 selected Activity/service/helper cases,78 VPN-service cases and nine layout fixtures, all passing. Full production Java compilation, resource packaging and min-API24 dex compilation also pass against a newly built current-Go four-ABI AAR, without APK signing or installation. Local API/always-on/projection/viewer/control-safety/log checks pass. These are not new emulator, physical-device, JNI, screen capture, control or release results.
 
@@ -60,7 +88,7 @@ Normal general CI now runs the isolated actual-resource layout suite and retains
 
 ## Remaining product work
 
-iOS and desktop UI are separate remaining lanes. Manual server/network/key setup is an honest development limitation, not the intended completed Multies journey. Workspace integration stays deferred. Native device acceptance, signing, deployment, publication, retention and other policy decisions remain outside this checkpoint.
+iOS and desktop UI are separate remaining lanes. An invite link is now the way in on Android. Manual server, network and key setup stays under Advanced. The app cannot yet remove a saved connection, so moving a device to another network still means clearing the app's storage. Workspace integration stays deferred. Native device acceptance, signing, deployment, publication, retention and other policy decisions remain outside this checkpoint.
 
 
 ## Local Multies branding correction
