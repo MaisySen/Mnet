@@ -688,6 +688,8 @@ func (s *Store) SetACL(networkID string, pol *netmap.ACLPolicy) error {
 	if n == nil {
 		return ErrNotFound
 	}
+	// The argument may be a name; devices and waiters are keyed by ID.
+	networkID = n.ID
 	if err := s.validateACL(networkID, pol); err != nil {
 		return err
 	}
