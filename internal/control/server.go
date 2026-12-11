@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -479,6 +480,12 @@ func (s *Server) handleAdminAuthKeys(w http.ResponseWriter, r *http.Request) {
 		TTLHours  int    `json:"ttl_hours"`
 	}
 	if !readJSON(w, r, &body) {
+		return
+	}
+	// Zero means no expiry. A negative or overflowing lifetime would reach
+	// the store as "no expiry" too, so refuse it instead of minting one.
+	if body.TTLHours < 0 || int64(body.TTLHours) > int64(math.MaxInt64/time.Hour) {
+		writeErr(w, http.StatusBadRequest, "ttl_hours must be 0 (no expiry) or a positive number of hours")
 		return
 	}
 	k, err := s.store.CreateAuthKey(body.NetworkID, body.Note, body.Reusable, time.Duration(body.TTLHours)*time.Hour)
