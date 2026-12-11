@@ -17,6 +17,8 @@
 # is redacted from every stored dump as a second guard.
 #
 # Every step prints PASS, FAIL or NOT-RUN. NOT-RUN steps are not evidence.
+# WARN is an observation about the phone that can explain a later problem. It
+# is not a failure of the build.
 # Exit status: 0 no step failed, 1 a step failed, 2 the run was refused.
 set -u
 
@@ -26,13 +28,14 @@ DUMMY_PEER=100.64.0.254
 ADB=${ADB:-adb}
 POLL=${MNET_ACCEPTANCE_POLL_SECONDS:-3}
 SETTLE=${MNET_ACCEPTANCE_SETTLE_SECONDS:-2}
-STEPS="preflight-single-device preflight-samsung device-info install launch-home screen-home screen-setup-form screen-privacy-dialog screen-peer-dialog screen-viewer-without-network screen-hosting hosting-start-without-network rotation-landscape font-scale-1.3 vpn-foreground-service vpn-notification no-crash-or-anr uninstall"
+STEPS="preflight-single-device preflight-samsung device-info install launch-home screen-home screen-setup-form screen-privacy-dialog screen-peer-dialog screen-viewer-without-network screen-hosting hosting-start-without-network rotation-landscape font-scale-1.3 vpn-foreground-service vpn-notification hosting-notification-stop viewing-request-notification standby-bucket no-crash-or-anr uninstall"
 
 any_device=0
 replace_existing=0
 keep_installed=0
 settings_changes=1
 vpn_wait=180
+hosting_wait=120
 output=
 apk=
 
@@ -45,6 +48,7 @@ usage: sh scripts/samsung-device-acceptance.sh [options] /path/to/mnet-debug.apk
   --keep-installed       leave the APK installed at the end
   --no-settings-changes  skip the rotation and font-scale steps
   --vpn-wait SECONDS     how long to wait for you to connect on the phone (default 180, 0 skips)
+  --hosting-wait SECONDS how long to wait for you to start screen sharing on the phone (default 120, 0 skips)
 Set ADB to choose the adb executable. Exactly one device must be attached.
 EOF
 }
@@ -62,6 +66,7 @@ while [ $# -gt 0 ]; do
         --no-settings-changes) settings_changes=0 ;;
         --output) [ $# -ge 2 ] || refuse '--output needs a directory'; output=$2; shift ;;
         --vpn-wait) [ $# -ge 2 ] || refuse '--vpn-wait needs seconds'; vpn_wait=$2; shift ;;
+        --hosting-wait) [ $# -ge 2 ] || refuse '--hosting-wait needs seconds'; hosting_wait=$2; shift ;;
         -h|--help) usage; exit 0 ;;
         -*) usage >&2; refuse "unknown option $1" ;;
         *) [ -z "$apk" ] || refuse 'give exactly one APK path'; apk=$1 ;;
@@ -69,6 +74,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 case "$vpn_wait" in ''|*[!0-9]*) refuse '--vpn-wait needs whole seconds' ;; esac
+case "$hosting_wait" in ''|*[!0-9]*) refuse '--hosting-wait needs whole seconds' ;; esac
 if [ -z "$apk" ]; then usage >&2; refuse 'no APK path given'; fi
 [ -f "$apk" ] && [ -r "$apk" ] || refuse "APK is not a readable file: $apk"
 
@@ -120,6 +126,20 @@ record() { # status step detail
 }
 reached() { grep -q "^[A-Z-]* *$1 " "$RESULTS"; }
 pause() { [ "$1" = 0 ] || sleep "$1"; }
+
+# True once the named Mnet service is running in the foreground, or false after
+# the given number of seconds. Reads the service list only.
+await_foreground() { # service seconds
+    deadline=$(($(date +%s) + $2))
+    while [ "$(date +%s)" -le "$deadline" ]; do
+        if a shell dumpsys activity services "$PACKAGE" 2>/dev/null | tr -d '\r' \
+            | awk -v service="/.$1" '/ServiceRecord\{/ { ours = index($0, service) > 0 } ours && /isForeground=true/ { found = 1 } END { exit !found }'; then
+            return 0
+        fi
+        pause "$POLL"
+    done
+    return 1
+}
 
 restore_settings() {
     if [ "$restore_rotation" -eq 1 ]; then
@@ -416,17 +436,9 @@ On the phone, within $vpn_wait seconds: open Edit connection settings, enter you
 details, tap Review & connect, agree to the disclosure and allow Android's VPN
 request. Do not type them here. No screenshot or UI dump is taken from now on.
 EOF
-        deadline=$(($(date +%s) + vpn_wait))
         foreground=0
-        while [ "$(date +%s)" -le "$deadline" ]; do
-            # Only the VPN service's own record counts, not another Mnet service.
-            if a shell dumpsys activity services "$PACKAGE" 2>/dev/null | tr -d '\r' \
-                | awk '/ServiceRecord\{/ { vpn = index($0, "/.MnetVpnService") > 0 } vpn && /isForeground=true/ { found = 1 } END { exit !found }'; then
-                foreground=1
-                break
-            fi
-            pause "$POLL"
-        done
+        # Only the VPN service's own record counts, not another Mnet service.
+        await_foreground MnetVpnService "$vpn_wait" && foreground=1
         if [ "$foreground" -eq 1 ]; then
             record PASS vpn-foreground-service 'MnetVpnService is running in the foreground'
             pause "$SETTLE"
@@ -444,8 +456,54 @@ EOF
             record NOT-RUN vpn-foreground-service "no VPN start was observed within $vpn_wait seconds"
         fi
     else
+        foreground=0
         record NOT-RUN vpn-foreground-service '--vpn-wait 0 given'
     fi
+
+    # Screen sharing, also operator-attended: Android's capture prompt is the
+    # operator's to answer. Only the notification's action titles are read, as
+    # one word. Its text is never printed or stored.
+    if [ "$hosting_wait" -eq 0 ]; then
+        record NOT-RUN hosting-notification-stop '--hosting-wait 0 given'
+    elif [ "$foreground" -ne 1 ]; then
+        record NOT-RUN hosting-notification-stop 'screen sharing needs the connection, and no VPN start was observed'
+    else
+        cat <<EOF
+
+On the phone, within $hosting_wait seconds: go back to Mnet's first page, tap Share
+this screen, tap Start hosting and allow Android's screen sharing request.
+Leave it sharing until this step reports. Nothing is captured.
+EOF
+        if await_foreground HostSessionService "$hosting_wait"; then
+            pause "$SETTLE"
+            permission=$(a shell dumpsys package "$PACKAGE" 2>/dev/null | tr -d '\r' | grep 'android.permission.POST_NOTIFICATIONS: granted=' | sed -n '1p')
+            actions=$(a shell dumpsys notification 2>/dev/null | tr -d '\r' | awk -v mark="pkg=$PACKAGE " '
+                /NotificationRecord\(/ { ours = index($0, mark) > 0 }
+                ours && /^ *\[[0-9]+\] "/ { listed = 1; if (index($0, "\"Stop sharing\"") > 0) stop = 1 }
+                END { print stop ? "stop" : listed ? "other" : "none" }')
+            case "$permission" in
+                *granted=false*) record NOT-RUN hosting-notification-stop 'notifications were not allowed on the phone, so Android hides the sharing notification' ;;
+                *) case "$actions" in
+                       stop) record PASS hosting-notification-stop 'while sharing, a Mnet notification offers Stop sharing (tap it by hand to confirm it ends sharing)' ;;
+                       other) record FAIL hosting-notification-stop 'Mnet is sharing and its notifications list their actions, but none is Stop sharing' ;;
+                       *) record NOT-RUN hosting-notification-stop 'this Android build does not list notification actions over adb; check the sharing notification by hand' ;;
+                   esac ;;
+            esac
+        else
+            record NOT-RUN hosting-notification-stop "no screen sharing start was observed within $hosting_wait seconds"
+        fi
+    fi
+    record NOT-RUN viewing-request-notification 'needs a second device on the same network to ask to view this phone; one phone over adb cannot make that request'
+
+    # Android limits background work, network and foreground-service starts for
+    # an app it has put in the restricted bucket. One UI puts "deep sleeping"
+    # apps there. Read at the end, after the app has been used.
+    bucket=$(a shell am get-standby-bucket "$PACKAGE" 2>/dev/null | tr -d '\r' | sed -n '1p')
+    case "$bucket" in
+        ''|*[!0-9]*) record NOT-RUN standby-bucket 'the standby bucket could not be read' ;;
+        45|50) record WARN standby-bucket "bucket $bucket (restricted): Android can stop Mnet in the background on this phone, and the VPN with it. Check Settings > Battery > Background usage limits" ;;
+        *) record PASS standby-bucket "bucket $bucket, not restricted (5 exempt, 10 active, 20 working set, 30 frequent, 40 rare)" ;;
+    esac
 
     # Crashes and ANRs of this package since the run started. Other apps' lines are not kept.
     case "$start_time" in
@@ -487,6 +545,7 @@ done
 
 printf '\nEvidence: %s\n' "$output"
 printf 'NOT-RUN steps are not evidence: nothing was observed for them.\n'
+if grep -q '^WARN ' "$RESULTS"; then printf 'WARN lines describe this phone, not the build. They can explain a connection that stops by itself.\n'; fi
 printf 'PASS means the listed check held on this one device and build; screenshots still need a person to look at them.\n'
 [ "$samsung" -eq 1 ] || printf 'This device is not a Samsung phone: the whole run is not Samsung evidence.\n'
 exit "$failed"

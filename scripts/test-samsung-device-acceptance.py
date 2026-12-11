@@ -130,7 +130,7 @@ def shell(cmd):
         save(); out('Status: ok'); out('LaunchState: COLD'); return
     if words[:2] == ['am', 'force-stop']:
         state['screen'] = 'launcher'; save(); return
-    if words[:2] == ['am', 'get-standby-bucket']: out('10'); return
+    if words[:2] == ['am', 'get-standby-bucket']: out(state.get('bucket', '10')); return
     if words[0] == 'pidof':
         if state['screen'] != 'launcher' or state.get('vpn'): out(str(state.get('pid', 4000)))
         else: sys.exit(1)
@@ -151,12 +151,24 @@ def shell(cmd):
         if words[1] == 'activity' and words[2] == 'services':
             state['service_polls'] = state.get('service_polls', 0) + 1; save()
             if state.get('vpn'): out('  * ServiceRecord{1 u0 au.fintex.mnet/.MnetVpnService}'); out('    isForeground=true foregroundId=1 types=0x40000000')
+            if state.get('hosting'):
+                out('  * ServiceRecord{4 u0 au.fintex.mnet/.HostSessionService}'); out('    isForeground=true foregroundId=2 types=0x20')
             if state.get('hosting_fgs'):
                 out('  * ServiceRecord{2 u0 au.fintex.mnet/.MnetVpnService}'); out('    isForeground=false foregroundId=0')
                 out('  * ServiceRecord{3 u0 au.fintex.mnet/.HostSessionService}'); out('    isForeground=true foregroundId=2 types=0x20')
             return
         if words[1] == 'notification':
-            if state.get('vpn') and state.get('notifications', True): out('    NotificationRecord(0x1: pkg=au.fintex.mnet user=UserHandle{0} id=1 secret-text=100.64.0.7')
+            listed = not state.get('no_action_dump')
+            # Another app's notification, with the very action Mnet is checked for.
+            out('    NotificationRecord(0x9: pkg=com.example.other user=UserHandle{0} id=7')
+            out('      actions={'); out('        [0] "Stop sharing" -> PendingIntent{9: PendingIntentRecord{9 com.example.other startService}}'); out('      }')
+            if state.get('vpn') and state.get('notifications', True):
+                out('    NotificationRecord(0x1: pkg=au.fintex.mnet user=UserHandle{0} id=1 secret-text=100.64.0.7')
+                if listed: out('      actions={'); out('        [0] "Disconnect" -> PendingIntent{1: PendingIntentRecord{1 au.fintex.mnet startService}}'); out('      }')
+            if state.get('hosting') and state.get('notifications', True):
+                out('    NotificationRecord(0x2: pkg=au.fintex.mnet user=UserHandle{0} id=2 secret-text=office-laptop')
+                if listed and state.get('stop_action', True):
+                    out('      actions={'); out('        [0] "Stop sharing" -> PendingIntent{2: PendingIntentRecord{2 au.fintex.mnet startService}}'); out('      }')
             return
         return
     if words[:3] == ['cmd', 'appops', 'get']: out('RUN_ANY_IN_BACKGROUND: allow'); return
@@ -229,7 +241,7 @@ class SamsungAcceptanceRunner(unittest.TestCase):
         self.log = self.tmp / 'adb.log'
         self.out = self.tmp / 'evidence'
 
-    def run_runner(self, *args, state=None, env=None, apk=True, vpn_wait='0'):
+    def run_runner(self, *args, state=None, env=None, apk=True, vpn_wait='0', hosting_wait='0'):
         data = base_state()
         data.update(state or {})
         self.state.write_text(json.dumps(data))
@@ -238,7 +250,7 @@ class SamsungAcceptanceRunner(unittest.TestCase):
                        'FAKE_ADB_STATE': str(self.state), 'FAKE_ADB_LOG': str(self.log),
                        'MNET_ACCEPTANCE_POLL_SECONDS': '0', 'MNET_ACCEPTANCE_SETTLE_SECONDS': '0'}
         environment.update(env or {})
-        command = ['sh', str(RUNNER), '--output', str(self.out), '--vpn-wait', vpn_wait, *args]
+        command = ['sh', str(RUNNER), '--output', str(self.out), '--vpn-wait', vpn_wait, '--hosting-wait', hosting_wait, *args]
         if apk:
             command.append(str(self.apk))
         return subprocess.run(command, capture_output=True, text=True, env=environment, timeout=120)
@@ -333,9 +345,9 @@ class SamsungAcceptanceRunner(unittest.TestCase):
         for step in ('preflight-single-device', 'preflight-samsung', 'device-info', 'install', 'launch-home',
                      'screen-home', 'screen-setup-form', 'screen-privacy-dialog', 'screen-peer-dialog',
                      'screen-viewer-without-network', 'screen-hosting', 'hosting-start-without-network',
-                     'rotation-landscape', 'font-scale-1.3', 'no-crash-or-anr', 'uninstall'):
+                     'rotation-landscape', 'font-scale-1.3', 'standby-bucket', 'no-crash-or-anr', 'uninstall'):
             self.assertRegex(result.stdout, r'(?m)^PASS\s+' + step + r'\b', step + '\n' + result.stdout)
-        for step in ('vpn-foreground-service', 'vpn-notification'):
+        for step in ('vpn-foreground-service', 'vpn-notification', 'hosting-notification-stop', 'viewing-request-notification'):
             self.assertRegex(result.stdout, r'(?m)^NOT-RUN\s+' + step + r'\b')
         self.assertNotRegex(result.stdout, r'(?m)^FAIL\b')
         self.assertIn('NOT-RUN steps are not evidence', result.stdout)
@@ -471,6 +483,81 @@ class SamsungAcceptanceRunner(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertRegex(result.stdout, r'(?m)^PASS\s+vpn-foreground-service')
         self.assertRegex(result.stdout, r'(?m)^NOT-RUN\s+vpn-notification')
+
+    # Operator-attended screen sharing step
+
+    def hosting_run(self, **state):
+        merged = {'vpn': True, 'hosting': True}
+        merged.update(state)
+        return self.run_runner(state=merged, vpn_wait='5', hosting_wait='5')
+
+    def test_hosting_notification_with_a_stop_action_passes(self):
+        result = self.hosting_run()
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r'(?m)^PASS\s+hosting-notification-stop')
+        self.assertIn('Start hosting', result.stdout, 'the operator must be told what to do on the phone')
+        stored = b''.join(path.read_bytes() for path in self.out.iterdir() if path.is_file())
+        self.assertNotIn(b'secret-text', stored, 'notification contents must not be stored')
+        self.assertNotIn('secret-text', result.stdout + result.stderr)
+        flat = self.flat()
+        waited = next(i for i, c in enumerate(flat) if c.startswith('shell dumpsys activity services'))
+        self.assertFalse([c for c in flat[waited:] if 'screencap' in c or 'uiautomator' in c or c.startswith('shell input')],
+                         'no capture or input while the operator is using the phone: the system capture prompt is theirs to answer')
+
+    def test_hosting_notification_without_a_stop_action_fails(self):
+        # Another app's "Stop sharing" action must not be taken for Mnet's.
+        result = self.hosting_run(stop_action=False)
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r'(?m)^FAIL\s+hosting-notification-stop')
+
+    def test_hosting_notification_is_not_run_when_actions_cannot_be_read(self):
+        result = self.hosting_run(no_action_dump=True)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r'(?m)^NOT-RUN\s+hosting-notification-stop .*by hand')
+
+    def test_hosting_notification_is_not_run_when_sharing_never_starts(self):
+        result = self.hosting_run(hosting=False)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r'(?m)^NOT-RUN\s+hosting-notification-stop')
+
+    def test_hosting_notification_is_not_run_without_a_connection_or_notifications(self):
+        result = self.run_runner(state={'hosting': True}, vpn_wait='1', hosting_wait='5')
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r'(?m)^NOT-RUN\s+hosting-notification-stop')
+        self.assertNotIn('Start hosting', result.stdout, 'sharing needs the connection that was not observed')
+        result = self.hosting_run(notifications=False)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r'(?m)^NOT-RUN\s+hosting-notification-stop .*not allowed')
+
+    def test_hosting_wait_zero_skips_the_step(self):
+        result = self.run_runner(state={'vpn': True, 'hosting': True}, vpn_wait='5', hosting_wait='0')
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r'(?m)^NOT-RUN\s+hosting-notification-stop .*--hosting-wait 0')
+        self.assert_refused(self.run_runner('--hosting-wait', 'soon'), 'whole seconds')
+
+    def test_viewing_request_notification_is_never_claimed_from_one_phone(self):
+        for state in ({}, {'vpn': True, 'hosting': True}):
+            with self.subTest(state):
+                result = self.run_runner(state=state, vpn_wait='5' if state else '0', hosting_wait='5' if state else '0')
+                self.assertRegex(result.stdout, r'(?m)^NOT-RUN\s+viewing-request-notification .*second device')
+
+    # Standby bucket
+
+    def test_restricted_standby_bucket_warns_without_failing(self):
+        for bucket in ('45', '50'):
+            with self.subTest(bucket):
+                result = self.run_runner(state={'bucket': bucket})
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                self.assertRegex(result.stdout, r'(?m)^WARN\s+standby-bucket .*' + bucket)
+                self.assertIn('WARN', (self.out / 'results.txt').read_text())
+                self.assertNotRegex(result.stdout, r'(?m)^(PASS|FAIL)\s+standby-bucket')
+
+    def test_ordinary_standby_bucket_passes_and_unreadable_is_not_run(self):
+        result = self.run_runner(state={'bucket': '40'})
+        self.assertRegex(result.stdout, r'(?m)^PASS\s+standby-bucket .*40')
+        result = self.run_runner(state={'bucket': 'Error: unknown command'})
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r'(?m)^NOT-RUN\s+standby-bucket')
 
     def test_source_never_claims_a_device_result(self):
         source = RUNNER.read_text()
