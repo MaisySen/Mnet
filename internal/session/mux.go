@@ -209,6 +209,22 @@ func listenCapabilities(ln net.Listener, nodeName string, accept func(Hello, net
 	if err != nil {
 		return nil, err
 	}
+	return acceptCapabilities(conn, nodeName, accept, attended)
+}
+
+// Accept is Listen for a connection the caller has already accepted, so a
+// host can read several hellos at once instead of one per listener turn.
+// Ownership of conn transfers to Accept: errors and refusals close it. The
+// caller must set any handshake deadline beforehand.
+func Accept(conn net.Conn, nodeName string, accept func(Hello, net.Addr) (bool, string)) (*Mux, error) {
+	return acceptCapabilities(conn, nodeName, accept, false)
+}
+
+// AcceptAttended is ListenAttended for an already accepted connection.
+func AcceptAttended(conn net.Conn, nodeName string, accept func(Hello, net.Addr) (bool, string)) (*Mux, error) {
+	return acceptCapabilities(conn, nodeName, accept, true)
+}
+func acceptCapabilities(conn net.Conn, nodeName string, accept func(Hello, net.Addr) (bool, string), attended bool) (*Mux, error) {
 	m := newMux(conn, StreamFile+1) // host dynamic ids: 5, 7, 9, ...
 	f, err := m.readOne()
 	if err != nil {

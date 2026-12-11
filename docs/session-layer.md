@@ -156,6 +156,16 @@ Completed file-transfer entries are released, and a reset is distinct
 from a successful FIN. These limits bound selected queues and tables,
 not all per-session memory or process-wide concurrent connections.
 
+The desktop host (`mnetd -session-host`) bounds admission separately. Each
+accepted connection reads its hello on its own, under its own 15 second
+deadline, so a connection that says nothing delays no other viewer. At most
+32 connections may be waiting to finish their hello, two per source
+address; one beyond that is closed unanswered. A headless host serves at
+most four sessions at once and refuses a further one with that reason,
+which a terminal viewer reports and does not retry; a place returns when a
+session's capture and input are released. The attended host serves one
+session and refuses a second request while one is being answered or served.
+
 
 ## Screen decode recovery and Android input limits
 
