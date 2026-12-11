@@ -5,7 +5,9 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log"
+	"net"
 	"os"
 	"strings"
 	"time"
@@ -43,7 +45,9 @@ func main() {
 	hub := relay.NewHub()
 	publicBase := *base
 	if publicBase == "" {
-		publicBase = "http://localhost" + *listen
+		if publicBase, err = defaultPublicBase(*listen); err != nil {
+			log.Fatalf("server: %v", err)
+		}
 	}
 	var proxyCIDRs []string
 	if strings.TrimSpace(*proxies) != "" {
@@ -77,6 +81,20 @@ func main() {
 	log.Printf("mnet-control %s listening on %s", version.Version, *listen)
 	log.Printf("dashboard: %s/admin", publicBase)
 	log.Fatal(control.NewHTTPServer(*listen, srv.Handler()).ListenAndServe())
+}
+
+// defaultPublicBase is the local origin used when -base-url is not set.
+// A wildcard or empty listen host is reachable as localhost; a specific
+// host is the only address the listener answers on.
+func defaultPublicBase(listen string) (string, error) {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return "", fmt.Errorf("-listen %q is not host:port; fix it or set -base-url", listen)
+	}
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		host = "localhost"
+	}
+	return "http://" + net.JoinHostPort(host, port), nil
 }
 
 func splitList(raw string) []string {
