@@ -58,6 +58,7 @@ type Mux struct {
 	onStreamMu   sync.RWMutex
 	onStream     func(Stream)
 	nextID       uint32 // dynamic stream ids, partitioned by side
+	firstID      uint32 // this side's first dynamic id; fixes its parity
 	idMu         sync.Mutex
 	started      bool                    // frames queue for the write loop only after start()
 	opened       map[uint32]bool         // streams this side has OPENed
@@ -245,7 +246,7 @@ func listenCapabilities(ln net.Listener, nodeName string, accept func(Hello, net
 }
 
 func newMux(conn net.Conn, firstDynamic uint32) *Mux {
-	m := &Mux{conn: conn, traceEnabled: os.Getenv("MNET_SESSION_TRACE") == "1", closed: make(chan struct{}), nextID: firstDynamic,
+	m := &Mux{conn: conn, traceEnabled: os.Getenv("MNET_SESSION_TRACE") == "1", closed: make(chan struct{}), nextID: firstDynamic, firstID: firstDynamic,
 		opened: map[uint32]bool{StreamControl: true}, streams: map[uint32]*streamState{}}
 	m.cond = sync.NewCond(&m.wmu)
 	return m
@@ -755,6 +756,22 @@ func (m *Mux) readLoop() {
 		}
 		st, ok := m.streams[f.StreamID]
 		if f.Type == msgOpen {
+			if !ok && m.localDynamicID(f.StreamID) {
+				// Only this side opens ids of its own parity. One it has not
+				// allocated yet is a protocol error: accepting it would let the
+				// peer share the stream the next local Open() returns. One it
+				// already released is the peer's late implicit-open echo on a
+				// reply; it starts nothing, and its DATA is dropped below.
+				m.idMu.Lock()
+				unallocated := f.StreamID >= m.nextID
+				m.idMu.Unlock()
+				m.streamMu.Unlock()
+				if unallocated {
+					m.Close()
+					return
+				}
+				continue
+			}
 			if !ok {
 				if len(m.streams) >= maxActiveStreams {
 					m.streamMu.Unlock()
@@ -838,6 +855,12 @@ func (m *Mux) readLoop() {
 			return
 		}
 	}
+}
+
+// localDynamicID reports whether id lies in the dynamic range this side
+// allocates from: client 4, 6, 8..., host 5, 7, 9...
+func (m *Mux) localDynamicID(id uint32) bool {
+	return id >= StreamFile && id%2 == m.firstID%2
 }
 
 // This bounds queued DATA only. OPEN metadata, one read in flight, decoded

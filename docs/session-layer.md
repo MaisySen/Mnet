@@ -56,7 +56,7 @@ file name and size, ...). DATA on screen/input/chat/file carries the
 payloads above. FIN half-closes, RST aborts. PING/PONG keep the path
 warm and measure latency.
 
-Current source caps active stream-table entries at 256, per-stream inbound queues at 16 frames, aggregate queued inbound DATA at 16 MiB, and individual OPEN metadata at 16 KiB before allocation/read. Inbound overflow closes the session. Queue credits return on consumption or stream release, including completion after FIN. These are separate retention limits, not a total session/process memory guarantee or protection from one blocked stream delaying the shared decoder. Decoded images and application-held copies have separate limits/lifetimes. The wire framing remains version 1; peers sending oversized OPEN metadata are now refused.
+Current source caps active stream-table entries at 256, per-stream inbound queues at 16 frames, aggregate queued inbound DATA at 16 MiB, and individual OPEN metadata at 16 KiB before allocation/read. Inbound overflow closes the session. Queue credits return on consumption or stream release, including completion after FIN. These are separate retention limits, not a total session/process memory guarantee or protection from one blocked stream delaying the shared decoder. Decoded images and application-held copies have separate limits/lifetimes. The wire framing remains version 1; peers sending oversized OPEN metadata are now refused. Dynamic stream ids are split by side (viewer 4, 6, 8..., host 5, 7, 9...): an OPEN for an id in the receiver's own range that the receiver has not allocated ends the session, and a late OPEN echo for a stream the receiver already released is ignored.
 
 ## Screen v1
 
