@@ -599,5 +599,20 @@ try{
  await js(`document.querySelector('#grantDetails').open=false;window.scrollTo(0,0)`);
  await cdp('Emulation.clearDeviceMetricsOverride');
 
+ // A session that ends while the dashboard is open (expiry, restart, sign-out
+ // elsewhere) must say why the sign-in form replaced the operator's work.
+ if(!await js(`!!state && !document.querySelector('#app').classList.contains('hidden')`))throw new Error('session-end fixture is not signed in');
+ await cdp('Network.deleteCookies',{name:'mnet_admin',url:base});
+ await js(`document.querySelector('#loginMsg').textContent='';document.querySelector('#refresh').click()`);
+ await until(()=>js(`getComputedStyle(document.querySelector('#login')).display!=='none' && document.querySelector('#app').classList.contains('hidden')`),'ended session returns to sign-in');
+ if(!await js(`/session ended/i.test(document.querySelector('#loginMsg').textContent) && /sign in again/i.test(document.querySelector('#loginMsg').textContent) && document.activeElement.id==='pw' && state===null`))throw new Error('ended session returned to sign-in without explanation: '+JSON.stringify(await js(`document.querySelector('#loginMsg').textContent`)));
+ await cdp('Emulation.setDeviceMetricsOverride',{width:360,height:640,deviceScaleFactor:1,mobile:true});
+ await shot('operator-session-ended-360',true);
+ await cdp('Emulation.clearDeviceMetricsOverride');
+ // Synthetic 401: the real limiter budget is left for the sign-ins above.
+ await js(`window.endedFetch=fetch;fetch=(input,options)=>input==='/admin/api/login'?Promise.resolve(new Response(JSON.stringify({error:'wrong password'}),{status:401})):endedFetch(input,options);document.querySelector('#pw').value='incorrect-fixture';document.querySelector('#loginBtn').click()`);
+ await until(()=>js(`!document.querySelector('#loginBtn').disabled && document.querySelector('#loginMsg').textContent==='Password was not accepted. Try again.'`),'rejected password replaces the session-ended notice');
+ await js(`fetch=endedFetch`);
+
  console.log('PASS real Chrome dashboard: persistent operator sign-out/retry, pending duplicate guard, no backend-detail feedback and actual committed-logout/lost-response inactive-session recovery, membership pending duplicate/read/refresh locks, rejected-draft recovery, failed inspection and failed-sign-out/late-write guard, mobile labeled device/pending/key records and desktop table/AX-role preservation, literal ID listeners, failed-sign-out action recovery, initial read recovery, stale/malformed latest-state locking with draft retention and explicit retry, older-failure suppression, reviewed/cancelled/stale device-key actions, pending/rerender/duplicate guards, rejected and uncertain states, failed and explicit inspection, real committed-key-deletion lost-response inspection without repeat, guarded creation/rejection/uncertain-outcome inspection and draft cleanup, key draft-target retention, contextual accessibility-tree action names, row refresh/removal focus retention, actual malformed-rule refusal with prior-policy and rejected-draft retention, policy read/edit/refresh/target/reload/save-uncertainty/logout guards, keyboard/focus transitions, pending-submit guard, rejected-password versus unavailable-service recovery, enlarged retry button, refresh focus retention, login visibility, same-origin sign-in, network/key render, actual scoped membership reads, reviewed manual grant/cancel/unchecked rejection, cancel/confirmed removal and refresh, lost-committed-response inspection, stale row/confirmation guard, HTML-as-text, empty grants, failed-read clear/retry, invalid-response handling, same-network out-of-order reads, network-switch/logout late-result suppression, expiry boundaries, sign-out, cleared populated private UI, delayed-refresh suppression and logged-out token replay and non-authorizing device-request guidance');
 }finally{ws?.close();await Promise.all([stopChild(chrome),stopChild(control)]);rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100});}
