@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -131,6 +132,21 @@ func listenSessionMode(listener net.Listener, name string, budget time.Duration,
 	return mux, nil
 }
 
+// sessionReceiveQuota sizes the cumulative limit on <state>/received-files
+// from MNET_RECEIVE_QUOTA_MIB (whole mebibytes, 1 to 1048576). Empty selects
+// the default. A value that is not such a size is reported and also leaves the
+// default in force: a typing mistake must not remove the limit.
+func sessionReceiveQuota(value string) (*session.ReceiveQuota, error) {
+	if value == "" {
+		return &session.ReceiveQuota{}, nil
+	}
+	mib, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || mib < 1 || mib > 1<<20 || strconv.FormatInt(mib, 10) != value {
+		return &session.ReceiveQuota{}, fmt.Errorf("MNET_RECEIVE_QUOTA_MIB must be a whole number of mebibytes from 1 to 1048576; keeping the default %d MiB", session.DefaultReceiveQuotaBytes>>20)
+	}
+	return &session.ReceiveQuota{Bytes: mib << 20}, nil
+}
+
 // runSessionHost waits for the mesh to come up, then hosts remote
 // sessions on the node's mesh IP. autoAccept is required: a headless
 // daemon cannot prompt, so hosting without it refuses every session
@@ -151,6 +167,11 @@ func runSessionHostWithUI(owner *sessionHostOwner, d *daemon.Daemon, stateDir st
 	}()
 	var attendedBusy atomic.Bool
 	audit := &sessionLogger{path: filepath.Join(stateDir, "sessions.jsonl")}
+	// One quota for every session of this host: they share one directory.
+	receiveQuota, err := sessionReceiveQuota(os.Getenv("MNET_RECEIVE_QUOTA_MIB"))
+	if err != nil {
+		log.Printf("mnetd: session host: %v", err)
+	}
 	var ip string
 	for {
 		st := d.Status()
@@ -307,7 +328,7 @@ func runSessionHostWithUI(owner *sessionHostOwner, d *daemon.Daemon, stateDir st
 			}
 		}
 		h := session.ServeHostWithOptions(m, cap, inj, 8, session.HostOptions{
-			FileDir: filepath.Join(stateDir, "received-files"), Recorder: rec, Authorized: authorized,
+			FileDir: filepath.Join(stateDir, "received-files"), FileQuota: receiveQuota, Recorder: rec, Authorized: authorized,
 		})
 		log.Printf("mnetd: session started for %s (%s)", viewer, viewerIP)
 		audit.log(sessionAudit{Event: "accept", Viewer: viewer, SourceIP: viewerIP, Reason: recPath})

@@ -137,6 +137,16 @@ The receive filesystem must support hard links for atomic publication;
 an unsupported filesystem fails the transfer instead of falling back to
 an unsafe overwrite. This is not a resumable-transfer implementation.
 
+The headless desktop host also bounds what `<state>/received-files` may
+hold in total: 4GiB and 10000 entries by default, across every session of
+that host. `MNET_RECEIVE_QUOTA_MIB` (whole mebibytes, 1 to 1048576) sets a
+different size; a value that is not such a number is logged and the default
+stays in force. The measure is the directory as it is when an offer arrives
+plus what already admitted transfers have yet to write, so an offer that
+would cross the limit is refused before anything is staged and removing
+received files makes room again. Other receivers keep only the per-file
+limit unless they are given a quota.
+
 Outbound frames have a 16MiB queue cap, excluding one in-flight write.
 Senders wait for capacity and wake on close. Weighted round-robin drains
 input, screen, chat and file classes so a busy screen cannot indefinitely
