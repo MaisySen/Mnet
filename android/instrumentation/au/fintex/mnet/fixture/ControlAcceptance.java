@@ -265,7 +265,7 @@ public class ControlAcceptance extends Instrumentation {
  };application.registerActivityLifecycleCallbacks(lifecycle);
  try{
   android.accessibilityservice.AccessibilityServiceInfo info=getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getServiceInfo();info.flags|=android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).setServiceInfo(info);
-  activity=startActivitySync(new Intent(getTargetContext(),MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));set(R.id.server_url,options.getString("server"));set(R.id.network_name,"control-acceptance");set(R.id.auth_key,options.getString("key"));set(R.id.device_name,"android-emulator");set(R.id.exit_node,"");
+  activity=startActivitySync(new Intent(getTargetContext(),MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));set(R.id.server_url,options.getString("server"));set(R.id.network_name,"control-acceptance");set(R.id.auth_key,options.getString("key"));set(R.id.device_name,"android-emulator");
   // This fixture does not drive Android's notification-permission prompt.
   getTargetContext().getSharedPreferences("mnet",0).edit().putBoolean("notifications_asked",true).commit();
   click(R.id.connect_button);vpnDisclosure(true,false);vpnConsent();await(this::up,"prerequisite-vpn-up");osVpnReady();

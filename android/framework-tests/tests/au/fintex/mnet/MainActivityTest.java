@@ -46,17 +46,37 @@ public class MainActivityTest {
   assertNull(Shadows.shadowOf(activity).getNextStartedService());
  }
  @Test public void keyboardOrderIsExplicitAndDoneNeverConnects()throws Exception{
-  int[] ids={R.id.server_url,R.id.network_name,R.id.auth_key,R.id.device_name,R.id.exit_node};
+  int[] ids={R.id.server_url,R.id.network_name,R.id.auth_key,R.id.device_name};
   for(int i=0;i<ids.length-1;i++){
    EditText input=activity.findViewById(ids[i]);
    assertEquals(ids[i+1],input.getNextFocusForwardId());
    assertEquals(android.view.inputmethod.EditorInfo.IME_ACTION_NEXT,input.getImeOptions()&android.view.inputmethod.EditorInfo.IME_MASK_ACTION);
   }
-  EditText last=activity.findViewById(R.id.exit_node);
+  EditText last=activity.findViewById(R.id.device_name);
+  assertEquals(android.view.inputmethod.EditorInfo.IME_ACTION_DONE,last.getImeOptions()&android.view.inputmethod.EditorInfo.IME_MASK_ACTION);
   last.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
   assertNull(Shadows.shadowOf(activity).getNextStartedService());
   assertFalse(activity.getSharedPreferences("mnet",0).getBoolean(MnetVpnService.VPN_DISCLOSURE_KEY,false));
   assertFalse(activity.getSharedPreferences("mnet",0).contains("network"));
+ }
+ // Sending internet traffic through another device does not exist. Nothing on the page asks about it.
+ @Test public void noFieldAsksAboutInternetThroughAnotherDeviceAndTheSavedValueIsEmptied()throws Exception{
+  ((Button)field("setupToggle")).performClick();
+  StringBuilder page=new StringBuilder();collectText(activity.findViewById(android.R.id.content),page);
+  assertFalse(page.toString(),page.toString().contains("through another device"));
+  assertFalse(page.toString(),page.toString().contains("last field"));
+  int inputs=0;for(android.view.View v:all(activity.findViewById(android.R.id.content)))if(v instanceof EditText)inputs++;
+  assertEquals("the setup form has a field beyond server, network, key and name",4,inputs);
+  // A value an earlier build saved would stop the VPN service from starting.
+  activity.getSharedPreferences("mnet",0).edit().putString("exitnode","left-by-an-earlier-build").commit();
+  acceptDisclosure();vpnAlreadyPermitted();((Button)activity.findViewById(R.id.connect_button)).performClick();
+  assertNotNull(Shadows.shadowOf(activity).getNextStartedService());
+  assertEquals("",activity.getSharedPreferences("mnet",0).getString("exitnode",null));
+ }
+ private static java.util.List<android.view.View> all(android.view.View root){
+  java.util.List<android.view.View> out=new java.util.ArrayList<>();out.add(root);
+  if(root instanceof android.view.ViewGroup){android.view.ViewGroup g=(android.view.ViewGroup)root;for(int i=0;i<g.getChildCount();i++)out.addAll(all(g.getChildAt(i)));}
+  return out;
  }
  @Test public void incompleteSetupFocusesMissingFieldWithoutConnecting()throws Exception{
   EditText missing=activity.findViewById(R.id.network_name);missing.setText("");

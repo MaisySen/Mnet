@@ -13,7 +13,7 @@ final class VpnStartupConfig {
             throw new IllegalArgumentException("Open Mnet and configure a control server and network before connecting.");
         }
         if (exitNode != null && !exitNode.trim().isEmpty()) {
-            throw new IllegalArgumentException("Mnet cannot send internet traffic through another device yet. Open Connection settings, clear the last field, then tap Connect.");
+            throw new IllegalArgumentException("Mnet cannot send internet traffic through another device yet. Open Mnet and tap Connect to connect without it.");
         }
         this.server = server.trim();
         this.network = network.trim();

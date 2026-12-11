@@ -446,7 +446,6 @@ public class MeshInstrumentation extends Instrumentation {
             set(R.id.network_name, "android-emulator");
             set(R.id.auth_key, options.getString("key"));
             set(R.id.device_name, "android-emulator");
-            set(R.id.exit_node, "");
             click(R.id.connect_button);
             vpnDisclosure(true, false);
             vpnConsent();

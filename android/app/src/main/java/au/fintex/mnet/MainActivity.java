@@ -25,7 +25,7 @@ import org.json.JSONObject;
 // shows the live connection status pushed by MnetVpnService.
 public class MainActivity extends Activity {
 
-    private EditText server, network, authKey, name, exitNode;
+    private EditText server, network, authKey, name;
     private Button toggle, detailsAction;
     private TextView detailsHeading;
     private TextView status, connectionTitle, connectionHint, technicalDetail;
@@ -140,11 +140,7 @@ public class MainActivity extends Activity {
         authKey.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
         name = field(setupFields, "This device name", R.string.name_hint);
         name.setId(R.id.device_name);
-        // Not supported: the VPN service refuses to start while this holds a value
-        // (VpnStartupConfig). The label says so instead of inviting an entry.
-        exitNode = field(setupFields, "Internet through another device (not available yet)", R.string.exitnode_hint);
-        exitNode.setId(R.id.exit_node);
-        EditText[] orderedFields = {server, network, authKey, name, exitNode};
+        EditText[] orderedFields = {server, network, authKey, name};
         for (int i = 0; i < orderedFields.length; i++) {
             EditText input = orderedFields[i];
             input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
@@ -152,8 +148,8 @@ public class MainActivity extends Activity {
         }
         // Keyboard Done finishes editing only. Connection still needs the
         // visible Review & connect action and existing disclosure/OS consent.
-        exitNode.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
-        exitNode.setOnEditorActionListener((input, action, event) -> {
+        name.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        name.setOnEditorActionListener((input, action, event) -> {
             if (action != android.view.inputmethod.EditorInfo.IME_ACTION_DONE) return false;
             android.view.inputmethod.InputMethodManager keyboard =
                     (android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
@@ -165,14 +161,13 @@ public class MainActivity extends Activity {
             authKey.setImeOptions(authKey.getImeOptions() |
                     android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         }
-        AppUi.text(setupFields, "Use details from your network administrator. Leave the last field empty: Mnet cannot send internet traffic through another device yet.", 13, AppUi.MUTED, false);
+        AppUi.text(setupFields, "Use details from your network administrator.", 13, AppUi.MUTED, false);
 
         SharedPreferences prefs = getSharedPreferences("mnet", MODE_PRIVATE);
         server.setText(prefs.getString("server", getString(R.string.server_default)));
         network.setText(prefs.getString("network", ""));
         authKey.setText(prefs.getString("authkey", ""));
         name.setText(DeviceName.fit(prefs.getString("name", android.os.Build.MODEL)));
-        exitNode.setText(prefs.getString("exitnode", ""));
         if (network.getText().toString().trim().isEmpty() || server.getText().toString().trim().isEmpty()) {
             toggle.setText("Set up connection");
         }
@@ -529,7 +524,9 @@ public class MainActivity extends Activity {
         String joinAs = DeviceName.fit(name.getText().toString());
         if (!joinAs.equals(name.getText().toString())) name.setText(joinAs);
         ed.putString("name", joinAs);
-        ed.putString("exitnode", exitNode.getText().toString().trim());
+        // Sending internet traffic through another device does not exist yet, and
+        // the VPN service refuses to start while a value is saved for it.
+        ed.putString("exitnode", "");
         ed.apply();
 
         Intent consent = VpnService.prepare(this);
