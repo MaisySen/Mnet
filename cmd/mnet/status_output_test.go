@@ -130,13 +130,13 @@ func TestHumanStatusWithoutMeshAddress(t *testing.T) {
 func TestHumanStatusShowsAPendingStartRetry(t *testing.T) {
 	var out bytes.Buffer
 	writeHumanStatus(&out, &daemon.Status{Status: "down", LastError: "up: join: control: request transport failed", StartRetry: &daemon.StartRetry{Attempt: 4, InSec: 7}})
-	want := "status:  down\nerror:   up: join: control: request transport failed\nretry:   start attempt 4 in 7s; the control plane was not reached (mnet down stops retrying)\n"
+	want := "status:  down\nerror:   up: join: control: request transport failed\nretry:   start attempt 4 in 7s (mnet down stops retrying)\n"
 	if out.String() != want {
 		t.Fatalf("pending retry:\n%s", out.String())
 	}
 	out.Reset()
 	writeHumanStatus(&out, &daemon.Status{Status: "down", LastError: "up: join: control: request transport failed", StartRetry: &daemon.StartRetry{Attempt: 2}})
-	if !strings.Contains(out.String(), "retry:   start attempt 2 now;") {
+	if !strings.Contains(out.String(), "retry:   start attempt 2 now (") {
 		t.Fatalf("due retry:\n%s", out.String())
 	}
 	out.Reset()

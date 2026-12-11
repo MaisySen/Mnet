@@ -231,7 +231,7 @@ func writeHumanStatus(out io.Writer, st *daemon.Status) {
 		if st.StartRetry.InSec > 0 {
 			when = fmt.Sprintf("in %ds", st.StartRetry.InSec)
 		}
-		fmt.Fprintf(out, "retry:   start attempt %d %s; the control plane was not reached (mnet down stops retrying)\n", st.StartRetry.Attempt, when)
+		fmt.Fprintf(out, "retry:   start attempt %d %s (mnet down stops retrying)\n", st.StartRetry.Attempt, when)
 	}
 	if st.Status == "down" {
 		return

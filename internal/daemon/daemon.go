@@ -13,6 +13,7 @@ import (
 	"log"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -412,6 +413,32 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 	return nil
 }
 
+// approvalPoll is how often a device waiting for approval asks for the answer.
+var approvalPoll = 3 * time.Second
+
+// rejoinPause is the wait after a re-join that failed.
+var rejoinPause = func(err error) time.Duration { return askedWait(err, 10*time.Second) }
+
+// controlWaitCap bounds a wait the control plane asks for with Retry-After.
+// The header comes from the network and must not park a device for a day.
+const controlWaitCap = 10 * time.Minute
+
+// askedWait is the caller's own wait, or the longer one the control plane
+// asked for with the reply that produced err, up to controlWaitCap.
+func askedWait(err error, own time.Duration) time.Duration {
+	asked := controlclient.RetryAfter(err)
+	if asked > controlWaitCap {
+		asked = controlWaitCap
+	}
+	if asked > own {
+		return asked
+	}
+	return own
+}
+
+// rejoinError prefixes a failed re-join in status until one succeeds.
+const rejoinError = "rejoin: "
+
 // errApprovalDenied ends an approval wait whose pending request no longer exists.
 var errApprovalDenied = errors.New("approval request was denied or removed on the control plane; start again to submit a new request")
 
@@ -450,6 +477,7 @@ func (d *Daemon) joinLocked(ctx context.Context, authKey string) error {
 	if err != nil {
 		return fmt.Errorf("join: %w", err)
 	}
+	d.clearErr(rejoinError) // the request was accepted; approval may still follow
 	d.mu.Lock()
 	d.state.NodeID = resp.NodeID
 	d.state.NodeToken = resp.NodeToken
@@ -474,12 +502,13 @@ func (d *Daemon) joinLocked(ctx context.Context, authKey string) error {
 	d.approvalURL = resp.ApprovalURL
 	d.mu.Unlock()
 	log.Printf("mnetd: waiting for approval; open the approval URL from local status")
+	pause := approvalPoll
 	for {
-		select {
-		case <-ctx.Done():
+		waitContext(ctx, pause)
+		if ctx.Err() != nil {
 			return ctx.Err()
-		case <-time.After(3 * time.Second):
 		}
+		pause = approvalPoll
 		st, err := (&controlclient.Client{Base: d.state.Server}).JoinStatus(ctx, resp.NodeID, resp.NodeToken)
 		if errors.Is(err, controlclient.ErrUnauthorized) {
 			// Deny deletes the pending request: its link is dead and no later
@@ -490,6 +519,8 @@ func (d *Daemon) joinLocked(ctx context.Context, authKey string) error {
 			return errApprovalDenied
 		}
 		if err != nil {
+			// A poll the control plane deferred names its own wait.
+			pause = askedWait(err, approvalPoll)
 			continue
 		}
 		if st.Approved {
@@ -537,12 +568,27 @@ func (d *Daemon) rejoin(ctx context.Context, refused *controlclient.Client) {
 	if err := d.joinLocked(ctx, d.state.AuthKey); err != nil {
 		if errors.Is(err, errApprovalDenied) {
 			d.rejoinDenied = true
-			d.setErr(fmt.Errorf("rejoin: %w", err))
+			d.setErr(fmt.Errorf(rejoinError+"%w", err))
 			return
 		}
-		log.Printf("mnetd: rejoin: %v", err)
-		waitContext(ctx, 10*time.Second)
+		if ctx.Err() != nil {
+			return // Down canceled the re-join; that is not a failure to show
+		}
+		// The node is running without authorization. Say why it cannot get
+		// it back; the control plane's reason names what the user can do.
+		d.setErr(fmt.Errorf(rejoinError+"%w", err))
+		waitContext(ctx, rejoinPause(err))
 	}
+}
+
+// clearErr stops showing a recurring operation's own earlier failure once it
+// recovered. Any other operation's error stays.
+func (d *Daemon) clearErr(prefix string) {
+	d.mu.Lock()
+	if strings.HasPrefix(d.lastErr, prefix) {
+		d.lastErr = ""
+	}
+	d.mu.Unlock()
 }
 
 func (d *Daemon) startDevice() error {

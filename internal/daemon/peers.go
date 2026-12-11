@@ -316,6 +316,7 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 			continue
 		}
 		if m.Self.Approved {
+			d.clearErr(rejoinError) // authorized again, with or without a re-join
 			d.applyMap(m)
 		} else {
 			d.denyMap(m)

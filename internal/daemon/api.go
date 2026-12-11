@@ -41,7 +41,8 @@ type Status struct {
 }
 
 // StartRetry describes the pending retry of a service start (mnetd -up) that
-// failed because the control plane was not reached. LastError holds why.
+// failed because the control plane was not reached or could not serve it
+// yet. LastError holds why.
 type StartRetry struct {
 	Attempt int   `json:"attempt"` // number of the attempt that runs next; the first retry is 2
 	InSec   int64 `json:"in_sec"`  // whole seconds until it starts, rounded up; 0 when due
@@ -216,7 +217,7 @@ func (d *Daemon) localAPIHandler(token string) http.Handler {
 // field names the current one; all fields are protected by d.mu.
 type startRetry struct {
 	cancel   chan struct{} // closed when Down, Close or an explicit Up ends it
-	failures int           // attempts that failed because the control plane was not reached
+	failures int           // attempts that failed without a decision from the control plane
 	next     time.Time     // when the next attempt starts
 }
 
@@ -242,8 +243,9 @@ func startRetryBackoff(failures int, jitter float64) time.Duration {
 // rather than returned, so local status and `mnet wait` can observe it.
 //
 // Nobody is present to run it again, so it is tried again here while the
-// only thing wrong is that the control plane was not reached. A refusal, a
-// denied approval, unusable configuration and local faults end it at once.
+// only thing wrong is that the control plane was not reached or asked the
+// device to come back later. A refusal, a denied approval, unusable
+// configuration and local faults end it at once.
 // One goroutine makes the attempts and waits between them on one timer, so
 // attempts never overlap. Down, Close and an explicit Up end it.
 func (d *Daemon) UpReported(server, network, nodeName, authKey string) {
@@ -339,8 +341,9 @@ func (d *Daemon) startOnce(req localUpRequest, generation uint64, own *startRetr
 }
 
 // failStart publishes a failed start. For a service start that failed only
-// because the control plane was not reached, the next attempt is scheduled
-// in the same step: status never shows that failure without its retry.
+// because the control plane was not reached or deferred it, the next attempt
+// is scheduled in the same step: status never shows that failure without
+// its retry.
 func (d *Daemon) failStart(err error, own *startRetry) (again bool) {
 	var wait time.Duration
 	d.mu.Lock()
@@ -352,6 +355,8 @@ func (d *Daemon) failStart(err error, own *startRetry) (again bool) {
 			if d.retryDelay != nil {
 				wait = d.retryDelay(own.failures)
 			}
+			// A control plane that answered "not now" said when to return.
+			wait = askedWait(err, wait)
 			own.next = time.Now().Add(wait)
 			again = true
 		} else {
@@ -360,7 +365,7 @@ func (d *Daemon) failStart(err error, own *startRetry) (again bool) {
 	}
 	d.mu.Unlock()
 	if again {
-		log.Printf("mnetd: %v; the control plane was not reached, trying again in %s", err, wait.Round(time.Second))
+		log.Printf("mnetd: %v; trying again in %s", err, wait.Round(time.Second))
 	} else {
 		log.Printf("mnetd: %v", err)
 	}
