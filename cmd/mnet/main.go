@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -97,7 +98,7 @@ func main() {
 		}
 		b, _ := json.Marshal(upFlags)
 		r, err := hc.Post(apiBase()+"/localapi/up", "application/json", bytes.NewReader(b))
-		must(err)
+		mustReach(err)
 		checkResponse(r)
 		r.Body.Close()
 		fmt.Println("starting up - watch `mnet status`")
@@ -124,7 +125,7 @@ func main() {
 	case "down":
 		noArguments(args)
 		r, err := hc.Post(apiBase()+"/localapi/down", "application/json", nil)
-		must(err)
+		mustReach(err)
 		checkResponse(r)
 		r.Body.Close()
 		fmt.Println("down")
@@ -207,7 +208,7 @@ The daemon (mnetd) must be running, as root or Administrator.
 
 func status(hc *http.Client) *daemon.Status {
 	r, err := hc.Get(apiBase() + "/localapi/status")
-	must(err)
+	mustReach(err)
 	defer r.Body.Close()
 	checkResponse(r)
 	var st daemon.Status
@@ -290,6 +291,26 @@ func ping(target string) {
 func noArguments(args []string) {
 	if len(args) != 1 {
 		fatal("usage: mnet " + args[0] + " (no arguments; put --state DIR before the command)")
+	}
+}
+
+// mustReach reports a failed local API request as a next step. The raw
+// transport error names an internal URL and socket and says nothing to do.
+func mustReach(err error) {
+	if err != nil {
+		fatal(daemonRequestError(err).Error())
+	}
+}
+
+func daemonRequestError(err error) error {
+	var timeout net.Error
+	switch {
+	case errors.Is(err, localapi.ErrCredential):
+		return errors.New("cannot read the local daemon capability; start mnetd, then run mnet as the same user with the same --state DIR")
+	case errors.As(err, &timeout) && timeout.Timeout():
+		return errors.New("local daemon did not answer in time; it may still be working, check mnet status")
+	default:
+		return errors.New("local daemon not reached; start mnetd (as root or Administrator), then run mnet with the same --state DIR")
 	}
 }
 
