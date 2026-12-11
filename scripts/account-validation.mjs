@@ -249,6 +249,11 @@ try{
  const deviceApprovalURL=process.env.MNET_DEVICE_APPROVAL_URL;
  if(!deviceApprovalURL)throw new Error('device approval fixture missing');
  await cdp('Page.navigate',{url:deviceApprovalURL});
+ // Opening the link only asks; the person must confirm in this browser.
+ await until(()=>js(`document.querySelector('h1')?.textContent==='Approve this device?'`),'device approval confirmation');
+ if(!await js(`document.body.textContent.includes('Opening this page does not approve anything') && document.querySelectorAll('form[method=post] button[type=submit]').length===1 && document.querySelector('form[method=post] button').getBoundingClientRect().height>=44`))throw new Error('approval confirmation lacks its single reachable confirm action or its non-approval statement');
+ await shot('device-approval-confirm');
+ await js(`document.querySelector('form[method=post] button').click()`);
  await until(()=>js(`document.querySelector('h1')?.textContent==='Device approved'`),'verified device approval success');
  if(!await js(`document.body.textContent.includes('does not confirm a live VPN connection') && !document.body.textContent.includes('This device is now on the mesh') && document.querySelector('b').textContent==='dev@fintex.au'`))throw new Error('approval success misstates connectivity or lost verified label');
  await shot('device-approved');

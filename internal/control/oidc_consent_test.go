@@ -94,3 +94,52 @@ func TestOIDCApprovalNeedsConfirmationFromTheSameBrowser(t *testing.T) {
 		t.Fatalf("confirmed approval: %d approved=%v", code, approved())
 	}
 }
+
+// Every response carries Referrer-Policy: no-referrer, and under that policy
+// a browser serializes the Origin of a form submission as "null". The
+// confirmation form would then be refused as cross-origin by the very check
+// that protects it. The confirmation page alone relaxes the policy to
+// same-origin, which keeps the real Origin on its own POST and still sends
+// no referrer to the identity provider.
+func TestOIDCConfirmationFormKeepsItsOriginInABrowser(t *testing.T) {
+	fake := newFakeOIDC(t, false)
+	ts, pw, _ := testEnvOIDCStore(t, fake)
+	admin := adminLogin(t, ts.URL, pw)
+	post(t, ts.URL+"/admin/api/networks", map[string]string{"name": "sso"}, map[string]string{"Cookie": admin.String()})
+	_, body := post(t, ts.URL+"/api/join", netmap.JoinRequest{Network: "sso", Name: "requested", PubKey: fakePubKey(0x52)}, nil)
+	var jr netmap.JoinResponse
+	if err := json.Unmarshal(body, &jr); err != nil || jr.ApprovalURL == "" {
+		t.Fatalf("join: %v %+v", err, jr)
+	}
+	resp, err := http.Get(jr.ApprovalURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if got := resp.Header.Get("Referrer-Policy"); resp.StatusCode != 200 || got != "same-origin" {
+		t.Fatalf("confirmation page status %d, Referrer-Policy %q; a browser would submit its form with Origin: null", resp.StatusCode, got)
+	}
+	// A submission that did arrive with the opaque origin stays refused.
+	req, err := http.NewRequest("POST", jr.ApprovalURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Origin", "null")
+	refused, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused.Body.Close()
+	if refused.StatusCode != http.StatusForbidden {
+		t.Fatalf("opaque-origin submission returned %d, want 403", refused.StatusCode)
+	}
+	// Other pages keep the stricter default.
+	other, err := http.Get(ts.URL + "/admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.Body.Close()
+	if got := other.Header.Get("Referrer-Policy"); got != "no-referrer" {
+		t.Fatalf("admin page Referrer-Policy %q, want no-referrer", got)
+	}
+}

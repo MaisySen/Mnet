@@ -102,6 +102,11 @@ func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 		action := "/oidc/start?" + url.Values{"node_id": {r.URL.Query().Get("node_id")}, "token": {r.URL.Query().Get("token")}}.Encode()
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		// Under the default no-referrer policy a browser submits this
+		// page's form with Origin: null, which the same-origin check on
+		// that POST refuses. same-origin keeps the real Origin on it
+		// and still sends nothing to the provider it redirects to.
+		w.Header().Set("Referrer-Policy", "same-origin")
 		fmt.Fprintf(w, deviceConfirmHTML, html.EscapeString(node.Name), html.EscapeString(networkName), html.EscapeString(action))
 		return
 	}
