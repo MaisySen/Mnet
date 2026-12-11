@@ -116,6 +116,13 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     public static boolean consentPending(String requestId) {
         return CONSENT.pending(requestId);
     }
+    // The ask broadcast reaches HostingActivity only while it is in front. Keep
+    // the unanswered request readable so a returning host can still decide.
+    private static volatile String[] lastAsk;
+    static String[] pendingSessionRequest() {
+        String[] ask = lastAsk;
+        return ask != null && CONSENT.pending(ask[1]) ? ask : null;
+    }
 
     private Node node;
     private MediaProjection projection;
@@ -363,6 +370,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             request = CONSENT.begin(this);
         }
         if (request == null) return false;
+        lastAsk = new String[]{peerNodeName, request.id};
         Intent ask = new Intent(ACTION_ASK).putExtra(EXTRA_PEER, peerNodeName)
                 .putExtra(EXTRA_REQUEST, request.id);
         ask.setPackage(getPackageName());

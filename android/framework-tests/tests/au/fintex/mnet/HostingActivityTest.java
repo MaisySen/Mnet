@@ -111,6 +111,34 @@ public class HostingActivityTest {
    assertNull("duplicate result reused projection",Shadows.shadowOf(activity).getNextStartedService());
   }finally{MnetVpnService.node=null;}
  }
+ // A host shares the screen from another app, so requests usually arrive while this page is paused.
+ @Test public void viewingRequestThatArrivedWhileAwayIsOfferedOnReturn()throws Exception{
+  org.robolectric.android.controller.ServiceController<HostSessionService> service=Robolectric.buildService(HostSessionService.class).create();
+  java.lang.reflect.Field running=HostSessionService.class.getDeclaredField("running");running.setAccessible(true);running.set(service.get(),true);
+  java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newSingleThreadExecutor();
+  try{
+   controller.pause();
+   java.util.concurrent.Future<Boolean> answer=worker.submit(()->service.get().acceptSession("fixture-peer"));
+   long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(2);boolean asked=false;
+   while(System.nanoTime()<deadline&&!asked){
+    for(Intent intent:Shadows.shadowOf(RuntimeEnvironment.getApplication()).getBroadcastIntents())if(HostSessionService.ACTION_ASK.equals(intent.getAction()))asked=true;
+    if(!asked)Thread.sleep(1);
+   }
+   assertTrue(asked);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertNull("paused page cannot show a dialog",ShadowAlertDialog.getLatestAlertDialog());
+   controller.resume();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();
+   assertNotNull("unanswered viewing request was never shown after returning",dialog);
+   assertEquals("Session request",Shadows.shadowOf(dialog).getTitle().toString());
+   assertTrue(Shadows.shadowOf(dialog).getMessage().toString().contains("fixture-peer"));
+   controller.pause();controller.resume();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertSame("one request, one dialog",dialog,ShadowAlertDialog.getLatestAlertDialog());
+   dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertTrue("answer after returning must reach the waiting viewer",answer.get(2,java.util.concurrent.TimeUnit.SECONDS));
+   controller.pause();controller.resume();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertSame("answered request must not be offered again",dialog,ShadowAlertDialog.getLatestAlertDialog());
+  }finally{worker.shutdownNow();service.destroy();}
+ }
 
  @Test public void projectionResultRequiresAndConsumesPendingStart()throws Exception{
   activity.onActivityResult(42,android.app.Activity.RESULT_OK,new Intent());

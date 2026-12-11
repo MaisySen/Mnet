@@ -38,19 +38,28 @@ public class HostingActivity extends Activity {
             if (HostSessionService.ACTION_LOG.equals(intent.getAction())) {
                 append(intent.getStringExtra(HostSessionService.EXTRA_LOG));
             } else if (HostSessionService.ACTION_ASK.equals(intent.getAction())) {
-                String peer = intent.getStringExtra(HostSessionService.EXTRA_PEER);
-                String requestId = intent.getStringExtra(HostSessionService.EXTRA_REQUEST);
-                if (!HostSessionService.consentPending(requestId)) return;
-                new AlertDialog.Builder(HostingActivity.this)
-                        .setTitle("Session request")
-                        .setMessage(peer + " wants to view this phone. Remote control stays off unless you approve it separately.")
-                        .setPositiveButton("Allow viewing", (d, w) -> HostSessionService.answerSession(requestId, true))
-                        .setNegativeButton("Refuse", (d, w) -> HostSessionService.answerSession(requestId, false))
-                        .setOnCancelListener(d -> HostSessionService.answerSession(requestId, false))
-                        .show();
+                showSessionRequest(intent.getStringExtra(HostSessionService.EXTRA_PEER),
+                        intent.getStringExtra(HostSessionService.EXTRA_REQUEST));
             }
         }
     };
+
+    private AlertDialog sessionRequest;
+    private String sessionRequestId;
+
+    // One dialog per exact request, whether it arrived live or while this page was away.
+    private void showSessionRequest(String peer, String requestId) {
+        if (!HostSessionService.consentPending(requestId)) return;
+        if (requestId.equals(sessionRequestId) && sessionRequest != null && sessionRequest.isShowing()) return;
+        sessionRequestId = requestId;
+        sessionRequest = new AlertDialog.Builder(HostingActivity.this)
+                .setTitle("Session request")
+                .setMessage(peer + " wants to view this phone. Remote control stays off unless you approve it separately.")
+                .setPositiveButton("Allow viewing", (d, w) -> HostSessionService.answerSession(requestId, true))
+                .setNegativeButton("Refuse", (d, w) -> HostSessionService.answerSession(requestId, false))
+                .setOnCancelListener(d -> HostSessionService.answerSession(requestId, false))
+                .show();
+    }
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -230,11 +239,20 @@ public class HostingActivity extends Activity {
         VpnPlatform.registerPrivateReceiver(this, receiver, f);
         starting = false;
         refreshHostingState();
+        String[] missed = HostSessionService.pendingSessionRequest();
+        if (missed != null) showSessionRequest(missed[0], missed[1]);
     }
 
     @Override
     protected void onPause() {
         unregisterReceiver(receiver);
         super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        // Dismissing is not an answer: the recreated page offers the same request again.
+        if (sessionRequest != null) sessionRequest.dismiss();
+        super.onDestroy();
     }
 }
