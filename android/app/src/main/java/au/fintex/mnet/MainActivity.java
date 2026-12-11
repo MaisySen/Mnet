@@ -323,6 +323,15 @@ public class MainActivity extends Activity {
             connectionHint.setText("Joining your private network...");
             status.setText("Joining...");
             startService(new Intent(this, MnetVpnService.class));
+        } else if (req == 1 && res != RESULT_OK) {
+            // A refused prompt, and a prompt Android closed because another VPN
+            // is locked on, both arrive here. Do not leave the tap unanswered.
+            awaitingService = true;
+            connected = false;
+            toggle.setText("Connect");
+            connectionTitle.setText("Not connected");
+            connectionHint.setText("Android VPN permission was not granted, so Mnet stayed disconnected. Tap Connect to try again. "
+                    + "If no prompt appeared, another VPN set to always-on in Android Settings may be blocking it.");
         }
     }
 
@@ -394,8 +403,9 @@ public class MainActivity extends Activity {
         }
     }
 
-    // Set by a connect this page just sent: the cached status is older than it
-    // until the service reports again or this page has been away.
+    // Set by a connect this page just sent, or a VPN prompt that was just
+    // refused: the cached status is older than what the page now shows, until
+    // the service reports again or this page has been away.
     private boolean awaitingService;
 
     @Override

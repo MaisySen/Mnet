@@ -199,6 +199,21 @@ public class MainActivityTest {
   assertEquals("setup form collapsed while it was being filled in",android.view.View.VISIBLE,((android.view.View)field("setupFields")).getVisibility());
   assertEquals("Hide connection settings",((Button)field("setupToggle")).getText().toString());
  }
+ @Test public void refusedVpnPermissionIsExplainedAndRetryStaysAvailable()throws Exception{
+  acceptDisclosure();
+  activity.onActivityResult(1,android.app.Activity.RESULT_CANCELED,null);
+  assertNull(Shadows.shadowOf(activity).getNextStartedService());assertFalse((Boolean)field("connected"));
+  assertEquals("Not connected",text("connectionTitle"));
+  assertTrue("refusal left no explanation",text("connectionHint").contains("VPN permission"));
+  Button toggle=activity.findViewById(R.id.connect_button);assertTrue(toggle.isEnabled());assertEquals("Connect",toggle.getText().toString());
+  // Android delivers the result just before the page resumes behind its prompt.
+  try{
+   MnetVpnService.lastStatus="{\"status\":\"down\"}";
+   controller.pause();activity.onActivityResult(1,android.app.Activity.RESULT_CANCELED,null);controller.resume();
+   assertTrue("explanation replaced as soon as the page returned",text("connectionHint").contains("VPN permission"));
+   status("down",false);assertEquals("Connect when you are ready.",text("connectionHint"));
+  }finally{MnetVpnService.lastStatus=null;}
+ }
  @Test public void privacySupportRequiresUserActionAndDoesNotAttachSecrets() {
   ((Button)activity.findViewById(R.id.privacy_support_button)).performClick();
   android.app.AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
