@@ -405,8 +405,21 @@ public class MnetVpnService extends VpnService {
             broadcast("{\"status\":\"down\",\"failure\":" + JSONObject.quote(failure == null ? "other" : failure)
                     + ",\"last_error\":" + JSONObject.quote(VpnPlatform.withoutAddresses(lastError))
                     + (approvalUrl == null ? "" : ",\"approval_url\":" + JSONObject.quote(approvalUrl)) + "}");
-        } else {
+        } else if (!endedWithReason(lastStatus)) {
             broadcast("{\"status\":\"down\"}");
+        }
+    }
+
+    // A run that ended with a reason has already said it is down. Android
+    // destroys the stopped service next, and a bare "down" from that teardown
+    // would replace the reason before the person has read it.
+    private static boolean endedWithReason(String json) {
+        if (json == null) return false;
+        try {
+            JSONObject st = new JSONObject(json);
+            return "down".equals(st.optString("status")) && !st.optString("last_error").isEmpty();
+        } catch (Exception unreadable) {
+            return false;
         }
     }
 

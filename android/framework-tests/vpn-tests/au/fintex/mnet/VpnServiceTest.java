@@ -141,6 +141,17 @@ public class VpnServiceTest {
   String last=MnetVpnService.lastStatus();assertNotNull("no status kept for a returning page",last);
   assertTrue(last.contains("\"status\":\"down\""));assertTrue(last.contains("fixture join refused"));assertFalse(MnetVpnService.lastAlwaysOn());
  }
+ // A refused join stops the service, and Android then destroys it. That
+ // teardown must not replace the reason with a bare "down": the page would
+ // show "Not connected" and never say why.
+ @Test public void reasonForAFailedJoinSurvivesTheServiceBeingDestroyed()throws Exception{
+  configure();mobile.Mobile.factory=()->new mobile.Node(){@Override public String prepare(String a,String b,String c,String d){throw new IllegalStateException("fixture join refused");}};
+  service.onStartCommand(null,0,1);awaitWorker();
+  assertTrue(lastPublished().contains("fixture join refused"));
+  service.onDestroy();awaitWorker();
+  assertTrue("the last broadcast lost the reason: "+lastPublished(),lastPublished().contains("fixture join refused"));
+  assertTrue("the kept status lost the reason",MnetVpnService.lastStatus().contains("fixture join refused"));
+ }
  // Go's Prepare blocks until an administrator approves this device (or 90 seconds pass).
  @Test public void approvalWaitIsPublishedWhilePreparationBlocks()throws Exception{
   configure();java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(1),release=new java.util.concurrent.CountDownLatch(1);
