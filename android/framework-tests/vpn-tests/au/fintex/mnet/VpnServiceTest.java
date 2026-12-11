@@ -126,6 +126,53 @@ public class VpnServiceTest {
   String last=MnetVpnService.lastStatus();assertNotNull("no status kept for a returning page",last);
   assertTrue(last.contains("\"status\":\"down\""));assertTrue(last.contains("fixture join refused"));assertFalse(MnetVpnService.lastAlwaysOn());
  }
+ // Go's Prepare blocks until an administrator approves this device (or 90 seconds pass).
+ @Test public void approvalWaitIsPublishedWhilePreparationBlocks()throws Exception{
+  configure();java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(1),release=new java.util.concurrent.CountDownLatch(1);
+  mobile.Node waiting=new mobile.Node(){
+   @Override public String prepare(String a,String b,String c,String d){entered.countDown();try{if(!release.await(5,java.util.concurrent.TimeUnit.SECONDS))throw new AssertionError("release timed out");}catch(InterruptedException e){throw new AssertionError(e);}return "100.64.0.2";}
+   @Override public String status(){return "{\"status\":\"waiting-approval\",\"approval_url\":\"https://control.invalid/approve/fixture\"}";}
+   @Override public void start(long fd,String a,String b,String c,String d){throw new IllegalStateException("fixture ends after preparation");}
+  };
+  mobile.Mobile.factory=()->waiting;
+  try{
+   service.onStartCommand(null,0,1);assertTrue(entered.await(5,java.util.concurrent.TimeUnit.SECONDS));
+   assertTrue("approval link never reached the page while the join waited",awaitPublished("https://control.invalid/approve/fixture"));
+   assertTrue(MnetVpnService.lastStatus().contains("waiting-approval"));
+  }finally{release.countDown();awaitWorker();}
+  assertTrue("an in-progress status followed the final one",lastPublished().contains("\"status\":\"down\""));
+  assertTrue(lastPublished().contains("fixture ends after preparation"));assertFalse("approved join kept the approval link",lastPublished().contains("approval_url"));
+ }
+ @Test public void approvalTimeoutKeepsTheLinkAndSaysWhatToDo()throws Exception{
+  configure();java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(1),release=new java.util.concurrent.CountDownLatch(1);
+  mobile.Node waiting=new mobile.Node(){
+   @Override public String prepare(String a,String b,String c,String d){entered.countDown();try{if(!release.await(5,java.util.concurrent.TimeUnit.SECONDS))throw new AssertionError("release timed out");}catch(InterruptedException e){throw new AssertionError(e);}throw new IllegalStateException("join: context deadline exceeded");}
+   @Override public String status(){return "{\"status\":\"waiting-approval\",\"approval_url\":\"https://control.invalid/approve/fixture\"}";}
+  };
+  mobile.Mobile.factory=()->waiting;
+  try{service.onStartCommand(null,0,1);assertTrue(entered.await(5,java.util.concurrent.TimeUnit.SECONDS));assertTrue(awaitPublished("approve/fixture"));}
+  finally{release.countDown();awaitWorker();}
+  org.json.JSONObject last=new org.json.JSONObject(lastPublished());
+  assertEquals("down",last.getString("status"));assertEquals("https://control.invalid/approve/fixture",last.getString("approval_url"));
+  assertTrue(last.getString("last_error"),last.getString("last_error").contains("not approved in time"));
+  assertFalse("engine jargon shown instead of the cause",last.getString("last_error").contains("deadline"));
+ }
+ @Test public void disconnectDuringApprovalWaitEndsWithDown()throws Exception{
+  configure();java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(1),release=new java.util.concurrent.CountDownLatch(1);
+  mobile.Node waiting=new mobile.Node(){
+   @Override public String prepare(String a,String b,String c,String d){entered.countDown();try{release.await(5,java.util.concurrent.TimeUnit.SECONDS);}catch(InterruptedException e){throw new AssertionError(e);}return "100.64.0.2";}
+   @Override public String status(){return "{\"status\":\"waiting-approval\",\"approval_url\":\"https://control.invalid/approve/fixture\"}";}
+   @Override public void start(long fd,String a,String b,String c,String d){throw new AssertionError("canceled worker must not start tunnel");}
+  };
+  mobile.Mobile.factory=()->waiting;
+  try{
+   service.onStartCommand(null,0,1);assertTrue(entered.await(5,java.util.concurrent.TimeUnit.SECONDS));assertTrue(awaitPublished("approve/fixture"));
+   service.onStartCommand(new Intent().setAction("disconnect"),0,2);
+   Thread.sleep(1200);
+   assertEquals("{\"status\":\"down\"}",lastPublished());assertEquals("{\"status\":\"down\"}",MnetVpnService.lastStatus());
+  }finally{release.countDown();awaitWorker();}
+  assertEquals("{\"status\":\"down\"}",lastPublished());
+ }
  @Test public void manualNotificationHasDisconnectAndActionStops()throws Exception{
   Notification n=notification();assertNotNull(n.actions);assertEquals(1,n.actions.length);
   Intent action=Shadows.shadowOf(n.actions[0].actionIntent).getSavedIntent();assertEquals("disconnect",action.getAction());

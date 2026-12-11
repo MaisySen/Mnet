@@ -92,6 +92,8 @@ public class MnetVpnService extends VpnService {
 
     private void runMesh(VpnWorkerGate.Ticket run) {
         Node localNode = null;
+        // Set while the join is waiting for an administrator to approve this device.
+        java.util.concurrent.atomic.AtomicReference<String> approval = new java.util.concurrent.atomic.AtomicReference<>();
         try {
             SharedPreferences prefs = getSharedPreferences("mnet", MODE_PRIVATE);
             VpnStartupConfig config = new VpnStartupConfig(
@@ -113,7 +115,7 @@ public class MnetVpnService extends VpnService {
                 sharedNode = localNode;
             }
             Log.i(TAG, "preparing private mesh connection");
-            String ipv4 = localNode.prepare(server, network, name, authKey);
+            String ipv4 = prepareWithStatus(run, localNode, server, network, name, authKey, approval);
             if (!WORKERS.active(run)) return;
             Log.i(TAG, "mesh preparation complete");
 
@@ -139,8 +141,11 @@ public class MnetVpnService extends VpnService {
             if (WORKERS.active(run)) broadcastLoop(run, localNode);
         } catch (Exception e) {
             String msg = e.getMessage() == null ? e.toString() : e.getMessage();
+            String link = approval.get();
+            // The engine gives up waiting after 90 seconds. Say so, and keep the link.
+            if (link != null) msg = "This device was not approved in time. Ask your network administrator to approve it, then connect again.";
             Log.e(TAG, "mesh failed; details stay in private app status");
-            if (WORKERS.active(run)) stopMesh(msg);
+            if (WORKERS.active(run)) stopMesh(msg, link);
         } finally {
             try {
                 if (localNode != null) localNode.close();
@@ -152,6 +157,52 @@ public class MnetVpnService extends VpnService {
                 }
                 WORKERS.finish(run);
             }
+        }
+    }
+
+    // Prepare blocks until the control server answers, and for up to 90 seconds
+    // while an administrator approves this device. Publish the engine's own
+    // state meanwhile, or "approval needed" and its link never reach the page.
+    private String prepareWithStatus(VpnWorkerGate.Ticket run, Node preparing, String server, String network,
+            String name, String authKey, java.util.concurrent.atomic.AtomicReference<String> approval) throws Exception {
+        java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean();
+        Thread status = new Thread(() -> {
+            try {
+                while (!done.get()) {
+                    String json = preparing.status();
+                    JSONObject st = new JSONObject(json);
+                    String link = st.optString("approval_url");
+                    if (!link.isEmpty()) approval.set(link);
+                    // "down" is this service's own final word, never an interim one.
+                    if (!"down".equals(st.optString("status")) && !publishActive(run, done, json)) return;
+                    Thread.sleep(1000);
+                }
+            } catch (Exception stopped) {
+            }
+        }, "mnet-vpn-status");
+        status.start();
+        try {
+            String ipv4 = preparing.prepare(server, network, name, authKey);
+            approval.set(null);
+            return ipv4;
+        } finally {
+            done.set(true);
+            status.interrupt();
+            try {
+                status.join(2000);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    // Publishing shares the service lock with cancellation, so an in-progress
+    // status can never be sent after the final "down" of the same run.
+    private boolean publishActive(VpnWorkerGate.Ticket run, java.util.concurrent.atomic.AtomicBoolean done, String json) {
+        synchronized (this) {
+            if (!WORKERS.active(run) || (done != null && done.get())) return false;
+            broadcast(json);
+            return true;
         }
     }
 
@@ -168,7 +219,7 @@ public class MnetVpnService extends VpnService {
 
     private void broadcastLoop(VpnWorkerGate.Ticket run, Node localNode) throws Exception {
         while (WORKERS.active(run)) {
-            broadcast(checkedConnectionStatus(localNode.status()));
+            if (!publishActive(run, null, checkedConnectionStatus(localNode.status()))) return;
             try {
                 Thread.sleep(1000);
             } catch (InterruptedException ignored) {
@@ -214,12 +265,16 @@ public class MnetVpnService extends VpnService {
     }
 
     private void stopMesh() {
-        stopMesh(null);
+        stopMesh(null, null);
+    }
+
+    private void stopMesh(String lastError) {
+        stopMesh(lastError, null);
     }
 
     // stopMesh tears the tunnel down. A failure reason is kept in the
     // final broadcast so the activity shows it instead of a bare down.
-    private void stopMesh(String lastError) {
+    private void stopMesh(String lastError, String approvalUrl) {
         Node stopping;
         synchronized (this) {
             WORKERS.cancel(ticket);
@@ -232,8 +287,8 @@ public class MnetVpnService extends VpnService {
         stopForeground(true);
         stopSelf();
         if (lastError != null) {
-            broadcast("{\"status\":\"down\",\"last_error\":"
-                    + JSONObject.quote(lastError) + "}");
+            broadcast("{\"status\":\"down\",\"last_error\":" + JSONObject.quote(lastError)
+                    + (approvalUrl == null ? "" : ",\"approval_url\":" + JSONObject.quote(approvalUrl)) + "}");
         } else {
             broadcast("{\"status\":\"down\"}");
         }

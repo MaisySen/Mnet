@@ -160,6 +160,11 @@ public class MainActivityTest {
   toggle.performClick();Intent stop=Shadows.shadowOf(activity).getNextStartedService();
   assertNotNull(stop);assertEquals("disconnect",stop.getAction());
  }
+ @Test public void engineStartupStateIsShownAsConnecting()throws Exception{
+  status("preparing",false);
+  assertEquals("Connecting",text("connectionTitle"));assertEquals("Disconnect",((Button)activity.findViewById(R.id.connect_button)).getText().toString());
+  assertTrue((Boolean)field("connected"));
+ }
  // Status broadcasts are not delivered while another app or a system dialog is in front.
  @Test public void statusMissedWhilePausedIsReadAgainOnReturn()throws Exception{
   status("up",false);assertEquals("Connected",text("connectionTitle"));
