@@ -21,7 +21,7 @@ sh scripts/verify.sh                 # everything this machine can run
 sh scripts/verify.sh --list          # step names, nothing runs
 sh scripts/verify.sh --only workflow,selftest,node,source   # seconds
 sh scripts/verify.sh --only go       # the Go gates, minutes
-sh scripts/verify.sh --device        # also the attached-phone acceptance
+sh scripts/verify.sh --device        # also the attached-phone acceptance; build the app first
 ```
 
 Every step ends as `PASS`, `FAIL` or `SKIPPED (reason)`. All steps run even after a failure. The last line is `RESULT: PASS` only when nothing failed and nothing was skipped; with skipped steps it is `RESULT: INCOMPLETE` and names how many were not verified. Any `FAIL`, or a run in which no step ran, exits non-zero. Logs stay in the directory printed in the summary.
@@ -39,7 +39,7 @@ Every step ends as `PASS`, `FAIL` or `SKIPPED (reason)`. All steps run even afte
 | `chrome` | Prototype, dashboard and account sign-in in real headless Chrome against local fixtures. | node, go, `google-chrome` or `CHROME_BIN` |
 | `x11` | `scripts/session-validation.sh` on a disposable display. | Linux, Xvfb, xsetroot, curl, jq |
 | `ios` | `scripts/test-ios-source.sh`, `scripts/test-ios-linked-build.sh`. | macOS with Xcode |
-| `device` | `scripts/samsung-device-acceptance.sh`, only with `--device`, the script present, and `adb devices` showing exactly one device in state `device`. | adb, one phone |
+| `device` | `scripts/samsung-device-acceptance.sh`, only with `--device`, the script present, `adb devices` showing exactly one device in state `device`, and an app file to install: `MNET_DEVICE_APK`, else `android/out/mnet.apk` from `sh android/build.sh`. The phone script's own options, such as `--replace-existing`, go in `MNET_DEVICE_OPTIONS`. | adb, one phone, a built app |
 
 `scripts/test-verify.sh` tests this entry point itself with fake steps and a fake adb; CI runs it.
 

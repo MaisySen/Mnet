@@ -124,7 +124,8 @@ needs() {
 }
 
 # The optional attached-phone acceptance. Another script owns the phone
-# steps; this only decides whether it may run.
+# steps; this only decides whether it may run, and hands it the app file to
+# install: MNET_DEVICE_APK, or the one android/build.sh leaves behind.
 device_step() {
     name=device:acceptance
     script=${MNET_DEVICE_ACCEPTANCE:-scripts/samsung-device-acceptance.sh}
@@ -165,7 +166,14 @@ device_step() {
         skip "$name" "need exactly one attached device in state \"device\"; adb shows $ready, and $other in another state"
         return 0
     fi
-    step "$name" env ANDROID_SERIAL="$serial" sh "$script"
+    apk=${MNET_DEVICE_APK:-android/out/mnet.apk}
+    if [ ! -r "$apk" ]; then
+        skip "$name" "no app file at $apk; build one with sh android/build.sh or set MNET_DEVICE_APK"
+        return 0
+    fi
+    # MNET_DEVICE_OPTIONS holds the phone script's own options, split on spaces.
+    # shellcheck disable=SC2086
+    step "$name" env ANDROID_SERIAL="$serial" sh "$script" ${MNET_DEVICE_OPTIONS:-} "$apk"
 }
 
 chrome_tool() {

@@ -141,6 +141,7 @@ device() {
     printf '%s\n' "$listing" >"$scratch/adb-listing"
     rm -f "$scratch/mark/device"
     verify MNET_VERIFY_ADB="$scratch/bin/adb" MNET_DEVICE_ACCEPTANCE="$scratch/acceptance.sh" \
+        MNET_DEVICE_APK="$scratch/app.apk" \
         ADB_LISTING="$scratch/adb-listing" MARK="$scratch/mark" sh scripts/verify.sh --only device "$@"
 }
 cat >"$scratch/bin/adb" <<'SH'
@@ -162,11 +163,20 @@ device "$one" --device
 exits 1
 has "SKIPPED  device:acceptance ($scratch/acceptance.sh is not in this tree)"
 
+# The stand-in refuses what the real runner refuses: a run with no readable
+# app file as its last word.
 cat >"$scratch/acceptance.sh" <<'SH'
 #!/bin/sh
+for last in "$@"; do :; done
+if [ $# -eq 0 ] || [ ! -r "$last" ]; then
+    printf 'REFUSED: no APK path given\n' >&2
+    exit 2
+fi
 printf '%s\n' "$ANDROID_SERIAL" >"$MARK/device"
+printf '%s\n' "$*" >"$MARK/device-arguments"
 exit "${ACCEPTANCE_STATUS:-0}"
 SH
+: >"$scratch/app.apk"
 
 verify MNET_VERIFY_ADB="$scratch/bin/mnet-no-such-adb" MNET_DEVICE_ACCEPTANCE="$scratch/acceptance.sh" \
     MARK="$scratch/mark" sh scripts/verify.sh --only device --device
@@ -191,9 +201,28 @@ device "$one" --device
 exits 0
 has 'PASS     device:acceptance'
 [ "$(cat "$scratch/mark/device")" = R58M000001 ] || fail 'the attached serial was not passed as ANDROID_SERIAL'
+[ "$(cat "$scratch/mark/device-arguments")" = "$scratch/app.apk" ] || fail 'the app file was not passed to the acceptance script'
+
+# The runner's own options go before the app file.
+printf '%s\n' "$one" >"$scratch/adb-listing"
+verify MNET_VERIFY_ADB="$scratch/bin/adb" MNET_DEVICE_ACCEPTANCE="$scratch/acceptance.sh" \
+    MNET_DEVICE_APK="$scratch/app.apk" MNET_DEVICE_OPTIONS='--replace-existing --vpn-wait 0' \
+    ADB_LISTING="$scratch/adb-listing" MARK="$scratch/mark" sh scripts/verify.sh --only device --device
+exits 0
+[ "$(cat "$scratch/mark/device-arguments")" = "--replace-existing --vpn-wait 0 $scratch/app.apk" ] || fail 'MNET_DEVICE_OPTIONS did not reach the acceptance script before the app file'
+
+# No app file: nothing to install, so nothing is verified, and the reason says how to get one.
+rm -f "$scratch/mark/device"
+verify MNET_VERIFY_ADB="$scratch/bin/adb" MNET_DEVICE_ACCEPTANCE="$scratch/acceptance.sh" \
+    MNET_DEVICE_APK="$scratch/no-such.apk" \
+    ADB_LISTING="$scratch/adb-listing" MARK="$scratch/mark" sh scripts/verify.sh --only device --device
+exits 1
+has "SKIPPED  device:acceptance (no app file at $scratch/no-such.apk; build one with sh android/build.sh or set MNET_DEVICE_APK)"
+[ ! -e "$scratch/mark/device" ] || fail 'acceptance ran with no app file'
 
 printf '%s\n' "$one" >"$scratch/adb-listing"
 verify MNET_VERIFY_ADB="$scratch/bin/adb" MNET_DEVICE_ACCEPTANCE="$scratch/acceptance.sh" ACCEPTANCE_STATUS=9 \
+    MNET_DEVICE_APK="$scratch/app.apk" \
     ADB_LISTING="$scratch/adb-listing" MARK="$scratch/mark" sh scripts/verify.sh --only device --device
 exits 1
 has 'FAIL     device:acceptance (exit 9)'
