@@ -29,6 +29,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -397,10 +398,14 @@ class Journey:
         code, text = self.phone.shell("am start -W -a android.intent.action.VIEW -d '%s' %s" % (link, PACKAGE))
         return code == 0 and 'Error' not in text
 
-    def joined(self, network, skip=()):
+    def joined(self, network):
         """The phone's node on network once it is approved and connected to the server."""
         for node in self.control.nodes(self.networks[network]):
-            if node['ipv4'] != self.peer.ip and node['id'] not in skip and node['approved'] and node['online']:
+            # The test device is on the first network only. Each network numbers its
+            # devices from the start, so the same address on the second is the phone.
+            if network == FIRST and node['ipv4'] == self.peer.ip:
+                continue
+            if node['approved'] and node['online']:
                 return node
         return None
 
@@ -642,6 +647,20 @@ class Journey:
         (self.output / 'summary.json').write_text(json.dumps(dict(facts, steps=self.results), indent=2) + '\n')
 
 
+def stop_on_signals():
+    """End the run through its cleanup on any request to stop.
+
+    Started in the background, a process ignores Ctrl-C's signal, and the
+    usual way to stop one would skip the cleanup and leave the test build,
+    the server and the test device behind.
+    """
+    def interrupt(number, frame):
+        raise KeyboardInterrupt
+
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, interrupt)
+
+
 def find_adb():
     if os.environ.get('ADB'):
         return os.environ['ADB']
@@ -724,6 +743,7 @@ def main(argv=None):
         journey.secrets.append(peer_key)
         journey.networks[FIRST] = first
         print('\nYou will be asked for each tap on a line that starts with ON THE PHONE. Keep the phone unlocked.\n')
+        stop_on_signals()
         started = time.strftime('%Y-%m-%dT%H:%M:%S%z')
         status = journey.run()
         control = peer = None  # stopped by the journey's cleanup

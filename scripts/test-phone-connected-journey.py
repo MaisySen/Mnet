@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import stat
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -225,8 +226,9 @@ class Case(unittest.TestCase):
     def connect(self, network, node_id, address):
         self.control.by_network['net-' + network].append(
             {'id': node_id, 'name': 'SM-S911B', 'ipv4': address, 'approved': True, 'online': True})
-        self.control.by_network['net-' + network].append(
-            {'id': 'peer', 'name': 'userspace-peer', 'ipv4': '100.64.0.1', 'approved': True, 'online': True})
+        if network == 'home':
+            self.control.by_network['net-' + network].append(
+                {'id': 'peer', 'name': 'userspace-peer', 'ipv4': '100.64.0.1', 'approved': True, 'online': True})
         state = self.state()
         if 'no-vpn' not in self.person:
             state['foreground'].append('MnetVpnService')
@@ -259,10 +261,10 @@ class Case(unittest.TestCase):
                 self.put(state)
         elif 'QR code' in ask and 'scan' in self.person:
             self.person.discard('scan')
-            self.connect('office', 'phone-2', '100.64.1.2')
+            self.connect('office', 'phone-2', '100.64.0.1')
         elif 'Join office?' in ask and 'join-second' in self.person and len(state['opened']) >= 2:
             self.person.discard('join-second')
-            self.connect('office', 'phone-2', '100.64.1.2')
+            self.connect('office', 'phone-2', '100.64.0.1')
 
     def everything_said_and_stored(self):
         stored = ''.join(path.read_text() for path in self.output.iterdir())
@@ -522,6 +524,22 @@ class Pieces(unittest.TestCase):
         cells = lines[2].split('▀')
         self.assertTrue(cells[4].endswith('\033[30;107m'))
         self.assertTrue(cells[5].endswith('\033[97;40m'))
+
+    def test_a_stop_signal_ends_the_run_through_its_cleanup(self):
+        import signal
+        before = {number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+        try:
+            # Started in the background, a process has SIGINT ignored, and SIGTERM would skip the cleanup.
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            journey_module.stop_on_signals()
+            for number in before:
+                with self.assertRaises(KeyboardInterrupt):
+                    os.kill(os.getpid(), number)
+                    time.sleep(0.5)
+        finally:
+            for number, handler in before.items():
+                signal.signal(number, handler)
+        self.assertIn('stop_on_signals()', (ROOT / 'scripts/phone-connected-journey.py').read_text().split('def main(')[1])
 
     def test_the_peer_is_started_view_only_and_only_for_this_script(self):
         source = (ROOT / 'scripts/phone-connected-journey.py').read_text()
