@@ -193,6 +193,35 @@ public class HostingActivityTest {
   }finally{worker.shutdownNow();service.destroy();}
  }
 
+ // A question nobody waits for any more must not stay up: answering it would do nothing.
+ @Test public void aViewingQuestionGoesAwayWhenItsRequestEnds()throws Exception{
+  org.robolectric.android.controller.ServiceController<HostSessionService> service=Robolectric.buildService(HostSessionService.class).create();
+  java.lang.reflect.Field running=HostSessionService.class.getDeclaredField("running");running.setAccessible(true);running.set(service.get(),true);
+  java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newSingleThreadExecutor();
+  HostSessionService.consentWaitMillis=1500;
+  try{
+   java.util.concurrent.Future<Boolean> answer=worker.submit(()->service.get().acceptSession("fixture-peer"));
+   long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(1);boolean asked=false;
+   while(System.nanoTime()<deadline&&!asked){
+    for(Intent intent:Shadows.shadowOf(RuntimeEnvironment.getApplication()).getBroadcastIntents())if(HostSessionService.ACTION_ASK.equals(intent.getAction()))asked=true;
+    if(!asked)Thread.sleep(1);
+   }
+   assertTrue(asked);
+   controller.pause();controller.resume();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();
+   assertNotNull("the question was never shown",dialog);
+   assertTrue(dialog.isShowing());
+   Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(500));
+   assertTrue("an open question went away",dialog.isShowing());
+   assertFalse("the wait ran out, so nobody may view",answer.get(5,java.util.concurrent.TimeUnit.SECONDS));
+   Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2));
+   assertFalse("the question stayed on screen after its request ended",dialog.isShowing());
+   controller.pause();controller.resume();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertSame("an ended request was offered again",dialog,ShadowAlertDialog.getLatestAlertDialog());
+   assertFalse(dialog.isShowing());
+  }finally{HostSessionService.consentWaitMillis=60000;worker.shutdownNow();service.destroy();}
+ }
+
  // The service raises a notification for a viewing request only while this page cannot show its dialog.
  @Test public void pageTellsTheServiceWhetherItCanShowARequest()throws Exception{
   java.lang.reflect.Field front=HostSessionService.class.getDeclaredField("pageInFront");front.setAccessible(true);

@@ -60,6 +60,23 @@ public class HostingActivity extends Activity {
                 .setNegativeButton("Refuse", (d, w) -> HostSessionService.answerSession(requestId, false))
                 .setOnCancelListener(d -> HostSessionService.answerSession(requestId, false))
                 .show();
+        watchSessionRequest(sessionRequest, requestId);
+    }
+
+    // A request ends without an answer from here too: the wait runs out, the
+    // viewer goes, or sharing stops. Its question must not stay on screen, where
+    // answering it would do nothing.
+    private void watchSessionRequest(AlertDialog dialog, String requestId) {
+        dialog.getWindow().getDecorView().postDelayed(new Runnable() {
+            @Override public void run() {
+                if (!dialog.isShowing()) return;
+                if (HostSessionService.consentPending(requestId)) {
+                    dialog.getWindow().getDecorView().postDelayed(this, 1000);
+                } else {
+                    dialog.dismiss();
+                }
+            }
+        }, 1000);
     }
 
     @Override
