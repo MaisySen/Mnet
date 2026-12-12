@@ -92,6 +92,30 @@ class Guards(unittest.TestCase):
         self.assertIn('registerDefaultNetworkCallback',observe)
         self.assertNotIn('bindProcessToNetwork',observe)
         self.assertEqual(1,source.count('watchDefaultNetwork();'))
+    def test_readiness_waits_for_android_and_the_first_lookup_is_still_one_try(self):
+        source=(ROOT / 'android/instrumentation/au/fintex/mnet/fixture/MeshInstrumentation.java').read_text()
+        ready=source.split('private void osVpnReady() throws Exception {')[1].split('private void hashRoundTrip()')[0]
+        # Both must hold: what the app can read, and what Android announced.
+        self.assertIn('cm.getActiveNetwork()',ready)
+        self.assertIn('if (!announcedAsMeshVpn(network)) return false;',ready)
+        self.assertNotIn('sleep(',ready)
+        self.assertLess(source.index('awaitAnnouncements();\n            click(R.id.connect_button);'),source.index('await(this::up, "initial-vpn-up");'))
+        # Waiting for the system is not a second chance for the lookup. It is
+        # sent once, waits five seconds, and a failure still fails the run.
+        gated=source.split('private void verifyDNSPreservingFailure() throws Exception {')[1].split('    private static final String[] DNS_COUNTS')[0]
+        self.assertEqual(1,gated.count('DNSProof.verify('))
+        self.assertLess(gated.index('DNSProof.verify('),gated.index('dnsFailures++;'))
+        self.assertLess(gated.index('dnsFailures++;'),gated.index('DNSProof.verifyConnectedContrast('))
+        for loop in ('for(;;)','while(','do{','retry'):
+            self.assertNotIn(loop,gated.split('catch(Exception failure)')[0])
+        self.assertIn('if(dnsFailures>0){checkpoint("dns-validation-failed");throw new IOException("DNS proof failed");}',source)
+        proof=(ROOT / 'android/instrumentation/au/fintex/mnet/fixture/DNSProof.java').read_text()
+        udp=proof.split('static void verify(String expected,android.net.Network network,String meshSource) throws Exception {')[1].split('phase="tcp";')[0]
+        self.assertEqual(1,udp.count('socket.send('))
+        self.assertEqual(1,udp.count('socket.receive('))
+        self.assertIn('socket.setSoTimeout(5000);',udp)
+        for loop in ('for(','while(','do{'):
+            self.assertNotIn(loop,udp)
     def test_real_consent_and_no_protection_disable(self):
         source = (ROOT / 'android/instrumentation/au/fintex/mnet/fixture/MeshInstrumentation.java').read_text()
         self.assertIn('com.android.vpndialogs', source)

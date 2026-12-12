@@ -256,6 +256,31 @@ public class MeshInstrumentation extends Instrumentation {
         try { return "up".equals(new JSONObject(MnetVpnService.currentNode().status()).optString("status")); }
         catch (Exception unavailable) { return false; }
     }
+    // What Android has announced to this app about its default network. On
+    // Android 14, getActiveNetwork() names the VPN about a tenth of a second
+    // before the system has installed the VPN's routing: a socket bound to
+    // that network in between is sent out of the underlying interface, where
+    // the mesh resolver does not exist (run 48927107689: the first lookup
+    // left on interface 16, the tunnel was 18, and the announcement came
+    // 100 ms later). The announcement is the system's own word that the
+    // network is in use, so readiness waits for it. The lookup that follows
+    // is unchanged: one query, five seconds, no second try.
+    private final java.util.Map<Long,boolean[]> announced=new java.util.HashMap<>();
+    private void awaitAnnouncements() {
+        getTargetContext().getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(new android.net.ConnectivityManager.NetworkCallback(){
+            private boolean[] entry(android.net.Network network){boolean[] seen=announced.get(network.getNetworkHandle());if(seen==null){seen=new boolean[2];announced.put(network.getNetworkHandle(),seen);}return seen;}
+            @Override public void onCapabilitiesChanged(android.net.Network network,android.net.NetworkCapabilities caps){synchronized(announced){entry(network)[0]=caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN);}}
+            @Override public void onLinkPropertiesChanged(android.net.Network network,android.net.LinkProperties props){
+                boolean mesh=false;mobile.Node node=MnetVpnService.currentNode();
+                if(node!=null)for(android.net.LinkAddress address:props.getLinkAddresses())mesh|=node.meshIPv4().equals(address.getAddress().getHostAddress());
+                synchronized(announced){entry(network)[1]=mesh;}
+            }
+            @Override public void onLost(android.net.Network network){synchronized(announced){announced.remove(network.getNetworkHandle());}}
+        });
+    }
+    private boolean announcedAsMeshVpn(android.net.Network network){
+        synchronized(announced){boolean[] seen=announced.get(network.getNetworkHandle());return seen!=null&&seen[0]&&seen[1];}
+    }
     private void osVpnReady() throws Exception {
         // Node.up is engine state. Android publishes the VPN network separately;
         // opening a socket before that can cache an underlay source address.
@@ -265,6 +290,7 @@ public class MeshInstrumentation extends Instrumentation {
             android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(network);
             android.net.LinkProperties props = cm.getLinkProperties(network);
             if (caps == null || props == null || !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) return false;
+            if (!announcedAsMeshVpn(network)) return false;
             String self = MnetVpnService.currentNode().meshIPv4();
             for (android.net.LinkAddress address : props.getLinkAddresses()) {
                 if (self.equals(address.getAddress().getHostAddress())) return true;
@@ -500,6 +526,7 @@ public class MeshInstrumentation extends Instrumentation {
             set(R.id.auth_key, options.getString("key"));
             set(R.id.device_name, "android-emulator");
             watchDefaultNetwork();
+            awaitAnnouncements();
             click(R.id.connect_button);
             vpnDisclosure(true, false);
             vpnConsent();

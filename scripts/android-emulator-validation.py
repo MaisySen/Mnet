@@ -425,7 +425,7 @@ def main():
             schemas = {
                 'capture_capability': {'available': bool, 'denied': bool},
                 'kernel_udp': {'readable': bool, 'InDatagrams': int, 'NoPorts': int, 'InErrors': int, 'RcvbufErrors': int, 'InCsumErrors': int},
-                'dns_wire': {'ms': int, 'outgoing': bool, 'ifindex': int, 'reply': bool, 'port': int, 'ip_checksum_ok': bool, 'udp_checksum_ok': bool, 'udp_checksum_present': bool, 'bytes': int},
+                'dns_wire': {'ms': int, 'outgoing': bool, 'ifindex': int, 'tunnel': bool, 'reply': bool, 'port': int, 'ip_checksum_ok': bool, 'udp_checksum_ok': bool, 'udp_checksum_present': bool, 'bytes': int},
                 'tcp_flow': {name: int for name in ('port', 'packets', 'payload_bytes', 'same_last_sequence', 'syn', 'fin', 'rst', 'zero_window', 'last_seq', 'last_ack', 'ifindex', 'first_ms', 'last_ms')},
                 'capture_closed': {'complete': bool, 'stats_readable': bool, 'capture_packets': int, 'capture_drops': int},
             }

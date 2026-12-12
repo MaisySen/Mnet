@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <linux/if_ether.h>
 #include <linux/if_packet.h>
+#include <net/if.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -41,7 +42,9 @@ static void observe(const unsigned char*p,size_t n,int outgoing,int ifindex){
  if(p[9]==17&&len>=20&&(u16(q)==53||u16(q+2)==53)&&u16(q+8)==0x4d4e&&dns_events<128){
   unsigned udp_len=u16(q+4);if(udp_len<20||udp_len>len)return;
   uint32_t pseudo=u16(p+12)+u16(p+14)+u16(p+16)+u16(p+18)+17+udp_len;
-  printf("{\"event\":\"dns_wire\",\"ms\":%ld,\"outgoing\":%s,\"ifindex\":%d,\"reply\":%s,\"port\":%u,\"ip_checksum_ok\":%s,\"udp_checksum_ok\":%s,\"udp_checksum_present\":%s,\"bytes\":%u}\n",ms(),outgoing?"true":"false",ifindex,(u16(q+10)&0x8000)?"true":"false",u16(q)==53?u16(q+2):u16(q),checksum(p,h,0)==0?"true":"false",checksum(q,udp_len,pseudo)==0?"true":"false",u16(q+6)?"true":"false",udp_len);dns_events++;fflush(stdout);
+  // Only whether the interface is a tunnel, never its name.
+  char name[IF_NAMESIZE];int tunnel=if_indextoname((unsigned)ifindex,name)&&!strncmp(name,"tun",3);
+  printf("{\"event\":\"dns_wire\",\"ms\":%ld,\"outgoing\":%s,\"ifindex\":%d,\"tunnel\":%s,\"reply\":%s,\"port\":%u,\"ip_checksum_ok\":%s,\"udp_checksum_ok\":%s,\"udp_checksum_present\":%s,\"bytes\":%u}\n",ms(),outgoing?"true":"false",ifindex,tunnel?"true":"false",(u16(q+10)&0x8000)?"true":"false",u16(q)==53?u16(q+2):u16(q),checksum(p,h,0)==0?"true":"false",checksum(q,udp_len,pseudo)==0?"true":"false",u16(q+6)?"true":"false",udp_len);dns_events++;fflush(stdout);
  }
  // Transfers are counted as they arrive, as before. Departures are only
  // looked at above, for where a lookup left.
