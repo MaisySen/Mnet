@@ -27,6 +27,7 @@ public class ControlAcceptance extends Instrumentation {
  private final org.json.JSONArray passedStages=new org.json.JSONArray();
  private volatile Activity resumedActivity;
  private Bundle options;private Activity activity;private String stage="created";private boolean consentClicked,entireScreenSelected;
+ private JSONObject tunnelDuringDial,peerDiagnostics;
  private interface Probe{boolean ready()throws Exception;}
  @Override public void onCreate(Bundle args){super.onCreate(args);options=args;start();}
     private void checkpoint(String label) throws Exception {
@@ -185,9 +186,35 @@ public class ControlAcceptance extends Instrumentation {
   synchronized(consent){Object request=field(consent,"current");return request!=null&&!(boolean)field(request,"resolved");}
  }
  private void admissionPending()throws Exception{
-  await(()->{String outcome=peer().optString("admission");
-   if(ControlAcceptanceState.admissionFailed(outcome)){stage="prerequisite-admission-"+outcome;throw new IllegalStateException("fixed admission outcome");}
+  await(()->{JSONObject status=peer();String outcome=status.optString("admission");
+   // The peer raises "diagnosing" once its one gated dial has failed. Up to
+   // then the tunnel flags describe that dial alone.
+   if(!status.optBoolean("diagnosing"))tunnelDuringDial=tunnel();
+   if(ControlAcceptanceState.admissionFailed(outcome)){peerDiagnostics=status.optJSONObject("diagnostics");stage="prerequisite-admission-"+outcome;throw new IllegalStateException("fixed admission outcome");}
    return consentPending();},"prerequisite-admission-request-pending");
+ }
+ private JSONObject tunnel(){try{return new JSONObject(MnetVpnService.currentNode().packetDiagnostics());}catch(Exception e){return null;}}
+ // Describes a failed admission for the job log. It runs after the outcome
+ // is fixed and cannot change it. Booleans, small integers and short fixed
+ // words only; the runner applies its own key allowlist before printing.
+ private String admissionDiagnostics(){
+  JSONObject out=new JSONObject();
+  try{
+   if(peerDiagnostics!=null)for(java.util.Iterator<String> keys=peerDiagnostics.keys();keys.hasNext();){
+    String key=keys.next();Object value=peerDiagnostics.get(key);
+    if(value instanceof Boolean||value instanceof Integer||(value instanceof String&&((String)value).matches("[a-z]{1,12}")))out.put("peer_"+key,value);
+   }
+   if(tunnelDuringDial!=null){out.put("phone_syn_during_dial",tunnelDuringDial.optBoolean("wrote_syn"));out.put("phone_synack_during_dial",tunnelDuringDial.optBoolean("read_synack"));}
+   JSONObject now=tunnel();
+   if(now!=null){out.put("phone_syn_at_end",now.optBoolean("wrote_syn"));out.put("phone_synack_at_end",now.optBoolean("read_synack"));out.put("phone_tun_read",now.optBoolean("read_packet"));out.put("phone_tun_write",now.optBoolean("wrote_packet"));}
+   org.json.JSONArray peers=new JSONObject(MnetVpnService.currentNode().status()).optJSONArray("peers");
+   out.put("phone_peer_count",peers==null?0:Math.min(peers.length(),9));
+   if(peers!=null&&peers.length()>0){JSONObject first=peers.getJSONObject(0);
+    out.put("phone_peer_online",first.optBoolean("online"));out.put("phone_peer_relay",first.optBoolean("relay"));
+    out.put("phone_peer_received",first.optLong("rx_bytes")>0);out.put("phone_peer_sent",first.optLong("tx_bytes")>0);
+    out.put("phone_handshake_age",(int)Math.max(-1,Math.min(first.optLong("last_handshake_ago_sec",-1),9999)));}
+  }catch(Exception e){try{out.put("phone_unavailable",true);}catch(Exception ignored){}}
+  return out.toString();
  }
  private boolean viewerBounds(Activity current)throws Exception{
   android.view.View status=(android.view.View)field(current,"controlStatus"),button=(android.view.View)field(current,"controlRequest");
@@ -274,5 +301,5 @@ public class ControlAcceptance extends Instrumentation {
   getTargetContext().getSharedPreferences("mnet",0).edit().putBoolean("notifications_asked",true).commit();
   click(R.id.connect_button);vpnDisclosure(true,false);vpnConsent();await(this::up,"prerequisite-vpn-up");osVpnReady();
   hostLeg();viewerLeg();stage="complete";result.putString("checks",passedStages.toString());result.putString("acceptance","passed");finish(Activity.RESULT_OK,result);
- }catch(Throwable e){result.putString("checks",passedStages.toString());result.putString("acceptance","failed");result.putString("stage",stage);finish(Activity.RESULT_CANCELED,result);}finally{application.unregisterActivityLifecycleCallbacks(lifecycle);}}
+ }catch(Throwable e){result.putString("checks",passedStages.toString());result.putString("acceptance","failed");result.putString("stage",stage);if(stage.startsWith("prerequisite-admission-"))result.putString("diagnostics",admissionDiagnostics());finish(Activity.RESULT_CANCELED,result);}finally{application.unregisterActivityLifecycleCallbacks(lifecycle);}}
 }

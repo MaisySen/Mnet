@@ -158,3 +158,51 @@ func TestTunnelReplyWriteFailureIsNotSuccess(t *testing.T) {
 		})
 	}
 }
+
+// The sticky flags are already set by the time anyone asks about a later
+// lookup. The counts must move by exactly one step per lookup so two readings
+// can say whether that lookup reached the resolver and was answered.
+func TestTunnelCountsDescribeOneLookup(t *testing.T) {
+	replies := make(chan []byte, 8)
+	raw := &testRawTUN{in: make(chan []byte, 1), done: make(chan struct{}), out: func(p []byte) { replies <- p }}
+	tunnel := NewTunnel(raw)
+	s, _ := New(LocalIPv4)
+	s.Update(testMap())
+	if err := tunnel.StartDNS(s, 1280); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tunnel.Read([][]byte{make([]byte, 2048)}, []int{0}, 0)
+	}()
+	t.Cleanup(func() { tunnel.Close(); <-done })
+	lookup := func() map[string]uint64 {
+		packet, _ := wireQuery(t, [4]byte{100, 64, 0, 1}, 40000)
+		raw.in <- packet
+		select {
+		case <-replies:
+		case <-time.After(2 * time.Second):
+			t.Fatal("no wire reply")
+		}
+		deadline := time.Now().Add(time.Second)
+		for {
+			c := tunnel.Counts()
+			if c["reply_written"] == c["udp_seen"] || time.Now().After(deadline) {
+				return c
+			}
+			runtime.Gosched()
+		}
+	}
+	if c := tunnel.Counts(); c["udp_seen"] != 0 || c["udp_received"] != 0 || c["udp_sent"] != 0 || c["reply_written"] != 0 {
+		t.Fatal("counts before any lookup: ", c)
+	}
+	for want := uint64(1); want <= 2; want++ {
+		c := lookup()
+		for _, key := range []string{"udp_seen", "udp_received", "udp_sent", "reply_written"} {
+			if c[key] != want {
+				t.Fatalf("after lookup %d, %s is %d", want, key, c[key])
+			}
+		}
+	}
+}

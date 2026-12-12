@@ -31,6 +31,8 @@ type fdTun struct {
 	readTCPSrc  atomic.Uint32
 	readTCPDst  atomic.Uint32
 	readSYN     atomic.Bool
+	readSYNACK  atomic.Bool // this device answered a connection opened from the mesh
+	wroteSYN    atomic.Bool // a connection opened from the mesh was handed to the OS
 	readFailed  atomic.Bool
 	writeFailed atomic.Bool
 }
@@ -66,12 +68,15 @@ func (t *fdTun) Write(bufs [][]byte, offset int) (int, error) {
 			return i, err
 		}
 		t.writes.Add(1)
+		if syn, ack := tcpOpening(b[offset:]); syn && !ack {
+			t.wroteSYN.Store(true)
+		}
 	}
 	return len(bufs), nil
 }
 
 func (t *fdTun) packetDiagnostics() string {
-	b, _ := json.Marshal(map[string]bool{"read_ipv4": t.readIPv4.Load(), "read_tcp": t.readTCP.Load(), "read_syn": t.readSYN.Load(), "read_packet": t.reads.Load() > 0, "wrote_packet": t.writes.Load() > 0, "read_failed": t.readFailed.Load(), "write_failed": t.writeFailed.Load()})
+	b, _ := json.Marshal(map[string]bool{"read_ipv4": t.readIPv4.Load(), "read_tcp": t.readTCP.Load(), "read_syn": t.readSYN.Load(), "read_synack": t.readSYNACK.Load(), "wrote_syn": t.wroteSYN.Load(), "read_packet": t.reads.Load() > 0, "wrote_packet": t.writes.Load() > 0, "read_failed": t.readFailed.Load(), "write_failed": t.writeFailed.Load()})
 	return string(b)
 }
 
@@ -136,6 +141,23 @@ func (t *fdTun) observePacket(packet []byte) {
 	if flags&2 != 0 && flags&16 == 0 {
 		t.readSYN.Store(true)
 	}
+	if flags&2 != 0 && flags&16 != 0 {
+		t.readSYNACK.Store(true)
+	}
+}
+
+// tcpOpening reports the SYN and ACK flags of an unfragmented IPv4 TCP
+// segment, and false for anything else.
+func tcpOpening(packet []byte) (syn, ack bool) {
+	if len(packet) < 20 || packet[0]>>4 != 4 || packet[9] != 6 {
+		return false, false
+	}
+	h := int(packet[0]&15) * 4
+	if h < 20 || len(packet) < h+20 || binary.BigEndian.Uint16(packet[6:8])&0x1fff != 0 {
+		return false, false
+	}
+	flags := packet[h+13]
+	return flags&2 != 0, flags&16 != 0
 }
 
 func (t *fdTun) packetEndpoints() (netip.Addr, netip.Addr) {

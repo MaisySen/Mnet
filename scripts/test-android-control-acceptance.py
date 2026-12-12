@@ -95,6 +95,36 @@ public class StateTest{
         layout=(ROOT/'android/framework-tests/layout-tests/au/fintex/mnet/LayoutRenderTest.java').read_text()
         self.assertIn('viewerControlCardReachableAtJourneySize',layout)
         self.assertIn('w320dp-h800dp-mdpi',layout)
+    def test_admission_diagnostics_are_an_allowlist_and_never_a_verdict(self):
+        import importlib.util
+        spec=importlib.util.spec_from_file_location('control_runner',RUNNER)
+        runner=importlib.util.module_from_spec(spec);spec.loader.exec_module(runner)
+        text=('INSTRUMENTATION_RESULT: stage=prerequisite-admission-tcp-dial-failed\n'
+              'INSTRUMENTATION_RESULT: diagnostics={"peer_dial_error":"timeout","peer_redial_seconds":17,'
+              '"peer_endpoint_before":"public","phone_syn_during_dial":false,"phone_handshake_age":3,'
+              '"peer_dial_error_text":"dial tcp 100.64.0.2:5909","key":"secret","peer_endpoint_at_failure":"203.0.113.9:41641",'
+              '"phone_peer_count":true,"peer_handshake_age_before":123456}\n')
+        self.assertEqual({'peer_dial_error':'timeout','peer_redial_seconds':17,'peer_endpoint_before':'public',
+                          'phone_syn_during_dial':False,'phone_handshake_age':3},runner.admission_diagnostics(text))
+        self.assertEqual({},runner.admission_diagnostics('INSTRUMENTATION_RESULT: diagnostics={not json}\n'))
+        self.assertEqual({},runner.admission_diagnostics('INSTRUMENTATION_RESULT: stage=complete\n'))
+        for kind in runner.DIAGNOSTICS.values():
+            self.assertTrue(kind in (bool,int) or all(word.isalpha() and word.islower() for word in kind))
+        # The description is printed after the verdict is fixed. Nothing reads
+        # it back, and the peer and the fixture record it only on a failure.
+        source=RUNNER.read_text()
+        self.assertLess(source.index("verdict = 'passed' if passed else"),source.index("summary['diagnostics'] = diagnostics"))
+        self.assertEqual(2,source.count('diagnostics = admission_diagnostics(text)')+source.count("summary['diagnostics'] = diagnostics"))
+        java=JAVA.read_text()
+        self.assertIn('if(stage.startsWith("prerequisite-admission-"))result.putString("diagnostics",admissionDiagnostics());',java)
+        self.assertEqual(1,java.count('result.putString("acceptance","passed")'))
+        peer=(ROOT/'cmd/mnetd/control_acceptance_test.go').read_text()
+        body=peer[peer.index('func (p *acceptancePeer) connectViewer()'):peer.index('func (p *acceptancePeer) describeDialFailure(')]
+        self.assertIn('context.WithTimeout(context.Background(), 8*time.Second)',body)
+        self.assertLess(body.index('p.describeDialFailure(err, before, target)'),body.index('p.setAdmission("tcp-dial-failed")'))
+        describe=peer[peer.index('func (p *acceptancePeer) describeDialFailure('):peer.index('func (p *acceptancePeer) hostListener()')]
+        self.assertNotIn('setAdmission',describe)
+        self.assertNotIn('p.mux',describe)
 
 if __name__ == '__main__':
     unittest.main()

@@ -22,22 +22,23 @@ import (
 
 // Status is the CLI's view of the daemon.
 type Status struct {
-	DNSPackets  map[string]bool `json:"dns_packets,omitempty"`
-	DNSFailure  string          `json:"dns_failure,omitempty"` // fixed non-secret failure category
-	DNSError    string          `json:"dns_error,omitempty"`
-	DNSReady    bool            `json:"dns_ready"`           // both listeners active, not end-to-end traffic proof
-	Interface   string          `json:"interface,omitempty"` // actual managed kernel device, not requested alias
-	Status      string          `json:"status"`              // down, preparing, joining, waiting-approval, up, key-expired
-	Version     string          `json:"version"`
-	Server      string          `json:"server,omitempty"`
-	Network     string          `json:"network,omitempty"`
-	NodeName    string          `json:"node_name,omitempty"`
-	IPv4        string          `json:"ipv4,omitempty"`
-	PublicKey   string          `json:"public_key,omitempty"`
-	ApprovalURL string          `json:"approval_url,omitempty"`
-	LastError   string          `json:"last_error,omitempty"`
-	StartRetry  *StartRetry     `json:"start_retry,omitempty"` // a failed start that will be tried again
-	Peers       []PeerStatus    `json:"peers,omitempty"`
+	DNSPackets  map[string]bool   `json:"dns_packets,omitempty"`
+	DNSCounts   map[string]uint64 `json:"dns_counts,omitempty"`  // packets per local DNS step; no names or addresses
+	DNSFailure  string            `json:"dns_failure,omitempty"` // fixed non-secret failure category
+	DNSError    string            `json:"dns_error,omitempty"`
+	DNSReady    bool              `json:"dns_ready"`           // both listeners active, not end-to-end traffic proof
+	Interface   string            `json:"interface,omitempty"` // actual managed kernel device, not requested alias
+	Status      string            `json:"status"`              // down, preparing, joining, waiting-approval, up, key-expired
+	Version     string            `json:"version"`
+	Server      string            `json:"server,omitempty"`
+	Network     string            `json:"network,omitempty"`
+	NodeName    string            `json:"node_name,omitempty"`
+	IPv4        string            `json:"ipv4,omitempty"`
+	PublicKey   string            `json:"public_key,omitempty"`
+	ApprovalURL string            `json:"approval_url,omitempty"`
+	LastError   string            `json:"last_error,omitempty"`
+	StartRetry  *StartRetry       `json:"start_retry,omitempty"` // a failed start that will be tried again
+	Peers       []PeerStatus      `json:"peers,omitempty"`
 }
 
 // StartRetry describes the pending retry of a start (mnetd -up or mnet up)
@@ -86,6 +87,7 @@ func (d *Daemon) Status() *Status {
 	st.DNSReady = d.dns != nil && d.dns.Ready()
 	if d.localDNS != nil {
 		st.DNSPackets = d.localDNS.Diagnostics()
+		st.DNSCounts = d.localDNS.Counts()
 	}
 	d.applyMu.Unlock()
 	// Device counters are later observations, but peer identities must belong to

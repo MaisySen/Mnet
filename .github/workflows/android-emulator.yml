@@ -91,8 +91,9 @@ jobs:
           MNET_ANDROID_BIN: ${{ runner.temp }}/mnet-android-bin
           MNET_ANDROID_ARTIFACTS: ${{ runner.temp }}/mnet-android-artifacts
         run: python3 scripts/android-emulator-validation.py
-      # The same two allowlisted files that are uploaded below, so the
+      # The same allowlisted text files that are uploaded below, so the
       # reason for a failure can be read in the log without a download.
+      # The two observation files are printed one row to a line.
       - name: show the allowlisted summary
         if: always()
         run: |
@@ -101,6 +102,14 @@ jobs:
             if [ -f "$file" ]; then
               echo "--- $name"
               cat "$file"
+              echo
+            fi
+          done
+          for name in kernel-observation.json app-socket-correlation.json; do
+            file="$RUNNER_TEMP/mnet-android-artifacts/$name"
+            if [ -f "$file" ]; then
+              echo "--- $name"
+              jq -c 'to_entries[] | .key as $k | if (.value | type) == "array" then .value[] | {($k): .} else {($k): .value} end' "$file" || cat "$file"
               echo
             fi
           done

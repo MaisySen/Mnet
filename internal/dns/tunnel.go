@@ -40,6 +40,8 @@ type Tunnel struct {
 	udpSeen          atomic.Bool
 	replyWritten     atomic.Bool
 	replyWriteFailed atomic.Bool
+	udpSeenCount     atomic.Uint64
+	replyCount       atomic.Uint64
 	pending          [][]byte // bounded DNS packets received while the first map is loading
 	closed           bool
 	once             sync.Once
@@ -130,6 +132,7 @@ func (t *Tunnel) StartDNS(s *Server, mtu int) error {
 				return
 			}
 			t.replyWritten.Store(true)
+			t.replyCount.Add(1)
 		}
 	}()
 	for _, data := range t.pending {
@@ -185,6 +188,7 @@ func (t *Tunnel) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 
 			if intercepted && len(packet) > 9 && packet[9] == 17 {
 				t.udpSeen.Store(true)
+				t.udpSeenCount.Add(1)
 			}
 			if intercepted && localDNSPacket(packet, [4]byte{198, 18, 0, 53}) {
 				if local != nil {
@@ -292,6 +296,23 @@ type limitedConn struct {
 func (c *limitedConn) Close() error { err := c.Conn.Close(); c.once.Do(c.release); return err }
 func localDNSDestination(p []byte) bool {
 	return len(p) >= 20 && p[0]>>4 == 4 && p[16] == 198 && p[17] == 18 && p[18] == 0 && p[19] == 53
+}
+
+// Counts says how many packets took each step of the local DNS path. The
+// booleans in Diagnostics stay set once anything has passed, and the engine's
+// own lookups pass at startup, so they cannot describe one later lookup. Two
+// readings of these counts can: no names, no addresses.
+func (t *Tunnel) Counts() map[string]uint64 {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	result := map[string]uint64{"udp_seen": t.udpSeenCount.Load(), "reply_written": t.replyCount.Load()}
+	if t.local == nil {
+		return result
+	}
+	stats := t.local.stack.Stats()
+	result["udp_received"] = stats.UDP.PacketsReceived.Value()
+	result["udp_sent"] = stats.UDP.PacketsSent.Value()
+	return result
 }
 
 // Diagnostics contains only packet-path booleans, never names or addresses.

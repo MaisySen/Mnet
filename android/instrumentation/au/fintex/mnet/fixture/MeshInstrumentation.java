@@ -62,6 +62,9 @@ public class MeshInstrumentation extends Instrumentation {
         dnsAttempts++;
         checkpoint("os-udp-tcp-dns");
         observeNetwork("dns-start");
+        // Read before the one gated lookup, so the reading at a failure says
+        // what that lookup did rather than what the engine's own did earlier.
+        long[] before=dnsCounts();
         try {
             DNSProof.verify(options.getString("peer"),getTargetContext().getSystemService(android.net.ConnectivityManager.class).getActiveNetwork(),MnetVpnService.currentNode().meshIPv4());
         } catch(Exception failure) {
@@ -72,8 +75,13 @@ public class MeshInstrumentation extends Instrumentation {
             try {
                 JSONObject state=new JSONObject(MnetVpnService.currentNode().status());
                 JSONObject packets=state.optJSONObject("dns_packets");
-                if(packets!=null)for(String key:new String[]{"reply_written","reply_write_failed","udp_seen","udp_received","udp_sent"})deferredDNS+=" attempt_"+key+"="+packets.optBoolean(key);
+                if(packets!=null)for(String key:new String[]{"reply_written","reply_write_failed","udp_seen","udp_received","udp_sent","udp_checksum_error","udp_malformed","udp_unknown_port","udp_buffer_error","udp_send_error","ip_invalid_source","ip_malformed"})deferredDNS+=" attempt_"+key+"="+packets.optBoolean(key);
             }catch(Exception ignored){deferredDNS+=" attemptSnapshotUnavailable=true";}
+            // Steps the local resolver path took between the start of the
+            // failed lookup and its timeout. Small counts only.
+            long[] failed=dnsCounts();
+            if(before==null||failed==null)deferredDNS+=" attemptCountsUnavailable=true";
+            else for(int i=0;i<DNS_COUNTS.length;i++)deferredDNS+=" attempt_during_"+DNS_COUNTS[i]+"="+Math.max(-1,Math.min(failed[i]-before[i],999));
             boolean freshConnectedPassed=false;
             try{
                 DNSProof.verifyConnectedContrast(options.getString("peer"),getTargetContext().getSystemService(android.net.ConnectivityManager.class).getActiveNetwork(),MnetVpnService.currentNode().meshIPv4());
@@ -87,6 +95,16 @@ public class MeshInstrumentation extends Instrumentation {
             }catch(Exception ignored){}
             deferredDNS+=" alternateUnconnectedPassed="+alternatePassed;
         }
+    }
+    private static final String[] DNS_COUNTS={"udp_seen","udp_received","udp_sent","reply_written"};
+    private long[] dnsCounts(){
+        try{
+            JSONObject counts=new JSONObject(MnetVpnService.currentNode().status()).optJSONObject("dns_counts");
+            if(counts==null)return null;
+            long[] values=new long[DNS_COUNTS.length];
+            for(int i=0;i<values.length;i++)values[i]=counts.optLong(DNS_COUNTS[i]);
+            return values;
+        }catch(Exception e){return null;}
     }
     @Override public void onCreate(Bundle args) { super.onCreate(args); options = args; start(); }
     private interface Probe { boolean ready() throws Exception; }

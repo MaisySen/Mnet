@@ -47,7 +47,7 @@ func TestFDTunPacketDiagnostics(t *testing.T) {
 	if err := json.Unmarshal([]byte(node.PacketDiagnostics()), &status); err != nil || !status["read_failed"] || !status["write_failed"] {
 		t.Fatal("error booleans wrong")
 	}
-	if len(status) != 7 {
+	if len(status) != 9 {
 		t.Fatal("unexpected diagnostics disclosure")
 	}
 }
@@ -73,5 +73,58 @@ func TestFDTunPacketClasses(t *testing.T) {
 	tun.observePacket(packet)
 	if !tun.readIPv4.Load() || !tun.readTCP.Load() || !tun.readSYN.Load() {
 		t.Fatal("valid TCP SYN class absent")
+	}
+	if tun.readSYNACK.Load() {
+		t.Fatal("an opening SYN was counted as an answer")
+	}
+	packet[33] = 18
+	tun.observePacket(packet)
+	if !tun.readSYNACK.Load() {
+		t.Fatal("the answer to an inbound connection was not seen")
+	}
+}
+
+// The two inbound-connection booleans tell a connection that never reached
+// this device from one the OS was given and did not answer.
+func TestFDTunSeesInboundConnectionOpenings(t *testing.T) {
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_DGRAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tun := newFDTun(fds[0], 1280)
+	defer tun.Close()
+	peer := os.NewFile(uintptr(fds[1]), "fixture-peer")
+	defer peer.Close()
+	segment := func(flags byte) []byte {
+		p := make([]byte, 44)
+		p[4], p[9], p[4+33] = 0x45, 0, flags
+		p[4+9] = 6
+		return p
+	}
+	for _, flags := range []byte{16, 18, 4} { // ACK, SYN-ACK, RST
+		if _, err := tun.Write([][]byte{segment(flags)}, 4); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if tun.wroteSYN.Load() {
+		t.Fatal("a segment that opens nothing was counted as an inbound connection")
+	}
+	fragment := segment(2)
+	fragment[4+7] = 1
+	udp := segment(2)
+	udp[4+9] = 17
+	for _, p := range [][]byte{fragment, udp, {0, 0, 0, 0, 0x45}} {
+		if _, err := tun.Write([][]byte{p}, 4); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if tun.wroteSYN.Load() {
+		t.Fatal("a non-TCP or fragmented packet was read as a TCP opening")
+	}
+	if _, err := tun.Write([][]byte{segment(2)}, 4); err != nil {
+		t.Fatal(err)
+	}
+	if !tun.wroteSYN.Load() {
+		t.Fatal("an inbound connection opening was not seen")
 	}
 }

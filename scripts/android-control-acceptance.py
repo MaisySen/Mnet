@@ -37,6 +37,45 @@ def wait(probe, seconds=90):
     raise RuntimeError('bounded prerequisite failed')
 
 
+# What a failed admission may say in the job log: the key, then the kind of
+# value it may carry. Anything else the fixture sends is dropped.
+ENDPOINTS = ('none', 'relay', 'loopback', 'private', 'public')
+DIAGNOSTICS = {
+    'peer_dial_error': ('timeout', 'refused', 'reset', 'unreachable', 'other'),
+    'peer_path_known': bool, 'peer_endpoint_before': ENDPOINTS, 'peer_endpoint_at_failure': ENDPOINTS,
+    'peer_handshake_age_before': int, 'peer_handshake_age_failure': int,
+    'peer_sent_during_dial': bool, 'peer_received_during_dial': bool, 'peer_received_before_dial': bool,
+    'peer_redial_seconds': int, 'peer_endpoint_at_redial': ENDPOINTS, 'peer_handshake_age_at_redial': int,
+    'phone_syn_during_dial': bool, 'phone_synack_during_dial': bool, 'phone_syn_at_end': bool,
+    'phone_synack_at_end': bool, 'phone_tun_read': bool, 'phone_tun_write': bool, 'phone_peer_count': int,
+    'phone_peer_online': bool, 'phone_peer_relay': bool, 'phone_peer_received': bool, 'phone_peer_sent': bool,
+    'phone_handshake_age': int, 'phone_unavailable': bool,
+}
+
+
+def admission_diagnostics(text):
+    import re
+    match = re.search(r'INSTRUMENTATION_RESULT: diagnostics=(\{[^\n]+\})', text)
+    if not match:
+        return {}
+    try:
+        sent = json.loads(match.group(1))
+    except ValueError:
+        return {}
+    if not isinstance(sent, dict):
+        return {}
+    kept = {}
+    for key, kind in DIAGNOSTICS.items():
+        value = sent.get(key)
+        if kind is bool and isinstance(value, bool):
+            kept[key] = value
+        elif kind is int and isinstance(value, int) and not isinstance(value, bool) and -1 <= value <= 9999:
+            kept[key] = value
+        elif isinstance(kind, tuple) and value in kind:
+            kept[key] = value
+    return kept
+
+
 def main():
     if os.environ.get('GITHUB_ACTIONS') != 'true' or not Path('/dev/kvm').exists():
         raise RuntimeError('manual disposable public CI only')
@@ -50,6 +89,7 @@ def main():
     processes, handles = [], []
     stage, verdict = 'prerequisite-build', 'blocked'
     checks=[]
+    diagnostics={}
     adb = [sdk / 'platform-tools/adb', '-s', 'emulator-5554']
 
     def start(args, label, **kwargs):
@@ -155,6 +195,7 @@ def main():
         if check_match:
             candidates=json.loads(check_match.group(1))
             checks=[v for v in candidates if isinstance(v,str) and all(c.isalnum() or c=='-' for c in v)]
+        diagnostics = admission_diagnostics(text)
         passed = 'INSTRUMENTATION_RESULT: acceptance=passed' in text
         verdict = 'passed' if passed else 'blocked' if stage.startswith(('prerequisite', 'os-vpn', 'target-mirrored', 'button-Allow-viewing', 'host-decoded-frames','viewer-Ask-the-host')) else 'failed'
         for name in SCREENSHOTS:
@@ -167,6 +208,10 @@ def main():
         pass
     finally:
         summary = {'verdict': verdict, 'stage': stage, 'passed_checks':checks, 'api': os.environ['MNET_CONTROL_API'], 'commit': os.environ['GITHUB_SHA'], 'scope': 'disposable emulator control journey only; no DNS/bulk/tracing or physical/OEM proof'}
+        if diagnostics:
+            # Describes a failed admission. It is printed, never read back
+            # into the verdict.
+            summary['diagnostics'] = diagnostics
         (artifacts / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
         print(json.dumps(summary))
         for p in reversed(processes):

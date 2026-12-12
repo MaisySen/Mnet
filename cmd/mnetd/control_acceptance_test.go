@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -14,6 +15,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -58,6 +60,8 @@ type acceptancePeer struct {
 	old           session.ControlStatus
 	staleRefused  bool
 	admission     string
+	diagnostics   map[string]any // fixed booleans, small integers and fixed words only
+	diagnosing    bool           // the gated dial has failed; only describing dials follow
 	lookupAndroid func() (daemon.SessionPeer, bool)
 	dialAndroid   func(context.Context, netip.AddrPort) (net.Conn, error)
 }
@@ -192,8 +196,13 @@ func (p *acceptancePeer) connectViewer() {
 			return p.peer.net.DialContextTCPAddrPort(ctx, addr)
 		}
 	}
+	before := p.androidPath()
 	conn, err := dial(ctx, netip.AddrPortFrom(netip.MustParseAddr(target.IPv4), 5909))
 	if err != nil {
+		// The outcome is already decided. What follows only describes the
+		// failure; it is recorded before the outcome is published so the
+		// fixture reads both together, and it can never turn into a pass.
+		p.describeDialFailure(err, before, target)
 		p.setAdmission("tcp-dial-failed")
 		return
 	}
@@ -221,6 +230,112 @@ func (p *acceptancePeer) connectViewer() {
 			p.frames.Add(1)
 		}
 	}})
+}
+
+// androidPath is this peer's WireGuard view of the Android device. It holds
+// no address: an endpoint is reduced to the kind of address it is.
+type androidPath struct {
+	known     bool
+	kind      string // none, relay, loopback, private or public
+	handshake int64  // seconds since the last handshake, -1 for none
+	rx, tx    int64
+}
+
+func (p *acceptancePeer) androidPath() androidPath {
+	if p.peer == nil || p.peer.d == nil {
+		return androidPath{handshake: -1, kind: "none"}
+	}
+	for _, v := range p.peer.d.PeerStatuses() {
+		if v.Name != "android-emulator" {
+			continue
+		}
+		return androidPath{known: true, kind: endpointKind(v.Endpoint, v.Relay), handshake: v.LastHandshake, rx: v.Rx, tx: v.Tx}
+	}
+	return androidPath{handshake: -1, kind: "none"}
+}
+
+func endpointKind(endpoint string, relay bool) string {
+	if relay {
+		return "relay"
+	}
+	ap, err := netip.ParseAddrPort(endpoint)
+	if err != nil {
+		return "none"
+	}
+	switch a := ap.Addr().Unmap(); {
+	case a.IsLoopback():
+		return "loopback"
+	case a.IsPrivate(), a.IsLinkLocalUnicast():
+		return "private"
+	default:
+		return "public"
+	}
+}
+
+func dialErrorKind(err error) string {
+	var timeout net.Error
+	text := strings.ToLower(err.Error())
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &timeout) && timeout.Timeout():
+		return "timeout"
+	case strings.Contains(text, "refused"):
+		return "refused"
+	case strings.Contains(text, "reset"):
+		return "reset"
+	case strings.Contains(text, "unreachable"), strings.Contains(text, "no route"):
+		return "unreachable"
+	}
+	return "other"
+}
+
+// admissionRedialBudget bounds the diagnostic dials after a failed admission.
+// Android's fixture waits 60 seconds for an outcome; the first dial took 8.
+const admissionRedialBudget = 30 * time.Second
+
+// describeDialFailure records why the one admission dial may have failed:
+// where this peer was sending, whether anything came back during the dial,
+// and how long the same dial keeps failing afterwards. The later dials are
+// closed at once and admit nobody.
+func (p *acceptancePeer) describeDialFailure(err error, before androidPath, target daemon.SessionPeer) {
+	failed := p.androidPath()
+	d := map[string]any{
+		"dial_error":              dialErrorKind(err),
+		"path_known":              failed.known,
+		"endpoint_before":         before.kind,
+		"endpoint_at_failure":     failed.kind,
+		"handshake_age_before":    before.handshake,
+		"handshake_age_failure":   failed.handshake,
+		"sent_during_dial":        failed.tx > before.tx,
+		"received_during_dial":    failed.rx > before.rx,
+		"received_before_dial":    before.rx > 0,
+		"redial_seconds":          -1,
+		"endpoint_at_redial":      "none",
+		"handshake_age_at_redial": -1,
+	}
+	// The phone reads this flag to tell an opening packet that arrived
+	// during the gated dial from one that arrived during the dials below.
+	p.mu.Lock()
+	p.diagnosing = true
+	p.mu.Unlock()
+	if p.peer != nil && p.peer.net != nil && p.dialAndroid == nil {
+		start := time.Now()
+		for time.Since(start) < admissionRedialBudget {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			conn, e := p.peer.net.DialContextTCPAddrPort(ctx, netip.AddrPortFrom(netip.MustParseAddr(target.IPv4), 5909))
+			cancel()
+			if e == nil {
+				conn.Close()
+				now := p.androidPath()
+				d["redial_seconds"] = int(time.Since(start).Seconds())
+				d["endpoint_at_redial"] = now.kind
+				d["handshake_age_at_redial"] = now.handshake
+				break
+			}
+		}
+	}
+	p.mu.Lock()
+	p.diagnostics = d
+	p.mu.Unlock()
 }
 
 // Called under the command mutex. Listen succeeds before readiness is reported.
@@ -280,7 +395,7 @@ func (p *acceptancePeer) status() map[string]any {
 	if p.screen != nil {
 		inputs = p.screen.inputs.Load()
 	}
-	return map[string]any{"control": state, "frames": p.frames.Load(), "inputs": inputs, "closed": closed, "stale_refused": p.staleRefused, "listener_ready": p.listener != nil, "admission": p.admission, "authorized_peer": func() bool { _, ok := p.currentAndroid(); return ok }()}
+	return map[string]any{"control": state, "frames": p.frames.Load(), "inputs": inputs, "closed": closed, "stale_refused": p.staleRefused, "listener_ready": p.listener != nil, "admission": p.admission, "diagnosing": p.diagnosing, "diagnostics": p.diagnostics, "authorized_peer": func() bool { _, ok := p.currentAndroid(); return ok }()}
 }
 func TestControlAcceptancePeer(t *testing.T) {
 	path := os.Getenv("MNET_CONTROL_CONFIG")
@@ -476,6 +591,43 @@ func TestControlAcceptanceAdmissionFixedOutcomes(t *testing.T) {
 				t.Fatal("failed operation claimed admission")
 			}
 		})
+	}
+}
+
+func TestControlAcceptanceDialFailureIsDescribedNotExcused(t *testing.T) {
+	p := &acceptancePeer{
+		lookupAndroid: func() (daemon.SessionPeer, bool) { return daemon.SessionPeer{IPv4: "100.64.0.2"}, true },
+		dialAndroid: func(ctx context.Context, _ netip.AddrPort) (net.Conn, error) {
+			return nil, context.DeadlineExceeded
+		},
+	}
+	p.connectViewer()
+	st := p.status()
+	if st["admission"] != "tcp-dial-failed" {
+		t.Fatal("a described failure is still a failure: ", st["admission"])
+	}
+	d, _ := st["diagnostics"].(map[string]any)
+	if d["dial_error"] != "timeout" || d["redial_seconds"] != -1 || d["endpoint_at_failure"] != "none" {
+		t.Fatal(d)
+	}
+	for key, value := range d {
+		switch v := value.(type) {
+		case bool, int, int64:
+		case string:
+			if !map[string]bool{"none": true, "relay": true, "loopback": true, "private": true, "public": true, "timeout": true, "refused": true, "reset": true, "unreachable": true, "other": true}[v] {
+				t.Fatalf("%s carries free text %q", key, v)
+			}
+		default:
+			t.Fatalf("%s has an unlisted type", key)
+		}
+	}
+	for endpoint, want := range map[string]string{"127.0.0.1:9": "loopback", "10.1.0.4:9": "private", "172.17.0.1:9": "private", "20.1.2.3:9": "public", "": "none", "not-an-address": "none"} {
+		if got := endpointKind(endpoint, false); got != want {
+			t.Fatalf("%q is %s, want %s", endpoint, got, want)
+		}
+	}
+	if endpointKind("relay:anything", true) != "relay" {
+		t.Fatal("a relayed endpoint was not named as one")
 	}
 }
 

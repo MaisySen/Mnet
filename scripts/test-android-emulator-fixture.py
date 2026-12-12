@@ -43,6 +43,25 @@ class Guards(unittest.TestCase):
         self.assertNotIn('*', outputs)
         self.assertEqual({'app-socket-correlation.json', 'kernel-observation.json', 'summary.json', 'instrumentation.txt', 'launch.png', 'privacy.png', 'vpn-disclosure.png', 'consent.png', 'consent.mp4'}, {x.strip().split('/')[-1] for x in outputs.splitlines() if x.strip()})
         self.assertIn('runs-on: ubuntu-latest', workflow)
+    def test_job_log_prints_only_files_that_are_already_uploaded(self):
+        import re, yaml
+        workflow = (ROOT / '.github/workflows/android-emulator.yml').read_text()
+        uploaded = {x.strip().split('/')[-1] for x in workflow.split('path: |')[1].splitlines() if x.strip()}
+        steps = yaml.safe_load(workflow)['jobs']['actual-vpn-peer']['steps']
+        show = [step for step in steps if step.get('name') == 'show the allowlisted summary']
+        self.assertEqual(1, len(show))
+        self.assertEqual('always()', show[0]['if'])
+        script = show[0]['run']
+        printed = set()
+        for names in re.findall(r'for name in ([^;]+); do', script):
+            printed.update(names.split())
+        self.assertEqual({'summary.json', 'instrumentation.txt', 'kernel-observation.json', 'app-socket-correlation.json'}, printed)
+        self.assertLessEqual(printed, uploaded)
+        # Nothing but those names is read, and only from the artifact folder.
+        self.assertEqual(2, script.count('file="$RUNNER_TEMP/mnet-android-artifacts/$name"'))
+        self.assertNotIn('*', script.replace("'to_entries[] | .key as $k | if (.value | type) == \"array\" then .value[] | {($k): .} else {($k): .value} end'", ''))
+        for other in ('adb', 'logcat', '.log', 'private', 'find '):
+            self.assertNotIn(other, script)
     def test_kernel_observer_exports_only_reconstructed_diagnostics(self):
         source=(ROOT / 'scripts/android-emulator-validation.py').read_text()
         observer=(ROOT / 'scripts/android-kernel-observer.c').read_text()
