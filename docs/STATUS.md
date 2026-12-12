@@ -16,6 +16,7 @@ Updated 2026-12-12, Australia/Sydney. Source on `claude/cool-mayer-55h21g`, [pul
 - A journey started in the background ignored Ctrl-C, and a plain kill skipped its cleanup. Both now end through it.
 - The app: the viewing question stayed on the sharing page after its request had ended (the 60-second wait ran out or the viewer went), and answering it did nothing. The page now takes it down. Android suites: 727 and 252 tests passed.
 - `test-workflows.py` passed here only because an old build was in `android/out/`; the hosted `go` job on `26f46e2` failed on it.
+- Found by a hosted run, not the rehearsal: the VPN service announced "up" before saving that the phone had joined, so the home page could read the old value. A VPN test failed on it once at API 24 on `8bbd864`. The flag is now saved first, and a test checks the order directly.
 
 **Not explained.** In the third run the share step failed: Android asked, I tapped Allow viewing, and the phone recorded no approval and the test device no session. The same taps worked in the second and fourth runs. Screen reads on this emulator take about 12 seconds, so a tap that came too late is possible, not shown. A share failure now says whether the test device reached the phone's sharing port and whether it was let in.
 
