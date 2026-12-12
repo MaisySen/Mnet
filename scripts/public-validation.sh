@@ -26,7 +26,7 @@
 # line, where other local users can read it until the run ends.
 set -eu
 
-me=public-validation
+me='public-validation'
 port=18080
 tunnel_host=a.pinggy.io
 
