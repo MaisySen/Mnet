@@ -91,6 +91,18 @@ Outside that script, a scratch run decoded the QR pictures at each width with a 
 Not covered: scanning the code with a phone camera, opening the `mnet://` link in an installed app, any assistive technology beyond the accessibility tree Chrome reports, and browsers other than Chrome.
 
 
+## Route approval, sign-in per network and the app link
+
+Added 12 December 2026, Australia/Sydney. Source in `internal/control`. Driven in headless Chrome on Linux against disposable local control servers by `scripts/dashboard-validation.mjs` and, for the sign-in editor, by `scripts/account-validation.mjs` through `MNET_ACCOUNT_BROWSER=1 go test -run TestAccountRealChrome ./internal/control`. No images were committed for it.
+
+- **A device that offers a subnet.** Its row in Devices gains a line, "Wants to share 192.168.1.0/24", with an Approve button. Approve asks once in the browser's own confirm box, naming the route, the device, its address and its network, and saying that other devices in the network will be able to reach those addresses through this device. After approval the line reads "Sharing 192.168.1.0/24" with Stop. The route text is written with escaping and carried on the button as `data-route`. A device that offers nothing has no such line.
+- **Get the app.** With `-app-url` set, step 1 of the invite page has a "Get the app" button (`#getApp`) and the Add a device card has a "Get the app" link (`#appLink` in `#appLinkRow`). Both open the configured `https` address in a new tab. Without the flag neither exists, and the paragraph above about step 1 carrying no link still describes the page.
+- **Who can sign in to add a device.** Inside Advanced settings, and only when SSO is on, a section (`#signInSection`) holds a network picker, one field for email domains, one for subject IDs, Save and Reload, and a status line. Switching networks or reloading with unsaved edits asks before discarding them.
+
+What the browser checks add: the offered route is shown and not shared, Approve changes the row and the stored state, Stop changes it back, the app link is present with the flag and absent without it, and the sign-in editor is absent without SSO. The account check drives the editor against the local signed fake provider and reads the refusal page a person outside the rule gets. Checking the route section and the app link by breaking the code made the script fail; the editor section was not checked that way.
+
+Not covered: any browser other than Chrome, a hosted server, and a live identity provider.
+
 ## Local Multies branding correction
 
 The later19November correction replaces the independently chosen treatment with the actual Multies default identity and components. See multies-brand-alignment.md for pinned source provenance, local verification and remaining platform limits. Earlier images above remain historical layout evidence, not the current brand reference. Engineering-docs publication was subsequently approved. Current source and inspected synthetic pixels are published in the Multies brand/UI checkpoint; earlier images above remain historical. This does not release an app or deploy the hosted control service.

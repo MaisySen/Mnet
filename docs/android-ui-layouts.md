@@ -2,6 +2,29 @@
 
 19 November 2026. Implemented application screens, not a separate web mockup.
 
+## Leaving, the held invite and sharing after joining, 12 December 2026
+
+This section is current where it disagrees with the one below.
+
+**Leave this network.** "View connection details" is now offered on every device that has joined, connected or not, and the details card ends with "Leave this network". It asks once: "Leave NETWORK?", "This phone will stop being part of it. To come back you will need a new invite.", with Leave and Cancel. Leave stops the connection, waits for the engine to close, removes the membership on the server and on the phone, and returns to "Join with an invite". While that runs the card reads "Leaving..." and nothing else can be started. Consent to the VPN disclosure and the battery choice are kept. With Always-on VPN on for Mnet the app changes nothing and says: "Android Settings controls this always-on connection. Turn off Always-on VPN for Mnet in Android Settings, then tap Leave this network again." A leave that fails says so and keeps the membership. An invite for another network opened on a device that has joined now points here: "To move this one, tap View connection details, then Leave this network. After that, open the invite again."
+
+**The invite is held, not shown.** After Paste, or after a valid link is typed, the field shows a summary such as "home on control.example.com" and the link itself is held in memory only. It is not written to the page's saved state, and neither is the key field under Advanced. Editing the summary lets the held link go.
+
+**Share this screen.** The button appears only once the device has joined a network. Before that it could not work.
+
+**Behind the page.** Reviewing, answering and stopping remote control, and starting and stopping hosting, no longer call the engine on the main thread; one worker thread does, in order. The VPN service tells the engine when the phone's own connection changes.
+
+Rendered on Robolectric API 33 from the production Views and packaged resources. They are not pictures of a phone, and none of this has run on an emulator or a phone.
+
+- [Details with Leave this network, 390x844](ui/android/invite/390-leave-button.png)
+- [Details with Leave this network, 320x720 at 160% text](ui/android/invite/320-large-leave-button.png)
+- [The leave question, 390x844](ui/android/invite/390-leave-question.png). Drawn in Robolectric's default theme, so its button colours are not the app's.
+- [The leave question, 320x720 at 160% text](ui/android/invite/320-large-leave-question.png)
+- [Held invite, 390x844](ui/android/invite/390-invite-held.png)
+- [Held invite, 320x720 at 160% text](ui/android/invite/320-large-invite-held.png). At this size the summary wraps to three lines and breaks the host name inside a word.
+
+The first-run, invite-field, Advanced and landscape error pictures listed below were drawn again without "Share this screen".
+
 ## Invite and device list, 11 December 2026
 
 The home page now starts from one action and ends in a list of devices. This section describes the current pages. Where an older paragraph below disagrees, this one is current.

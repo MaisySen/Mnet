@@ -56,7 +56,7 @@ sudo ./mnetd -state /var/lib/mnet-test
 sudo ./mnet --state /var/lib/mnet-test up "INVITE-LINK"
 ```
 
-`mnet up` prints `Connected to home as NAME (ADDRESS)` when the join worked, and says why when it did not. The device then shows under **Devices** on the dashboard. For each further device, click **Add another device** and open the new link there: on a phone the invite page has an **Open in Mnet** button, on a computer it shows the same one-line command.
+`mnet up` prints `Connected to home as NAME (ADDRESS)` when the join worked, and says why when it did not. If the server cannot be reached it keeps trying in the background and says so (exit status 75). The device then shows under **Devices** on the dashboard. For each further device, click **Add another device** and open the new link there: on a phone the invite page has an **Open in Mnet** button, on a computer it shows the same one-line command.
 
 For multiple machines, use a reachable control-plane URL behind HTTPS, not loopback; invite links are refused over plain HTTP anywhere else. See [operations](docs/operations.md#invite-links). An invite link is a secret until it has been used. Use a dedicated private state directory consistently for both CLI and daemon. The older flags (`mnet up --server URL --network NAME [--auth-key KEY]`) and dashboard approval of a device that joined without an invite still work.
 
@@ -78,6 +78,8 @@ The headless host requires explicit auto-accept; the optional allowlist narrows 
 ## Routing, authorization and expiry
 
 Enrollment, approval, OIDC admission policy, network maps and pair-level ACLs are implemented. ACLs are not application-port rules. Known expiry timestamps are enforced locally in newer source; unseen offline admin revocations cannot be learned until reconnection. See [status](docs/STATUS.md) for what is actually shipped.
+
+A subnet a device offers reaches other devices only after the owner approves it on the dashboard; after an upgrade, routes stored earlier start unapproved. With SSO on, a network can narrow who may sign in to add a device. A device leaves a network by itself with `mnet leave`, or **Leave this network** in the Android app, and can then join another.
 
 The daemon rejects exit-node selection and advertisement before enrollment or interface creation. Managed Linux supports a bounded RFC1918 IPv4 subnet-routing path. Kernel fixtures exercise separate-LAN TCP, route withdrawal and preservation of unrelated routes. Other platforms and full-tunnel internet routing remain unsupported. [Operations](docs/operations.md#exit-nodes-and-subnet-routes) tracks the limits.
 
