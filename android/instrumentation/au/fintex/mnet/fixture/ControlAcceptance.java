@@ -192,6 +192,10 @@ public class ControlAcceptance extends Instrumentation {
  private boolean viewerBounds(Activity current)throws Exception{
   android.view.View status=(android.view.View)field(current,"controlStatus"),button=(android.view.View)field(current,"controlRequest");
   android.graphics.Rect a=new android.graphics.Rect(),b=new android.graphics.Rect();
+  // The viewer page scrolls and its control card can start below the fold at
+  // this text size. Ask for the whole card, then measure what is visible.
+  android.view.View card=(android.view.View)button.getParent();
+  card.requestRectangleOnScreen(new android.graphics.Rect(0,0,card.getWidth(),card.getHeight()),true);
   return status.isShown()&&button.isShown()&&status.getGlobalVisibleRect(a)&&button.getGlobalVisibleRect(b)
    &&a.height()==status.getHeight()&&a.width()==status.getWidth()&&b.height()==button.getHeight()&&b.width()==button.getWidth();
  }

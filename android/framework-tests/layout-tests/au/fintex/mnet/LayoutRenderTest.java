@@ -389,6 +389,27 @@ public class LayoutRenderTest {
             ((Button)field(a,"endViewing")).performClick();assertTrue(a.isFinishing());
         }
     }
+    // The emulator journey (scripts/android-control-acceptance.py) recreates the
+    // viewer on a 320 by 800 screen with text at 1.3. The page scrolls there, so
+    // the control card starts partly below the fold and must come fully into
+    // view when asked, above the fixed End viewing button.
+    @Test @Config(qualifiers="w320dp-h800dp-mdpi") public void viewerControlCardReachableAtJourneySize()throws Exception{
+        int width=320,height=800;
+        var resources=RuntimeEnvironment.getApplication().getResources();var config=resources.getConfiguration();config.fontScale=1.3f;resources.updateConfiguration(config,null);
+        mobile.SessionViewer viewer=new mobile.SessionViewer(){};
+        MnetVpnService.node=new mobile.Node(){@Override public mobile.SessionViewer connectSessionWithControl(String peer,mobile.ViewerCallbacks callback,mobile.ControlCallbacks control){return viewer;}};
+        try(var c=Robolectric.buildActivity(ViewerActivity.class,new Intent().putExtra("peer_ip","100.64.0.3")).setup()){
+            ViewerActivity a=c.get();layout(a,width,height);
+            ScrollView scroll=(ScrollView)((ViewGroup)root(a)).getChildAt(0);
+            View status=(View)field(a,"controlStatus"),request=(View)field(a,"controlRequest");
+            View card=(View)request.getParent();
+            card.requestRectangleOnScreen(new android.graphics.Rect(0,0,card.getWidth(),card.getHeight()),true);layout(a,width,height);
+            for(View part:new View[]{status,request}){
+                android.graphics.Rect seen=new android.graphics.Rect();part.getDrawingRect(seen);scroll.offsetDescendantRectToMyCoords(part,seen);
+                assertTrue("control card part outside the viewport",seen.top-scroll.getScrollY()>=0&&seen.bottom-scroll.getScrollY()<=scroll.getHeight());
+            }
+        }finally{MnetVpnService.node=null;}
+    }
     @Test public void viewerStandard()throws Exception{viewer("390",390,844,1f);}
     @Test @Config(qualifiers="w320dp-h720dp-mdpi") public void viewerLargeText()throws Exception{viewer("320-large",320,720,1.6f);}
     @Test @Config(qualifiers="w740dp-h360dp-land-mdpi") public void viewerLandscape()throws Exception{viewer("740-land",740,360,1f);}
