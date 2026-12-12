@@ -25,6 +25,7 @@ BT=$SDK/build-tools/${MNET_ANDROID_BUILD_TOOLS:-36.0.0}
 printf 'android_merged_manifest=%s\nandroid_resource_apk=%s\nandroid_custom_package=au.fintex.mnet\n' "$ROOT/android/app/src/main/AndroidManifest.xml" "$OUT/resources.apk" > "$OUT/src/test/resources/com/android/tools/test_config.properties"
 cd "$OUT"
 "$MVN" -B -Dmaven.repo.local="$REPO" test-compile
+MVN=$MVN MNET_MAVEN_REPO=$REPO sh "$ROOT/scripts/prefetch-robolectric-android.sh"
 python3 - "$REPO" "$OUT/libs" <<'PY'
 from pathlib import Path
 import sys,zipfile

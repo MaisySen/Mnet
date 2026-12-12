@@ -35,6 +35,7 @@ jobs:
           sh scripts/test-verify.sh
           sh scripts/test-release-build.sh
           sh scripts/test-public-validation.sh
+          sh scripts/test-robolectric-prefetch.sh
       - name: build
         run: go build ./...
       - name: read-only Linux saved-state systemd unit verification

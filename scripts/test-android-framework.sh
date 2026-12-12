@@ -26,6 +26,7 @@ if [ "${1:-}" = vpn ]; then
 fi
 cd "$OUT"
 "$MVN" -B -Dmaven.repo.local="$REPO" test-compile
+MVN=$MVN MNET_MAVEN_REPO=$REPO sh "$ROOT/scripts/prefetch-robolectric-android.sh"
 # Maven resolves AARs but does not put their nested classes.jar on its JVM
 # classpath. Extract the pinned AndroidX transitive runtime artifacts only.
 python3 - "$REPO" "$OUT/libs" <<'PY'
