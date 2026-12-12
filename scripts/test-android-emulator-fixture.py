@@ -173,6 +173,29 @@ class Guards(unittest.TestCase):
         self.assertIn('captureSettledDialog("Allow remote control?"',test)
         self.assertIn('captureSettledDialog("Revoke remote control?"',test)
         self.assertIn('input remained active in host controls',test)
+    def test_fixtures_click_labels_the_app_really_has(self):
+        # Both fixtures press buttons by their exact text. A label that only
+        # resembles the app's (a card title, an older wording) is never found
+        # on a device, and the run ends without saying which word was wrong.
+        import re
+        labels = set()
+        for path in (ROOT / 'android/app/src/main/java/au/fintex/mnet').glob('*.java'):
+            for line in path.read_text().splitlines():
+                if re.search(r'AppUi\.button\(|set(Positive|Negative|Neutral)Button\(|\.setText\(', line):
+                    labels |= set(re.findall(r'"((?:[^"\\]|\\.)*)"', line))
+        self.assertGreaterEqual(len(labels), 30)
+        # Words on Android's own screens (VPN, capture and accessibility prompts).
+        system = {'Allow', 'Downloaded apps', 'Entire screen', 'Installed apps', 'Share entire screen',
+                  'Share one app', 'Share screen', 'Start', 'Start now', 'Use Mnet', 'Mnet'}
+        for name in ['ControlAcceptance.java', 'MeshInstrumentation.java']:
+            source = (ROOT / 'android/instrumentation/au/fintex/mnet/fixture' / name).read_text()
+            clicked = set(re.findall(r'button\("([^"]+)"\)', source))
+            clicked |= set(re.findall(r'clickText\([^;]*?,\s*(?:\w+\s*\?\s*)?"([^"]+)"', source))
+            clicked |= set(re.findall(r'clickText\([^;]*?\?\s*"[^"]+"\s*:\s*"([^"]+)"', source))
+            clicked.discard('button-')
+            self.assertGreaterEqual(len(clicked), 15, name)
+            self.assertEqual(sorted(clicked - labels - system), [], name + ' presses text the app does not have')
+
     def test_sampled_walkthrough_stops_before_return_to_keys(self):
         source = (ROOT / 'scripts/android-emulator-validation.py').read_text()
         self.assertIn("['exec-out', 'screencap', '-p']", source)
