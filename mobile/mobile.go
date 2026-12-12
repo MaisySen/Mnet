@@ -78,6 +78,28 @@ func (n *Node) Stop() {
 	n.d.Down()
 }
 
+// Leave takes this device out of its network for good: it stops the mesh
+// and closes the tunnel if this node is running, asks the control server to
+// remove the device, and removes the saved identity, so the next Prepare may
+// name any server and network. It works on a node that was never started,
+// such as one made only to leave after the VPN service has stopped, and
+// does nothing when the device is on no network.
+//
+// The server is asked with a short timeout and the device leaves whether or
+// not it answers; when it does not, the device stays listed in the dashboard
+// until its owner removes it there. The error is only for a saved identity
+// that could not be removed: the device is then still enrolled.
+func (n *Node) Leave() error {
+	n.stopViewers(false)
+	n.StopSessionHost()
+	if _, err := n.d.Leave(); err != nil {
+		return err
+	}
+	// The last failure was about the network this device has now left.
+	n.recordFailure(nil, false)
+	return nil
+}
+
 // MeshIPv4 returns the assigned mesh address after a successful Start,
 // or an empty string.
 func (n *Node) MeshIPv4() string {

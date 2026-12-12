@@ -122,6 +122,16 @@ func main() {
 		checkResponse(r)
 		r.Body.Close()
 		fmt.Println("down")
+	case "leave":
+		noArguments(args)
+		r, err := hc.Post(apiBase()+"/localapi/leave", "application/json", nil)
+		mustReach(err)
+		checkResponse(r)
+		var result daemon.LeaveResult
+		err = json.NewDecoder(r.Body).Decode(&result)
+		r.Body.Close()
+		must(err)
+		fmt.Println(leaveLine(result))
 	case "status":
 		asJSON, err := statusJSONRequested(args[1:])
 		must(err)
@@ -171,14 +181,16 @@ func main() {
 	}
 }
 
-func usage() {
-	fmt.Print(`mnet - the Mnet command line
+func usage() { fmt.Print(usageText) }
+
+const usageText = `mnet - the Mnet command line
 
   mnet up "INVITE-LINK" [--name NAME]  (join with the link you were sent; keep the quotes, it contains # and &)
   mnet up --server https://control.example.com --network mynet [--auth-key KEY] [--name NAME]
           [--advertise-routes CIDR,...] [--reset-routing]
           Exit routing is unsupported. --reset-routing clears saved routing roles while down.
   mnet down
+  mnet leave  (leave the network for good and forget it; the next mnet up may join any network)
   mnet wait [--timeout 60s]  (observe current Up state; timeout does not stop startup)
   mnet status [--json]  (private local status; may include an approval link)
   mnet open [--layout FILE] (local engineering home; no sign-in or automatic connection)
@@ -197,8 +209,7 @@ func usage() {
 
 Global flag: --state DIR (default: user config dir /mnet)
 The daemon (mnetd) must be running, as root or Administrator.
-`)
-}
+`
 
 func status(hc *http.Client) *daemon.Status {
 	r, err := hc.Get(apiBase() + "/localapi/status")

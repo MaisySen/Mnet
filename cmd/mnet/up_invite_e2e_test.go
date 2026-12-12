@@ -155,6 +155,14 @@ func (c *inviteControl) invite() (link, key string) {
 // state directory and local API, and returns that directory.
 func startInviteDaemon(t *testing.T) string {
 	t.Helper()
+	_, state := startInviteNode(t)
+	return state
+}
+
+// startInviteNode is startInviteDaemon for a test that also needs the
+// daemon, to hand it the tunnel of a second start.
+func startInviteNode(t *testing.T) (*daemon.Daemon, string) {
+	t.Helper()
 	// Short path: the local API socket lives in it.
 	state, err := os.MkdirTemp("", "mnet-invite-")
 	if err != nil {
@@ -177,7 +185,7 @@ func startInviteDaemon(t *testing.T) string {
 		d.Close()
 		<-done
 	})
-	return state
+	return d, state
 }
 
 // The whole point of an invite: one quoted argument joins a computer. Two
@@ -291,5 +299,46 @@ func TestUsedInviteFailsOutLoud(t *testing.T) {
 	}
 	if strings.Contains(output, "Connected") || strings.Contains(output, key) || strings.Contains(output, "auth key") {
 		t.Fatalf("a used invite printed the wrong thing:\n%s", output)
+	}
+}
+
+// A computer that joined one network leaves it with `mnet leave` and then
+// joins a network on another server with the same daemon and state
+// directory. Leaving twice is not an error.
+func TestLeaveThenJoinAnotherServerEndToEnd(t *testing.T) {
+	first, second := newInviteControl(t), newInviteControl(t)
+	d, state := startInviteNode(t)
+	link, _ := first.invite()
+	if output, err := runInviteCLI(t, "--state", state, "up", link, "--name", "roamer"); err != nil || !strings.Contains(output, "Connected to home as roamer") {
+		t.Fatalf("first join: %v\n%s", err, output)
+	}
+	other, _ := second.invite()
+	output, err := runInviteCLI(t, "--state", state, "up", other, "--name", "roamer")
+	if err == nil || !strings.Contains(output, "already enrolled") {
+		t.Fatalf("joining another server without leaving: %v\n%s", err, output)
+	}
+	output, err = runInviteCLI(t, "--state", state, "leave")
+	if err != nil || !strings.HasPrefix(output, "Left home") || strings.Count(output, "\n") != 1 {
+		t.Fatalf("leave: %v\n%s", err, output)
+	}
+	output, err = runInviteCLI(t, "--state", state, "status")
+	if err != nil || !strings.HasPrefix(output, "status:  down\n") || strings.Contains(output, "home") {
+		t.Fatalf("status after leave: %v\n%s", err, output)
+	}
+	output, err = runInviteCLI(t, "--state", state, "leave")
+	if err != nil || output != "This device is not on a network.\n" {
+		t.Fatalf("second leave: %v\n%q", err, output)
+	}
+	// The first start consumed the in-memory tunnel; the second needs its own.
+	if err := d.SetTUN(tuntest.NewChannelTUN().TUN()); err != nil {
+		t.Fatal(err)
+	}
+	output, err = runInviteCLI(t, "--state", state, "up", other, "--name", "roamer")
+	if err != nil || !strings.Contains(output, "Connected to home as roamer") {
+		t.Fatalf("join on the second server after leaving: %v\n%s", err, output)
+	}
+	output, err = runInviteCLI(t, "--state", state, "leave", "now")
+	if err == nil || !strings.Contains(output, "no arguments") {
+		t.Fatalf("leave with a trailing word: %v\n%s", err, output)
 	}
 }

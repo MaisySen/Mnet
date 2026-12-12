@@ -183,6 +183,16 @@ func (c *Client) ReportEndpoints(ctx context.Context, eps []string) error {
 	return c.do(r, nil)
 }
 
+// Leave asks the control server to remove this device from its network. It
+// carries the node credential and no body.
+func (c *Client) Leave(ctx context.Context) error {
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url("/api/leave"), nil)
+	if err != nil {
+		return err
+	}
+	return c.do(r, nil)
+}
+
 // relayReadWindow is how long the relay reader waits for any frame. The hub
 // pings every relay.PingInterval, so this allows one lost ping plus the
 // hub's own write deadline before the connection is treated as dead.

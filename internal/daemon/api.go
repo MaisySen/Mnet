@@ -210,6 +210,21 @@ func (d *Daemon) localAPIHandler(token string) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]string{"status": "down"})
 	})
+	mux.HandleFunc("/localapi/leave", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		result, err := d.Leave()
+		if err != nil {
+			// A fixed sentence: the cause can name a path in the state directory.
+			log.Printf("mnetd: leave: %v", err)
+			http.Error(w, "this device's saved identity could not be removed; check the state directory and try again", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(result)
+	})
 	return localapi.RequireToken(token, mux)
 }
 

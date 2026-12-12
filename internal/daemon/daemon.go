@@ -704,6 +704,15 @@ func (d *Daemon) Close() {
 
 // Down tears the mesh down.
 func (d *Daemon) Down() {
+	d.retire()
+	d.lifecycleMu.Lock()
+	defer d.lifecycleMu.Unlock()
+	d.stopLocked()
+}
+
+// retire ends every start that is queued, running or waiting to be tried
+// again, without waiting for it. The caller takes lifecycleMu next.
+func (d *Daemon) retire() {
 	d.mu.Lock()
 	d.stopGeneration++
 	d.endStartRetryLocked()
@@ -712,11 +721,13 @@ func (d *Daemon) Down() {
 	if cancel != nil {
 		cancel()
 	}
-	d.lifecycleMu.Lock()
-	defer d.lifecycleMu.Unlock()
-	// Up may have published its cancellation function after the first read.
+}
+
+// stopLocked stops the running mesh. Requires lifecycleMu, after retire.
+func (d *Daemon) stopLocked() {
+	// Up may have published its cancellation function after retire read it.
 	d.mu.Lock()
-	cancel = d.cancel
+	cancel := d.cancel
 	d.mu.Unlock()
 	if cancel != nil {
 		cancel()
