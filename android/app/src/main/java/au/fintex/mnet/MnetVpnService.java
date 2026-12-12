@@ -257,6 +257,11 @@ public class MnetVpnService extends VpnService {
         private final Handler handler;
         // Mnet's own tunnel is a network too. Android forgets a network's kind once it is lost.
         private final java.util.Set<Network> tunnels = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+        // Each connection's interface and addresses as last seen. Android reports
+        // every connection that already exists the moment listening starts, and
+        // repeats one when something Mnet does not use changes. Neither is a
+        // change: only a difference here, or a connection lost, is passed on.
+        private final java.util.Map<Network, String> known = new java.util.HashMap<>();
         private boolean registered;
         private volatile boolean stopped;
         // Several reports about one change become one word to the engine, never on the main thread.
@@ -273,6 +278,18 @@ public class MnetVpnService extends VpnService {
 
         synchronized void start() {
             if (stopped || connectivity == null) return;
+            try {
+                Network[] present = connectivity.getAllNetworks();
+                if (present != null) {
+                    for (Network network : present) {
+                        if (network == null || tunnel(network)) continue;
+                        String details = details(read(network));
+                        synchronized (known) { known.put(network, details); }
+                    }
+                }
+            } catch (RuntimeException unreadable) {
+                // Without the list, the first report about each connection counts as a change.
+            }
             try {
                 // The phone's own networks, not a VPN: under Mnet's VPN the app's
                 // default network is the tunnel itself, which says nothing here.
@@ -308,18 +325,44 @@ public class MnetVpnService extends VpnService {
             }
         }
 
-        private void changed(Network network, boolean lost) {
+        private LinkProperties read(Network network) {
+            try {
+                return connectivity.getLinkProperties(network);
+            } catch (RuntimeException unreadable) {
+                return null;
+            }
+        }
+
+        // Compared, never logged or sent anywhere.
+        private String details(LinkProperties properties) {
+            if (properties == null) return null;
+            java.util.List<String> addresses = new java.util.ArrayList<>();
+            for (android.net.LinkAddress address : properties.getLinkAddresses()) addresses.add(String.valueOf(address));
+            java.util.Collections.sort(addresses);
+            return properties.getInterfaceName() + " " + addresses;
+        }
+
+        private void changed(Network network, boolean lost, LinkProperties properties) {
             if (stopped) return;
             boolean own = tunnel(network);
             if (lost) tunnels.remove(network);
             if (own) return;
+            synchronized (known) {
+                if (lost) {
+                    known.remove(network);
+                } else {
+                    String details = details(properties);
+                    if (known.containsKey(network) && java.util.Objects.equals(known.get(network), details)) return;
+                    known.put(network, details);
+                }
+            }
             handler.removeCallbacks(tell);
             handler.post(tell);
         }
 
-        @Override public void onAvailable(Network network) { changed(network, false); }
-        @Override public void onLost(Network network) { changed(network, true); }
-        @Override public void onLinkPropertiesChanged(Network network, LinkProperties properties) { changed(network, false); }
+        @Override public void onAvailable(Network network) { changed(network, false, read(network)); }
+        @Override public void onLost(Network network) { changed(network, true, null); }
+        @Override public void onLinkPropertiesChanged(Network network, LinkProperties properties) { changed(network, false, properties); }
     }
 
     private NetworkWatch watch;

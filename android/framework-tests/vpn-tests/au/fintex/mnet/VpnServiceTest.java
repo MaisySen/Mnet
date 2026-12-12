@@ -458,10 +458,28 @@ public class VpnServiceTest {
   android.net.Network wifi=network(101,android.net.NetworkCapabilities.TRANSPORT_WIFI),mobileData=network(102,android.net.NetworkCapabilities.TRANSPORT_CELLULAR);
   int heard=engine.changes.get();
   listener.onAvailable(wifi);assertTrue("a new connection never reached the engine",engine.reaches(++heard));
-  listener.onLinkPropertiesChanged(wifi,new android.net.LinkProperties());assertTrue("a new address never reached the engine",engine.reaches(++heard));
+  listener.onLinkPropertiesChanged(wifi,link("wlan0","192.0.2.20"));assertTrue("a new address never reached the engine",engine.reaches(++heard));
   listener.onLost(wifi);assertTrue("a lost connection never reached the engine",engine.reaches(++heard));
   listener.onAvailable(mobileData);assertTrue("mobile data taking over never reached the engine",engine.reaches(++heard));
   assertFalse("the engine was told on the main thread",engine.onMain);
+ }
+ private static android.net.LinkProperties link(String name,String address)throws Exception{
+  android.net.LinkProperties link=new android.net.LinkProperties();link.setInterfaceName(name);
+  link.setLinkAddresses(java.util.Collections.singletonList(new android.net.LinkAddress(java.net.InetAddress.getByName(address),24)));return link;
+ }
+ // Android reports every connection that already exists the moment Mnet starts listening, and repeats a connection's details when something Mnet does not use changes. Neither is a change: telling the engine would make it drop and redial a connection that works.
+ @Test public void whatAndroidSaysAboutAConnectionAlreadyThereIsNotAChange()throws Exception{
+  android.net.Network wifi=network(101,android.net.NetworkCapabilities.TRANSPORT_WIFI);
+  connectivity().addNetwork(wifi,org.robolectric.shadows.ShadowNetworkInfo.newInstance(android.net.NetworkInfo.DetailedState.CONNECTED,android.net.ConnectivityManager.TYPE_WIFI,0,true,android.net.NetworkInfo.State.CONNECTED));
+  connectivity().setLinkProperties(wifi,link("wlan0","192.0.2.10"));
+  Told engine=connected();android.net.ConnectivityManager.NetworkCallback listener=listeners().get(0);
+  int heard=engine.afterAWhile();
+  listener.onAvailable(wifi);listener.onLinkPropertiesChanged(wifi,link("wlan0","192.0.2.10"));
+  assertEquals("a connection that was already there was reported to the engine as a change",heard,engine.afterAWhile());
+  listener.onLinkPropertiesChanged(wifi,link("wlan0","192.0.2.77"));assertTrue("a new address on that connection never reached the engine",engine.reaches(heard+1));
+  listener.onLinkPropertiesChanged(wifi,link("wlan0","192.0.2.77"));
+  assertEquals("the same details repeated were reported to the engine as a change",heard+1,engine.afterAWhile());
+  listener.onLost(wifi);assertTrue("losing that connection never reached the engine",engine.reaches(heard+2));
  }
  @Test public void mnetsOwnTunnelIsNotTakenForAChangeOfConnection()throws Exception{
   Told engine=connected();android.net.ConnectivityManager.NetworkCallback listener=listeners().get(0);
