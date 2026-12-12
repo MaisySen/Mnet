@@ -1,5 +1,61 @@
 # Mnet project status
 
+## API 34 emulator failures on claude/vigilant-cannon-kih6qb: causes found, fixed and rerun
+
+Updated 2026-12-12, Australia/Sydney. Source on that branch only, seven code commits on top of `claude/cool-mayer-55h21g` at `00bb01e`: no pull request, no general CI run (that workflow runs for `main` and pull requests only), no release and no phone. The hosted evidence is the two manually dispatched emulator workflows, read from their job logs. Both workflows failed on their API 34 leg in every recent run; each failure now has a measured cause and a fix, and at the last code commit, `842a076`, the API 34 leg passed eight consecutive runs of the emulator workflow and five of control acceptance. The API 36 emulator leg is not yet reliably green; see below.
+
+**Control acceptance, API 34, `prerequisite-admission-tcp-dial-failed`: an engine defect, fixed.** Every time a network map was applied, `applyMapLocked` wrote the advertised address of every peer into WireGuard, replacing an address WireGuard had learned from the peer's own packets. A phone behind NAT can only be reached at the learned address. After such a rewrite the other side sent to an address that does not work until the phone next transmitted, which is its 25 second keepalive at worst, and path selection called that state healthy. The fixture peer dials 15 to 20 seconds after connect with an 8 second limit, so it often landed in that gap; API 36 passed by timing. The failing run at `eb39f3c` printed it ([run 48926141906](https://github.com/MaisySen/Mnet/actions/runs/48926141906)): the dial timed out; the peer's endpoint for the phone was the advertised public address before and at the failure; the peer sent and received nothing during the dial; the phone's tunnel saw no connection opening; one second after the failure, on the phone's next keepalive, the endpoint was the learned private address again and the redial succeeded. Two new tests in `internal/daemon/roamed_endpoint_test.go` reproduced this on the unchanged engine without an emulator. The fix (`keepsLearnedPath` in `internal/daemon/peers.go`) leaves a learned direct endpoint alone while its handshake is under 90 seconds old, unless the map withdraws that address or that host. Probing, relay fallback and stale paths behave as before; six tests cover the cases. This changes the engine on every platform, not only Android.
+
+**Emulator, API 34, `dns-validation-failed`: the fixture asked too early, fixed in the fixture.** The first lookup was not lost by Mnet. The fixture treated the VPN as ready when `ConnectivityManager.getActiveNetwork()` named it, then bound its socket to that network. On Android 14 that happens about 100 ms before Android announces the VPN as the default network and routes through it. In the evidence run at `ed1f314` ([run 48927107689](https://github.com/MaisySen/Mnet/actions/runs/48927107689)) the fixture declared readiness at 77123 ms and sent its query at 77134 ms; the query left on interface 16, the underlying network, while the tunnel was interface 18, so it never reached the resolver. Android announced the VPN at 77233 ms. The engine's counters for that window show it answered every query it saw. Later probes left on the tunnel and were answered within a millisecond. On API 36 in the same run the query left on the tunnel and Android's announcement followed, which is why only API 34 failed. The app itself never binds a socket to a network, and the separate app's unbound first lookup passed on API 34 in every run, so a person does not get a lost first lookup from this. The fixture now also waits for Android's own announcement (VPN transport and the mesh address on the default network) before the lookup. The lookup is unchanged: one query, five second limit, no retry. After the change ([run 48931155240](https://github.com/MaisySen/Mnet/actions/runs/48931155240), API 34): announced at 73953 to 73956 ms, readiness at 74076 ms, query on the tunnel at 74093 ms, answer at 74100 ms. Not established: a phone, and a third-party app that binds to the active network inside that 100 ms.
+
+**Emulator, API 36, independent app `os-udp-tcp-dns`: Android 16 holds back a process it has just started; fixed in the fixture.** This is the failure the 18 November entry below records as unresolved (UDP send refused, OS lookup failed, numeric TCP passed). It was intermittent before this branch's changes and is separate from the two API 34 failures. With timing added, two failing runs at `5883673` show the same thing ([run 48929722677](https://github.com/MaisySen/Mnet/actions/runs/48929722677), [run 48930132775](https://github.com/MaisySen/Mnet/actions/runs/48930132775)): the lookup began 18 and 44 ms after the process started; Android reported the process's default network blocked at 26 and 44 ms and unblocked at 41 and 61 ms; a plain send was accepted by 81 and 101 ms. On API 34 Android never reported a blocked network. The independent app now waits, for at most ten seconds, for Android's report that its network is not blocked, then makes the same single lookup. At `842a076` the independent app ran in six API 36 runs and passed in all six. In three of them Android did block first (38 to 57 ms, 62 to 90 ms and 10 to 28 ms) and the lookup began after it (62, 105 and 40 ms): [run 48932067478](https://github.com/MaisySen/Mnet/actions/runs/48932067478), [run 48933066937](https://github.com/MaisySen/Mnet/actions/runs/48933066937), [run 48933927231](https://github.com/MaisySen/Mnet/actions/runs/48933927231). Before the change it failed in four of the eight API 36 runs listed here. Why Android 16 blocks a fresh instrumentation process for those milliseconds is not established here.
+
+**Hosted runs on this branch, all listed.** Emulator workflow, API 34 / API 36:
+
+| Commit | Run | API 34 | API 36 | Note |
+|---|---|---|---|---|
+| `eb39f3c` | [48926140243](https://github.com/MaisySen/Mnet/actions/runs/48926140243) | failed: first lookup | failed: independent app lookup | evidence only |
+| `ed1f314` | [48927107689](https://github.com/MaisySen/Mnet/actions/runs/48927107689) | failed: first lookup | passed | second evidence round |
+| `9ce226d` | [48927828726](https://github.com/MaisySen/Mnet/actions/runs/48927828726) | passed | failed: independent app lookup | first lookup readiness in |
+| `9ce226d` | [48928237024](https://github.com/MaisySen/Mnet/actions/runs/48928237024) | failed: privacy dialog not found at launch | passed |  |
+| `ca9332c` | [48928699466](https://github.com/MaisySen/Mnet/actions/runs/48928699466) | passed | passed |  |
+| `5883673` | [48928872209](https://github.com/MaisySen/Mnet/actions/runs/48928872209) | passed | passed |  |
+| `5883673` | [48929722677](https://github.com/MaisySen/Mnet/actions/runs/48929722677) | passed | failed: independent app lookup |  |
+| `5883673` | [48930132775](https://github.com/MaisySen/Mnet/actions/runs/48930132775) | passed | failed: independent app lookup |  |
+| `842a076` | [48930241015](https://github.com/MaisySen/Mnet/actions/runs/48930241015) | passed | failed: no decoded screen frame | independent app readiness in |
+| `842a076` | [48931155240](https://github.com/MaisySen/Mnet/actions/runs/48931155240) | passed | passed |  |
+| `842a076` | [48931591809](https://github.com/MaisySen/Mnet/actions/runs/48931591809) | passed | passed |  |
+| `842a076` | [48932067478](https://github.com/MaisySen/Mnet/actions/runs/48932067478) | passed | passed |  |
+| `842a076` | [48932514205](https://github.com/MaisySen/Mnet/actions/runs/48932514205) | passed | failed: emulator did not boot |  |
+| `842a076` | [48933066937](https://github.com/MaisySen/Mnet/actions/runs/48933066937) | passed | passed |  |
+| `842a076` | [48933454281](https://github.com/MaisySen/Mnet/actions/runs/48933454281) | passed | passed |  |
+| `842a076` | [48933927231](https://github.com/MaisySen/Mnet/actions/runs/48933927231) | passed | passed |  |
+
+Control acceptance workflow, API 34 / API 36:
+
+| Commit | Run | API 34 | API 36 | Note |
+|---|---|---|---|---|
+| `eb39f3c` | [48926141906](https://github.com/MaisySen/Mnet/actions/runs/48926141906) | blocked: admission dial failed | passed | evidence only |
+| `ed1f314` | [48927109616](https://github.com/MaisySen/Mnet/actions/runs/48927109616) | passed | failed: accessibility gesture | learned-path fix in |
+| `9ce226d` | [48927830467](https://github.com/MaisySen/Mnet/actions/runs/48927830467) | passed | passed |  |
+| `9ce226d` | [48928198619](https://github.com/MaisySen/Mnet/actions/runs/48928198619) | passed | passed |  |
+| `9ce226d` | [48928664407](https://github.com/MaisySen/Mnet/actions/runs/48928664407) | passed | passed |  |
+| `ca9332c` | [48928699606](https://github.com/MaisySen/Mnet/actions/runs/48928699606) | cancelled | cancelled | replaced in the queue by the next dispatch |
+| `5883673` | [48928872022](https://github.com/MaisySen/Mnet/actions/runs/48928872022) | passed | passed |  |
+| `5883673` | [48929595614](https://github.com/MaisySen/Mnet/actions/runs/48929595614) | passed | passed |  |
+| `5883673` | [48929973692](https://github.com/MaisySen/Mnet/actions/runs/48929973692) | passed | passed |  |
+| `842a076` | [48930240636](https://github.com/MaisySen/Mnet/actions/runs/48930240636) | passed | passed |  |
+| `842a076` | [48930717549](https://github.com/MaisySen/Mnet/actions/runs/48930717549) | passed | passed |  |
+| `842a076` | [48931077315](https://github.com/MaisySen/Mnet/actions/runs/48931077315) | passed | passed |  |
+| `842a076` | [48931447135](https://github.com/MaisySen/Mnet/actions/runs/48931447135) | passed | passed |  |
+| `842a076` | [48931842075](https://github.com/MaisySen/Mnet/actions/runs/48931842075) | passed | passed |  |
+
+**Seen once each and not explained.** API 34 emulator at `9ce226d`: the app's privacy dialog was not found within 60 seconds of launch (`privacy-support-close`), before any network step; the summary then said nothing more, and a later commit adds what was on screen. It did not recur in the API 34 runs after it. API 36 emulator at `842a076`: the peer received no decoded screen frame (`screen-decoded-by-peer`); the app was in front, its main thread responsive, and its capture had produced no image. API 36 emulator at `842a076`: the emulator did not boot. API 36 control acceptance at `ed1f314`: `actual-accessibility-gesture`. None of these is in a path these commits change, and none has a cause recorded.
+
+**What the job log now prints.** The two files the emulator workflow already uploads (`kernel-observation.json`, `app-socket-correlation.json`) one row per line; per-lookup resolver counters; the interface and direction of each DNS packet; what Android announced and when; the control fixture's view of a failed dial from both ends; the independent app's timing; and a fixed-word description of the screen at a failed step. All of it is booleans, small integers and fixed words through the existing allowlists.
+
+**Local checks on one Linux container.** `go test -race` for `internal/daemon`, `internal/dns`, `mobile` and `cmd/mnetd`, `gofmt` and `go vet`, the three fixture source suites and the kernel observer self-test pass. `sh scripts/verify.sh` at `9ce226d` ended with 46 steps passed, three failed and three skipped. The three failures are the Robolectric steps (`android:framework`, `android:framework-vpn`, `android:layout-render`): Maven Central answered 429 for one test dependency from this container's address, on every retry, so those suites did not run. These commits change no file under `android/app`, but that is a reason to expect them to pass, not a result. The Java fixtures were compiled against the generated binding and platform 36 after each change.
+
 ## One-link setup on claude/cool-mayer-55h21g, hosted verification pending
 
 Updated 2026-12-11, Australia/Sydney. Source on that branch only: no pull request, hosted CI run, release, published artifact or phone test belongs to this entry. The owner looked at the screens from the audit below and found them too technical, with too much to set up. This round removes the typing: a device joins from one invite link, and the manual controls stay available under Advanced.
@@ -428,7 +484,7 @@ The overnight transport/source-safety checkpoint is `0a35762b803a79de37bcfb5fca8
 ### Open product gates remain open
 
 - The product is still a test-only engineering companion, not a completed consumer or Multies-integrated product. [Product scope](product-scope.md) and [Multies boundary](multies-boundary.md) separate intended journeys from inactive policy foundations. Workspace-native enrollment, device eligibility, consent and revocation require the real integration.
-- Native Android reliability is not cleared by general CI. The last scoped [Android control-acceptance run at `4dd5ded`](https://github.com/MaisySen/Mnet/actions/runs/44263344878) remains failed overall. General lifecycle/source improvements do not convert that result into a pass. No new native-network experiment or release is implied here.
+- Native Android reliability is not cleared by general CI. The scoped [Android control-acceptance run at `4dd5ded`](https://github.com/MaisySen/Mnet/actions/runs/44263344878) failed overall and was the last one when this line was written. It is no longer the latest: the 12 December 2026 entry at the top of this file records the cause of the API 34 admission failure and passing runs on `claude/vigilant-cannon-kih6qb`, which is not merged. General lifecycle/source improvements do not convert a failed run into a pass. No release is implied here.
 - Signed iOS delivery, actual OS VPN startup/recovery, physical/OEM behavior, consumer file consent/destinations and cross-platform end-to-end recovery remain separate gates. No account/signing/device or production service change is made by this checkpoint.
 - The preserved owner-only Android candidate, older downloads and dated hosted-test records below retain their own exact identities and limits. A source CI pass is not a replacement binary or a live deployment check.
 
