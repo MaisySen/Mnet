@@ -132,6 +132,8 @@ try{
  // also proves the server's same-origin rule accepts what Chrome sends.
  const addStart=await js(`(()=>{const visible=e=>!!e && e.getBoundingClientRect().height>0;const b=document.querySelector('#addDeviceBtn');return {first:Array.from(document.querySelectorAll('#dashboardControls section')).find(visible)?.id,heading:document.querySelector('#addDeviceSection h2')?.textContent,label:b?.textContent,height:Math.round(b?.getBoundingClientRect().height||0),primary:b?getComputedStyle(b).backgroundColor:'',picker:visible(document.querySelector('#inviteNetRow')),result:visible(document.querySelector('#inviteResult')),above:Math.round(b?.getBoundingClientRect().bottom||9999)<=innerHeight};})()`);
  if(!(addStart.first==='addDeviceSection' && addStart.heading==='Add a device' && addStart.label==='Add a device' && addStart.height>=44 && addStart.primary==='rgb(0, 102, 204)' && !addStart.picker && !addStart.result && addStart.above))throw new Error('Add a device is not the first, single-button step: '+JSON.stringify(addStart));
+ // This server was not told where the app is, so the card offers no app link.
+ if(!await js(`state.app_url===undefined && document.querySelector('#appLinkRow').getBoundingClientRect().height===0 && !document.querySelector('#appLink').hasAttribute('href')`))throw new Error('Add a device offers an app address nobody gave the server');
  requests.length=0;
  await realClick('#addDeviceBtn');
  await until(()=>js(`document.querySelector('#inviteResult').getBoundingClientRect().height>0 && !!document.querySelector('#inviteQR svg')`),'invite link and QR code shown');
@@ -1071,7 +1073,9 @@ try{
  // answer after the server has created the network. Checking finds it and
  // goes on to Add a device without creating a second one.
  const thirdPort=await port(),thirdBase='http://127.0.0.1:'+thirdPort;
- third=spawn(binary,['-listen','127.0.0.1:'+thirdPort,'-base-url',thirdBase,'-data',join(dir,'third','state.json'),'-admin-password','local-browser-fixture'],{stdio:'ignore'});
+ // This one is also the server whose operator said where the app is installed from.
+ const appURL='https://get.example.test/mnet?from=invite&lang=en';
+ third=spawn(binary,['-listen','127.0.0.1:'+thirdPort,'-base-url',thirdBase,'-data',join(dir,'third','state.json'),'-admin-password','local-browser-fixture','-app-url',appURL],{stdio:'ignore'});
  await until(async()=> (await fetch(thirdBase+'/healthz')).ok,'third control ready');
  // The address is one saved before Auth keys was folded into Advanced
  // settings: it must still land on that section once signed in.
@@ -1085,6 +1089,19 @@ try{
  await js(`window.fetch=lostFetch;document.querySelector('#firstNetInspect').click()`);
  await until(()=>js(`document.querySelector('#addDeviceSection').getBoundingClientRect().height>0 && document.activeElement.id==='addDeviceBtn'`),'check after a lost answer finds the network');
  if(!await js(`lostCalls===1 && state.networks.length===1 && state.networks[0].name==='home' && document.querySelector('#noNetworks').getBoundingClientRect().height===0 && /created/i.test(document.querySelector('#addDeviceMsg').textContent) && !createStates.firstNet.uncertain`))throw new Error('lost first network answer was not settled by checking');
+ // This server was told where the app is, so the Add a device card says so
+ // with one link: that address, opened in a new tab that learns nothing of
+ // this page. The first server above was told nothing and showed no such line.
+ const appLine=await js(`(()=>{const a=document.querySelector('#appLink'),row=document.querySelector('#appLinkRow'),r=a.getBoundingClientRect();return {inside:document.querySelector('#addDeviceSection').contains(row),shown:row.checkVisibility() && r.height>0,href:a.getAttribute('href'),text:a.textContent,rel:a.getAttribute('rel'),target:a.getAttribute('target'),height:Math.round(r.height),row:row.innerText,state:state.app_url,links:Array.from(document.querySelectorAll('#addDeviceSection a')).length};})()`);
+ if(!(appLine.inside && appLine.shown && appLine.href===appURL && appLine.state===appURL && appLine.text==='Get the app' && appLine.rel==='noopener noreferrer' && appLine.target==='_blank' && appLine.height>=44 && appLine.links===1 && /needs the Mnet app/.test(appLine.row) && !jargon.test(appLine.row)))throw new Error('Add a device does not offer the app address the operator gave: '+JSON.stringify(appLine));
+ await cdp('Emulation.setDeviceMetricsOverride',{width:320,height:720,deviceScaleFactor:1,mobile:true});
+ await js(`document.querySelector('#appLinkRow').scrollIntoView({block:'center'})`);
+ const appLineFit=await js(`(()=>{const r=document.querySelector('#appLink').getBoundingClientRect();return {page:document.documentElement.scrollWidth,left:Math.round(r.left),right:Math.round(r.right),height:Math.round(r.height)};})()`);
+ if(!(appLineFit.page<=320 && appLineFit.left>=0 && appLineFit.right<=320 && appLineFit.height>=44))throw new Error('app link does not fit 320px: '+JSON.stringify(appLineFit));
+ await shot('dashboard-app-link-320',true);
+ await desktop();
+ // An address that is not https is never made into a link, whatever a response says.
+ if(!await js(`(()=>{const kept=state.app_url;let hidden=true;for(const bad of ['http://get.example.test/','javascript:alert(1)','//get.example.test/',7,null]){state.app_url=bad;showAppLink();hidden=hidden && document.querySelector('#appLinkRow').getBoundingClientRect().height===0 && !document.querySelector('#appLink').hasAttribute('href');}state.app_url=kept;showAppLink();return hidden && document.querySelector('#appLink').getAttribute('href')===kept;})()`))throw new Error('dashboard made a link from an address that is not https');
 
  // The invite page is what the other person opens. The network and key sit
  // after '#', so the server never receives them: the page is static and
@@ -1102,6 +1119,8 @@ try{
  if(invited.command!=='mnet up "'+inviteLink+'"')throw new Error('computer command is not mnet up with this page address: '+invited.command);
  if(JSON.stringify(invited.actions)!==JSON.stringify(['Open in Mnet','Copy command','Copy invite link']))throw new Error('invite page actions are not the three expected, primary first: '+JSON.stringify(invited.actions));
  if(!/Install Mnet/.test(invited.text) || !/On a computer/.test(invited.text) || /incomplete/i.test(invited.text))throw new Error('invite page steps are wrong: '+invited.text);
+ // This server was not told where the app is: the page names no address and sends the reader to ask.
+ if(!/can tell you where to get it/.test(invited.text) || /Get the app/.test(invited.text) || await js(`!!document.getElementById('getApp') || Array.from(document.querySelectorAll('a')).some(a=>/^https?:/.test(a.getAttribute('href')||''))`))throw new Error('invite page offers an app address nobody gave it: '+invited.text);
  if(!await js(`(()=>{const open=document.getElementById('open');return getComputedStyle(open).backgroundColor==='rgb(0, 102, 204)' && Array.from(document.querySelectorAll('main button')).every(b=>getComputedStyle(b).backgroundColor!=='rgb(0, 102, 204)');})()`))throw new Error('invite page has more than one primary action');
  for(const [width,height,scale] of [[320,720,''],[360,800,''],[412,915,''],[320,720,'200%']]){
   await cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:true});
@@ -1173,5 +1192,48 @@ try{
  const inviteHead=await fetch(base+'/invite');
  if(inviteHead.headers.get('content-security-policy')!=="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'" || inviteHead.headers.get('cache-control')!=='no-store' || inviteHead.headers.get('referrer-policy')!=='no-referrer')throw new Error('invite page headers are wrong');
 
- console.log('PASS real Chrome dashboard: persistent operator sign-out/retry, pending duplicate guard, no backend-detail feedback and actual committed-logout/lost-response inactive-session recovery, membership pending duplicate/read/refresh locks, rejected-draft recovery, failed inspection and failed-sign-out/late-write guard, mobile labeled device/pending/key records and desktop table/AX-role preservation, literal ID listeners, failed-sign-out action recovery, initial read recovery, stale/malformed latest-state locking with draft retention and explicit retry, older-failure suppression, reviewed/cancelled/stale device-key actions, pending/rerender/duplicate guards, rejected and uncertain states, failed and explicit inspection, real committed-key-deletion lost-response inspection without repeat, guarded creation/rejection/uncertain-outcome inspection and draft cleanup, key draft-target retention, contextual accessibility-tree action names, row refresh/removal focus retention, actual malformed-rule refusal with prior-policy and rejected-draft retention, policy read/edit/refresh/target/reload/save-uncertainty/logout guards, keyboard/focus transitions, pending-submit guard, rejected-password versus unavailable-service recovery, enlarged retry button, refresh focus retention, login visibility, same-origin sign-in, network/key render, actual scoped membership reads, reviewed manual grant/cancel/unchecked rejection, cancel/confirmed removal and refresh, lost-committed-response inspection, stale row/confirmation guard, HTML-as-text, empty grants, failed-read clear/retry, invalid-response handling, same-network out-of-order reads, network-switch/logout late-result suppression, expiry boundaries, sign-out, cleared populated private UI, delayed-refresh suppression and logged-out token replay and non-authorizing device-request guidance, one-step first run, Add a device invite link and drawn QR with a real one-time join, plain device list, folded Advanced settings and the sealed /invite page with and without script');
+ // The same page from the server that was started with -app-url. Step 1 now
+ // has a link to that address and nothing else changes: one primary action,
+ // reading order for the keyboard, a damaged link still offers nothing, and
+ // the page still asks only for itself. The link is read, never followed.
+ const appInvite=thirdBase+'/invite#n=home&k='+inviteKey;
+ requests.length=0;
+ await cdp('Page.navigate',{url:appInvite});
+ await until(async()=>(await js(`location.origin`))===thirdBase && (await inviteState()).ready,'invite page with an app address shows a usable invite');
+ const withApp=await inviteState();
+ if(JSON.stringify(withApp.actions)!==JSON.stringify(['Get the app','Open in Mnet','Copy command','Copy invite link']))throw new Error('invite page with an app address does not list Get the app first, then the three others: '+JSON.stringify(withApp.actions));
+ if(withApp.broken || !/named home/.test(withApp.heading) || /can tell you where to get it/.test(withApp.text) || !/If you already have it, go to step 2/.test(withApp.text) || withApp.command!=='mnet up "'+appInvite+'"')throw new Error('invite page with an app address changed more than step 1: '+JSON.stringify(withApp));
+ const getApp=await js(`(()=>{const a=document.getElementById('getApp'),open=document.getElementById('open'),top=e=>e.getBoundingClientRect().top;return {tag:a.tagName,href:a.getAttribute('href'),resolved:a.href,rel:a.getAttribute('rel'),target:a.getAttribute('target'),back:getComputedStyle(a).backgroundColor,openBack:getComputedStyle(open).backgroundColor,buttons:Array.from(document.querySelectorAll('main button')).every(b=>getComputedStyle(b).backgroundColor!=='rgb(0, 102, 204)'),before:top(a)<top(open),underStep:top(a)>top(Array.from(document.querySelectorAll('h2')).find(h=>/Install Mnet/.test(h.textContent))),offOrigin:Array.from(document.querySelectorAll('[href],[src],[action]')).filter(e=>e!==a && /^(https?:)?\\/\\//.test(e.getAttribute('href')||e.getAttribute('src')||e.getAttribute('action')||'')).length};})()`);
+ if(!(getApp.tag==='A' && getApp.href===appURL && getApp.resolved===appURL && getApp.rel==='noopener noreferrer' && getApp.target==='_blank' && getApp.back!=='rgb(0, 102, 204)' && getApp.openBack==='rgb(0, 102, 204)' && getApp.buttons && getApp.before && getApp.underStep && getApp.offOrigin===0))throw new Error('Get the app is not one plain link to the address the operator gave: '+JSON.stringify(getApp));
+ for(const [width,height,scale] of [[320,720,''],[360,800,''],[412,915,''],[320,720,'200%']]){
+  await cdp('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:true});
+  await js(`document.documentElement.style.fontSize=${JSON.stringify(scale)};window.scrollTo(0,0)`);
+  const fit=await js(`({page:document.documentElement.scrollWidth,targets:['getApp','open','copyCommand','copyLink'].map(id=>{const r=document.getElementById(id).getBoundingClientRect();return {id,left:Math.round(r.left),right:Math.round(r.right),height:Math.round(r.height)};})})`);
+  if(!(fit.page<=width && fit.targets.every(t=>t.left>=0 && t.right<=width && t.height>=44)))throw new Error('invite page with an app address does not fit '+width+'px'+(scale?' at '+scale+' text':'')+': '+JSON.stringify(fit));
+  await shot('invite-page-app-link-'+width+(scale?'-large':''));
+ }
+ await js(`document.documentElement.style.fontSize=''`);
+ await cdp('Emulation.setEmulatedMedia',{features:[{name:'forced-colors',value:'active'}]});
+ if(!await js(`['getApp','open','copyCommand','copyLink'].every(id=>getComputedStyle(document.getElementById(id)).borderTopStyle==='solid')`))throw new Error('invite page actions with an app address lose their outline in forced colors');
+ await cdp('Emulation.setEmulatedMedia',{features:[]});
+ await desktop();
+ await shot('invite-page-app-link-desktop');
+ await cdp('Page.reload');
+ await until(async()=>(await inviteState()).ready,'invite page with an app address reloaded');
+ const appTabs=[];
+ for(let i=0;i<4;i++){await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});appTabs.push(await js(`document.activeElement.id`));}
+ if(appTabs.join()!=='getApp,open,copyCommand,copyLink')throw new Error('invite page keyboard order with an app address is '+appTabs.join());
+ // A damaged link still offers nothing to press, the app link included.
+ await cdp('Page.navigate',{url:thirdBase+'/invite#n=home'});
+ await until(async()=>(await inviteState()).broken,'damaged invite refused on the server with an app address');
+ const appRefused=await inviteState();
+ if(appRefused.ready || appRefused.actions.length || !/incomplete/i.test(appRefused.heading))throw new Error('damaged invite on the server with an app address is not a plain refusal: '+JSON.stringify(appRefused));
+ const appRequests=requests.filter(r=>r.url.startsWith(thirdBase));
+ if(!appRequests.length || appRequests.some(r=>r.method!=='GET' || new URL(r.url).pathname!=='/invite' || r.url.includes('#') || r.url.includes(inviteKey) || r.postData))throw new Error('invite page with an app address sent something other than its own address: '+JSON.stringify(appRequests.map(r=>[r.method,r.url])));
+ if(requests.some(r=>!r.url.startsWith(thirdBase)))throw new Error('invite page with an app address loaded something from elsewhere: '+JSON.stringify(requests.filter(r=>!r.url.startsWith(thirdBase)).map(r=>r.url)));
+ const appHead=await fetch(thirdBase+'/invite'),appBody=await appHead.text();
+ if(appHead.headers.get('content-security-policy')!==inviteHead.headers.get('content-security-policy') || appHead.headers.get('cache-control')!=='no-store' || appHead.headers.get('referrer-policy')!=='no-referrer')throw new Error('invite page headers changed with an app address');
+ if(appBody.split('https://').length!==2 || !appBody.includes('href="'+appURL.replaceAll('&','&amp;')+'"') || (await (await fetch(base+'/invite')).text()).includes('https://'))throw new Error('the app address is not the one address on the page, or the page without one names an address');
+
+ console.log('PASS real Chrome dashboard: persistent operator sign-out/retry, pending duplicate guard, no backend-detail feedback and actual committed-logout/lost-response inactive-session recovery, membership pending duplicate/read/refresh locks, rejected-draft recovery, failed inspection and failed-sign-out/late-write guard, mobile labeled device/pending/key records and desktop table/AX-role preservation, literal ID listeners, failed-sign-out action recovery, initial read recovery, stale/malformed latest-state locking with draft retention and explicit retry, older-failure suppression, reviewed/cancelled/stale device-key actions, pending/rerender/duplicate guards, rejected and uncertain states, failed and explicit inspection, real committed-key-deletion lost-response inspection without repeat, guarded creation/rejection/uncertain-outcome inspection and draft cleanup, key draft-target retention, contextual accessibility-tree action names, row refresh/removal focus retention, actual malformed-rule refusal with prior-policy and rejected-draft retention, policy read/edit/refresh/target/reload/save-uncertainty/logout guards, keyboard/focus transitions, pending-submit guard, rejected-password versus unavailable-service recovery, enlarged retry button, refresh focus retention, login visibility, same-origin sign-in, network/key render, actual scoped membership reads, reviewed manual grant/cancel/unchecked rejection, cancel/confirmed removal and refresh, lost-committed-response inspection, stale row/confirmation guard, HTML-as-text, empty grants, failed-read clear/retry, invalid-response handling, same-network out-of-order reads, network-switch/logout late-result suppression, expiry boundaries, sign-out, cleared populated private UI, delayed-refresh suppression and logged-out token replay and non-authorizing device-request guidance, one-step first run, Add a device invite link and drawn QR with a real one-time join, plain device list, folded Advanced settings, the sealed /invite page with and without script, and the Get the app link on the invite page and the Add a device card of a server started with -app-url');
 }finally{ws?.close();await Promise.all([stopChild(chrome),stopChild(control),stopChild(second),stopChild(third)]);rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100});}

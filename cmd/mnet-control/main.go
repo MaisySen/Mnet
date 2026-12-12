@@ -37,6 +37,7 @@ func main() {
 		defNet       = flag.String("default-network", os.Getenv("MNET_DEFAULT_NETWORK"), "create this network when the store starts empty (or MNET_DEFAULT_NETWORK); survives hosts with ephemeral disks")
 		maxPending   = flag.Int("max-pending-per-network", control.DefaultMaxPendingPerNetwork, "never-approved join requests one network keeps before it refuses further joins without an auth key; 0 for no limit")
 		auditMax     = flag.Int64("audit-max-bytes", control.DefaultAuditMaxBytes, "size in bytes the audit log may reach before it is renamed to <log>.1 (replacing the one kept before) and started again; 0 for no limit")
+		appURL       = flag.String("app-url", "", "https address where people get the Mnet app, for example https://example.com/mnet; shown as \"Get the app\" on the invite page and the dashboard")
 		pendingAge   = flag.Duration("pending-max-age", control.DefaultPendingMaxAge, "remove a join request nobody approved after this long and release its mesh address; 0 to keep requests until approved or denied")
 	)
 	flag.Parse()
@@ -66,7 +67,7 @@ func main() {
 	if strings.TrimSpace(*proxies) != "" {
 		proxyCIDRs = strings.Split(*proxies, ",")
 	}
-	srv, generated, err := control.NewServerWithOptions(store, hub, publicBase, *password, control.ServerOptions{TrustedProxyCIDRs: proxyCIDRs, AuditMaxBytes: *auditMax})
+	srv, generated, err := control.NewServerWithOptions(store, hub, publicBase, *password, control.ServerOptions{TrustedProxyCIDRs: proxyCIDRs, AuditMaxBytes: *auditMax, AppURL: *appURL})
 	if err != nil {
 		log.Fatalf("server: %v", err)
 	}

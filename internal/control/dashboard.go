@@ -122,6 +122,8 @@ label[for=inviteLink],label[for=inviteNet]{font-size:.875rem;font-weight:650}
 #inviteQR{margin:20px 0 12px;forced-color-adjust:none}
 #inviteQR svg{display:block;width:240px;max-width:100%;height:auto;border:1px solid rgb(0 0 0 / .16);border-radius:10px}
 #inviteNote{font-weight:650;margin:0}
+#appLinkRow{margin:12px 0 0}
+#appLink{display:block;width:fit-content;padding:11px 0}
 h3{font-size:1.0625rem;letter-spacing:-.01em;margin:24px 0 4px;overflow-wrap:anywhere}
 #devicesHeading{margin-bottom:0}
 details.row-details{background:none;border-radius:0;padding:0}
@@ -189,6 +191,7 @@ details.row-details dd{margin:2px 0 0;overflow-wrap:anywhere}
 <p id="inviteNote">Works once, for 24 hours.</p>
 <p class="muted">Send the link to the device, or point its camera at the code.</p>
 </div>
+<p id="appLinkRow" class="muted hidden">Each device needs the Mnet app before it can use the link. <a id="appLink" target="_blank" rel="noopener noreferrer">Get the app</a></p>
 </section>
 <section id="deviceSection" aria-labelledby="devicesHeading">
 <h2 id="devicesHeading" tabindex="-1">Devices</h2>
@@ -277,7 +280,7 @@ function lockMembership(){
 }
 function resetMembership(){memberOperation=null;lockMembership();}
 function clearMembers(){ memberRequest++; $('#members tbody').replaceChildren(); $('#memberMsg').textContent=''; }
-function showLogin(){ const ended=!!state; $('#refreshMsg').textContent=''; clearInvite(); $('#addDeviceMsg').textContent=''; $('#logoutFeedback').classList.add('hidden');$('#logoutMsg').textContent='';viewGeneration++; clearRowAction(); clearCreateForms(); clearACL(); resetMembership(); clearMembers(); clearGrant(); state=null;stateFresh=false;$('#dashboardControls').disabled=false;$('#stateReadFeedback').classList.add('hidden');$('#stateReadMsg').textContent=''; $('#pw').value=''; $('#login').classList.remove('hidden'); $('#app').classList.add('hidden'); $('#refresh').classList.add('hidden'); $('#logout').classList.add('hidden'); for(const selector of ['#nets tbody','#nodes tbody','#keys tbody','#pending tbody']) $(selector).innerHTML=''; $('#aclText').value=''; for(const selector of ['#keyNet','#aclNet','#memberNet','#inviteNet']) $(selector).innerHTML=''; if(ended)$('#loginMsg').textContent='Your operator session ended. Sign in again to continue.'; $('#pw').focus(); }
+function showLogin(){ const ended=!!state; $('#refreshMsg').textContent=''; clearInvite(); $('#addDeviceMsg').textContent=''; $('#logoutFeedback').classList.add('hidden');$('#logoutMsg').textContent='';viewGeneration++; clearRowAction(); clearCreateForms(); clearACL(); resetMembership(); clearMembers(); clearGrant(); state=null;stateFresh=false;showAppLink();$('#dashboardControls').disabled=false;$('#stateReadFeedback').classList.add('hidden');$('#stateReadMsg').textContent=''; $('#pw').value=''; $('#login').classList.remove('hidden'); $('#app').classList.add('hidden'); $('#refresh').classList.add('hidden'); $('#logout').classList.add('hidden'); for(const selector of ['#nets tbody','#nodes tbody','#keys tbody','#pending tbody']) $(selector).innerHTML=''; $('#aclText').value=''; for(const selector of ['#keyNet','#aclNet','#memberNet','#inviteNet']) $(selector).innerHTML=''; if(ended)$('#loginMsg').textContent='Your operator session ended. Sign in again to continue.'; $('#pw').focus(); }
 
 function showApp(){ const entering=$('#app').classList.contains('hidden'); $('#login').classList.add('hidden'); $('#app').classList.remove('hidden'); $('#refresh').classList.remove('hidden'); $('#logout').classList.remove('hidden'); if(entering) $('#overviewHeading').focus(); }
 function esc(s){ const d=document.createElement('div'); d.textContent=s==null?'':String(s); return d.innerHTML.replaceAll('"','&quot;').replaceAll("'",'&#39;'); }
@@ -302,6 +305,7 @@ function validDashboard(data){
   return collection('networks',item=>strings(item,['id','name'])&&item.id.length>0) &&
     collection('nodes',item=>strings(item,['id','network_id','name','pubkey','ipv4'])&&item.id.length>0&&typeof item.approved==='boolean'&&(item.endpoints===null||Array.isArray(item.endpoints)&&item.endpoints.every(value=>typeof value==='string'))) &&
     collection('auth_keys',item=>strings(item,['id','network_id','key','note'])&&item.id.length>0&&typeof item.reusable==='boolean'&&Number.isSafeInteger(item.uses)&&item.uses>=0) &&
+    (data.app_url===undefined || typeof data.app_url==='string') &&
     data.online_by_node && typeof data.online_by_node==='object' && !Array.isArray(data.online_by_node) && Object.values(data.online_by_node).every(value=>typeof value==='boolean');
 }
 async function load(){
@@ -361,6 +365,13 @@ function revealSection(){
   const id=location.hash.slice(1),advanced=$('#advancedSettings');
   if(!/^[A-Za-z]+$/.test(id) || !advanced.contains(document.getElementById(id)) || document.getElementById(id)===advanced)return;
   advanced.open=true;document.getElementById(id).scrollIntoView({block:'start'});
+}
+// Where to get the app, when the operator told the server. The address is
+// set as an attribute, never written into markup, and only if it is https.
+function showAppLink(){
+  const address=state && typeof state.app_url==='string' && /^https:\/\//.test(state.app_url)?state.app_url:'';
+  if(address)$('#appLink').setAttribute('href',address);else $('#appLink').removeAttribute('href');
+  $('#appLinkRow').classList.toggle('hidden',!address);
 }
 function netName(id){ const n=(state.networks||[]).find(n=>n.id===id); return n?n.name:id; }
 function render(){
@@ -434,6 +445,7 @@ function render(){
   $('#inviteNet').replaceChildren(...nets.map(n=>new Option(n.name,n.id)));
   if(nets.some(n=>n.id===selectedInvite)) $('#inviteNet').value=selectedInvite;
   $('#inviteNetRow').classList.toggle('hidden',nets.length<2);
+  showAppLink();
   if(inviteFor && !nets.some(n=>n.id===inviteFor)) clearInvite();
   const selectedKey=$('#keyNet').value;
   $('#keyNet').replaceChildren(...(none?[new Option('No networks yet','')]:nets.map(n=>new Option(n.name,n.id))));

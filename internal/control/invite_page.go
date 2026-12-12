@@ -1,8 +1,11 @@
 package control
 
 import (
+	"errors"
+	"html"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -27,7 +30,46 @@ func (s *Server) handleInvitePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.Set("Content-Type", "text/html; charset=utf-8")
-	io.WriteString(w, invitePage)
+	page := s.inviteHTML
+	if page == "" {
+		page = invitePage
+	}
+	io.WriteString(w, page)
+}
+
+// maxAppURLBytes bounds the app address; it is repeated in two pages.
+const maxAppURLBytes = 2048
+
+// cleanAppURL checks the address an operator gives for getting the app. The
+// people they invite are told to follow it, so it must be an ordinary https
+// address: no other scheme, no missing host and no user name or password.
+// The refusal never repeats the value, which may hold a password.
+func cleanAppURL(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	refused := errors.New("the app address (-app-url) must be a full https address with a host, such as https://example.com/mnet, with no user name or password")
+	if len(raw) > maxAppURLBytes || strings.TrimSpace(raw) != raw {
+		return "", refused
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Opaque != "" || u.User != nil || u.Hostname() == "" {
+		return "", refused
+	}
+	return u.String(), nil
+}
+
+// The install step is the only part of the invite page that depends on the
+// server's settings, and only on the app address. Without one the page is
+// invitePage itself, byte for byte. With one, step 1 links to it: a new tab,
+// so the invite stays open, and no opener or referrer for the other site.
+const inviteInstallStep = `<h2>1. Install Mnet</h2><p>Put the Mnet app on this device. The person who invited you can tell you where to get it. If you already have it, go to step 2.</p>`
+
+func invitePageFor(appURL string) string {
+	if appURL == "" {
+		return invitePage
+	}
+	return strings.Replace(invitePage, inviteInstallStep, `<h2>1. Install Mnet</h2><p>Put the Mnet app on this device. If you already have it, go to step 2.</p><a class="button secondary" id="getApp" href="`+html.EscapeString(appURL)+`" target="_blank" rel="noopener noreferrer">Get the app</a>`, 1)
 }
 
 // The two patterns in the script are the ones in internal/invite; a test
@@ -38,7 +80,7 @@ var invitePage = `<!doctype html><html lang="en"><head><meta charset="utf-8"><me
 <main class="card"><p class="eyebrow">Invitation</p><h1 id="title">You have been invited to a private network</h1>
 <noscript><p>Copy this page's address and paste it into Mnet under Join with an invite.</p></noscript>
 <div id="ready" hidden>
-<h2>1. Install Mnet</h2><p>Put the Mnet app on this device. The person who invited you can tell you where to get it. If you already have it, go to step 2.</p>
+` + inviteInstallStep + `
 <h2>2. Join the network</h2><a class="button" id="open">Open in Mnet</a><p class="hint">This invite works once. If nothing opens, install Mnet first, then come back to this page.</p>
 <h2>On a computer</h2><p>Install Mnet, then run this one command:</p><code id="command"></code>
 <div class="actions"><button class="button secondary" id="copyCommand" type="button">Copy command</button><button class="button secondary" id="copyLink" type="button">Copy invite link</button></div>

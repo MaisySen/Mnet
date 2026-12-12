@@ -236,3 +236,38 @@ func TestAuditMaxBytesDefault(t *testing.T) {
 		t.Fatalf("usage does not describe -audit-max-bytes:\n%s", usage)
 	}
 }
+
+// The app address is an operator setting that ends up in front of the
+// people they invite. It must reach the invite page, and a value that is
+// not an https address must stop start-up with the reason.
+func TestAppURLFlagReachesTheInvitePage(t *testing.T) {
+	page := func(base string) string {
+		resp, err := http.Get(base + "/invite")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var body bytes.Buffer
+		body.ReadFrom(resp.Body)
+		return body.String()
+	}
+	with, _, _ := startControl(t, "-app-url", "https://get.example.test/mnet?from=invite&lang=en")
+	if got := page(with); !strings.Contains(got, `href="https://get.example.test/mnet?from=invite&amp;lang=en"`) || !strings.Contains(got, ">Get the app</a>") {
+		t.Fatalf("-app-url did not reach the invite page: %s", got)
+	}
+	without, _, _ := startControl(t)
+	if got := page(without); strings.Contains(got, "Get the app") || strings.Contains(got, "https://") {
+		t.Fatalf("a server without -app-url offers an app link: %s", got)
+	}
+}
+
+func TestBadAppURLStopsStartup(t *testing.T) {
+	for _, value := range []string{"http://get.example.test/mnet", "get.example.test", "https://user:pw@get.example.test/", "javascript:alert(1)"} {
+		cmd := exec.Command(os.Args[0], "-listen", "127.0.0.1:0", "-data", filepath.Join(t.TempDir(), "state.json"), "-admin-password", "fixture", "-app-url", value)
+		cmd.Env = []string{"MNET_CONTROL_TEST_RUN_MAIN=1"}
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "-app-url") || !strings.Contains(string(out), "https://") || strings.Contains(string(out), "listening on") {
+			t.Errorf("-app-url %q: started or failed without the reason: %v\n%s", value, err, out)
+		}
+	}
+}

@@ -56,6 +56,9 @@ type Server struct {
 	clientAddress func(*http.Request) string
 	metrics       *metrics
 
+	appURL     string // where the operator says the app is installed from; "" when not given
+	inviteHTML string // the invite page, with the app link when appURL is set
+
 	relayAttaching func() // tests only: runs between relay authorization and attach
 }
 
@@ -68,6 +71,10 @@ type ServerOptions struct {
 	// to <log>.1, replacing the one kept before, and started again. Zero
 	// means no limit.
 	AuditMaxBytes int64
+	// AppURL is where the operator says the Mnet app is installed from. It
+	// must be an absolute https address with a host and no user name or
+	// password. When set, the invite page and the dashboard link to it.
+	AppURL string
 }
 
 // NewServer builds a server with no trusted forwarding proxies.
@@ -88,6 +95,10 @@ func NewServerWithOptions(store *Store, hub *relay.Hub, publicBase, adminPasswor
 	}
 	if opts.AuditMaxBytes < 0 {
 		return nil, "", fmt.Errorf("the audit log size limit cannot be negative; use 0 for no limit")
+	}
+	appURL, err := cleanAppURL(opts.AppURL)
+	if err != nil {
+		return nil, "", err
 	}
 	baseURL, err := url.Parse(publicBase)
 	if err != nil || baseURL == nil || (baseURL.Scheme != "http" && baseURL.Scheme != "https") || baseURL.Hostname() == "" || baseURL.ForceQuery || baseURL.User != nil || baseURL.RawQuery != "" || baseURL.Fragment != "" || (baseURL.Path != "" && baseURL.Path != "/") {
@@ -129,6 +140,8 @@ func NewServerWithOptions(store *Store, hub *relay.Hub, publicBase, adminPasswor
 		leaveLim:      newIPLimiters(60, 20),
 		auditPath:     store.Path() + ".audit.jsonl",
 		auditMaxBytes: opts.AuditMaxBytes,
+		appURL:        appURL,
+		inviteHTML:    invitePageFor(appURL),
 		metrics:       &metrics{StartedAt: time.Now().UTC()},
 	}
 	// Events are dropped, not fatal, when the log cannot be written. Find a
@@ -574,7 +587,8 @@ func (s *Server) handleAdminState(w http.ResponseWriter, r *http.Request) {
 		Online       map[string]bool `json:"online"` // legacy pubkey view
 		OnlineByNode map[string]bool `json:"online_by_node"`
 		Pending      pendingState    `json:"pending"`
-	}{snap, s.hub.OnlineMap(), s.hub.OnlineNodes(), pendingState{policy.MaxPerNetwork, int64(policy.MaxAge / time.Second), s.store.PendingFullNetworks()}})
+		AppURL       string          `json:"app_url,omitempty"` // where to get the app, when the operator said
+	}{snap, s.hub.OnlineMap(), s.hub.OnlineNodes(), pendingState{policy.MaxPerNetwork, int64(policy.MaxAge / time.Second), s.store.PendingFullNetworks()}, s.appURL})
 }
 
 // pendingState tells the dashboard which networks refuse new approval
