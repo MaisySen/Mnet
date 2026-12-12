@@ -92,6 +92,17 @@ class Guards(unittest.TestCase):
         self.assertIn('registerDefaultNetworkCallback',observe)
         self.assertNotIn('bindProcessToNetwork',observe)
         self.assertEqual(1,source.count('watchDefaultNetwork();'))
+    def test_failure_screen_description_is_fixed_words(self):
+        fixture=(ROOT/'android/instrumentation/au/fintex/mnet/fixture/MeshInstrumentation.java').read_text()
+        body=fixture.split('private String screenAtFailure() {')[1].split('\n    }\n')[0]
+        # The window is named by kind and never by its text, and a hung
+        # main thread cannot stop the failure from being reported.
+        for forbidden in ('getText(','getContentDescription(','runOnMainSync(','waitForIdleSync('):
+            self.assertNotIn(forbidden,body)
+        self.assertIn('ran.await(2, java.util.concurrent.TimeUnit.SECONDS)',body)
+        self.assertEqual(1,fixture.count('diagnostics += screenAtFailure();'))
+        self.assertLess(fixture.index('diagnostics += screenAtFailure();'),fixture.index('result.putString("summary", "FAIL stage="'))
+
     def test_readiness_waits_for_android_and_the_first_lookup_is_still_one_try(self):
         source=(ROOT / 'android/instrumentation/au/fintex/mnet/fixture/MeshInstrumentation.java').read_text()
         ready=source.split('private void osVpnReady() throws Exception {')[1].split('private void hashRoundTrip()')[0]

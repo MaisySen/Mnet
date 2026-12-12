@@ -154,6 +154,36 @@ public class MeshInstrumentation extends Instrumentation {
         throw new IllegalStateException("bounded fixture condition not met");
     }
     private void click(int id) { runOnMainSync(() -> ((Button) activity.findViewById(id)).performClick()); }
+    // What was on screen when a step failed, as fixed words and booleans:
+    // the kind of window in front, whether the system was asking about an
+    // unresponsive app, and whether the app's own main thread still ran.
+    // It reads no text out of the window and never waits on the main thread.
+    private String screenAtFailure() {
+        String words = "";
+        try {
+            AccessibilityNodeInfo root = getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getRootInActiveWindow();
+            if (root == null) words += " activeWindow=none";
+            else {
+                String name = String.valueOf(root.getPackageName());
+                words += " activeWindow=" + ("au.fintex.mnet".equals(name) ? "app" : "com.android.systemui".equals(name) ? "systemui" : "android".equals(name) ? "android"
+                    : "com.android.vpndialogs".equals(name) ? "vpndialogs" : name.contains("launcher") ? "launcher" : name.contains("permissioncontroller") ? "permission" : "other");
+                words += " notRespondingPrompt=" + !root.findAccessibilityNodeInfosByText("responding").isEmpty();
+            }
+        } catch (Exception ignored) { words += " activeWindow=unreadable"; }
+        try {
+            final boolean[] seen = new boolean[2];
+            final Activity front = activity;
+            java.util.concurrent.CountDownLatch ran = new java.util.concurrent.CountDownLatch(1);
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                seen[0] = front != null && front.hasWindowFocus();
+                seen[1] = front != null && !front.isFinishing() && !front.isDestroyed();
+                ran.countDown();
+            });
+            boolean responsive = ran.await(2, java.util.concurrent.TimeUnit.SECONDS);
+            words += " mainThreadResponsive=" + responsive + " activityFocused=" + (responsive && seen[0]) + " activityAlive=" + (responsive && seen[1]);
+        } catch (Exception ignored) { words += " mainThreadUnreadable=true"; }
+        return words;
+    }
     private void set(int id, String value) { runOnMainSync(() -> ((EditText) activity.findViewById(id)).setText(value)); }
     // Callers use pre-enrollment or dedicated host screens with no credentials. Require visible
     // actions and consecutive equal compositor frames, not only a ready tree.
@@ -583,6 +613,7 @@ public class MeshInstrumentation extends Instrumentation {
             }
             // Deliberately omit exception messages, app state and arguments.
             String diagnostics = (dnsFailures>0?"":DNSProof.failureDiagnostics(failure))+" dnsAttempts="+dnsAttempts+" dnsFailures="+dnsFailures+" nonDNSChecksCompleted="+nonDNSChecksCompleted+deferredDNS;
+            diagnostics += screenAtFailure();
             diagnostics+=" controlAllowed="+au.fintex.mnet.HostSessionService.controlAllowed()+" controlSession="+(au.fintex.mnet.HostSessionService.controlSession()!=null);
             try{
                 android.net.ConnectivityManager cm=getTargetContext().getSystemService(android.net.ConnectivityManager.class);
