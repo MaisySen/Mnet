@@ -10,24 +10,48 @@ public class IndependentAppInstrumentation extends Instrumentation {
  private String peer;
  private String stage="created";
  private String initialNetwork="";
+ // When Android told this process what it may use, measured from its start.
+ // It only listens: nothing waits on it, and it cannot change the verdict.
+ private final long started=SystemClock.elapsedRealtime();
+ private volatile long probeMs=-1,availableMs=-1,blockedMs=-1,unblockedMs=-1,sendAllowedMs=-1;
+ private void watchNetwork(){
+  try{getTargetContext().getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(new android.net.ConnectivityManager.NetworkCallback(){
+   @Override public void onAvailable(android.net.Network network){if(availableMs<0)availableMs=SystemClock.elapsedRealtime()-started;}
+   @Override public void onBlockedStatusChanged(android.net.Network network,boolean blocked){long at=SystemClock.elapsedRealtime()-started;if(blocked){if(blockedMs<0)blockedMs=at;}else if(unblockedMs<0)unblockedMs=at;}
+  });}catch(Exception ignored){}
+ }
+ // After a refused lookup only: how long until this process may send at
+ // all. One datagram to the discard port of the resolver address, repeated
+ // until the system accepts it. It reads no answer and proves nothing.
+ private void measureSendAllowed(){
+  long deadline=SystemClock.elapsedRealtime()+10000;
+  while(SystemClock.elapsedRealtime()<deadline){
+   try(DatagramSocket socket=new DatagramSocket()){socket.send(new DatagramPacket(new byte[1],1,InetAddress.getByAddress(new byte[]{(byte)198,18,0,53}),9));sendAllowedMs=SystemClock.elapsedRealtime()-started;return;}
+   catch(Exception refused){SystemClock.sleep(50);}
+  }
+ }
+ private String timing(){return " indProbeMs="+probeMs+" indAvailableMs="+availableMs+" indBlockedMs="+blockedMs+" indUnblockedMs="+unblockedMs+" indSendAllowedMs="+sendAllowedMs;}
  public void onCreate(Bundle args){super.onCreate(args);peer=args.getString("peer");start();}
  public void onStart(){
   Bundle result=new Bundle();boolean dnsPassed=false,tcpPassed=false,osDnsPassed=false;Throwable dnsFailure=null;
   try{
    DNSProof.configureTrace(new File(getTargetContext().getFilesDir(),"fixture-dns-sockets.json"));
+   watchNetwork();
    initialNetwork=NetworkSnapshot.capture(getTargetContext());stage="os-udp-tcp-dns";
+   probeMs=SystemClock.elapsedRealtime()-started;
    try{DNSProof.verify(peer);dnsPassed=true;osDnsPassed=true;}catch(Exception failure){
     dnsFailure=failure;
     // Test ordinary OS hostname lookup even when raw UDP/53 is refused.
     // Keep the original raw transport failure and overall failed verdict.
     try{DNSProof.verifySystem(peer,null);osDnsPassed=true;}catch(Exception ignored){}
+    measureSendAllowed();
    }
    // A DNS failure is still an overall failure. Independently test numeric-IP
    // TCP so diagnostics distinguish resolver-only from all-traffic failures.
    hashRoundTrip();hashRoundTrip();tcpPassed=true;
    if(dnsFailure!=null){stage="os-udp-tcp-dns";throw dnsFailure;}
-   result.putString("summary","PASS independent app unbound TCP bidirectional4MiB twice and OS/UDP/TCP DNS");finish(Activity.RESULT_OK,result);
-  }catch(Throwable e){result.putString("summary","FAIL independent app stage="+stage+" type="+e.getClass().getSimpleName()+" independentDNSPassed="+dnsPassed+" independentOSDNSPassed="+osDnsPassed+" independentTCPPassed="+tcpPassed+DNSProof.failureDiagnostics(dnsFailure!=null?dnsFailure:e)+" before"+initialNetwork+" after"+NetworkSnapshot.capture(getTargetContext()));finish(Activity.RESULT_CANCELED,result);}
+   result.putString("summary","PASS independent app unbound TCP bidirectional4MiB twice and OS/UDP/TCP DNS"+timing());finish(Activity.RESULT_OK,result);
+  }catch(Throwable e){result.putString("summary","FAIL independent app stage="+stage+" type="+e.getClass().getSimpleName()+" independentDNSPassed="+dnsPassed+" independentOSDNSPassed="+osDnsPassed+" independentTCPPassed="+tcpPassed+DNSProof.failureDiagnostics(dnsFailure!=null?dnsFailure:e)+timing()+" before"+initialNetwork+" after"+NetworkSnapshot.capture(getTargetContext()));finish(Activity.RESULT_CANCELED,result);}
  }
 
     private void hashRoundTrip() throws Exception {
