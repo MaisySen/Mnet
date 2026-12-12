@@ -32,7 +32,7 @@ jobs:
     env:
       MNET_BUILD_NUMBER: ${{ inputs.build_number }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # Secrets and the dispatch input reach scripts only as environment
       # variables, never as text pasted into the shell program.
@@ -42,7 +42,7 @@ jobs:
             ''|*[!0-9.]*) echo 'build_number must contain only digits and dots' >&2; exit 1 ;;
           esac
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
 

@@ -22,8 +22,9 @@ GO_TEST_SOURCES = WORKFLOWS + [
     for name in ["local-gates.sh", "fuzz-gates.sh", "session-validation.sh", "verify.sh"]
 ]
 MAX_JOB_MINUTES = 60
-# First-party actions may follow a major tag. Anything else needs a full SHA.
-TAG_PINNED_OWNERS = {"actions"}
+# Every action is named by the commit it runs, with the release it came
+# from as a trailing comment. A tag can be moved after review; a commit cannot.
+PINNED_USE = re.compile(r"^\s*(?:-\s+)?uses:\s*(\S+)@([0-9a-f]{40})\s+#\s*v\d+\.\d+\.\d+\s*$")
 # Workflows that only a maintainer can start, and may therefore read secrets.
 SECRET_WORKFLOW_TRIGGERS = {"workflow_dispatch"}
 FORBIDDEN_TRIGGERS = {"pull_request_target", "workflow_run", "issue_comment"}
@@ -639,19 +640,14 @@ class WorkflowTests(unittest.TestCase):
                 self.assertLessEqual(size, 2, "%s matrix has %d cells" % (job_name, size))
         self.check_each(check)
 
-    def test_actions_are_versioned(self):
-        def check(name, workflow):
-            for job_name, _, step in steps(workflow):
-                uses = step.get("uses")
-                if uses is None:
+    def test_actions_are_pinned_to_commits(self):
+        for path in WORKFLOWS:
+            for number, line in enumerate(path.read_text().splitlines(), 1):
+                if not re.match(r"^\s*(?:-\s+)?uses:", line):
                     continue
-                action, _, ref = uses.partition("@")
-                if re.fullmatch(r"[0-9a-f]{40}", ref):
-                    continue
-                self.assertIn(action.split("/")[0], TAG_PINNED_OWNERS,
-                              "%s must be pinned to a full commit SHA" % uses)
-                self.assertRegex(ref, r"^v\d+(\.\d+){0,2}$", "%s must name a release tag" % uses)
-        self.check_each(check)
+                self.assertRegex(line, PINNED_USE,
+                                 "%s:%d must name a full commit and its release, "
+                                 "as in `uses: owner/action@<40 hex> # v1.2.3`" % (path.name, number))
 
     def test_toolchain_versions_are_not_floating(self):
         def check(name, workflow):
@@ -722,6 +718,13 @@ class WorkflowTests(unittest.TestCase):
         self.assertGreaterEqual(len(found), 25)
         missing = [path.relative_to(ROOT).as_posix() for path in found if not _mentions(text, path)]
         self.assertEqual(missing, [], "self-tests that ci.yml never runs")
+
+    def test_invite_rules_run_on_every_desktop_system(self):
+        # The same link must be read the same way on every system that can
+        # run `mnet up LINK`; the Linux job covers it through ./...
+        job = self.workflows["ci.yml"]["jobs"]["native-platform"]
+        runs = "\n".join(str(step.get("run", "")) for step in job["steps"])
+        self.assertRegex(runs, r"go test [^\n]*\./internal/invite\b")
 
     def test_some_workflow_runs_every_platform_test(self):
         text, _ = reachable_text([run_text(workflow) for workflow in self.workflows.values()])
