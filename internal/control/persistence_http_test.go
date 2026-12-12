@@ -81,7 +81,7 @@ func TestAdminRoutesReportFailedSaveAsServerFault(t *testing.T) {
 	}
 	pk := make([]byte, 32)
 	pk[0] = 1
-	member, err := st.Join(netmap.JoinRequest{Network: "home", Name: "member", PubKey: base64.StdEncoding.EncodeToString(pk), AuthKey: key.Key})
+	member, err := st.Join(netmap.JoinRequest{Network: "home", Name: "member", PubKey: base64.StdEncoding.EncodeToString(pk), AuthKey: key.Key, Routes: []string{"10.9.0.0/24"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,6 +114,7 @@ func TestAdminRoutesReportFailedSaveAsServerFault(t *testing.T) {
 		{"deny", "POST", "/admin/api/nodes/deny", `{"node_id":"` + waiting.NodeID + `"}`},
 		{"remove", "POST", "/admin/api/nodes/delete", `{"node_id":"` + member.NodeID + `"}`},
 		{"expire", "POST", "/admin/api/nodes/expire", `{"node_id":"` + member.NodeID + `"}`},
+		{"approve route", "POST", "/admin/api/nodes/routes", `{"node_id":"` + member.NodeID + `","route":"10.9.0.0/24","approve":true}`},
 		{"save policy", "PUT", "/admin/api/acl", `{"network_id":"` + network.ID + `","rules":[{"src":"*","dst":"*"}]}`},
 		{"grant membership", "POST", "/admin/api/memberships", `{"network_id":"` + network.ID + `","issuer":"https://issuer.example.test","subject":"s","allow":true}`},
 	} {
@@ -149,6 +150,8 @@ func TestAdminRoutesReportFailedSaveAsServerFault(t *testing.T) {
 		{"unknown device approve", "POST", "/admin/api/nodes/approve", `{"node_id":"node-missing"}`, 404},
 		{"unknown device remove", "POST", "/admin/api/nodes/delete", `{"node_id":"node-missing"}`, 404},
 		{"unknown device expire", "POST", "/admin/api/nodes/expire", `{"node_id":"node-missing"}`, 404},
+		{"unknown device route", "POST", "/admin/api/nodes/routes", `{"node_id":"node-missing","route":"10.9.0.0/24","approve":true}`, 404},
+		{"route the device does not offer", "POST", "/admin/api/nodes/routes", `{"node_id":"` + member.NodeID + `","route":"10.8.0.0/24","approve":true}`, 400},
 		{"policy for unknown network", "PUT", "/admin/api/acl", `{"network_id":"net-missing","rules":[]}`, 404},
 		{"policy naming unknown device", "PUT", "/admin/api/acl", `{"network_id":"` + network.ID + `","rules":[{"src":"nobody","dst":"*"}]}`, 400},
 	} {

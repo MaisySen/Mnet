@@ -98,9 +98,10 @@ func (s *Store) ExpirePending(now time.Time) ([]ExpiredPending, error) {
 		return nil, nil
 	}
 	type removed struct {
-		node  *netmap.Node
-		token string
-		since time.Time
+		node   *netmap.Node
+		token  string
+		since  time.Time
+		routes []string // approved routes, nil when none
 	}
 	var gone []removed
 	var expired []ExpiredPending
@@ -109,7 +110,7 @@ func (s *Store) ExpirePending(now time.Time) ([]ExpiredPending, error) {
 		if n == nil || n.Approved || now.Sub(since) < s.pending.MaxAge {
 			continue
 		}
-		gone = append(gone, removed{n, s.data.NodeTokens[id], since})
+		gone = append(gone, removed{n, s.data.NodeTokens[id], since, s.data.ApprovedRoutes[id]})
 		networkName := n.NetworkID
 		if network := s.data.Networks[n.NetworkID]; network != nil {
 			networkName = network.Name
@@ -123,12 +124,16 @@ func (s *Store) ExpirePending(now time.Time) ([]ExpiredPending, error) {
 		delete(s.data.Nodes, r.node.ID)
 		delete(s.data.NodeTokens, r.node.ID)
 		delete(s.data.PendingSince, r.node.ID)
+		delete(s.data.ApprovedRoutes, r.node.ID)
 	}
 	if err := s.commitLocked(func() {
 		for _, r := range gone {
 			s.data.Nodes[r.node.ID] = r.node
 			s.data.NodeTokens[r.node.ID] = r.token
 			s.data.PendingSince[r.node.ID] = r.since
+			if r.routes != nil {
+				s.data.ApprovedRoutes[r.node.ID] = r.routes
+			}
 		}
 	}); err != nil {
 		return nil, err

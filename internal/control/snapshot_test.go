@@ -15,6 +15,7 @@ func TestMapSnapshotOwnsSlices(t *testing.T) {
 	s.data.Networks["scale"].ACL = &netmap.ACLPolicy{Rules: []netmap.ACLRule{{Src: "*", Dst: "*"}}}
 	s.data.Nodes["node-000000"].Routes = []string{"10.0.0.0/24"}
 	s.data.Nodes["node-000001"].Routes = []string{"10.1.0.0/24"}
+	s.data.ApprovedRoutes = map[string][]string{"node-000001": {"10.1.0.0/24"}}
 	m, err := s.Map("node-000000")
 	if err != nil {
 		t.Fatal(err)

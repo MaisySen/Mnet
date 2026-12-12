@@ -50,8 +50,34 @@ func TestSelfReportedRoutesAndEndpointsAreBounded(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Nothing is handed out before the owner approves it. The bound is on
+	// what a device may advertise, so approving everything it kept is the
+	// most a peer's map can ever carry.
 	m, err := s.Map(viewer.NodeID)
 	if err != nil || len(m.Peers) != 2 {
+		t.Fatalf("map: %v %d peers", err, len(m.Peers))
+	}
+	for _, peer := range m.Peers {
+		if len(peer.Routes) != 0 {
+			t.Fatalf("%s hands out %d unapproved routes", peer.Name, len(peer.Routes))
+		}
+		advertised := s.Snapshot().ApprovedRoutes[peer.ID]
+		if len(advertised) != 0 {
+			t.Fatalf("%s starts with %d approved routes", peer.Name, len(advertised))
+		}
+		// One approval through the store; the rest are set directly, since
+		// each approval saves the whole state.
+		if err := s.SetRouteApproval(peer.ID, "10.0.0.0/24", true); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		if len(s.data.Nodes[peer.ID].Routes) != maxNodeRoutes {
+			t.Errorf("%s is recorded with %d advertised routes", peer.Name, len(s.data.Nodes[peer.ID].Routes))
+		}
+		s.data.ApprovedRoutes[peer.ID] = append([]string(nil), s.data.Nodes[peer.ID].Routes...)
+		s.mu.Unlock()
+	}
+	if m, err = s.Map(viewer.NodeID); err != nil || len(m.Peers) != 2 {
 		t.Fatalf("map: %v %d peers", err, len(m.Peers))
 	}
 	for _, peer := range m.Peers {

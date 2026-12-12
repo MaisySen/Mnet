@@ -42,6 +42,10 @@ func aclEnv(t *testing.T) (base string, auth map[string]string, ids map[string]n
 		post(t, base+"/admin/api/nodes/approve", map[string]string{"node_id": jr.NodeID}, auth)
 		ids[name] = jr
 	}
+	// The owner has approved the router's route; rules about it apply.
+	if code, body := setRoute(t, base, auth, ids["router"].NodeID, "10.9.0.0/24", true); code != 200 {
+		t.Fatalf("approve route: %d %s", code, body)
+	}
 	ids["network"] = netmap.JoinResponse{NodeID: net.ID}
 	return
 }
@@ -73,10 +77,15 @@ func TestACLPolicy(t *testing.T) {
 	base, auth, ids := aclEnv(t)
 	netID := ids["network"].NodeID
 
-	// Default: allow all, routes and exit offers visible.
+	// Default: allow all, approved routes visible. An exit offer never is.
 	peers := mapPeers(t, base, ids["alice"])
 	if len(peers) != 2 {
 		t.Fatalf("default policy should show 2 peers: %+v", peers)
+	}
+	for _, p := range peers {
+		if p.Name == "router" && (len(p.Routes) != 1 || p.ExitNode) {
+			t.Fatalf("default policy: router shown as %+v", p)
+		}
 	}
 
 	// Default deny once any rule exists.
@@ -112,17 +121,18 @@ func TestACLPolicy(t *testing.T) {
 				t.Fatalf("route filtered out: %+v", p)
 			}
 			if p.ExitNode {
-				t.Fatal("exit offer must be hidden without internet access")
+				t.Fatal("exit offer must never be handed to a peer")
 			}
 		}
 	}
 
-	// Wildcard dst restores exit access.
-	putACL(t, base, auth, netID, []netmap.ACLRule{{Src: "*", Dst: "*"}})
-	peers = mapPeers(t, base, ids["alice"])
-	for _, p := range peers {
-		if p.Name == "router" && !p.ExitNode {
-			t.Fatal("wildcard should show the exit offer")
+	// No rule hands out the exit offer: not a wildcard, not the default route.
+	for _, rules := range [][]netmap.ACLRule{{{Src: "*", Dst: "*"}}, {{Src: "alice", Dst: "0.0.0.0/0"}}, {{Src: "alice", Dst: "router"}}} {
+		putACL(t, base, auth, netID, rules)
+		for _, p := range mapPeers(t, base, ids["alice"]) {
+			if p.ExitNode {
+				t.Fatalf("rules %+v handed out the exit offer of %s", rules, p.Name)
+			}
 		}
 	}
 
@@ -140,5 +150,50 @@ func TestACLPolicy(t *testing.T) {
 	}
 	if peers = mapPeers(t, base, ids["alice"]); len(peers) != 2 {
 		t.Fatalf("cleared policy should allow all: %+v", peers)
+	}
+}
+
+// A rule that names a subnet also opens the mesh path to the device that
+// carries it. A device must not be able to open that path, or the relay,
+// just by advertising a route the rule covers: only an approved route counts.
+func TestUnapprovedRouteOpensNoACLPath(t *testing.T) {
+	base, auth, ids := aclEnv(t)
+	netID := ids["network"].NodeID
+	router := ids["router"].NodeID
+	if code, body := setRoute(t, base, auth, router, "10.9.0.0/24", false); code != 200 {
+		t.Fatalf("stop route: %d %s", code, body)
+	}
+	for _, rules := range [][]netmap.ACLRule{
+		{{Src: "alice", Dst: "10.9.0.0/24"}},
+		{{Src: "alice", Dst: "10.0.0.0/8"}},
+	} {
+		if c := putACL(t, base, auth, netID, rules); c != 200 {
+			t.Fatalf("put acl: %d", c)
+		}
+		if peers := mapPeers(t, base, ids["alice"]); len(peers) != 0 {
+			t.Fatalf("rules %+v: an unapproved route opened a path for alice: %+v", rules, peers)
+		}
+		if peers := mapPeers(t, base, ids["router"]); len(peers) != 0 {
+			t.Fatalf("rules %+v: an unapproved route opened a path for the router: %+v", rules, peers)
+		}
+	}
+	if code, body := setRoute(t, base, auth, router, "10.9.0.0/24", true); code != 200 {
+		t.Fatalf("approve route: %d %s", code, body)
+	}
+	peers := mapPeers(t, base, ids["alice"])
+	if len(peers) != 1 || peers[0].Name != "router" || len(peers[0].Routes) != 1 {
+		t.Fatalf("approved route did not open the path: %+v", peers)
+	}
+	if peers = mapPeers(t, base, ids["router"]); len(peers) != 1 || peers[0].Name != "alice" {
+		t.Fatalf("the router does not see the device allowed to use its route: %+v", peers)
+	}
+	if peers = mapPeers(t, base, ids["bob"]); len(peers) != 0 {
+		t.Fatalf("bob has no rule and sees %+v", peers)
+	}
+	if code, body := setRoute(t, base, auth, router, "10.9.0.0/24", false); code != 200 {
+		t.Fatalf("stop route: %d %s", code, body)
+	}
+	if peers = mapPeers(t, base, ids["alice"]); len(peers) != 0 {
+		t.Fatalf("stopping the route left the path open: %+v", peers)
 	}
 }

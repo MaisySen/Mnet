@@ -131,6 +131,11 @@ details.row-details dl{display:grid;gap:10px;margin:4px 0 12px}
 details.row-details dt{font-size:.75rem;font-weight:650;color:#5a5a5f}
 details.row-details dd{margin:2px 0 0;overflow-wrap:anywhere}
 .row-more{min-width:130px}
+ul.shares{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:6px;font-size:.875rem;font-weight:400}
+ul.shares li{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px}
+ul.shares span{min-width:0;overflow-wrap:anywhere}
+ul.shares button{margin:0;flex:0 0 auto;width:auto}
+#nodes td:first-child{max-width:460px}
 #advancedSettings{background:none;border-radius:0;padding:0;margin-bottom:24px}
 #advancedSettings>summary{background:#e8e8ed;color:#1d1d1f;border-radius:10px;padding:13px 16px;min-height:46px}
 #advancedSettings>p{margin:16px 0 20px}
@@ -303,9 +308,10 @@ function validDashboard(data){
   const strings=(item,fields)=>item && fields.every(field=>typeof item[field]==='string');
   const collection=(name,valid)=>Object.hasOwn(data,name) && (data[name]===null || Array.isArray(data[name])&&data[name].every(valid));
   return collection('networks',item=>strings(item,['id','name'])&&item.id.length>0) &&
-    collection('nodes',item=>strings(item,['id','network_id','name','pubkey','ipv4'])&&item.id.length>0&&typeof item.approved==='boolean'&&(item.endpoints===null||Array.isArray(item.endpoints)&&item.endpoints.every(value=>typeof value==='string'))) &&
+    collection('nodes',item=>strings(item,['id','network_id','name','pubkey','ipv4'])&&item.id.length>0&&typeof item.approved==='boolean'&&(item.endpoints===null||Array.isArray(item.endpoints)&&item.endpoints.every(value=>typeof value==='string'))&&(item.routes==null||Array.isArray(item.routes)&&item.routes.every(value=>typeof value==='string'))) &&
     collection('auth_keys',item=>strings(item,['id','network_id','key','note'])&&item.id.length>0&&typeof item.reusable==='boolean'&&Number.isSafeInteger(item.uses)&&item.uses>=0) &&
     (data.app_url===undefined || typeof data.app_url==='string') &&
+    (data.approved_routes===undefined || data.approved_routes!==null && typeof data.approved_routes==='object' && !Array.isArray(data.approved_routes) && Object.values(data.approved_routes).every(list=>Array.isArray(list)&&list.every(value=>typeof value==='string'))) &&
     data.online_by_node && typeof data.online_by_node==='object' && !Array.isArray(data.online_by_node) && Object.values(data.online_by_node).every(value=>typeof value==='boolean');
 }
 async function load(){
@@ -374,6 +380,17 @@ function showAppLink(){
   $('#appLinkRow').classList.toggle('hidden',!address);
 }
 function netName(id){ const n=(state.networks||[]).find(n=>n.id===id); return n?n.name:id; }
+// What a device offers to carry for the others, each with the owner's
+// choice. Nothing is shared until it is approved here. The text comes from
+// the device, so it is escaped; the buttons carry a marker because their
+// words are also used for the device itself.
+function routeLines(node){
+  const offered=node.routes||[], shared=state.approved_routes?.[node.id]||[];
+  if(!offered.length)return '';
+  return '<ul class="shares">'+offered.map(route=>shared.includes(route)
+    ?'<li><span>Sharing <code>'+esc(route)+'</code></span><button class="ghost" data-route="'+esc(route)+'">Stop</button></li>'
+    :'<li><span>Wants to share <code>'+esc(route)+'</code></span><button data-route="'+esc(route)+'">Approve</button></li>').join('')+'</ul>';
+}
 function render(){
   const focusedAction=document.activeElement?.dataset?.mnetAction;
   const focusedTable=focusedAction?document.activeElement.closest('table'):null;
@@ -384,7 +401,7 @@ function render(){
   // details open so a refresh does not fold them under the reader.
   const openDetails=new Set(Array.from(document.querySelectorAll('details.row-details[open]'),more=>more.dataset.device));
   const fact=(label,value)=>'<div><dt>'+label+'</dt><dd>'+value+'</dd></div>';
-  $('#pending tbody').innerHTML = pending.map(n=>'<tr><td>'+esc(n.name)+'</td><td>'+ago(n.created_at)+'</td><td class="row-more"><details class="row-details"><summary>Details</summary><dl>'+fact('Network',esc(netName(n.network_id)))+fact('Address','<code>'+esc(n.ipv4)+'</code>')+fact('Key','<code>'+esc(n.pubkey.slice(0,12))+'...</code>')+'</dl></details></td><td class="row-actions"><button>Approve</button> <button class="danger">Deny</button></td></tr>').join('');
+  $('#pending tbody').innerHTML = pending.map(n=>'<tr><td>'+esc(n.name)+'</td><td>'+ago(n.created_at)+'</td><td class="row-more"><details class="row-details"><summary>Details</summary><dl>'+fact('Network',esc(netName(n.network_id)))+fact('Address','<code>'+esc(n.ipv4)+'</code>')+fact('Key','<code>'+esc(n.pubkey.slice(0,12))+'...</code>')+((n.routes||[]).length?fact('Wants to share',esc(n.routes.join(', '))):'')+'</dl></details></td><td class="row-actions"><button>Approve</button> <button class="danger">Deny</button></td></tr>').join('');
   // Say why a join was refused or a waiting request disappeared. A live
   // region is only rewritten when its text changes, so refreshes stay quiet.
   const bounds=state.pending||{}, fullNets=(Array.isArray(bounds.full_networks)?bounds.full_networks:[]).map(netName);
@@ -399,7 +416,7 @@ function render(){
   // server's relay socket and says so: it is not a test of the device or of
   // its links to other devices. The address, the relay state by name and
   // the key sit in each device's own details.
-  $('#nodes tbody').innerHTML = approved.map(n=>'<tr><td>'+esc(n.name)+'</td><td>'+(online[n.id]===true?'<span class="badge on">Connected to server</span>':'<span class="badge off">Not connected to server</span>')+'</td><td>'+ago(n.last_seen)+'</td><td class="row-more"><details class="row-details"><summary>Details</summary><dl>'+fact('Network',esc(netName(n.network_id)))+fact('Address','<code>'+esc(n.ipv4)+'</code>')+fact('Signed in as',esc(n.user||'Not recorded'))+fact('Relay connection',online[n.id]===true?'connected':'not connected')+fact('Reported addresses',esc((n.endpoints||[]).join(', ')||'None reported'))+fact('Key expiry',expires(n.key_expiry))+'</dl><button class="ghost">Expire key</button></details></td><td class="row-actions"><button class="danger">Remove</button></td></tr>').join('');
+  $('#nodes tbody').innerHTML = approved.map(n=>'<tr><td>'+esc(n.name)+routeLines(n)+'</td><td>'+(online[n.id]===true?'<span class="badge on">Connected to server</span>':'<span class="badge off">Not connected to server</span>')+'</td><td>'+ago(n.last_seen)+'</td><td class="row-more"><details class="row-details"><summary>Details</summary><dl>'+fact('Network',esc(netName(n.network_id)))+fact('Address','<code>'+esc(n.ipv4)+'</code>')+fact('Signed in as',esc(n.user||'Not recorded'))+fact('Relay connection',online[n.id]===true?'connected':'not connected')+fact('Reported addresses',esc((n.endpoints||[]).join(', ')||'None reported'))+fact('Key expiry',expires(n.key_expiry))+'</dl><button class="ghost">Expire key</button></details></td><td class="row-actions"><button class="danger">Remove</button></td></tr>').join('');
   $('#approvalSection').classList.toggle('hidden',!pending.length && !fullText);
   $('#approvedHeading').classList.toggle('hidden',!pending.length);
   $('#nodes').classList.toggle('hidden',!approved.length);
@@ -416,6 +433,13 @@ function render(){
     if(items[index]){
       if(selector==='#pending tbody tr')row.id='pending-'+items[index].id;
       row.querySelectorAll('button').forEach(button=>{
+        const route=button.dataset.route;
+        if(route!==undefined){
+          const share=button.textContent==='Approve';
+          button.setAttribute('aria-label',(share?'Approve sharing ':'Stop sharing ')+route+' from '+items[index].name);button.dataset.mnetAction=selector+':'+items[index].id+':share:'+route;
+          button.addEventListener('click',()=>runRowAction(share?'shareRoute':'stopRoute',items[index].id,route));
+          return;
+        }
         const kind=rowActions[button.textContent];
         button.setAttribute('aria-label',button.textContent+' '+label(items[index]));button.dataset.mnetAction=selector+':'+items[index].id+':'+button.textContent;
         button.addEventListener('click',()=>runRowAction(kind,items[index].id));
@@ -663,23 +687,25 @@ let rowAction=null;
 function clearRowAction(){rowAction=null;$('#rowActionPanel').classList.add('hidden');$('#rowActionMsg').textContent='';$('#rowActionInspect').classList.add('hidden');$('#rowActionInspect').disabled=false;}
 function lockRowActions(){document.querySelectorAll('#pending button,#nodes button,#keys button').forEach(button=>button.disabled=!!rowAction);}
 function rowActionStatus(message,inspect=false){$('#rowActionMsg').textContent=message;$('#rowActionInspect').classList.toggle('hidden',!inspect);$('#rowActionMsg').focus();}
-async function runRowAction(kind,id){
+async function runRowAction(kind,id,route){
   if(rowAction || signingOut || !state || !stateFresh)return;
-  const key=kind==='deleteKey', list=()=>key?state?.auth_keys:state?.nodes;
+  const key=kind==='deleteKey', routed=kind==='shareRoute'||kind==='stopRoute', list=()=>key?state?.auth_keys:state?.nodes;
   const item=list()?.find(item=>item.id===id);if(!item)return;
-  const generation=viewGeneration, identity=JSON.stringify(item);
+  // A route choice is only sent for the offer and the approvals the owner saw.
+  const seen=()=>JSON.stringify([list()?.find(item=>item.id===id),routed?state?.approved_routes?.[id]||[]:0]);
+  const generation=viewGeneration, identity=seen();
   const table=key?'keys':item.approved?'nodes':'pending';
   const label=key?(item.note||'Auth key')+', network '+netName(item.network_id)+', key ID '+item.id:item.name+', '+item.ipv4+', network '+netName(item.network_id);
-  const verb={approve:'Approve device',deny:'Deny device',remove:'Remove device',expire:'Expire device key',deleteKey:'Delete auth key'}[kind];
-  const consequence={approve:'This approves this VPN device, not account membership.',deny:'This removes the pending request without approving the device. The device can ask to join again.',remove:'This removes this device from the network.',expire:'The device must rejoin.',deleteKey:'This prevents future joins with this auth key. Existing device credentials are separate.'}[kind];
+  const verb={approve:'Approve device',deny:'Deny device',remove:'Remove device',expire:'Expire device key',deleteKey:'Delete auth key',shareRoute:'Share '+route,stopRoute:'Stop sharing '+route}[kind];
+  const consequence={approve:'This approves this VPN device, not account membership.',deny:'This removes the pending request without approving the device. The device can ask to join again.',remove:'This removes this device from the network.',expire:'The device must rejoin.',deleteKey:'This prevents future joins with this auth key. Existing device credentials are separate.',shareRoute:'Other devices in this network will be able to reach these addresses through this device.',stopRoute:'Other devices in this network will no longer reach these addresses through this device.'}[kind];
   if(!confirm(verb+'?\n'+label+'\n'+consequence))return;
-  if(generation!==viewGeneration || signingOut || !stateFresh || rowAction || JSON.stringify(list()?.find(item=>item.id===id))!==identity)return;
+  if(generation!==viewGeneration || signingOut || !stateFresh || rowAction || seen()!==identity)return;
   const operation={kind,id,label};rowAction=operation;lockRowActions();
   const target=$('#'+table);target.parentNode.insertBefore($('#rowActionPanel'),target);$('#rowActionPanel').classList.remove('hidden');$('#rowActionInspect').classList.add('hidden');$('#rowActionMsg').textContent=verb+' pending: '+label+'.';
   const current=()=>rowAction===operation && generation===viewGeneration && !signingOut;
   try{
-    const path={approve:'/admin/api/nodes/approve',deny:'/admin/api/nodes/deny',remove:'/admin/api/nodes/delete',expire:'/admin/api/nodes/expire',deleteKey:'/admin/api/authkeys/delete'}[kind];
-    await api(path,key?{id}:{node_id:id});if(!current())return;
+    const path={approve:'/admin/api/nodes/approve',deny:'/admin/api/nodes/deny',remove:'/admin/api/nodes/delete',expire:'/admin/api/nodes/expire',deleteKey:'/admin/api/authkeys/delete',shareRoute:'/admin/api/nodes/routes',stopRoute:'/admin/api/nodes/routes'}[kind];
+    await api(path,key?{id}:routed?{node_id:id,route,approve:kind==='shareRoute'}:{node_id:id});if(!current())return;
     const refreshed=await load();if(!current())return;
     if(!refreshed){rowActionStatus(verb+' request accepted, but the list could not be refreshed. Inspect the result before another action. '+label+'.',true);return;}
     rowAction=null;lockRowActions();rowActionStatus(verb+' request completed. List refreshed. '+label+'.');
