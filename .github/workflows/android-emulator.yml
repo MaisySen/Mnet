@@ -12,6 +12,7 @@ on:
       - 'internal/daemon/**'
       - 'cmd/mnetd/native_peer_test.go'
       - 'scripts/android-emulator-validation.py'
+      - 'scripts/android_test_build.py'
       - 'scripts/android-kernel-observer*'
       - 'scripts/android-app-correlation.py'
   workflow_dispatch:

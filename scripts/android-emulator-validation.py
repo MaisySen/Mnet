@@ -15,7 +15,9 @@ import tempfile
 import threading
 import time
 import urllib.request
-import xml.etree.ElementTree as ET
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import android_test_build  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SDK = Path(os.environ.get('ANDROID_HOME', ''))
@@ -67,24 +69,7 @@ def main():
         # debuggable exist only in this throwaway engineering APK, never shipped.
         stage = 'fixture-build'
         staged = root / 'source'
-        staged.mkdir()
-        archive = subprocess.Popen(['git', 'archive', 'HEAD'], cwd=ROOT, stdout=subprocess.PIPE)
-        run(['tar', '-x', '-C', staged], stdin=archive.stdout)
-        archive.stdout.close()
-        if archive.wait() != 0:
-            raise RuntimeError('source archive failed')
-        manifest = staged / 'android/app/src/main/AndroidManifest.xml'
-        tree = ET.parse(manifest)
-        app = tree.getroot().find('application')
-        namespace = '{http://schemas.android.com/apk/res/android}'
-        app.set(namespace + 'usesCleartextTraffic', 'true')
-        app.set(namespace + 'debuggable', 'true')
-        tree.write(manifest, encoding='utf-8', xml_declaration=True)
-        env = os.environ.copy()
-        env.pop('MNET_RELEASE_KEYSTORE', None)
-        env.pop('MNET_RELEASE_PASS_FILE', None)
-        run(['sh', staged / 'android/build.sh', os.environ['MNET_ANDROID_AAR']], cwd=staged, env=env, timeout=180)
-        appout = staged / 'android/out'
+        appout = android_test_build.build(ROOT, staged, os.environ['MNET_ANDROID_AAR'], run)
         bt = SDK / 'build-tools' / os.environ.get('MNET_ANDROID_BUILD_TOOLS', '36.0.0')
         android = SDK / ('platforms/android-' + os.environ.get('MNET_ANDROID_COMPILE_API', '36')) / 'android.jar'
         test = root / 'test'
