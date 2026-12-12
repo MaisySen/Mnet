@@ -91,6 +91,19 @@ jobs:
           MNET_ANDROID_BIN: ${{ runner.temp }}/mnet-android-bin
           MNET_ANDROID_ARTIFACTS: ${{ runner.temp }}/mnet-android-artifacts
         run: python3 scripts/android-emulator-validation.py
+      # The same two allowlisted files that are uploaded below, so the
+      # reason for a failure can be read in the log without a download.
+      - name: show the allowlisted summary
+        if: always()
+        run: |
+          for name in summary.json instrumentation.txt; do
+            file="$RUNNER_TEMP/mnet-android-artifacts/$name"
+            if [ -f "$file" ]; then
+              echo "--- $name"
+              cat "$file"
+              echo
+            fi
+          done
       - name: retain allowlisted non-secret diagnostics only
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
