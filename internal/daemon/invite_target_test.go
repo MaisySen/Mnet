@@ -27,7 +27,7 @@ func TestInviteForAnotherNetworkSaysWhereTheDeviceBelongs(t *testing.T) {
 			t.Fatalf("an invite for %s moved an enrolled device", target)
 		}
 		message := err.Error()
-		for _, want := range []string{"already enrolled", `network "home"`, "on control.example.com:8443", "mnet up", "state directory"} {
+		for _, want := range []string{"already enrolled", `network "home"`, "on control.example.com:8443", "mnet up", "mnet leave"} {
 			if !strings.Contains(message, want) {
 				t.Errorf("refusal for %s does not say %q: %s", target, want, message)
 			}

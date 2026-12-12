@@ -144,7 +144,8 @@ func (s *State) validateIdentity() error {
 
 // A saved node credential belongs to its enrolled control target. Passing new
 // startup flags must not disclose it to a different server or silently move a
-// device between networks. A separate state directory is a separate identity.
+// device between networks. Leave removes the identity; a separate state
+// directory is a separate identity.
 func (s *State) validateJoinTarget(server, network string) error {
 	if s.NodeID == "" && s.NodeToken == "" {
 		return nil
@@ -153,9 +154,9 @@ func (s *State) validateJoinTarget(server, network string) error {
 		// The person may hold only an invite link: say where the device
 		// belongs, not that some "target" differs.
 		if s.Server == "" || s.Network == "" {
-			return fmt.Errorf("this device is already enrolled with a different server or network; use a separate state directory to join as a new device")
+			return fmt.Errorf("this device is already enrolled with a different server or network; run `mnet leave` first to join another one")
 		}
-		return fmt.Errorf("this device is already enrolled in network %q on %s, and was asked to join a different one; reconnect to %q with a plain `mnet up`, or use a separate state directory to join the other network as a new device", s.Network, serverHost(s.Server), s.Network)
+		return fmt.Errorf("this device is already enrolled in network %q on %s, and was asked to join a different one; reconnect to %q with a plain `mnet up`, or run `mnet leave` first to move this device to the other network", s.Network, serverHost(s.Server), s.Network)
 	}
 	return nil
 }

@@ -102,7 +102,7 @@ func (w *upWatch) giveUp(last *daemon.Status) (upVerdict, string) {
 		if last.LastError != "" {
 			return upFailed, w.failure(last.LastError)
 		}
-		return upFailed, fmt.Sprintf("this device is already connected to network %q and did not join %q; use a separate state directory to join it as a new device", last.Network, w.network)
+		return upFailed, fmt.Sprintf("this device is already connected to network %q and did not join %q; run `mnet leave` first to move this device to the other network", last.Network, w.network)
 	}
 	return upPending, "Still connecting. Check `mnet status` in a moment."
 }
