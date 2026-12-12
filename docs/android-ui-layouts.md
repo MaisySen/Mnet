@@ -14,7 +14,7 @@ This section is current where it disagrees with the one below.
 
 **Behind the page.** Reviewing, answering and stopping remote control, and starting and stopping hosting, no longer call the engine on the main thread; one worker thread does, in order. The VPN service tells the engine when the phone's own connection changes: a new or lost connection, or a different interface or address. What Android reports about a connection that was already there is not passed on.
 
-Rendered on Robolectric API 33 from the production Views and packaged resources. They are not pictures of a phone. The flows themselves ran once by hand on an Android 14 emulator that draws no pixels (see the 12 December entry in [status](STATUS.md)), and never on a phone.
+Rendered on Robolectric API 33 from the production Views and packaged resources. They are not pictures of a phone. The flows themselves ran by hand on an Android 14 emulator that draws no pixels (see the 12 December entries in [status](STATUS.md)), and never on a phone. The checks for a phone, and what the person at it is asked to tap, are in [Checks on an attached phone](workflow.md#checks-on-an-attached-phone).
 
 - [Details with Leave this network, 390x844](ui/android/invite/390-leave-button.png)
 - [Details with Leave this network, 320x720 at 160% text](ui/android/invite/320-large-leave-button.png)

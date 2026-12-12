@@ -1,5 +1,26 @@
 # Mnet project status
 
+## Checks for an attached phone, rehearsed on an emulator, pull request 3
+
+Updated 2026-12-12, Australia/Sydney. Source on `claude/cool-mayer-55h21g`, [pull request 3](https://github.com/MaisySen/Mnet/pull/3), not merged. No physical phone belongs to this entry: the Samsung is plugged into a computer this session cannot reach, so the tools for it were built here and rehearsed on an emulator.
+
+**A correction.** The workflow guide, and I, said the phone check was one command, `sh scripts/verify.sh --device`. It could not work: it ran `scripts/samsung-device-acceptance.sh` without the app file, which that script refuses, and its self-test did not notice because the stand-in accepted anything. It now passes `MNET_DEVICE_APK` or `android/out/mnet.apk`, after any options in `MNET_DEVICE_OPTIONS`, and is skipped with the build command when there is no app file. That script also covers only the pages before joining.
+
+**The connected part.** `scripts/phone-connected-journey.py` starts a throwaway server and one userspace test device on the computer and reaches the phone through the USB cable (`adb reverse`), with a test build of the committed source that may use plain HTTP. A person does every tap; the script reads state and reports install, join, tunnel, share, leave, a second network joined from a QR code that is the only form that invite ever took, the phone's log and cleanup. It taps, types and changes nothing on the phone, and no key reaches the screen or a file. The test build moved into `scripts/android_test_build.py`, shared with the emulator runner. The test device in `cmd/mnetd/native_peer_test.go` also runs when the journey sets `MNET_NATIVE_PEER_OPERATOR_RUN=1`, view-only. `scripts/test-phone-connected-journey.py` (37 tests, stand-in adb and a scripted person) runs in `ci`. See [Checks on an attached phone](workflow.md#checks-on-an-attached-phone).
+
+**Rehearsal.** Four runs on the Android 14 emulator (API 34 `aosp_atd`, software CPU, no camera, no pixels), with me doing the taps through adb and the accessibility hierarchy. The QR step was done by decoding the script's picture here and opening the decoded link in the app, as a camera and browser would; the invite page was also fetched from the emulator through the cable. The fourth run, at `8bbd864`: install, join, tunnel, share, leave, qr-join, clean-log and cleanup passed, second-network not run because the QR step had joined. Afterwards no Mnet, port forward, server, test device or work directory was left.
+
+**Found by the rehearsal and fixed, each with a failing test first.**
+- The test device gave up on the viewing step 600 seconds after it started, and with a person tapping, viewing began 11 minutes in. Its wait now follows `--step-wait`.
+- Each network numbers its devices from the start, so on the second network the phone had the test device's address on the first, and the journey took it for the test device.
+- A journey started in the background ignored Ctrl-C, and a plain kill skipped its cleanup. Both now end through it.
+- The app: the viewing question stayed on the sharing page after its request had ended (the 60-second wait ran out or the viewer went), and answering it did nothing. The page now takes it down. Android suites: 727 and 252 tests passed.
+- `test-workflows.py` passed here only because an old build was in `android/out/`; the hosted `go` job on `26f46e2` failed on it.
+
+**Not explained.** In the third run the share step failed: Android asked, I tapped Allow viewing, and the phone recorded no approval and the test device no session. The same taps worked in the second and fourth runs. Screen reads on this emulator take about 12 seconds, so a tap that came too late is possible, not shown. A share failure now says whether the test device reached the phone's sharing port and whether it was let in.
+
+**Not established.** Anything on a physical phone or a Samsung: the hand-off is a separate session on that computer, with the commands in the workflow guide. The camera. TLS, Wi-Fi or mobile data, a deployed server, a change of network, hours on battery. The journey's own timing with a person rather than adb.
+
 ## Leave, retry, route approval and the first hosted runs, pull request 3
 
 Updated 2026-12-12, Australia/Sydney. Source on `claude/cool-mayer-55h21g`, open as [pull request 3](https://github.com/MaisySen/Mnet/pull/3) into `main` and not merged. No release, published artifact or physical-phone test belongs to this entry. It closes the open items of the two entries below that live in this repository, and it is the first time these commits ran on hosted Linux, macOS and Windows.
