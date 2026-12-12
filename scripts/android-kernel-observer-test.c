@@ -16,9 +16,12 @@ int main(void){
  put16(p+24,20);put16(p+6,0x2000);observe(p,40,0,9);assert(dns_events==2);
  put16(p+6,0);put16(p+28,0x1111);observe(p,40,0,9);assert(dns_events==2);
  p[9]=6;put16(p+20,40002);put16(p+22,45993);p[32]=0x50;p[33]=2;
- observe(p,40,1,9);assert(nflows==1&&flows[0].syn==1&&flows[0].bytes==0);
- observe(p,40,1,10);assert(nflows==2); // new TUN is never merged with old
- p[33]=4;observe(p,40,1,9);assert(flows[0].rst==1);
+ // A departing transfer packet is not counted: the capture now sees both
+ // directions, and the flow rows keep meaning "as it arrived".
+ observe(p,40,1,9);assert(nflows==0);
+ observe(p,40,0,9);assert(nflows==1&&flows[0].syn==1&&flows[0].bytes==0);
+ observe(p,40,0,10);assert(nflows==2); // new TUN is never merged with old
+ p[33]=4;observe(p,40,0,9);assert(flows[0].rst==1);
  // Every packet truncation is safe, including impossible IPv4/TCP header sizes.
  for(unsigned n=0;n<40;n++)observe(p,n,0,9);
  p[32]=0xf0;observe(p,40,0,9);assert(flows[0].packets==2);

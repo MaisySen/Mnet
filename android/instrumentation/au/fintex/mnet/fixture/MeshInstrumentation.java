@@ -53,8 +53,40 @@ public class MeshInstrumentation extends Instrumentation {
                 if(MnetVpnService.currentNode().meshIPv4().equals(address.getAddress().getHostAddress()))row.put("mesh_address_present",true);
             }
             if("published".equals(point))previousPublishedNetwork=handle;
-            networkObservations.put(row);
-            try(FileOutputStream file=new FileOutputStream(new File(getTargetContext().getFilesDir(),"fixture-network-observations.json"))){file.write(networkObservations.toString().getBytes("UTF-8"));}
+            recordObservation(row);
+        } catch(Exception ignored) {} // Observer must never change original verdict.
+    }
+    private synchronized void recordObservation(JSONObject row) throws Exception {
+        networkObservations.put(row);
+        try(FileOutputStream file=new FileOutputStream(new File(getTargetContext().getFilesDir(),"fixture-network-observations.json"))){file.write(networkObservations.toString().getBytes("UTF-8"));}
+    }
+    // What Android itself announces about the default network, and when, so
+    // the job log can place the first lookup against it. It only listens:
+    // nothing waits on it and no socket is bound through it.
+    private int announcements;
+    private void watchDefaultNetwork() {
+        try {
+            getTargetContext().getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(new android.net.ConnectivityManager.NetworkCallback(){
+                private void note(String point,android.net.Network network,android.net.NetworkCapabilities caps,android.net.LinkProperties props){
+                    try {
+                        synchronized(MeshInstrumentation.this){if(announcements>=24)return;announcements++;}
+                        JSONObject row=new JSONObject();
+                        row.put("point",point);row.put("elapsed_ms",SystemClock.elapsedRealtime());row.put("attempt",dnsAttempts);
+                        row.put("network_handle",network.getNetworkHandle());
+                        if(caps!=null){row.put("vpn",caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN));row.put("validated",caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED));}
+                        if(props!=null){
+                            boolean mesh=false;mobile.Node node=MnetVpnService.currentNode();
+                            if(node!=null)for(android.net.LinkAddress address:props.getLinkAddresses())mesh|=node.meshIPv4().equals(address.getAddress().getHostAddress());
+                            row.put("mesh_address_present",mesh);row.put("resolver_present",!props.getDnsServers().isEmpty());
+                        }
+                        recordObservation(row);
+                    } catch(Exception ignored) {} // Observer must never change original verdict.
+                }
+                @Override public void onAvailable(android.net.Network network){note("os-available",network,null,null);}
+                @Override public void onCapabilitiesChanged(android.net.Network network,android.net.NetworkCapabilities caps){note("os-capabilities",network,caps,null);}
+                @Override public void onLinkPropertiesChanged(android.net.Network network,android.net.LinkProperties props){note("os-link",network,null,props);}
+                @Override public void onLost(android.net.Network network){note("os-lost",network,null,null);}
+            });
         } catch(Exception ignored) {} // Observer must never change original verdict.
     }
     private void verifyDNSPreservingFailure() throws Exception {
@@ -467,6 +499,7 @@ public class MeshInstrumentation extends Instrumentation {
             }, "vpn-disclosure-decline-stays-off");
             set(R.id.auth_key, options.getString("key"));
             set(R.id.device_name, "android-emulator");
+            watchDefaultNetwork();
             click(R.id.connect_button);
             vpnDisclosure(true, false);
             vpnConsent();

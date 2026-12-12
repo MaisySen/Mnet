@@ -43,6 +43,9 @@ static void observe(const unsigned char*p,size_t n,int outgoing,int ifindex){
   uint32_t pseudo=u16(p+12)+u16(p+14)+u16(p+16)+u16(p+18)+17+udp_len;
   printf("{\"event\":\"dns_wire\",\"ms\":%ld,\"outgoing\":%s,\"ifindex\":%d,\"reply\":%s,\"port\":%u,\"ip_checksum_ok\":%s,\"udp_checksum_ok\":%s,\"udp_checksum_present\":%s,\"bytes\":%u}\n",ms(),outgoing?"true":"false",ifindex,(u16(q+10)&0x8000)?"true":"false",u16(q)==53?u16(q+2):u16(q),checksum(p,h,0)==0?"true":"false",checksum(q,udp_len,pseudo)==0?"true":"false",u16(q+6)?"true":"false",udp_len);dns_events++;fflush(stdout);
  }
+ // Transfers are counted as they arrive, as before. Departures are only
+ // looked at above, for where a lookup left.
+ if(outgoing)return;
  if(p[9]==6&&len>=20&&(u16(q)==45993||u16(q+2)==45993)){
   unsigned th=(q[12]>>4)*4;if(th<20||th>len)return;
   unsigned dir=u16(q)==45993,port=dir?u16(q+2):u16(q);struct flow*f=NULL;
@@ -55,12 +58,16 @@ static void observe(const unsigned char*p,size_t n,int outgoing,int ifindex){
 #ifndef OBSERVER_TEST
 int main(void){
  signal(SIGTERM,stop);signal(SIGINT,stop);start=ms();
- int fd=socket(AF_PACKET,SOCK_DGRAM,htons(ETH_P_IP));
+ // A socket for one protocol is handed arrivals only. Departures are
+ // given to sockets that ask for every protocol, so ask for all and keep
+ // IPv4: a lookup that never reaches the tunnel is then seen leaving, on
+ // whichever interface it left by.
+ int fd=socket(AF_PACKET,SOCK_DGRAM,htons(ETH_P_ALL));
  if(fd<0){printf("{\"event\":\"capture_capability\",\"available\":false,\"denied\":%s}\n",errno==EPERM||errno==EACCES?"true":"false");return 2;}
  int receive_buffer=1<<20;setsockopt(fd,SOL_SOCKET,SO_RCVBUF,&receive_buffer,sizeof(receive_buffer));
  struct timeval timeout={1,0};setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout));
  puts("{\"event\":\"capture_capability\",\"available\":true}");counters("before");
- unsigned char buf[65536];while(!stopped&&ms()-start<900000){struct sockaddr_ll addr;socklen_t size=sizeof(addr);ssize_t n=recvfrom(fd,buf,sizeof(buf),0,(struct sockaddr*)&addr,&size);if(n>0)observe(buf,(size_t)n,addr.sll_pkttype==PACKET_OUTGOING,addr.sll_ifindex);else if(n<0&&errno!=EAGAIN&&errno!=EWOULDBLOCK&&errno!=EINTR)break;}
+ unsigned char buf[65536];while(!stopped&&ms()-start<900000){struct sockaddr_ll addr;socklen_t size=sizeof(addr);ssize_t n=recvfrom(fd,buf,sizeof(buf),0,(struct sockaddr*)&addr,&size);if(n>0&&addr.sll_protocol==htons(ETH_P_IP))observe(buf,(size_t)n,addr.sll_pkttype==PACKET_OUTGOING,addr.sll_ifindex);else if(n<0&&errno!=EAGAIN&&errno!=EWOULDBLOCK&&errno!=EINTR)break;}
  counters("after");for(unsigned i=0;i<nflows;i++){struct flow*f=&flows[i];printf("{\"event\":\"tcp_flow\",\"port\":%u,\"from_peer\":%s,\"packets\":%u,\"payload_bytes\":%u,\"same_last_sequence\":%u,\"syn\":%u,\"fin\":%u,\"rst\":%u,\"zero_window\":%u,\"last_seq\":%u,\"last_ack\":%u,\"ifindex\":%u,\"first_ms\":%ld,\"last_ms\":%ld}\n",f->port,f->dir?"true":"false",f->packets,f->bytes,f->repeated,f->syn,f->fin,f->rst,f->zero_window,f->last_seq,f->last_ack,f->ifindex,f->first_ms,f->last_ms);}
  struct tpacket_stats stats={0};socklen_t stats_size=sizeof(stats);int stats_ok=getsockopt(fd,SOL_PACKET,PACKET_STATISTICS,&stats,&stats_size)==0;
  printf("{\"event\":\"capture_closed\",\"complete\":true,\"stats_readable\":%s,\"capture_packets\":%u,\"capture_drops\":%u}\n",stats_ok?"true":"false",stats.tp_packets,stats.tp_drops);close(fd);return 0;

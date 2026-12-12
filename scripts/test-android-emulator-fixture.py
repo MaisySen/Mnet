@@ -70,6 +70,11 @@ class Guards(unittest.TestCase):
         self.assertNotIn("observed['kernel'].append(row)",source)
         self.assertIn('capture_drops',source)
         self.assertIn('u16(q+8)==0x4d4e',observer)
+        # Departures reach only a socket that asks for every protocol. The
+        # observer keeps IPv4 from it and counts transfers on arrival only.
+        self.assertIn('socket(AF_PACKET,SOCK_DGRAM,htons(ETH_P_ALL))',observer)
+        self.assertIn('addr.sll_protocol==htons(ETH_P_IP)',observer)
+        self.assertIn('if(outgoing)return;',observer)
         self.assertIn('dns_events<128',observer)
         self.assertIn('nflows<32',observer)
         self.assertNotIn('fwrite(',observer)
@@ -82,6 +87,11 @@ class Guards(unittest.TestCase):
             self.assertNotIn(forbidden,observe)
         self.assertIn('Observer must never change original verdict',observe)
         self.assertIn('networkObservations.toString()',observe)
+        # The listener for Android's own announcements sits in the same
+        # stretch of source, so the same prohibitions cover it.
+        self.assertIn('registerDefaultNetworkCallback',observe)
+        self.assertNotIn('bindProcessToNetwork',observe)
+        self.assertEqual(1,source.count('watchDefaultNetwork();'))
     def test_real_consent_and_no_protection_disable(self):
         source = (ROOT / 'android/instrumentation/au/fintex/mnet/fixture/MeshInstrumentation.java').read_text()
         self.assertIn('com.android.vpndialogs', source)

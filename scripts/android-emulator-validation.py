@@ -443,12 +443,12 @@ def main():
                 observed['parse_unavailable'] = True
             try:
                 output = run(adb + ['exec-out', 'run-as', 'au.fintex.mnet', 'cat', 'files/fixture-network-observations.json'], timeout=8)
-                for row in json.loads(output)[:32]:
-                    if row.get('point') not in ('published', 'dns-start', 'dns-failed', 'bulk-start', 'bulk-reverse-received'): continue
+                for row in json.loads(output)[:64]:
+                    if row.get('point') not in ('published', 'dns-start', 'dns-failed', 'bulk-start', 'bulk-reverse-received', 'os-available', 'os-capabilities', 'os-link', 'os-lost'): continue
                     safe_row = {'point': row['point']}
                     for k in ('elapsed_ms', 'attempt', 'network_handle'):
                         if type(row.get(k)) is int: safe_row[k] = row[k]
-                    for k in ('active_present', 'same_as_previous_publication', 'vpn', 'link_present', 'mesh_address_present'):
+                    for k in ('active_present', 'same_as_previous_publication', 'vpn', 'link_present', 'mesh_address_present', 'validated', 'resolver_present'):
                         if type(row.get(k)) is bool: safe_row[k] = row[k]
                     observed['network'].append(safe_row)
             except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
