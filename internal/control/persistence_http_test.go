@@ -116,6 +116,7 @@ func TestAdminRoutesReportFailedSaveAsServerFault(t *testing.T) {
 		{"expire", "POST", "/admin/api/nodes/expire", `{"node_id":"` + member.NodeID + `"}`},
 		{"approve route", "POST", "/admin/api/nodes/routes", `{"node_id":"` + member.NodeID + `","route":"10.9.0.0/24","approve":true}`},
 		{"save policy", "PUT", "/admin/api/acl", `{"network_id":"` + network.ID + `","rules":[{"src":"*","dst":"*"}]}`},
+		{"save sign-in rule", "PUT", "/admin/api/networks/sso", `{"network_id":"` + network.ID + `","allowed_email_domains":["example.test"],"allowed_subjects":[]}`},
 		{"grant membership", "POST", "/admin/api/memberships", `{"network_id":"` + network.ID + `","issuer":"https://issuer.example.test","subject":"s","allow":true}`},
 	} {
 		w := call(c.method, c.path, c.body)
@@ -153,6 +154,8 @@ func TestAdminRoutesReportFailedSaveAsServerFault(t *testing.T) {
 		{"unknown device route", "POST", "/admin/api/nodes/routes", `{"node_id":"node-missing","route":"10.9.0.0/24","approve":true}`, 404},
 		{"route the device does not offer", "POST", "/admin/api/nodes/routes", `{"node_id":"` + member.NodeID + `","route":"10.8.0.0/24","approve":true}`, 400},
 		{"policy for unknown network", "PUT", "/admin/api/acl", `{"network_id":"net-missing","rules":[]}`, 404},
+		{"sign-in rule for unknown network", "PUT", "/admin/api/networks/sso", `{"network_id":"net-missing","allowed_email_domains":[],"allowed_subjects":[]}`, 404},
+		{"sign-in rule with a wildcard", "PUT", "/admin/api/networks/sso", `{"network_id":"` + network.ID + `","allowed_email_domains":["*.example.test"],"allowed_subjects":[]}`, 400},
 		{"policy naming unknown device", "PUT", "/admin/api/acl", `{"network_id":"` + network.ID + `","rules":[{"src":"nobody","dst":"*"}]}`, 400},
 	} {
 		if w := call(c.method, c.path, c.body); w.Code != c.want {

@@ -3,6 +3,7 @@ package control
 import (
 	"crypto/sha256"
 	"crypto/subtle"
+	"errors"
 	"fmt"
 	"html"
 	"net/http"
@@ -184,6 +185,19 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.approveOIDCState(state, st, claims); err != nil {
+		var refusal *NetworkRefusal
+		if errors.As(err, &refusal) {
+			// The person is who they say and the server admits them; this
+			// network's own list does not. Say so, since trying again
+			// with the same account cannot work.
+			who := claims.Email
+			if who == "" {
+				who = claims.Subject
+			}
+			s.audit(r, "sso_network_refused", who, st.NodeID+" "+refusal.NetworkID, false)
+			networkRefusalPage(w, refusal.NetworkName)
+			return
+		}
 		joinLoginFailure(w, http.StatusForbidden, "login state retired or approval unavailable; try connecting again")
 		return
 	}
@@ -227,9 +241,5 @@ func (s *Server) approveOIDCState(state string, attempt oidcState, claims *OIDCC
 	if !valid {
 		return ErrUnauthorized
 	}
-	user := claims.Email
-	if user == "" {
-		user = claims.Subject
-	}
-	return s.store.ApproveNodeIdentity(attempt.NodeID, user, attempt.Provider.cfg.Issuer, claims.Subject)
+	return s.store.ApproveNodeSignIn(attempt.NodeID, attempt.Provider.cfg.Issuer, claims)
 }

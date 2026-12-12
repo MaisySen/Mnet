@@ -28,15 +28,18 @@ import (
 // a signed id_token, and JWKS. evil makes it sign with a key it does
 // not publish, simulating a forged token.
 type fakeOIDC struct {
-	t            *testing.T
-	srv          *httptest.Server
-	key          *rsa.PrivateKey
-	evil         bool
-	email        string
-	badNonce     bool
-	denyIdentity bool
-	tokenEntered chan struct{}
-	tokenRelease chan struct{}
+	t     *testing.T
+	srv   *httptest.Server
+	key   *rsa.PrivateKey
+	evil  bool
+	email string
+	// emailVerified adds a true email_verified claim, which a rule about
+	// email domains requires.
+	emailVerified bool
+	badNonce      bool
+	denyIdentity  bool
+	tokenEntered  chan struct{}
+	tokenRelease  chan struct{}
 }
 
 func newFakeOIDC(t *testing.T, evil bool) *fakeOIDC {
@@ -90,11 +93,15 @@ func newFakeOIDC(t *testing.T, evil bool) *fakeOIDC {
 		if f.denyIdentity {
 			subject = "unlisted-user"
 		}
-		payload, _ := json.Marshal(map[string]any{
+		token := map[string]any{
 			"iss": f.srv.URL, "aud": "mnet-test",
 			"exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(),
 			"sub": subject, "nonce": nonce, "email": f.email, "name": "Dev",
-		})
+		}
+		if f.emailVerified {
+			token["email_verified"] = true
+		}
+		payload, _ := json.Marshal(token)
 		sum := sha256.Sum256([]byte(head + "." + b64(payload)))
 		signer := f.key
 		if f.evil {

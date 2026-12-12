@@ -250,6 +250,14 @@ ul.shares button{margin:0;flex:0 0 auto;width:auto}
 <p id="memberMsg" class="muted" role="status" aria-live="polite" tabindex="-1"></p><button id="memberRead" class="ghost" type="button">Inspect grants</button>
 <table id="members" role="table" tabindex="0" aria-label="Account membership grants"><thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Verified issuer</th><th role="columnheader" scope="col">Subject</th><th role="columnheader" scope="col">Actions</th></tr></thead><tbody></tbody></table>
 </section>
+<section id="signInSection" class="hidden">
+<h2>Who can sign in to this network</h2>
+<p class="muted">People can add a device by signing in. Everyone this server allows can do that on every network. To allow fewer people on one network, list their email domains or account IDs here. Leave both boxes empty to allow everyone the server allows. Devices already added stay.</p>
+<p><label for="signInNet">Network <select id="signInNet"></select></label></p>
+<label for="signInDomains">Email domains, one per line</label><textarea id="signInDomains" aria-describedby="signInMsg" disabled rows="3" placeholder="example.com" autocomplete="off" spellcheck="false" style="width:100%;font-family:monospace"></textarea>
+<label for="signInSubjects" style="display:block;margin-top:16px">Account IDs from your sign-in provider, one per line</label><textarea id="signInSubjects" aria-describedby="signInMsg" disabled rows="3" autocomplete="off" spellcheck="false" style="width:100%;font-family:monospace"></textarea>
+<div class="policy-actions" style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:20px 0 0"><button id="signInSave" disabled>Save</button> <button id="signInReload" class="ghost" type="button">Reload</button> <span id="signInMsg" class="muted" style="flex-basis:100%;min-width:0;overflow-wrap:anywhere" role="status"></span></div>
+</section>
 <section class="card" id="policySection">
 <h2>ACL policy</h2>
 <p class="muted">JSON rules: <code>[{"src":"*","dst":"*"}]</code>. Empty means allow all. With any rule present the default is deny. src is a node name or *; dst is a node name, *, or a subnet CIDR. Exit-node selection and internet routing are unsupported; an ACL does not enable them.</p>
@@ -285,7 +293,7 @@ function lockMembership(){
 }
 function resetMembership(){memberOperation=null;lockMembership();}
 function clearMembers(){ memberRequest++; $('#members tbody').replaceChildren(); $('#memberMsg').textContent=''; }
-function showLogin(){ const ended=!!state; $('#refreshMsg').textContent=''; clearInvite(); $('#addDeviceMsg').textContent=''; $('#logoutFeedback').classList.add('hidden');$('#logoutMsg').textContent='';viewGeneration++; clearRowAction(); clearCreateForms(); clearACL(); resetMembership(); clearMembers(); clearGrant(); state=null;stateFresh=false;showAppLink();$('#dashboardControls').disabled=false;$('#stateReadFeedback').classList.add('hidden');$('#stateReadMsg').textContent=''; $('#pw').value=''; $('#login').classList.remove('hidden'); $('#app').classList.add('hidden'); $('#refresh').classList.add('hidden'); $('#logout').classList.add('hidden'); for(const selector of ['#nets tbody','#nodes tbody','#keys tbody','#pending tbody']) $(selector).innerHTML=''; $('#aclText').value=''; for(const selector of ['#keyNet','#aclNet','#memberNet','#inviteNet']) $(selector).innerHTML=''; if(ended)$('#loginMsg').textContent='Your operator session ended. Sign in again to continue.'; $('#pw').focus(); }
+function showLogin(){ const ended=!!state; $('#refreshMsg').textContent=''; clearInvite(); $('#addDeviceMsg').textContent=''; $('#logoutFeedback').classList.add('hidden');$('#logoutMsg').textContent='';viewGeneration++; clearRowAction(); clearCreateForms(); clearACL(); clearSignIn(); resetMembership(); clearMembers(); clearGrant(); state=null;stateFresh=false;showAppLink();$('#dashboardControls').disabled=false;$('#stateReadFeedback').classList.add('hidden');$('#stateReadMsg').textContent=''; $('#pw').value=''; $('#login').classList.remove('hidden'); $('#app').classList.add('hidden'); $('#refresh').classList.add('hidden'); $('#logout').classList.add('hidden'); for(const selector of ['#nets tbody','#nodes tbody','#keys tbody','#pending tbody']) $(selector).innerHTML=''; $('#aclText').value=''; for(const selector of ['#keyNet','#aclNet','#signInNet','#memberNet','#inviteNet']) $(selector).innerHTML=''; if(ended)$('#loginMsg').textContent='Your operator session ended. Sign in again to continue.'; $('#pw').focus(); }
 
 function showApp(){ const entering=$('#app').classList.contains('hidden'); $('#login').classList.add('hidden'); $('#app').classList.remove('hidden'); $('#refresh').classList.remove('hidden'); $('#logout').classList.remove('hidden'); if(entering) $('#overviewHeading').focus(); }
 function esc(s){ const d=document.createElement('div'); d.textContent=s==null?'':String(s); return d.innerHTML.replaceAll('"','&quot;').replaceAll("'",'&#39;'); }
@@ -311,6 +319,7 @@ function validDashboard(data){
     collection('nodes',item=>strings(item,['id','network_id','name','pubkey','ipv4'])&&item.id.length>0&&typeof item.approved==='boolean'&&(item.endpoints===null||Array.isArray(item.endpoints)&&item.endpoints.every(value=>typeof value==='string'))&&(item.routes==null||Array.isArray(item.routes)&&item.routes.every(value=>typeof value==='string'))) &&
     collection('auth_keys',item=>strings(item,['id','network_id','key','note'])&&item.id.length>0&&typeof item.reusable==='boolean'&&Number.isSafeInteger(item.uses)&&item.uses>=0) &&
     (data.app_url===undefined || typeof data.app_url==='string') &&
+    (data.sso_enabled===undefined || typeof data.sso_enabled==='boolean') &&
     (data.approved_routes===undefined || data.approved_routes!==null && typeof data.approved_routes==='object' && !Array.isArray(data.approved_routes) && Object.values(data.approved_routes).every(list=>Array.isArray(list)&&list.every(value=>typeof value==='string'))) &&
     data.online_by_node && typeof data.online_by_node==='object' && !Array.isArray(data.online_by_node) && Object.values(data.online_by_node).every(value=>typeof value==='boolean');
 }
@@ -477,6 +486,21 @@ function render(){
   const selectedACL=$('#aclNet').value;
   $('#aclNet').innerHTML = $('#keyNet').innerHTML;
   if(nets.some(n=>n.id===selectedACL)) $('#aclNet').value=selectedACL;
+  const selectedSignIn=$('#signInNet').value;
+  $('#signInNet').innerHTML = $('#keyNet').innerHTML;
+  if(nets.some(n=>n.id===selectedSignIn)) $('#signInNet').value=selectedSignIn;
+  // The list of who can sign in means something only where people can sign in.
+  const signInOn=state.sso_enabled===true;
+  $('#signInSection').classList.toggle('hidden',!signInOn);
+  if(!signInOn || none){
+    if(signInReadFor)clearSignIn();
+    const reason=signInOn?'Create a network first. This list belongs to one network.':'';
+    if($('#signInMsg').textContent!==reason)$('#signInMsg').textContent=reason;
+    $('#signInNet').disabled=true;$('#signInReload').disabled=true;
+  }else{
+    if(!signInSaving){$('#signInNet').disabled=false;$('#signInReload').disabled=false;}
+    if($('#signInNet').value!==signInReadFor) loadSignIn();
+  }
   const selectedMember=$('#memberNet').value;
   $('#memberNet').innerHTML = $('#keyNet').innerHTML;
   if(nets.some(n=>n.id===selectedMember)) $('#memberNet').value=selectedMember;
@@ -682,6 +706,62 @@ $('#inviteCopy').onclick=async()=>{
   $('#inviteCopyMsg').textContent='';
   try{await navigator.clipboard.writeText(link);if($('#inviteLink').value===link)$('#inviteCopyMsg').textContent='Link copied.';}
   catch{if($('#inviteLink').value!==link)return;$('#inviteLink').focus();$('#inviteLink').select();$('#inviteCopyMsg').textContent='Could not copy for you. The link is selected, so you can copy it yourself.';}
+};
+// Who can sign in to one network. Nothing is sent until Save, and Save sends
+// both lists as they are shown. What comes back is what is stored.
+let signInRequest=0, signInTarget='', signInReadFor='', signInSaving=false, signInDirty=false;
+const signInFields=['#signInDomains','#signInSubjects'];
+function signInLock(locked){for(const id of signInFields)$(id).disabled=locked;$('#signInSave').disabled=locked;}
+function clearSignIn(){signInRequest++;signInTarget='';signInReadFor='';signInSaving=false;signInDirty=false;for(const id of signInFields)$(id).value='';signInLock(true);$('#signInMsg').textContent='';}
+function validSignIn(rule,id){const list=value=>Array.isArray(value)&&value.every(item=>typeof item==='string');return !!rule && rule.network_id===id && list(rule.allowed_email_domains) && list(rule.allowed_subjects);}
+function signInSummary(rule){return rule.allowed_email_domains.length+rule.allowed_subjects.length?'Only the people listed here can add a device to '+netName(rule.network_id)+' by signing in.':'Everyone this server allows can add a device to '+netName(rule.network_id)+' by signing in.';}
+function showSignIn(rule){$('#signInDomains').value=rule.allowed_email_domains.join('\n');$('#signInSubjects').value=rule.allowed_subjects.join('\n');signInDirty=false;}
+async function loadSignIn(){
+  if(signingOut || !state || signInSaving)return;
+  const generation=viewGeneration, request=++signInRequest, id=$('#signInNet').value;
+  signInReadFor=id;signInTarget='';signInDirty=false;for(const field of signInFields)$(field).value='';signInLock(true);
+  if(!id)return;
+  $('#signInMsg').textContent='Reading the list...';
+  const current=()=>generation===viewGeneration && request===signInRequest && !signingOut && state && $('#signInNet').value===id;
+  try{
+    const r=await fetch('/admin/api/networks/sso?network_id='+encodeURIComponent(id));
+    if(!current())return;
+    if(r.status===401){showLogin();return;}
+    if(!r.ok)throw Error();
+    const rule=await r.json();
+    if(!current())return;
+    if(!validSignIn(rule,id))throw Error();
+    showSignIn(rule);signInTarget=id;signInLock(false);$('#signInMsg').textContent=signInSummary(rule);
+  }catch{if(current())$('#signInMsg').textContent='Could not read this list. Press Reload before changing it.';}
+}
+$('#signInNet').onchange=()=>{
+  if(signInDirty && signInTarget && !confirm('Discard your unsaved changes to who can sign in?')){$('#signInNet').value=signInTarget;return;}
+  loadSignIn();
+};
+$('#signInReload').onclick=()=>{if(signInDirty && !confirm('Discard your unsaved changes to who can sign in?'))return;loadSignIn();};
+for(const field of signInFields)$(field).addEventListener('input',()=>{signInDirty=true;$('#signInMsg').textContent='Not saved yet.';});
+$('#signInSave').onclick=async ()=>{
+  const id=signInTarget;
+  if(signInSaving || signingOut || !state || !stateFresh || !id || $('#signInNet').value!==id || $('#signInSave').disabled)return;
+  const lines=field=>$(field).value.split('\n').map(line=>line.trim()).filter(Boolean);
+  const body={network_id:id,allowed_email_domains:lines('#signInDomains'),allowed_subjects:lines('#signInSubjects')};
+  const generation=viewGeneration, request=++signInRequest;
+  const current=()=>generation===viewGeneration && request===signInRequest && !signingOut && state && $('#signInNet').value===id;
+  signInSaving=true;signInLock(true);$('#signInNet').disabled=true;$('#signInReload').disabled=true;$('#signInMsg').textContent='Saving...';
+  try{
+    const r=await fetch('/admin/api/networks/sso',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    if(!current())return;
+    if(r.status===401){showLogin();return;}
+    const stored=await r.json().catch(()=>({}));
+    if(!current())return;
+    if(!r.ok){$('#signInMsg').textContent='Not saved: '+(stored.error||r.statusText);signInLock(false);return;}
+    if(!validSignIn(stored,id))throw Error();
+    showSignIn(stored);signInLock(false);$('#signInMsg').textContent='Saved. '+signInSummary(stored);
+  }catch{
+    if(current()){$('#signInMsg').textContent='Could not confirm the save. Press Reload to see what is stored before trying again.';signInTarget='';}
+  }finally{
+    if(current()){signInSaving=false;$('#signInNet').disabled=false;$('#signInReload').disabled=false;}
+  }
 };
 let rowAction=null;
 function clearRowAction(){rowAction=null;$('#rowActionPanel').classList.add('hidden');$('#rowActionMsg').textContent='';$('#rowActionInspect').classList.add('hidden');$('#rowActionInspect').disabled=false;}

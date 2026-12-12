@@ -46,6 +46,9 @@ type storeData struct {
 	PendingSince       map[string]time.Time        `json:"pending_since"`
 	Memberships        map[string]NetworkMember    `json:"memberships,omitempty"`
 	ApprovalIdentities map[string]ApprovalIdentity `json:"approval_identities,omitempty"`
+	// NetworkSSO holds, per network ID, that network's own sign-in rule.
+	// It is not on netmap.Network, which is sent whole to every device.
+	NetworkSSO map[string]SignInRule `json:"network_sso,omitempty"`
 	// ApprovedRoutes holds, per device ID, the advertised routes the owner
 	// approved. It is always a subset of that device's Routes, in the same
 	// order. Only these are handed to peers or count for an access rule.
@@ -917,19 +920,21 @@ func (s *Store) SetACL(networkID string, pol *netmap.ACLPolicy) error {
 // ApproveNodeAs marks a node approved and records the SSO identity
 // behind the approval.
 func (s *Store) ApproveNodeAs(nodeID, user string) error {
-	return s.approveNode(nodeID, &user, nil)
+	return s.approveNode(nodeID, &user, nil, nil)
 }
 
 // ApproveNode marks a pending node approved.
-func (s *Store) ApproveNode(nodeID string) error { return s.approveNode(nodeID, nil, nil) }
+func (s *Store) ApproveNode(nodeID string) error { return s.approveNode(nodeID, nil, nil, nil) }
 
 // ApproveNodeIdentity records an issuer-bound subject only after verified
 // authentication. Display email remains a label, never the account key.
+// It does not ask the network's own sign-in rule; the sign-in path uses
+// ApproveNodeSignIn, which does.
 func (s *Store) ApproveNodeIdentity(nodeID, user, issuer, subject string) error {
 	if issuer == "" || subject == "" {
 		return fmt.Errorf("verified issuer and subject required")
 	}
-	return s.approveNode(nodeID, &user, &ApprovalIdentity{Issuer: issuer, Subject: subject})
+	return s.approveNode(nodeID, &user, &ApprovalIdentity{Issuer: issuer, Subject: subject}, nil)
 }
 
 // NodeApprovalIdentity returns a value copy for internal account groundwork.
@@ -941,12 +946,21 @@ func (s *Store) NodeApprovalIdentity(nodeID string) (ApprovalIdentity, bool) {
 	return identity, ok
 }
 
-func (s *Store) approveNode(nodeID string, user *string, identity *ApprovalIdentity) error {
+// approveNode approves a device. signedIn is set when a person's sign-in is
+// what approves it; the network's own sign-in rule then has to admit them.
+func (s *Store) approveNode(nodeID string, user *string, identity *ApprovalIdentity, signedIn *OIDCClaims) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := s.data.Nodes[nodeID]
 	if n == nil {
 		return ErrNotFound
+	}
+	if signedIn != nil && !s.data.NetworkSSO[n.NetworkID].admits(signedIn) {
+		refusal := &NetworkRefusal{NetworkID: n.NetworkID}
+		if network := s.data.Networks[n.NetworkID]; network != nil {
+			refusal.NetworkName = network.Name
+		}
+		return refusal
 	}
 	oldApproved, oldUser := n.Approved, n.User
 	oldIdentity, hadIdentity := s.data.ApprovalIdentities[nodeID]

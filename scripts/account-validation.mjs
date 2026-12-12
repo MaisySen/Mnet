@@ -37,6 +37,63 @@ try{
  await until(()=>js(`document.querySelector('#memberMsg').textContent==='No explicit grants for this network.'`),'member initially has no explicit grant');
  await js(`window.confirm=()=>true;document.querySelector('#grantDetails').open=true;document.querySelector('#grantIssuer').value=${JSON.stringify(fixtureIssuer)};document.querySelector('#grantSubject').value='user-1';document.querySelector('#grantVerified').checked=true;document.querySelector('#memberGrant').requestSubmit()`);
  await until(()=>js(`document.querySelector('#members tbody').textContent.includes('user-1')`),'operator reviewed grant reached real store');
+ // This server lets people add a device by signing in, so Advanced settings
+ // offers each network its own, narrower list of who may. It is saved
+ // through the page here and refuses a real sign-in at the end.
+ const signInNetwork=process.env.MNET_SIGNIN_NETWORK,deviceRefusalURL=process.env.MNET_DEVICE_REFUSAL_URL;
+ if(!signInNetwork||!deviceRefusalURL)throw new Error('sign-in rule fixture missing');
+ await js(`document.querySelector('#advancedSettings').open=true;document.querySelector('#signInSection').scrollIntoView({block:'start'})`);
+ const editor=await js(`(()=>{const shown=e=>!!e && e.checkVisibility() && e.getBoundingClientRect().height>0;const s=document.querySelector('#signInSection');return {on:state.sso_enabled,shown:shown(s),inside:document.querySelector('#advancedSettings').contains(s),heading:s.querySelector('h2').textContent,labels:Array.from(s.querySelectorAll('label'),l=>Array.from(l.childNodes).filter(n=>n.nodeType===3).map(n=>n.textContent).join('').trim()),networks:Array.from(document.querySelector('#signInNet').options,o=>o.textContent),buttons:Array.from(s.querySelectorAll('button')).filter(shown).map(b=>b.textContent).join()};})()`);
+ if(!(editor.on===true && editor.shown && editor.inside && editor.heading==='Who can sign in to this network' && editor.labels.join('|')==='Network|Email domains, one per line|Account IDs from your sign-in provider, one per line' && editor.networks.includes('staff-only') && editor.buttons==='Save,Reload'))throw new Error('Advanced settings does not offer the sign-in list: '+JSON.stringify(editor));
+ const signIn=()=>js(`({network:document.querySelector('#signInNet').value,domains:document.querySelector('#signInDomains').value,subjects:document.querySelector('#signInSubjects').value,locked:document.querySelector('#signInDomains').disabled||document.querySelector('#signInSubjects').disabled||document.querySelector('#signInSave').disabled,message:document.querySelector('#signInMsg').textContent})`);
+ const storedSignIn=id=>js(`(async()=>{const r=await fetch('/admin/api/networks/sso?network_id='+encodeURIComponent(${JSON.stringify(id)}));return JSON.stringify(await r.json());})()`);
+ const typeSignIn=(domains,subjects)=>js(`(()=>{for(const [id,text] of [['#signInDomains',${JSON.stringify(domains)}],['#signInSubjects',${JSON.stringify(subjects)}]]){const box=document.querySelector(id);box.value=text;box.dispatchEvent(new Event('input',{bubbles:true}));}})()`);
+ await js(`window.signInFetch=window.fetch;window.signInWrites=[];window.fetch=(input,options)=>{if(input==='/admin/api/networks/sso' && options?.method==='PUT')signInWrites.push(options.body);return signInFetch(input,options);};document.querySelector('#signInNet').value=${JSON.stringify(signInNetwork)};document.querySelector('#signInNet').dispatchEvent(new Event('change'))`);
+ await until(async()=>{const v=await signIn();return v.network===signInNetwork && !v.locked && v.message==='Everyone this server allows can add a device to staff-only by signing in.' && v.domains==='' && v.subjects==='';},'empty sign-in list read for the chosen network');
+ // A list that could never match is refused in words, and the typing stays.
+ await typeSignIn('*.elsewhere.test','');
+ if((await signIn()).message!=='Not saved yet.')throw new Error('typing is not marked as unsaved');
+ await js(`document.querySelector('#signInSave').click()`);
+ await until(async()=>/^Not saved: /.test((await signIn()).message),'refused list reported');
+ const refusedList=await signIn();
+ if(!(/must look like example\.com/.test(refusedList.message) && refusedList.domains==='*.elsewhere.test' && !refusedList.locked && await storedSignIn(signInNetwork)===JSON.stringify({network_id:signInNetwork,allowed_email_domains:[],allowed_subjects:[]})))throw new Error('a refused list was stored, lost or not explained: '+JSON.stringify(refusedList));
+ // Leaving with unsaved typing asks first.
+ await js(`window.signInConfirm=window.confirm;window.signInAsked=[];window.confirm=text=>{signInAsked.push(text);return false;};document.querySelector('#signInNet').value=${JSON.stringify(network)};document.querySelector('#signInNet').dispatchEvent(new Event('change'))`);
+ const kept=await signIn();
+ if(!(kept.network===signInNetwork && kept.domains==='*.elsewhere.test' && await js(`signInAsked.length===1 && /unsaved changes/.test(signInAsked[0])`)))throw new Error('unsaved typing was dropped without asking: '+JSON.stringify(kept));
+ await js(`window.confirm=signInConfirm`);
+ // Saved as typed, stored tidy: lower case, no repeats, no blank lines.
+ await typeSignIn(' Elsewhere.Test \n\nelsewhere.test\n','user-2\n');
+ await js(`signInWrites.length=0;document.querySelector('#signInSave').click();document.querySelector('#signInSave').click()`);
+ await until(async()=>/^Saved\. /.test((await signIn()).message),'sign-in list saved');
+ const savedList=await signIn();
+ if(!(savedList.message==='Saved. Only the people listed here can add a device to staff-only by signing in.' && savedList.domains==='elsewhere.test' && savedList.subjects==='user-2' && !savedList.locked && await js(`signInWrites.length===1 && signInWrites[0]===JSON.stringify({network_id:${JSON.stringify(signInNetwork)},allowed_email_domains:['Elsewhere.Test','elsewhere.test'],allowed_subjects:['user-2']})`) && await storedSignIn(signInNetwork)===JSON.stringify({network_id:signInNetwork,allowed_email_domains:['elsewhere.test'],allowed_subjects:['user-2']})))throw new Error('Save did not send one request or did not show what is stored: '+JSON.stringify(savedList)+' '+await js(`JSON.stringify(signInWrites)`));
+ for(const [width,scale] of [[320,''],[360,''],[320,'200%']]){
+  await cdp('Emulation.setDeviceMetricsOverride',{width,height:720,deviceScaleFactor:1,mobile:true});
+  await js(`document.documentElement.style.fontSize=${JSON.stringify(scale)};document.querySelector('#signInSection').scrollIntoView({block:'start'})`);
+  const fit=await js(`({page:document.documentElement.scrollWidth,controls:Array.from(document.querySelectorAll('#signInSection select,#signInSection textarea,#signInSection button')).map(e=>{const r=e.getBoundingClientRect();return {id:e.id,left:Math.round(r.left),right:Math.round(r.right),height:Math.round(r.height)};})})`);
+  if(!(fit.page<=width && fit.controls.length===5 && fit.controls.every(c=>c.left>=0 && c.right<=width && c.height>=44)))throw new Error('sign-in list does not fit '+width+'px'+(scale?' at '+scale+' text':'')+': '+JSON.stringify(fit));
+  await shot('operator-sign-in-list-'+width+(scale?'-large':''),true);
+ }
+ await js(`document.documentElement.style.fontSize=''`);
+ await cdp('Emulation.clearDeviceMetricsOverride');
+ await until(()=>js(`innerWidth>600`),'desktop viewport restored');
+ await js(`document.querySelector('#signInSection').scrollIntoView({block:'start'})`);
+ await shot('operator-sign-in-list',true);
+ // Each network has its own list, and Reload shows what is stored.
+ await js(`document.querySelector('#signInNet').value=${JSON.stringify(network)};document.querySelector('#signInNet').dispatchEvent(new Event('change'))`);
+ await until(async()=>{const v=await signIn();return v.network===network && !v.locked && /^Everyone this server allows/.test(v.message) && v.domains==='' && v.subjects==='';},'another network has no list');
+ await js(`document.querySelector('#signInNet').value=${JSON.stringify(signInNetwork)};document.querySelector('#signInNet').dispatchEvent(new Event('change'))`);
+ await until(async()=>{const v=await signIn();return v.network===signInNetwork && !v.locked && v.domains==='elsewhere.test' && v.subjects==='user-2' && /^Only the people listed here/.test(v.message);},'stored list shown again');
+ await typeSignIn('lost.test','');
+ await js(`window.confirm=()=>true;document.querySelector('#signInReload').click();window.confirm=signInConfirm`);
+ await until(async()=>{const v=await signIn();return !v.locked && v.domains==='elsewhere.test' && v.subjects==='user-2';},'Reload shows the stored list');
+ // The background refresh leaves typing alone.
+ await typeSignIn('elsewhere.test\ndraft.test','user-2');
+ await js(`load()`);
+ if((await signIn()).domains!=='elsewhere.test\ndraft.test')throw new Error('a refresh dropped unsaved typing');
+ await js(`window.confirm=()=>true;document.querySelector('#signInReload').click();window.confirm=signInConfirm;window.fetch=signInFetch`);
+ await until(async()=>{const v=await signIn();return !v.locked && v.domains==='elsewhere.test';},'draft discarded');
  await cdp('Page.navigate',{url:base+'/'});
  await until(()=>js(`document.querySelector('a[href="/account/"]')`),'landing member entry visible');
  if(!await js(`document.querySelector('a[href="/admin"]') && document.body.textContent.includes('does not enroll a device or grant membership') && document.body.textContent.includes('not live connectivity')`))throw new Error('landing mixed member/operator scope');
@@ -267,5 +324,25 @@ try{
  await js(`document.querySelector('.hint').scrollIntoView({block:'center'})`);
  await shot('device-approved-320-status',true);
  if(await js(`(async()=>{const r=await fetch('/account/api/devices');return r.status})()`)!==401)throw new Error('device approval created member access');
- console.log('PASS real Chrome account: labeled enlarged member records with desktop restoration, dedicated unconfirmed-signout retry/session check, whitespace/pending login guard, failed sign-in keyboard retry, focus transitions and refresh retention, signed-provider login, explicit member two-device scoped render, HTML-as-text, empty/denied states, narrow layout, unavailable/malformed read recovery without new sign-in, direct same-session read retry, failed recovery logout, private UI cleanup, delayed-refresh suppression, logout replay denial and verified device-approval success without member access');
+ // The list saved through the dashboard refuses this person on that one
+ // network, on a page that says so. The same person was approved above on
+ // a network without a list.
+ await cdp('Emulation.clearDeviceMetricsOverride');
+ await cdp('Page.navigate',{url:deviceRefusalURL});
+ await until(()=>js(`document.querySelector('h1')?.textContent==='Approve this device?' && document.body.textContent.includes('staff-only')`),'second device approval confirmation');
+ await js(`document.querySelector('form[method=post] button').click()`);
+ await until(()=>js(`document.querySelector('h1')?.textContent==='Device was not approved'`),'sign-in refused by the network list');
+ const refusedPage=await js(`({text:document.querySelector('main').innerText,title:document.title,actions:document.querySelectorAll('main a,main button,main form').length})`);
+ if(!(/This account is not allowed on the network staff-only, so it did not approve the device\./.test(refusedPage.text) && /ask the person who runs the network/.test(refusedPage.text) && refusedPage.title==='Account not allowed - Mnet' && refusedPage.actions===0 && !/elsewhere\.test|user-2|user-1|dev@fintex\.au|\{"error"/.test(refusedPage.text)))throw new Error('the refusal page does not say plainly why, or says too much: '+JSON.stringify(refusedPage));
+ await shot('device-not-allowed');
+ for(const [width,scale] of [[320,''],[360,''],[320,'200%']]){
+  await cdp('Emulation.setDeviceMetricsOverride',{width,height:720,deviceScaleFactor:1,mobile:true});
+  await js(`document.documentElement.style.fontSize=${JSON.stringify(scale)}`);
+  if(!await js(`document.documentElement.scrollWidth<=${width}`))throw new Error('refusal page overflows '+width+'px'+(scale?' at '+scale+' text':''));
+  await shot('device-not-allowed-'+width+(scale?'-large':''),true);
+ }
+ // Opening the same link again starts over; it does not replay the refusal as an approval.
+ await cdp('Page.navigate',{url:deviceRefusalURL});
+ await until(()=>js(`document.querySelector('h1')?.textContent==='Approve this device?'`),'refused device can only ask again');
+ console.log('PASS real Chrome account: labeled enlarged member records with desktop restoration, dedicated unconfirmed-signout retry/session check, whitespace/pending login guard, failed sign-in keyboard retry, focus transitions and refresh retention, signed-provider login, explicit member two-device scoped render, HTML-as-text, empty/denied states, narrow layout, unavailable/malformed read recovery without new sign-in, direct same-session read retry, failed recovery logout, private UI cleanup, delayed-refresh suppression, logout replay denial, verified device-approval success without member access, and a per-network sign-in list saved in Advanced settings that refuses the same person on that network with a plain page');
 }finally{ws?.close();chrome?.kill();await delay(150);rmSync(dir,{recursive:true,force:true});}

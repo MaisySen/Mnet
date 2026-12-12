@@ -206,6 +206,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/admin/api/nodes/deny", s.adminOnly(s.handleAdminNodeDeny))
 	mux.HandleFunc("/admin/api/nodes/delete", s.adminOnly(s.handleAdminNodeDelete))
 	mux.HandleFunc("/admin/api/nodes/routes", s.adminOnly(s.handleAdminNodeRoutes))
+	mux.HandleFunc("/admin/api/networks/sso", s.adminOnly(s.handleAdminNetworkSSO))
 	mux.HandleFunc("/admin/api/nodes/expire", s.adminOnly(s.handleAdminNodeExpire))
 	mux.HandleFunc("/admin/api/memberships", s.adminOnly(s.handleAdminMembership))
 	mux.HandleFunc("/admin/api/acl", s.adminOnly(s.handleAdminACL))
@@ -559,14 +560,17 @@ func (s *Server) adminOnly(next http.HandlerFunc) http.HandlerFunc {
 			writeErr(w, http.StatusUnauthorized, "sign in first")
 			return
 		}
-		readOnly := r.URL.Path == "/admin/api/state" || r.URL.Path == "/admin/api/metrics"
-		method := http.MethodPost
-		if readOnly {
+		// One method changes each route. Some can also be read with GET.
+		method, readable := http.MethodPost, false
+		switch r.URL.Path {
+		case "/admin/api/state", "/admin/api/metrics":
 			method = http.MethodGet
-		} else if r.URL.Path == "/admin/api/acl" {
-			method = http.MethodPut
+		case "/admin/api/acl", "/admin/api/networks/sso":
+			method, readable = http.MethodPut, true
+		case "/admin/api/memberships":
+			readable = true
 		}
-		if r.Method != method && !((r.URL.Path == "/admin/api/acl" || r.URL.Path == "/admin/api/memberships") && r.Method == http.MethodGet) {
+		if r.Method != method && !(readable && r.Method == http.MethodGet) {
 			w.Header().Set("Allow", method)
 			writeErr(w, http.StatusMethodNotAllowed, "unsupported admin method")
 			return
@@ -589,7 +593,8 @@ func (s *Server) handleAdminState(w http.ResponseWriter, r *http.Request) {
 		OnlineByNode map[string]bool `json:"online_by_node"`
 		Pending      pendingState    `json:"pending"`
 		AppURL       string          `json:"app_url,omitempty"` // where to get the app, when the operator said
-	}{snap, s.hub.OnlineMap(), s.hub.OnlineNodes(), pendingState{policy.MaxPerNetwork, int64(policy.MaxAge / time.Second), s.store.PendingFullNetworks()}, s.appURL})
+		SSOEnabled   bool            `json:"sso_enabled"`       // devices can be approved by signing in
+	}{snap, s.hub.OnlineMap(), s.hub.OnlineNodes(), pendingState{policy.MaxPerNetwork, int64(policy.MaxAge / time.Second), s.store.PendingFullNetworks()}, s.appURL, s.oidcProvider() != nil})
 }
 
 // pendingState tells the dashboard which networks refuse new approval
