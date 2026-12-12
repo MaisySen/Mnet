@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -575,9 +576,12 @@ jar.save(ignore_discard=True);os.chmod(jar.filename,0o600)
         print('PASS received 403 clears kernel VPN peers and denies mesh/LAN until approval; same identities recover', flush=True)
         # With the control/relay process dead, transfers cannot silently
         # succeed by falling back to the shared control-plane WebSocket.
+        # mnet-control stops in order when asked, so a clean exit is the
+        # expected end here; anything else means it died some other way.
         control.terminate()
-        if control.wait(timeout=5) == 0:
-            raise RuntimeError('fixture control unexpectedly exited cleanly')
+        stopped = control.wait(timeout=5)
+        if stopped not in (0, -signal.SIGTERM):
+            raise RuntimeError('fixture control ended with status %d when asked to stop' % stopped)
         print('PASS direct WireGuard UDP endpoints; control/relay process stopped', flush=True)
         ready = tmp / 'ready-lan'
         lan_server = start('d', [sys.executable, '-c', SERVER, '10.9.0.2', ready], 'lan-tcp')
