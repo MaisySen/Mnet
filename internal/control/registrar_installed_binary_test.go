@@ -1,11 +1,8 @@
 package control
 
-// Installed-binary journey: the REAL mnet-control binary runs as a subprocess
-// behind a local TLS-terminating reverse proxy (the binary itself serves
-// plain HTTP; the native ingress requires genuine TLS, which the proxy
-// provides end-to-end on loopback). The Multies enrollment service remains
-// the in-process fixture stand-in - this test is fixture-only on the source
-// side and installed-binary on the control side. No real Multies, no device.
+// Installed-control journey: mnet-control runs as a subprocess and terminates
+// TLS on loopback. The source is an in-process stand-in. No real Multies,
+// device, tunnel, or live service participates.
 //
 // Skips unless MNET_CONTROL_BINARY points at a built cmd/mnet-control.
 
@@ -63,8 +60,6 @@ func selfSignedLoopback(t *testing.T) (certPEM, keyPEM []byte, pool *x509.CertPo
 	}
 	certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
-	pool = x509.NewCertPool()
-	pool.AddCert(&x509.Certificate{})
 	ca, err := x509.ParseCertificate(der)
 	if err != nil {
 		t.Fatal(err)
