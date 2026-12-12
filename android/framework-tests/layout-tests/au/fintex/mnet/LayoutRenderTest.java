@@ -192,7 +192,16 @@ public class LayoutRenderTest {
             Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
             assertEquals(Invite.REFUSAL,String.valueOf(link.getError()));assertTrue(link.hasFocus());
             assertNull(org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog());
-            link.setText(INVITE);next.performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            // A pasted invite is held, and the field says where it leads. The key is not on the page.
+            link.setText(INVITE);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertEquals("home on control.example.com",link.getText().toString());assertNull(link.getError());
+            capture(a,prefix+"-invite-held",width,height);
+            assertWhole(prefix+" invite field holding an invite",(View)link.getParent().getParent());
+            // All of it can be read without scrolling inside the field: it wraps when it is long or the text is large.
+            android.text.Layout summary=link.getLayout();assertNotNull(summary);
+            for(int i=0;i<summary.getLineCount();i++)assertTrue("the summary in the invite field is cut off",summary.getLineWidth(i)<=link.getWidth()-link.getCompoundPaddingLeft()-link.getCompoundPaddingRight());
+            assertTrue("the summary does not fit the height of the field",summary.getHeight()<=link.getHeight()-link.getCompoundPaddingTop()-link.getCompoundPaddingBottom());
+            next.performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
             android.app.AlertDialog question=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
             assertNotNull(question);assertTrue(question.isShowing());
             captureDialog(question,prefix+"-invite-question",width,height);
@@ -212,8 +221,12 @@ public class LayoutRenderTest {
             assertNull(Shadows.shadowOf(a).getNextStartedService());
 
             View devices=(View)field(a,"devicesCard");assertFalse(devices.isShown());
+            assertFalse("Share this screen is offered before this device has joined",a.findViewById(R.id.host_session_button).isShown());
+            // What a join saves. From here on this is a device on its network.
+            a.getSharedPreferences("mnet",0).edit().putString("server","https://control.example.com").putString("network","home").putBoolean(MnetVpnService.JOINED_KEY,true).commit();
             status(a,"{\"status\":\"up\",\"ipv4\":\"100.64.0.2\"}",false);scroll.scrollTo(0,0);
             capture(a,prefix+"-devices-empty",width,height);
+            assertTrue(a.findViewById(R.id.host_session_button).isShown());
             assertTrue(devices.isShown());assertTrue(((View)field(a,"devicesEmpty")).isShown());
             assertWhole(prefix+" empty device list",devices);
             status(a,"{\"status\":\"up\",\"ipv4\":\"100.64.0.2\",\"peers\":[{\"name\":\"office-laptop\",\"ipv4\":\"100.64.0.3\",\"online\":true},"
@@ -254,6 +267,50 @@ public class LayoutRenderTest {
             assertNull(Shadows.shadowOf(a).getNextStartedService());assertNull(Shadows.shadowOf(a).getNextStartedActivity());
         }
     }
+    // The way out: a device that has joined finds Leave this network in its details, and is asked once.
+    private void leaving(String prefix,int width,int height,float fontScale)throws Exception {
+        android.content.res.Configuration config=RuntimeEnvironment.getApplication().getResources().getConfiguration();
+        config.fontScale=fontScale;
+        RuntimeEnvironment.getApplication().getResources().updateConfiguration(config,null);
+        RuntimeEnvironment.getApplication().getSharedPreferences("mnet",0).edit().putString("server","https://control.example.com")
+            .putString("network","home").putBoolean(MnetVpnService.JOINED_KEY,true).commit();
+        try(var c=Robolectric.buildActivity(MainActivity.class).setup()){
+            MainActivity a=c.get();
+            status(a,"{\"status\":\"up\",\"ipv4\":\"100.64.0.2\",\"peers\":[{\"name\":\"office-laptop\",\"ipv4\":\"100.64.0.3\",\"online\":true}]}",false);
+            layout(a,width,height);
+            ScrollView scroll=(ScrollView)((ViewGroup)root(a)).getChildAt(0);
+            Button leave=a.findViewById(R.id.leave_network_button);assertFalse("Leave is on the page before the details are opened",leave.isShown());
+            assertTrue(a.findViewById(R.id.host_session_button).isShown());
+            ((Button)field(a,"detailsAction")).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();layout(a,width,height);
+            assertTrue(leave.isShown());assertEquals("Leave this network",leave.getText().toString());
+            android.graphics.Rect rect=new android.graphics.Rect();leave.getDrawingRect(rect);scroll.offsetDescendantRectToMyCoords(leave,rect);
+            scroll.scrollTo(0,Math.max(0,rect.bottom+24-scroll.getHeight()));layout(a,width,height);
+            capture(a,prefix+"-leave-button",width,height);
+            leave.getDrawingRect(rect);scroll.offsetDescendantRectToMyCoords(leave,rect);
+            assertTrue("Leave this network cannot be reached",rect.top-scroll.getScrollY()>=0&&rect.bottom-scroll.getScrollY()<=scroll.getHeight());
+            assertWhole(prefix+" details with Leave this network",(View)leave.getParent());
+            leave.performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            android.app.AlertDialog question=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(question);assertTrue(question.isShowing());
+            captureDialog(question,prefix+"-leave-question",width,height);
+            View decor=question.getWindow().getDecorView();
+            assertTrue("the question is taller than the screen",decor.getMeasuredHeight()<=height-48);
+            for(int which:new int[]{android.app.AlertDialog.BUTTON_POSITIVE,android.app.AlertDialog.BUTTON_NEGATIVE}){
+                Button answer=question.getButton(which);assertTrue(answer.isShown());
+                android.text.Layout words=answer.getLayout();assertNotNull(words);
+                for(int i=0;i<words.getLineCount();i++)assertEquals(answer.getText()+" is cut short",0,words.getEllipsisCount(i));
+                answer.getDrawingRect(rect);((ViewGroup)decor).offsetDescendantRectToMyCoords(answer,rect);
+                assertTrue(answer.getText()+" is outside the dialog",rect.left>=0&&rect.right<=decor.getWidth()&&rect.bottom<=decor.getHeight());
+            }
+            assertEquals("Leave",question.getButton(android.app.AlertDialog.BUTTON_POSITIVE).getText().toString());
+            assertEquals("Cancel",question.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).getText().toString());
+            question.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertEquals("home",a.getSharedPreferences("mnet",0).getString("network",""));
+            assertNull(Shadows.shadowOf(a).getNextStartedService());
+        }
+    }
+    @Test public void standardLeave()throws Exception{leaving("390",390,844,1f);}
+    @Test @Config(qualifiers="w320dp-h720dp-mdpi") public void compactLargeTextLeave()throws Exception{leaving("320-large",320,720,1.6f);}
     @Test public void standardJoin()throws Exception{joining("390",390,844,1f);}
     @Test @Config(qualifiers="w320dp-h720dp-mdpi") public void compactLargeTextJoin()throws Exception{joining("320-large",320,720,1.6f);}
     @Test public void viewerNamesTheDevice()throws Exception{

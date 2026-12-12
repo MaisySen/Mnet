@@ -88,6 +88,10 @@ public class MainActivity extends Activity {
                 | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         inviteLink.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE
                 | (android.os.Build.VERSION.SDK_INT >= 26 ? android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING : 0));
+        // One line to type in, but what it shows wraps: the summary of a held invite
+        // is read whole at any text size, not scrolled sideways.
+        inviteLink.setHorizontallyScrolling(false);
+        inviteLink.setMaxLines(4);
         inviteLink.setOnEditorActionListener((input, action, event) -> {
             if (action != android.view.inputmethod.EditorInfo.IME_ACTION_DONE) return false;
             continueWithInvite();
