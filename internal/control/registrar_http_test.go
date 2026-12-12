@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -391,6 +392,115 @@ func TestRegistrarNativeJourney(t *testing.T) {
 // Revocation through the native surface: enroll, operator-revoke, then every
 // access path must fail closed while the immutable receipt stays readable,
 // across a restart. The same device can never enroll again.
+// Relay churn through the native route: a replacement dial closes the prior
+// socket, and operator revocation through the admin API drops the open relay
+// socket immediately (hub.Detach wiring) in addition to refusing new dials.
+func TestRegistrarNativeRelayChurn(t *testing.T) {
+	if os.Getenv("MNET_NATIVE_CHILD") != "1" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestRegistrarNativeRelayChurn$", "-test.v", "-test.timeout=90s")
+		cmd.Env = append(os.Environ(), "MNET_NATIVE_CHILD=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("native child: %v\n%s", err, out)
+		}
+		return
+	}
+	var active atomic.Value
+	source := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { active.Load().(http.HandlerFunc)(w, r) }))
+	defer source.Close()
+	root := filepath.Join(t.TempDir(), "fixture.pem")
+	if err := os.WriteFile(root, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: source.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSL_CERT_FILE", root)
+	t.Setenv("SSL_CERT_DIR", t.TempDir())
+
+	f := newWorkflowFixture(t, source.URL)
+	active.Store(f.handler(t))
+	server, client := nativeServerHub(t, f.s, true, relay.NewHub())
+
+	post := func(url, scheme string, body any) (*http.Response, []byte) {
+		resp := nativePost(t, client, url, scheme, f.secret, body)
+		defer resp.Body.Close()
+		var buf bytes.Buffer
+		buf.ReadFrom(resp.Body)
+		return resp, buf.Bytes()
+	}
+	resp, raw := post(server.URL+registrar.WorkflowPrefix+"begin", registrar.WorkflowScheme, contract.WorkflowBeginWire{Version: 1, Request: f.request})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatal("begin answered", resp.StatusCode)
+	}
+	c, err := contract.DecodeChallengeWire(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, response := f.respond(t, c)
+	submitWire := contract.WorkflowSubmitWire{Version: 1, AttemptID: c.Binding.AttemptID, ChallengeID: c.ID, ResponseMAC: base64.RawURLEncoding.EncodeToString(response[:])}
+	resp, raw = post(server.URL+registrar.WorkflowPrefix+"submit", registrar.WorkflowScheme, submitWire)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatal("submit answered", resp.StatusCode)
+	}
+	receipt, err := contract.DecodeWorkflowReceiptWire(raw, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	relayDial := func(secret string) (*websocket.Conn, error) {
+		refRaw, _ := json.Marshal(contract.HistoryReceiptWire{Version: 1, Receipt: receipt.Receipt, ReceiptDigest: receipt.ReceiptDigest})
+		header := http.Header{}
+		header.Set("Authorization", registrarRelayScheme+secret)
+		header.Set(registrarRelayReferenceHeader, base64.RawURLEncoding.EncodeToString(refRaw))
+		dialer := websocket.Dialer{TLSClientConfig: server.Client().Transport.(*http.Transport).TLSClientConfig}
+		ws, _, err := dialer.Dial("wss"+strings.TrimPrefix(server.URL, "https")+registrarRelayPath, header)
+		return ws, err
+	}
+	closed := func(ws *websocket.Conn) bool {
+		ws.SetReadDeadline(time.Now().Add(3 * time.Second))
+		_, _, err := ws.ReadMessage()
+		return err != nil
+	}
+
+	// A replacement dial with the same credential closes the prior socket.
+	ws1, err := relayDial(f.secret)
+	if err != nil {
+		t.Fatal("first dial refused", err)
+	}
+	ws2, err := relayDial(f.secret)
+	if err != nil {
+		t.Fatal("replacement dial refused", err)
+	}
+	if !closed(ws1) {
+		t.Fatal("replaced socket stayed open")
+	}
+
+	// Operator revocation through the admin API drops the open socket.
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := &http.Client{Transport: server.Client().Transport, Jar: jar}
+	loginReq, _ := http.NewRequest(http.MethodPost, server.URL+"/admin/api/login", strings.NewReader(`{"password":"fixture"}`))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginResp, err := admin.Do(loginReq)
+	if err != nil || loginResp.StatusCode != http.StatusOK {
+		t.Fatal("admin login failed", err)
+	}
+	loginResp.Body.Close()
+	expireReq, _ := http.NewRequest(http.MethodPost, server.URL+"/admin/api/nodes/expire", strings.NewReader(`{"node_id":"`+receipt.Receipt.NodeID+`"}`))
+	expireReq.Header.Set("Content-Type", "application/json")
+	expireResp, err := admin.Do(expireReq)
+	if err != nil || expireResp.StatusCode != http.StatusOK {
+		t.Fatal("admin expire failed", err)
+	}
+	expireResp.Body.Close()
+	if !closed(ws2) {
+		t.Fatal("revocation left the relay socket open")
+	}
+	if _, err := relayDial(f.secret); err == nil {
+		t.Fatal("relay dial succeeded after revocation")
+	}
+}
+
 func TestRegistrarNativeRevocation(t *testing.T) {
 	if os.Getenv("MNET_REVOKE_CHILD") != "1" {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestRegistrarNativeRevocation$", "-test.v", "-test.timeout=90s")
