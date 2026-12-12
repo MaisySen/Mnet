@@ -180,6 +180,14 @@ class Guards(unittest.TestCase):
         self.assertIn('independentOSDNSPassed=',fixture)
         self.assertIn('DNSProof.verifySystem(peer,null)',fixture)
         self.assertLess(fixture.index('hashRoundTrip();hashRoundTrip();'),fixture.index('if(dnsFailure!=null)'))
+        # The timing measurements describe a refusal. They run after the
+        # failure is recorded and the lookup itself is still tried once.
+        self.assertEqual(1,fixture.count('DNSProof.verify(peer)'))
+        self.assertLess(fixture.index('dnsFailure=failure;'),fixture.index('measureSendAllowed();\n'))
+        self.assertLess(fixture.index('measureSendAllowed();\n'),fixture.index('if(dnsFailure!=null){stage="os-udp-tcp-dns";throw dnsFailure;}'))
+        listen=fixture.split('private void watchNetwork(){')[1].split('private void measureSendAllowed(){')[0]
+        for forbidden in ('bindSocket(','bindProcessToNetwork','sleep(','await('):
+            self.assertNotIn(forbidden,listen)
     def test_runners_do_not_add_a_permission_the_app_already_declares(self):
         # The app itself declares ACCESS_NETWORK_STATE since it started telling
         # the engine about network changes. A runner that still adds it to the
