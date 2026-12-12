@@ -20,6 +20,15 @@ public class IndependentAppInstrumentation extends Instrumentation {
    @Override public void onBlockedStatusChanged(android.net.Network network,boolean blocked){long at=SystemClock.elapsedRealtime()-started;if(blocked){if(blockedMs<0)blockedMs=at;}else if(unblockedMs<0)unblockedMs=at;}
   });}catch(Exception ignored){}
  }
+ // Android 16 reports a just-started process's default network as blocked
+ // for its first tens of milliseconds and refuses its packets meanwhile;
+ // Android 14 never reports that. Wait for Android's own word that this
+ // process may use the network, for at most ten seconds, then go on either
+ // way. The lookup that follows is still one try and still fails the run.
+ private void awaitAllowed(){
+  long deadline=SystemClock.elapsedRealtime()+10000;
+  while(unblockedMs<0&&SystemClock.elapsedRealtime()<deadline)SystemClock.sleep(5);
+ }
  // After a refused lookup only: how long until this process may send at
  // all. One datagram to the discard port of the resolver address, repeated
  // until the system accepts it. It reads no answer and proves nothing.
@@ -36,7 +45,7 @@ public class IndependentAppInstrumentation extends Instrumentation {
   Bundle result=new Bundle();boolean dnsPassed=false,tcpPassed=false,osDnsPassed=false;Throwable dnsFailure=null;
   try{
    DNSProof.configureTrace(new File(getTargetContext().getFilesDir(),"fixture-dns-sockets.json"));
-   watchNetwork();
+   watchNetwork();awaitAllowed();
    initialNetwork=NetworkSnapshot.capture(getTargetContext());stage="os-udp-tcp-dns";
    probeMs=SystemClock.elapsedRealtime()-started;
    try{DNSProof.verify(peer);dnsPassed=true;osDnsPassed=true;}catch(Exception failure){

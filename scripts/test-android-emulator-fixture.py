@@ -196,9 +196,18 @@ class Guards(unittest.TestCase):
         self.assertEqual(1,fixture.count('DNSProof.verify(peer)'))
         self.assertLess(fixture.index('dnsFailure=failure;'),fixture.index('measureSendAllowed();\n'))
         self.assertLess(fixture.index('measureSendAllowed();\n'),fixture.index('if(dnsFailure!=null){stage="os-udp-tcp-dns";throw dnsFailure;}'))
-        listen=fixture.split('private void watchNetwork(){')[1].split('private void measureSendAllowed(){')[0]
+        listen=fixture.split('private void watchNetwork(){')[1].split('private void awaitAllowed(){')[0]
         for forbidden in ('bindSocket(','bindProcessToNetwork','sleep(','await('):
             self.assertNotIn(forbidden,listen)
+        # Readiness is Android's own report that this process is not
+        # blocked. It is bounded, sends nothing, and comes before the one
+        # lookup; it is not a second try after a refusal.
+        wait=fixture.split('private void awaitAllowed(){')[1].split('private void measureSendAllowed(){')[0]
+        self.assertIn('unblockedMs<0&&SystemClock.elapsedRealtime()<deadline',wait)
+        for forbidden in ('DNSProof','Socket','send(','throw '):
+            self.assertNotIn(forbidden,wait)
+        self.assertEqual(1,fixture.count('awaitAllowed();'))
+        self.assertLess(fixture.index('watchNetwork();awaitAllowed();'),fixture.index('DNSProof.verify(peer)'))
     def test_runners_do_not_add_a_permission_the_app_already_declares(self):
         # The app itself declares ACCESS_NETWORK_STATE since it started telling
         # the engine about network changes. A runner that still adds it to the
