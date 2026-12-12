@@ -15,8 +15,10 @@ public class Node {
  public String wireSession="fixture-session",wireRequest="fixture-request",wireState="unavailable";public long wireRevision=1;
  public String sessionControlStatus(){return "{\"session\":\""+wireSession+"\",\"request\":\""+wireRequest+"\",\"revision\":"+wireRevision+",\"state\":\""+wireState+"\"}";}
  public void decideSessionControl(String session,String request,boolean allow){if(!wireSession.equals(session)||!wireRequest.equals(request)||!(wireState.equals("pending")||wireState.equals("paused")))throw new IllegalStateException();wireState=allow?"allowed":"declined";wireRevision++;}
- public void pauseSessionControl(String session,String request){if(!wireState.equals("allowed"))throw new IllegalStateException();wireState="paused";wireRevision++;}
- public void revokeSessionControl(String session,String request){wireState="revoked";wireRevision++;}
+ // mobile/session.go hostControlFor: every decision names the request it is for, and an older one is refused.
+ private void current(String session,String request){if(!wireSession.equals(session)||!wireRequest.equals(request))throw new IllegalStateException("stale control decision");}
+ public void pauseSessionControl(String session,String request){current(session,request);if(!wireState.equals("allowed"))throw new IllegalStateException();wireState="paused";wireRevision++;}
+ public void revokeSessionControl(String session,String request){current(session,request);wireState="revoked";wireRevision++;}
  // mobile/mobile.go: Leave stops the node, tells the server and deletes the saved identity. It throws only if the identity could not be removed.
  public volatile int leaves;
  public void leave()throws Exception{leaves++;}

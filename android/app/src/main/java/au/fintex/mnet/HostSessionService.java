@@ -52,62 +52,126 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     private String wireSession, wireRequest;
     private long wireRevision;
     private void clearWireControl(){wireSession=null;wireRequest=null;wireRevision=0;}
-    private org.json.JSONObject currentWireControl(){
-        try{return node==null?new org.json.JSONObject():new org.json.JSONObject(node.sessionControlStatus());}
+    private org.json.JSONObject currentWireControl(){return wireControl(node);}
+    private static org.json.JSONObject wireControl(Node engine){
+        try{return engine==null?new org.json.JSONObject():new org.json.JSONObject(engine.sessionControlStatus());}
         catch(Exception unavailable){return new org.json.JSONObject();}
+    }
+
+    // The engine can be slow: a control decision waits for the session's own
+    // work and stopping waits for its capture workers. None of that belongs on
+    // the main thread. One worker for the whole process keeps the order the
+    // person acted in, across service instances too: the stop of an old host
+    // reaches the engine before a new host starts.
+    private static HandlerThread engineThread;
+    private static Handler engineHandler;
+    private static synchronized void engine(Runnable work){
+        if(engineThread==null||!engineThread.isAlive()){
+            engineThread=new HandlerThread("session-engine");engineThread.start();
+            engineHandler=new Handler(engineThread.getLooper());
+        }
+        // A decline or a stop is never dropped: if the worker cannot take it, it runs on a thread of its own.
+        if(!engineHandler.post(work))new Thread(work,"session-engine-late").start();
     }
 
     @Override public void onCreate(){super.onCreate();currentHost=this;}
     public static String controlSession(){HostSessionService host=currentHost;return host==null?null:host.control.current();}
-    static SessionControl.Decision openControlDecision(){
+
+    interface DecisionCallback{void onDecision(SessionControl.Decision decision);}
+    // Opens the one decision the hosting page may show. The answer comes on the
+    // main thread once the engine has been asked; null means nothing to decide.
+    static void openControlDecision(DecisionCallback callback){
         HostSessionService host=currentHost;
-        if(host==null)return null;
-        synchronized(host.hostLifecycle){
-            if(!host.running||host.inputGeometryInvalid)return null;
-            org.json.JSONObject state=host.currentWireControl();
-            String mode=state.optString("state");
-            if(host.wireSession==null||!host.wireSession.equals(state.optString("session"))||!host.wireRequest.equals(state.optString("request"))||!("pending".equals(mode)||"allowed".equals(mode)||"paused".equals(mode)))return null;
-            if("allowed".equals(mode)){
-                try{host.node.pauseSessionControl(host.wireSession,host.wireRequest);}
-                catch(Exception ended){host.control.end();MnetAccessibilityService.setHosting(false);return null;}
-            }
-            SessionControl.Decision decision=host.control.openDecision();
+        if(host==null){callback.onDecision(null);return;}
+        engine(()->{
+            SessionControl.Decision decision=host.openDecision();
+            new Handler(Looper.getMainLooper()).post(()->callback.onDecision(decision));
+        });
+    }
+    // On the engine worker. The engine is asked outside the lock, so nothing on
+    // the main thread waits behind it, and its answer is used only while it is
+    // still about the request this host holds.
+    private SessionControl.Decision openDecision(){
+        Node engine;String session,request;
+        synchronized(hostLifecycle){
+            if(!running||inputGeometryInvalid||wireSession==null||wireRequest==null)return null;
+            engine=node;session=wireSession;request=wireRequest;
+        }
+        org.json.JSONObject state=wireControl(engine);
+        String mode=state.optString("state");
+        if(!session.equals(state.optString("session"))||!request.equals(state.optString("request"))||!("pending".equals(mode)||"allowed".equals(mode)||"paused".equals(mode)))return null;
+        boolean ended=false;
+        if("allowed".equals(mode)){
+            // Pause first: remote gestures must not operate the dialog that manages their own authority.
+            try{engine.pauseSessionControl(session,request);}
+            catch(Exception gone){ended=true;}
+        }
+        synchronized(hostLifecycle){
+            if(!running||inputGeometryInvalid||!session.equals(wireSession)||!request.equals(wireRequest))return null;
+            if(ended){control.end();MnetAccessibilityService.setHosting(false);return null;}
+            SessionControl.Decision decision=control.openDecision();
             MnetAccessibilityService.setHosting(false);
             return decision;
         }
     }
     public static boolean controlAllowed(){HostSessionService host=currentHost;return host!=null&&host.control.allowed();}
+    // True when this was the open decision. Input is off from here on; the
+    // engine is told on its worker, for the request the person saw. An allow
+    // turns input on only after the engine has taken it.
     public static boolean answerControl(String id,boolean allowed){
         HostSessionService host=currentHost;
         if(host==null)return false;
+        Node engine;String session,request,next;boolean unavailable;
         synchronized(host.hostLifecycle){
             if(!host.running||!host.control.decide(id,false))return false;
             MnetAccessibilityService.setHosting(false);
-            if(allowed&&(host.inputGeometryInvalid||MnetAccessibilityService.instance()==null)){
-                try{host.node.decideSessionControl(host.wireSession,host.wireRequest,false);}catch(Exception ignored){}
-                host.log("Control unavailable. Enable Accessibility, then ask the viewer to request again.");return false;
-            }
-            try{
-                if(!allowed&&"paused".equals(host.currentWireControl().optString("state")))host.node.revokeSessionControl(host.wireSession,host.wireRequest);
-                else host.node.decideSessionControl(host.wireSession,host.wireRequest,allowed);
-                // A fresh local handle, never the consumed dialog's ID.
-                if(allowed)host.control.decide(host.control.current(),true);
-                MnetAccessibilityService.setHosting(allowed);
-                host.log(allowed?"remote control approved for this viewer":"remote control declined or revoked; viewing continues");
-            }catch(Exception stale){host.log("control request ended; viewing continues");return false;}
-            return true;
+            engine=host.node;session=host.wireSession;request=host.wireRequest;next=host.control.current();
+            unavailable=allowed&&(host.inputGeometryInvalid||MnetAccessibilityService.instance()==null);
         }
+        boolean allow=allowed&&!unavailable;
+        engine(()->host.decide(engine,session,request,next,allow,unavailable));
+        return !unavailable;
+    }
+    // On the engine worker.
+    private void decide(Node engine,String session,String request,String next,boolean allow,boolean unavailable){
+        if(unavailable){
+            try{engine.decideSessionControl(session,request,false);}catch(Exception ignored){}
+            log("Control unavailable. Enable Accessibility, then ask the viewer to request again.");return;
+        }
+        // An allow is for what the person saw. Once anything newer has taken its place the engine is not asked.
+        if(allow&&!next.equals(control.current())){log("control request ended; viewing continues");return;}
+        try{
+            if(!allow&&"paused".equals(wireControl(engine).optString("state")))engine.revokeSessionControl(session,request);
+            else engine.decideSessionControl(session,request,allow);
+        }catch(Exception stale){log("control request ended; viewing continues");return;}
+        if(allow){
+            boolean on;
+            synchronized(hostLifecycle){
+                // A fresh local handle, never the consumed dialog's ID. It is gone if the
+                // session, the request or what Android permits changed while the engine worked.
+                on=running&&!inputGeometryInvalid&&MnetAccessibilityService.instance()!=null&&control.decide(next,true);
+                if(on)MnetAccessibilityService.setHosting(true);
+            }
+            if(!on){
+                // The viewer must not go on believing in an approval this phone no longer honors.
+                try{engine.revokeSessionControl(session,request);}catch(Exception ignored){}
+                log("control request ended; viewing continues");return;
+            }
+        }
+        log(allow?"remote control approved for this viewer":"remote control declined or revoked; viewing continues");
     }
 
     // OS permission/geometry loss never leaves a remote allowed status live.
+    // Input stops here at once; the engine hears of it on its worker.
     static void controlUnavailable(){
         HostSessionService host=currentHost;if(host==null)return;
+        Node engine;String session,request;
         synchronized(host.hostLifecycle){
             host.control.begin();MnetAccessibilityService.setHosting(false);
-            if(host.node!=null&&host.wireSession!=null&&host.wireRequest!=null){
-                try{host.node.revokeSessionControl(host.wireSession,host.wireRequest);}catch(Exception ignored){}
-            }
+            engine=host.node;session=host.wireSession;request=host.wireRequest;
         }
+        if(engine==null||session==null||request==null)return;
+        engine(()->{try{engine.revokeSessionControl(session,request);}catch(Exception ignored){}});
     }
 
     public static void answerSession(String requestId, boolean accept) {
@@ -224,22 +288,34 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                 MnetAccessibilityService.setHosting(false);
             }
             publishHostingState();
-            new Thread(() -> {
+            // On the engine worker, behind the stop of any earlier host: the engine
+            // serves one host at a time and refuses a second.
+            engine(() -> {
+                synchronized (hostLifecycle) {
+                    if (!running) return;
+                }
                 try {
-                    synchronized (hostLifecycle) {
-                        if (!running) return;
-                        node.startSessionHostWithControl(this,this);
-                        hostStarted = true;
-                    }
-                    log("ready on your network; waiting for a viewer");
+                    current.startSessionHostWithControl(this, this);
                 } catch (Exception e) {
                     log("session host failed; start hosting again");
                     new Handler(Looper.getMainLooper()).post(() -> {
                         stopHosting();
                         stopSelf();
                     });
+                    return;
                 }
-            }, "session-host").start();
+                boolean stopped;
+                synchronized (hostLifecycle) {
+                    stopped = !running;
+                    if (!stopped) hostStarted = true;
+                }
+                if (stopped) {
+                    // Stop came while the engine was starting, and found nothing to stop yet.
+                    try { current.stopSessionHost(); } catch (Exception ignored) { }
+                    return;
+                }
+                log("ready on your network; waiting for a viewer");
+            });
         } catch (Exception failure) {
             log("screen capture setup failed; start hosting again to grant consent");
             stopHosting();
@@ -546,8 +622,10 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         super.onDestroy();
     }
 
-    // Called on the main thread, including the projection callback. Stop the
-    // Go listener before releasing capture and serialize against late startup.
+    // Called on the main thread, including the projection callback. Nothing is
+    // served once running is false, so capture ends here and now. The engine's
+    // own stop waits for its capture workers: it follows on the engine worker,
+    // behind any decision still on its way.
     private void stopHosting() {
         Node stoppingNode = null;
         synchronized (hostLifecycle) {
@@ -562,9 +640,9 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             if (hostStarted) { stoppingNode = node; hostStarted = false; }
         }
         publishHostingState();
-        // Stop waits for Go capture workers; do not hold their callback lock.
         if (stoppingNode != null) {
-            try { stoppingNode.stopSessionHost(); } catch (Exception ignored) { }
+            Node engine = stoppingNode;
+            engine(() -> { try { engine.stopSessionHost(); } catch (Exception ignored) { } });
         }
         if (display != null) { display.release(); display = null; }
         if (reader != null) { reader.close(); reader = null; }

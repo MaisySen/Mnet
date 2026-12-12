@@ -169,8 +169,23 @@ public class HostingActivity extends Activity {
         autoAccept.setEnabled(!active && !capturePending && !starting);
     }
 
+    // The engine is asked off the main thread. One review at a time: a second
+    // tap while it answers must not open a second dialog.
+    private boolean reviewingControl;
     void showControlConsent(){
-        SessionControl.Decision decision=HostSessionService.openControlDecision();
+        if(reviewingControl)return;
+        reviewingControl=true;
+        HostSessionService.openControlDecision(decision->{
+            reviewingControl=false;
+            if(isFinishing()||isDestroyed()){
+                // Nobody is here to decide, and control was paused for a dialog that will not be shown. Leave it off.
+                if(decision!=null)HostSessionService.answerControl(decision.id,false);
+                return;
+            }
+            showControlDecision(decision);
+        });
+    }
+    private void showControlDecision(SessionControl.Decision decision){
         if(decision==null){new AlertDialog.Builder(this).setTitle("No control request").setMessage("The viewer must request control first using a compatible app. Viewing alone never enables input.").setPositiveButton("OK",null).show();return;}
         String session=decision.id;
         boolean allowed=decision.wasAllowed;

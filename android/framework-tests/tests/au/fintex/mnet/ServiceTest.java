@@ -26,8 +26,8 @@ public class ServiceTest{
    setField(service,"captureDisplayW",metrics.widthPixels+1);
    service.inject("{\"kind\":\"pointer\",\"action\":\"click\"}");assertEquals("old frame after display-width change",1,sink.injections);
    assertFalse("geometry loss closes local gate",HostSessionService.controlAllowed());
-   mobile.Node wire=(mobile.Node)readField(service,"node");assertTrue(wire.sessionControlStatus().contains("revoked"));
-   assertNull("stale geometry cannot approve another dialog",HostSessionService.openControlDecision());
+   settle();mobile.Node wire=(mobile.Node)readField(service,"node");assertTrue(wire.sessionControlStatus().contains("revoked"));
+   assertNull("stale geometry cannot approve another dialog",openDecision());
    setField(service,"captureDisplayW",metrics.widthPixels);
    service.inject("{\"kind\":\"pointer\",\"action\":\"click\"}");assertEquals("geometry refusal stays latched until restart",1,sink.injections);
    setField(service,"inputGeometryInvalid",false);setField(service,"captureDisplayH",metrics.heightPixels+1);
@@ -87,6 +87,13 @@ public class ServiceTest{
   @org.robolectric.annotation.Implementation protected void stop(){stops++;}
   @org.robolectric.annotation.Implementation protected void registerCallback(android.media.projection.MediaProjection.Callback c,android.os.Handler h){}
   @org.robolectric.annotation.Implementation protected void unregisterCallback(android.media.projection.MediaProjection.Callback c){}
+  @org.robolectric.annotation.Implementation protected android.hardware.display.VirtualDisplay createVirtualDisplay(String name,int width,int height,int dpi,int flags,android.view.Surface surface,android.hardware.display.VirtualDisplay.Callback callback,android.os.Handler handler){return org.robolectric.shadow.api.Shadow.newInstanceOf(android.hardware.display.VirtualDisplay.class);}
+ }
+ @org.robolectric.annotation.Implements(android.media.projection.MediaProjectionManager.class) public static class FakeConsent{
+  @org.robolectric.annotation.Implementation protected android.media.projection.MediaProjection getMediaProjection(int resultCode,Intent data){return org.robolectric.shadow.api.Shadow.newInstanceOf(android.media.projection.MediaProjection.class);}
+ }
+ @org.robolectric.annotation.Implements(android.hardware.display.VirtualDisplay.class) public static class FakeDisplay{
+  @org.robolectric.annotation.Implementation protected void release(){}
  }
  // Whoever's screen is being shared must be able to end it without finding the app first.
  // The session activity list is read by the person sharing. Engine data is not words.
@@ -126,7 +133,7 @@ public class ServiceTest{
    // Deliver the action the way Android would.
    assertEquals(Service.START_NOT_STICKY,s.onStartCommand(stop.getSavedIntent(),0,2));
    assertFalse("Stop left the service hosting",HostSessionService.isHosting());
-   assertEquals("Stop left the engine serving viewers",1,node.hostStops);
+   settle();assertEquals("Stop left the engine serving viewers",1,node.hostStops);
    assertEquals("Stop left Android's screen capture running",1,FakeProjection.stops);
    assertTrue(shadowOf(s).isForegroundStopped());assertTrue(shadowOf(s).isStoppedBySelf());
    assertFalse("a stopped host accepted a viewer",s.acceptSession("late-viewer"));
@@ -159,7 +166,157 @@ public class ServiceTest{
   setField(service,"autoAccept",true);assertTrue(service.acceptSession("fixture-peer"));
   assertFalse(HostSessionService.controlAllowed());
   requestControl(service);
-  assertTrue(HostSessionService.answerControl(HostSessionService.controlSession(),true));
+  assertTrue(HostSessionService.answerControl(HostSessionService.controlSession(),true));settle();
+ }
+ private static void idleMain(){shadowOf(android.os.Looper.getMainLooper()).idle();}
+ // Engine work for control and stopping is queued on the hosting worker. Waits for what is queued, then lets the page hear the result.
+ static void settle()throws Exception{
+  java.lang.reflect.Method engine=HostSessionService.class.getDeclaredMethod("engine",Runnable.class);engine.setAccessible(true);
+  // An answer from the worker can make the page ask it again (a decision that arrives on a page that is gone), so go round more than once.
+  for(int round=0;round<3;round++){
+   idleMain();
+   java.util.concurrent.CountDownLatch done=new java.util.concurrent.CountDownLatch(1);engine.invoke(null,(Runnable)done::countDown);
+   assertTrue("the hosting worker is stuck",done.await(10,java.util.concurrent.TimeUnit.SECONDS));
+  }
+  idleMain();
+ }
+ // What the hosting page gets when the person asks to review control.
+ static SessionControl.Decision openDecision()throws Exception{
+  java.util.concurrent.atomic.AtomicReference<SessionControl.Decision> opened=new java.util.concurrent.atomic.AtomicReference<>();boolean[] answered={false};
+  HostSessionService.openControlDecision(decision->{opened.set(decision);answered[0]=true;});settle();
+  assertTrue("the review was never answered",answered[0]);return opened.get();
+ }
+ // The engine fake, recording each call and whether it came on the main thread. One call can be held, to act while the engine is busy.
+ static final class Engine extends mobile.Node{
+  final java.util.List<String> calls=new java.util.concurrent.CopyOnWriteArrayList<>(),onMain=new java.util.concurrent.CopyOnWriteArrayList<>();
+  volatile String held;volatile boolean gaveUp;final java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(1),release=new java.util.concurrent.CountDownLatch(1);
+  Engine(){wireSession=java.util.UUID.randomUUID().toString();}
+  private void note(String call){
+   calls.add(call);if(Thread.currentThread()==android.os.Looper.getMainLooper().getThread())onMain.add(call);
+   if(call.equals(held)){entered.countDown();try{if(!release.await(3,java.util.concurrent.TimeUnit.SECONDS))gaveUp=true;}catch(InterruptedException stopped){Thread.currentThread().interrupt();}}
+  }
+  // True while the held call is still inside the engine: whoever asked for it did not wait for it.
+  boolean busy()throws Exception{return entered.await(5,java.util.concurrent.TimeUnit.SECONDS)&&release.getCount()==1&&!gaveUp;}
+  // Lets the held call finish. False if something had waited until the fake gave up holding it.
+  boolean finish(){boolean held=!gaveUp;release.countDown();return held;}
+  @Override public String sessionControlStatus(){note("status");return super.sessionControlStatus();}
+  @Override public void decideSessionControl(String session,String request,boolean allow){note(allow?"allow":"decline");super.decideSessionControl(session,request,allow);}
+  @Override public void pauseSessionControl(String session,String request){note("pause");super.pauseSessionControl(session,request);}
+  @Override public void revokeSessionControl(String session,String request){note("revoke");super.revokeSessionControl(session,request);}
+  @Override public void stopSessionHost(){note("stop");super.stopSessionHost();}
+  @Override public void startSessionHostWithControl(mobile.HostCallbacks host,mobile.ControlCallbacks control){note("start");}
+  int count(String call){int n=0;for(String made:calls)if(made.equals(call))n++;return n;}
+ }
+ // A request for control as the engine reports it: on a thread of its own, never the main one.
+ static void requestControl(HostSessionService service,Engine engine)throws Exception{
+  engine.wireRequest=java.util.UUID.randomUUID().toString();engine.wireState="pending";engine.wireRevision++;
+  setField(service,"node",engine);
+  Thread report=new Thread(()->service.onControl(engine.sessionControlStatus()),"fake-engine");report.start();report.join(5000);assertFalse(report.isAlive());
+ }
+ static HostSessionService hostingWith(ServiceController<HostSessionService> controller,Engine engine)throws Exception{
+  HostSessionService service=controller.get();setField(service,"running",true);setField(service,"autoAccept",true);setField(service,"hostStarted",true);
+  assertTrue(service.acceptSession("viewer"));requestControl(service,engine);return service;
+ }
+ @Test public void anAllowIsTakenBackWhenControlStoppedBeingPossibleWhileTheEngineWorked()throws Exception{
+  ServiceController<HostSessionService> controller=Robolectric.buildService(HostSessionService.class).create();
+  MnetAccessibilityService.current=new MnetAccessibilityService();Engine engine=new Engine();
+  try{
+   hostingWith(controller,engine);engine.held="allow";
+   assertTrue(HostSessionService.answerControl(HostSessionService.controlSession(),true));
+   assertTrue("the answer waited for the engine",engine.busy());
+   assertFalse("control was on before the engine had taken the answer",HostSessionService.controlAllowed());
+   // Android takes Accessibility away while the engine is still working on the answer.
+   MnetAccessibilityService.current=null;HostSessionService.controlUnavailable();
+   assertTrue("something waited for the engine",engine.finish());settle();
+   assertFalse("a late allow turned control back on",HostSessionService.controlAllowed());assertFalse(MnetAccessibilityService.hosting);
+   assertEquals("the viewer was left believing it has control","revoked",engine.wireState);
+   assertEquals("engine calls on the main thread",java.util.Collections.emptyList(),engine.onMain);
+  }finally{engine.release.countDown();controller.destroy();MnetAccessibilityService.current=null;}
+ }
+ @Test public void anAllowForARequestTheViewerHasReplacedIsNotApplied()throws Exception{
+  ServiceController<HostSessionService> controller=Robolectric.buildService(HostSessionService.class).create();
+  MnetAccessibilityService.current=new MnetAccessibilityService();Engine engine=new Engine();
+  try{
+   HostSessionService service=hostingWith(controller,engine);engine.held="allow";
+   assertTrue(HostSessionService.answerControl(HostSessionService.controlSession(),true));
+   assertTrue("the answer waited for the engine",engine.busy());
+   // The viewer cancels and asks again: what the person answered is no longer what is being asked.
+   requestControl(service,engine);String newer=engine.wireRequest;
+   assertTrue("something waited for the engine",engine.finish());settle();
+   assertFalse("an answer to an older request turned control on",HostSessionService.controlAllowed());assertFalse(MnetAccessibilityService.hosting);
+   assertEquals("the newer request was answered by the old decision","pending",engine.wireState);assertEquals(newer,engine.wireRequest);
+   // The newer request is still there to be decided on its own.
+   assertTrue(HostSessionService.answerControl(HostSessionService.controlSession(),true));settle();
+   assertTrue(HostSessionService.controlAllowed());assertEquals("allowed",engine.wireState);
+   assertEquals("engine calls on the main thread",java.util.Collections.emptyList(),engine.onMain);
+  }finally{engine.release.countDown();controller.destroy();MnetAccessibilityService.current=null;}
+ }
+ @Test public void aDeclineAndTheStopStillReachTheEngineInOrderWhenTheServiceGoesAway()throws Exception{
+  ServiceController<HostSessionService> controller=Robolectric.buildService(HostSessionService.class).create();
+  MnetAccessibilityService.current=new MnetAccessibilityService();Engine engine=new Engine();boolean destroyed=false;
+  try{
+   hostingWith(controller,engine);engine.held="decline";
+   assertTrue(HostSessionService.answerControl(HostSessionService.controlSession(),false));
+   assertTrue("the answer waited for the engine",engine.busy());
+   // The service is destroyed while the engine is still busy with the decline.
+   destroyed=true;controller.destroy();
+   assertFalse(HostSessionService.isHosting());assertEquals("destroying the service waited for the engine",1,engine.release.getCount());
+   assertTrue("something waited for the engine",engine.finish());settle();
+   assertEquals("the decline was lost","declined",engine.wireState);assertEquals("the stop was lost",1,engine.hostStops);
+   assertTrue("the stop overtook the decline",engine.calls.indexOf("decline")<engine.calls.indexOf("stop"));
+   assertEquals("engine calls on the main thread",java.util.Collections.emptyList(),engine.onMain);
+  }finally{engine.release.countDown();if(!destroyed)controller.destroy();MnetAccessibilityService.current=null;}
+ }
+ private static Intent consented(){return new Intent().putExtra("resultCode",Activity.RESULT_OK).putExtra("data",new Intent());}
+ // The engine serves one host at a time and refuses a second, so the order of stop and start is the order they were asked in.
+ @Test @Config(shadows={FakeConsent.class,FakeProjection.class,FakeDisplay.class}) public void aNewHostStartsInTheEngineOnlyAfterTheOldOneHasStoppedThere()throws Exception{
+  Engine engine=new Engine();
+  ServiceController<HostSessionService> old=Robolectric.buildService(HostSessionService.class).create();
+  ServiceController<HostSessionService> fresh=Robolectric.buildService(HostSessionService.class).create();
+  MnetVpnService.node=engine;
+  try{
+   setField(old.get(),"node",engine);setField(old.get(),"running",true);setField(old.get(),"hostStarted",true);
+   engine.held="stop";old.get().onStartCommand(new Intent().setAction("stop"),0,1);
+   assertTrue("the stop never reached the engine",engine.busy());
+   assertEquals(Service.START_NOT_STICKY,fresh.get().onStartCommand(consented(),0,1));
+   assertTrue(HostSessionService.isHosting());
+   // Time for a start that does not wait its turn to show itself.
+   Thread.sleep(200);assertFalse("a new host started while the old one was still stopping",engine.calls.contains("start"));
+   assertTrue(engine.finish());settle();
+   assertEquals(java.util.Arrays.asList("stop","start"),engine.calls);assertTrue((boolean)readField(fresh.get(),"hostStarted"));
+   assertEquals("engine calls on the main thread",java.util.Collections.emptyList(),engine.onMain);
+  }finally{engine.release.countDown();old.destroy();fresh.destroy();settle();MnetVpnService.node=null;}
+ }
+ @Test @Config(shadows={FakeConsent.class,FakeProjection.class,FakeDisplay.class}) public void aHostStoppedWhileTheEngineWasStillStartingItIsStoppedThereToo()throws Exception{
+  Engine engine=new Engine();
+  ServiceController<HostSessionService> controller=Robolectric.buildService(HostSessionService.class).create();
+  MnetVpnService.node=engine;
+  try{
+   engine.held="start";assertEquals(Service.START_NOT_STICKY,controller.get().onStartCommand(consented(),0,1));
+   assertTrue("the start never reached the engine",engine.busy());assertTrue(HostSessionService.isHosting());
+   controller.get().onStartCommand(new Intent().setAction("stop"),0,2);
+   assertFalse(HostSessionService.isHosting());
+   assertTrue("Stop waited for the engine to finish starting",engine.finish());settle();
+   assertEquals("a host stopped while starting was left serving in the engine",java.util.Arrays.asList("start","stop"),engine.calls);
+   assertFalse((boolean)readField(controller.get(),"hostStarted"));
+   assertEquals("engine calls on the main thread",java.util.Collections.emptyList(),engine.onMain);
+  }finally{engine.release.countDown();controller.destroy();settle();MnetVpnService.node=null;}
+ }
+ @Test @Config(shadows={FakeProjection.class}) public void stoppingEndsCaptureAtOnceWhileTheEngineIsStillBusy()throws Exception{
+  ServiceController<HostSessionService> controller=Robolectric.buildService(HostSessionService.class).create();
+  FakeProjection.stops=0;Engine engine=new Engine();
+  try{
+   HostSessionService service=hostingWith(controller,engine);
+   android.media.projection.MediaProjection projection=org.robolectric.shadow.api.Shadow.newInstanceOf(android.media.projection.MediaProjection.class);
+   setField(service,"projection",projection);setField(service,"projectionGuard",new ProjectionGuard(projection,new android.os.Handler(android.os.Looper.getMainLooper()),()->{}));
+   engine.held="stop";
+   assertEquals(Service.START_NOT_STICKY,service.onStartCommand(new Intent().setAction("stop"),0,2));
+   assertTrue("the stop never reached the engine",engine.busy());
+   assertEquals("Android's screen capture waited for the engine",1,FakeProjection.stops);
+   assertFalse(HostSessionService.isHosting());assertTrue(shadowOf(service).isForegroundStopped());assertNull("a frame was served after Stop",service.capture());
+   assertTrue("something waited for the engine",engine.finish());settle();
+   assertEquals(1,engine.hostStops);assertEquals("engine calls on the main thread",java.util.Collections.emptyList(),engine.onMain);
+  }finally{engine.release.countDown();controller.destroy();}
  }
  static mobile.Node requestControl(HostSessionService service)throws Exception{
   mobile.Node node=new mobile.Node();node.wireSession=java.util.UUID.randomUUID().toString();node.wireRequest=java.util.UUID.randomUUID().toString();node.wireState="pending";
@@ -176,14 +333,14 @@ public class ServiceTest{
    assertTrue(service.acceptSession("viewer"));requestControl(service);String first=HostSessionService.controlSession();assertNotNull(first);
    String input="{\"kind\":\"pointer\",\"action\":\"click\"}";
    service.inject(input);assertEquals(0,sink.injections);assertFalse(MnetAccessibilityService.hosting);
-   assertTrue(HostSessionService.answerControl(first,true));service.inject(input);assertEquals(1,sink.injections);
+   assertTrue(HostSessionService.answerControl(first,true));settle();service.inject(input);assertEquals(1,sink.injections);
    assertFalse(HostSessionService.answerControl(first,false));
-   assertNotNull(HostSessionService.openControlDecision());
-   assertTrue(HostSessionService.answerControl(HostSessionService.controlSession(),false));service.inject(input);assertEquals(1,sink.injections);
+   assertNotNull(openDecision());
+   assertTrue(HostSessionService.answerControl(HostSessionService.controlSession(),false));settle();service.inject(input);assertEquals(1,sink.injections);
    assertTrue(service.acceptSession("next"));assertNotEquals(first,HostSessionService.controlSession());
    assertFalse(HostSessionService.answerControl(first,true));service.inject(input);assertEquals(1,sink.injections);
    requestControl(service);String next=HostSessionService.controlSession();assertTrue(HostSessionService.answerControl(next,true));
-   service.onSessionEnd();assertFalse(HostSessionService.answerControl(next,true));service.inject(input);assertEquals(1,sink.injections);
+   service.onSessionEnd();assertFalse(HostSessionService.answerControl(next,true));settle();assertFalse("an allow still on its way outlived the session",HostSessionService.controlAllowed());service.inject(input);assertEquals(1,sink.injections);
    assertNull(HostSessionService.controlSession());assertFalse(MnetAccessibilityService.hosting);
   }finally{controller.destroy();MnetAccessibilityService.current=null;}
  }
