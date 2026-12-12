@@ -79,6 +79,7 @@ func main() {
 		}
 		watch := upWatch{before: *status(hc), fromInvite: notice != ""}
 		watch.network, _ = request["network"].(string)
+		watch.server, _ = request["server"].(string)
 		b, _ := json.Marshal(request)
 		r, err := hc.Post(apiBase()+"/localapi/up", "application/json", bytes.NewReader(b))
 		mustReach(err)
@@ -100,6 +101,11 @@ func main() {
 		}
 		if verdict == upFailed {
 			fatal(message)
+		}
+		if code := upExitStatus(verdict); code != 0 {
+			// Not connected and not refused: the daemon is still at it.
+			fmt.Fprintln(os.Stderr, message)
+			os.Exit(code)
 		}
 		fmt.Println(message)
 	case "wait":
@@ -189,6 +195,9 @@ const usageText = `mnet - the Mnet command line
   mnet up --server https://control.example.com --network mynet [--auth-key KEY] [--name NAME]
           [--advertise-routes CIDR,...] [--reset-routing]
           Exit routing is unsupported. --reset-routing clears saved routing roles while down.
+          mnet up ends with exit status 0 when this device is connected or waiting for approval,
+          75 when the server cannot be reached yet (mnetd keeps trying: mnet status shows progress,
+          mnet down stops it) or the join is still under way, and exit status 1 when the join failed.
   mnet down
   mnet leave  (leave the network for good and forget it; the next mnet up may join any network)
   mnet wait [--timeout 60s]  (observe current Up state; timeout does not stop startup)

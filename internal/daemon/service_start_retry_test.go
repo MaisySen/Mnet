@@ -152,9 +152,21 @@ func TestServiceStartRetriesUntilTheControlPlaneIsReachable(t *testing.T) {
 // person can fix behind an endless "retrying".
 func TestServiceStartDoesNotRetryARefusalOrALocalFault(t *testing.T) {
 	for name, prepare := range map[string]func(*Daemon, *outageControl) string{
-		"forbidden":    func(d *Daemon, c *outageControl) string { c.joinStatus.Store(http.StatusForbidden); return c.URL },
-		"unauthorized": func(d *Daemon, c *outageControl) string { c.joinStatus.Store(http.StatusUnauthorized); return c.URL },
-		"bad-request":  func(d *Daemon, c *outageControl) string { c.joinStatus.Store(http.StatusBadRequest); return c.URL },
+		"forbidden": func(d *Daemon, c *outageControl) string { c.joinStatus.Store(http.StatusForbidden); return c.URL },
+		"unauthorized": func(d *Daemon, c *outageControl) string {
+			// An enrolled device whose saved credential is refused. One
+			// that was never enrolled asks once more with a new key pair:
+			// TestAJoinWhoseAnswerWasLostDoesNotLockTheDeviceOut.
+			c.joinStatus.Store(http.StatusUnauthorized)
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			if err := d.state.EnsureKey(d.cfg.StateDir); err != nil {
+				panic(err)
+			}
+			d.state.Server, d.state.Network, d.state.NodeID, d.state.NodeToken = c.URL, "fixture", "node", "fixture"
+			return c.URL
+		},
+		"bad-request": func(d *Daemon, c *outageControl) string { c.joinStatus.Store(http.StatusBadRequest); return c.URL },
 		"denied-approval": func(d *Daemon, c *outageControl) string {
 			c.pending.Store(true)
 			return c.URL
@@ -243,45 +255,218 @@ func TestDownDuringAServiceStartAttemptEndsItWithoutARetry(t *testing.T) {
 	}
 }
 
-// An explicit `mnet up` takes the start over: it makes its own single
-// attempt, as it always has, and the unattended retry does not come back
-// underneath it.
+// localUp sends one Up request through the local API, as `mnet up` does.
+func localUp(t *testing.T, d *Daemon, body string) {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodPost, "http://mnetd/localapi/up", strings.NewReader(body))
+	request.Header.Set(localapi.TokenHeader, "fixture-capability")
+	recorder := httptest.NewRecorder()
+	d.localAPIHandler("fixture-capability").ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("local Up: HTTP %d %s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func setRetryDelay(d *Daemon, delay time.Duration) {
+	d.mu.Lock()
+	d.retryDelay = func(int) time.Duration { return delay }
+	d.mu.Unlock()
+}
+
+// An explicit `mnet up` takes the start over: the unattended retry does not
+// come back underneath it, and the explicit start keeps trying by itself
+// until the control plane answers.
 func TestExplicitUpTakesOverFromAPendingServiceStartRetry(t *testing.T) {
 	control := newOutageControl(t)
 	d := retryDaemon(t, time.Hour)
 	done := serviceStart(d, control.URL)
 	waitStatus(t, d, "pending retry", pendingRetry(2))
-	request := httptest.NewRequest(http.MethodPost, "http://mnetd/localapi/up", strings.NewReader(`{}`))
-	request.Header.Set(localapi.TokenHeader, "fixture-capability")
-	recorder := httptest.NewRecorder()
-	d.localAPIHandler("fixture-capability").ServeHTTP(recorder, request)
-	if recorder.Code != http.StatusOK {
-		t.Fatal(recorder.Code)
-	}
+	setRetryDelay(d, 20*time.Millisecond)
+	localUp(t, d, `{}`)
 	ended(t, done, "after an explicit Up")
-	deadline := time.Now().Add(10 * time.Second)
-	for control.joins.Load() < 2 || d.Status().Status != "down" {
-		if time.Now().After(deadline) {
-			t.Fatal("explicit Up did not make its own attempt")
-		}
-		time.Sleep(time.Millisecond)
-	}
-	time.Sleep(100 * time.Millisecond)
-	st := d.Status()
-	if st.StartRetry != nil || !strings.Contains(st.LastError, "transport failed") || control.joins.Load() != 2 {
+	// The service start made one attempt. Every later one is the explicit
+	// start's: its own first attempt, then its retries.
+	st := waitStatus(t, d, "explicit Up retrying", pendingRetry(4))
+	if !strings.Contains(st.LastError, "transport failed") || control.joins.Load() < 4 {
 		t.Fatalf("explicit Up: retry %v error %q joins %d", st.StartRetry, st.LastError, control.joins.Load())
+	}
+	control.reachable.Store(true)
+	waitStatus(t, d, "start after the outage", func(st *Status) bool { return st.Status == "up" })
+	if st := d.Status(); st.StartRetry != nil || st.LastError != "" {
+		t.Fatalf("status after recovery: retry=%v error=%q", st.StartRetry, st.LastError)
+	}
+	if control.overlapping.Load() {
+		t.Fatal("two start attempts overlapped")
 	}
 }
 
-// Without a service start, a local API Up still tries exactly once.
-func TestExplicitUpAloneStaysOneShot(t *testing.T) {
+// Without a service start, an explicit Up that cannot reach the control
+// plane is tried again the same way: bounded backoff, shown in status,
+// until it is answered.
+func TestExplicitUpAloneKeepsTryingWhileTheControlPlaneIsUnreachable(t *testing.T) {
 	control := newOutageControl(t)
-	d := retryDaemon(t, 10*time.Millisecond)
-	d.runLocalUp(localUpRequest{Server: control.URL, Network: "fixture", Name: "node"}, d.stopGeneration)
+	d := retryDaemon(t, 20*time.Millisecond)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		d.runLocalUp(localUpRequest{Server: control.URL, Network: "fixture", Name: "node"}, 0)
+	}()
+	st := waitStatus(t, d, "pending retry", pendingRetry(4))
+	if !strings.Contains(st.LastError, "up: join:") || !strings.Contains(st.LastError, "transport failed") {
+		t.Fatalf("pending retry does not show why the last attempt failed: %q", st.LastError)
+	}
+	control.reachable.Store(true)
+	waitStatus(t, d, "start after the outage", func(st *Status) bool { return st.Status == "up" })
+	ended(t, done, "after success")
+	if st = d.Status(); st.StartRetry != nil || st.LastError != "" || st.IPv4 != "100.64.0.9" {
+		t.Fatalf("status after recovery: retry=%v error=%q address=%q", st.StartRetry, st.LastError, st.IPv4)
+	}
+	if control.overlapping.Load() {
+		t.Fatal("two start attempts overlapped")
+	}
+	joins := control.joins.Load()
 	time.Sleep(150 * time.Millisecond)
-	st := d.Status()
-	if st.Status != "down" || st.StartRetry != nil || !strings.Contains(st.LastError, "transport failed") || control.joins.Load() != 1 {
-		t.Fatalf("explicit Up: status %q retry %v error %q joins %d", st.Status, st.StartRetry, st.LastError, control.joins.Load())
+	if control.joins.Load() != joins {
+		t.Fatal("explicit Up kept joining after it succeeded")
+	}
+}
+
+// A decision is not an outage. An explicit Up that is refused, or that the
+// device itself cannot carry out, fails at once and is not repeated.
+func TestExplicitUpDoesNotRetryARefusalOrALocalFault(t *testing.T) {
+	for name, prepare := range map[string]func(*Daemon, *outageControl) localUpRequest{
+		"forbidden": func(d *Daemon, c *outageControl) localUpRequest {
+			c.joinStatus.Store(http.StatusForbidden)
+			return localUpRequest{Server: c.URL, Network: "fixture", AuthKey: "fixture-key"}
+		},
+		"bad-request": func(d *Daemon, c *outageControl) localUpRequest {
+			c.joinStatus.Store(http.StatusBadRequest)
+			return localUpRequest{Server: c.URL, Network: "fixture"}
+		},
+		"not-found": func(d *Daemon, c *outageControl) localUpRequest {
+			c.joinStatus.Store(http.StatusNotFound)
+			return localUpRequest{Server: c.URL, Network: "fixture"}
+		},
+		"denied-approval": func(d *Daemon, c *outageControl) localUpRequest {
+			c.pending.Store(true)
+			return localUpRequest{Server: c.URL, Network: "fixture"}
+		},
+		"no-target": func(d *Daemon, c *outageControl) localUpRequest { return localUpRequest{} },
+		"unsupported-routing": func(d *Daemon, c *outageControl) localUpRequest {
+			return localUpRequest{Server: c.URL, Network: "fixture", UseExitNode: "gateway"}
+		},
+		"enrolled-elsewhere": func(d *Daemon, c *outageControl) localUpRequest {
+			d.mu.Lock()
+			d.state.Server, d.state.Network, d.state.NodeID, d.state.NodeToken = "https://other.invalid", "other", "node", "fixture"
+			d.mu.Unlock()
+			return localUpRequest{Server: c.URL, Network: "fixture"}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			control := newOutageControl(t)
+			control.reachable.Store(true)
+			d := retryDaemon(t, 10*time.Millisecond)
+			request := prepare(d, control)
+			done := make(chan struct{})
+			go func() { defer close(done); d.runLocalUp(request, 0) }()
+			select {
+			case <-done:
+			case <-time.After(15 * time.Second):
+				t.Fatal("a terminal failure did not end the explicit start")
+			}
+			joins := control.joins.Load()
+			time.Sleep(100 * time.Millisecond)
+			st := d.Status()
+			if st.Status != "down" || st.LastError == "" || st.StartRetry != nil {
+				t.Fatalf("terminal failure: status %q error %q retry %v", st.Status, st.LastError, st.StartRetry)
+			}
+			if joins > 1 || control.joins.Load() != joins {
+				t.Fatalf("terminal failure was retried: %d then %d join requests", joins, control.joins.Load())
+			}
+		})
+	}
+}
+
+func TestDownCancelsAPendingExplicitUpRetryAtOnce(t *testing.T) {
+	control := newOutageControl(t)
+	d := retryDaemon(t, time.Hour)
+	localUp(t, d, `{"server":"`+control.URL+`","network":"fixture","name":"node"}`)
+	st := waitStatus(t, d, "pending retry", pendingRetry(2))
+	if st.StartRetry.InSec < 3590 || st.StartRetry.InSec > 3600 {
+		t.Fatalf("retry countdown %d for a one hour delay", st.StartRetry.InSec)
+	}
+	started := time.Now()
+	d.Down()
+	if time.Since(started) > 2*time.Second {
+		t.Fatalf("Down took %v with a retry pending", time.Since(started))
+	}
+	if st := d.Status(); st.Status != "down" || st.StartRetry != nil {
+		t.Fatalf("status after Down: %q retry %v", st.Status, st.StartRetry)
+	}
+	control.reachable.Store(true)
+	time.Sleep(100 * time.Millisecond)
+	if control.joins.Load() != 1 || d.Status().Status != "down" {
+		t.Fatal("a canceled retry still ran")
+	}
+}
+
+func TestLeaveCancelsAPendingExplicitUpRetry(t *testing.T) {
+	control := newOutageControl(t)
+	d := retryDaemon(t, time.Hour)
+	localUp(t, d, `{"server":"`+control.URL+`","network":"fixture","name":"node"}`)
+	waitStatus(t, d, "pending retry", pendingRetry(2))
+	if result, err := d.Leave(); err != nil || !result.Left || result.Network != "fixture" {
+		t.Fatalf("leave: %+v, %v", result, err)
+	}
+	if st := d.Status(); st.Status != "down" || st.StartRetry != nil || st.LastError != "" || st.Server != "" {
+		t.Fatalf("status after leave: %+v", st)
+	}
+	control.reachable.Store(true)
+	time.Sleep(100 * time.Millisecond)
+	if control.joins.Load() != 1 || d.Status().Status != "down" {
+		t.Fatal("a canceled retry still ran")
+	}
+}
+
+// A second `mnet up` replaces the first one's pending retry. Here it names
+// another server, which answers: the first server is not asked again.
+func TestANewExplicitUpReplacesAPendingExplicitUpRetry(t *testing.T) {
+	unreachable, reachable := newOutageControl(t), newOutageControl(t)
+	reachable.reachable.Store(true)
+	d := retryDaemon(t, time.Hour)
+	localUp(t, d, `{"server":"`+unreachable.URL+`","network":"fixture","name":"node"}`)
+	waitStatus(t, d, "pending retry", pendingRetry(2))
+	localUp(t, d, `{"server":"`+reachable.URL+`","network":"fixture","name":"node"}`)
+	st := waitStatus(t, d, "second Up", func(st *Status) bool { return st.Status == "up" })
+	if st.Server != reachable.URL || st.StartRetry != nil || st.LastError != "" {
+		t.Fatalf("after the second Up: server %q retry %v error %q", st.Server, st.StartRetry, st.LastError)
+	}
+	unreachable.reachable.Store(true)
+	time.Sleep(100 * time.Millisecond)
+	if unreachable.joins.Load() != 1 || reachable.joins.Load() != 1 {
+		t.Fatalf("joins: %d at the first server, %d at the second", unreachable.joins.Load(), reachable.joins.Load())
+	}
+}
+
+// A control plane that answers "not now" names its own wait. The explicit
+// start honours it as the service start does.
+func TestExplicitUpRetryHonoursRetryAfter(t *testing.T) {
+	var joins atomic.Int32
+	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		joins.Add(1)
+		w.Header().Set("Retry-After", "120")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer control.Close()
+	d := retryDaemon(t, 10*time.Millisecond)
+	localUp(t, d, `{"server":"`+control.URL+`","network":"fixture","name":"node"}`)
+	st := waitStatus(t, d, "pending retry", pendingRetry(2))
+	if st.StartRetry.InSec < 110 || st.StartRetry.InSec > 120 {
+		t.Fatalf("retry countdown %d after Retry-After: 120", st.StartRetry.InSec)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if joins.Load() != 1 {
+		t.Fatalf("%d joins inside the wait the control plane asked for", joins.Load())
 	}
 }
 

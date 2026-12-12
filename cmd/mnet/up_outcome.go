@@ -23,7 +23,25 @@ const (
 	upConnected
 	upNeedsApproval
 	upFailed
+	upRetrying // the server was not reached and the daemon keeps trying
 )
+
+// exitStillTrying is EX_TEMPFAIL: nothing was refused, the answer is not in yet.
+const exitStillTrying = 75
+
+// upExitStatus is how `mnet up` ends. Only a device that is connected, or
+// that has its approval link, is a success; a script can tell "still
+// trying" from both that and a failure.
+func upExitStatus(verdict upVerdict) int {
+	switch verdict {
+	case upConnected, upNeedsApproval:
+		return 0
+	case upFailed:
+		return 1
+	default:
+		return exitStillTrying
+	}
+}
 
 // upWatch follows one `mnet up` request through the daemon's status. The
 // daemon only acknowledges the request and works on it afterwards, and its
@@ -33,6 +51,7 @@ const (
 type upWatch struct {
 	before     daemon.Status // sampled before the request was sent
 	network    string        // network the request named; empty when it reuses saved settings
+	server     string        // server the request named; empty when it reuses saved settings
 	fromInvite bool
 	progressed bool // a sample since the request differed from before
 }
@@ -44,6 +63,15 @@ func (w *upWatch) observe(st *daemon.Status, sinceAck time.Duration) (upVerdict,
 		late := st.Status == "down" && sinceAck >= staleErrorGrace
 		if st.LastError != w.before.LastError || w.progressed || late {
 			return upFailed, w.failure(st.LastError)
+		}
+	}
+	if st.StartRetry != nil {
+		// The daemon could not reach the server and tries again by itself.
+		// A retry that was already pending before the request is replaced
+		// by this request's own start a moment after the acknowledgement.
+		earlier := w.before.StartRetry
+		if earlier == nil || w.progressed || st.StartRetry.Attempt != earlier.Attempt || sinceAck >= staleErrorGrace {
+			return upRetrying, w.stillTrying(st)
 		}
 	}
 	if st.LastError != w.before.LastError || st.Status != w.before.Status {
@@ -77,6 +105,19 @@ func (w *upWatch) giveUp(last *daemon.Status) (upVerdict, string) {
 		return upFailed, fmt.Sprintf("this device is already connected to network %q and did not join %q; use a separate state directory to join it as a new device", last.Network, w.network)
 	}
 	return upPending, "Still connecting. Check `mnet status` in a moment."
+}
+
+// stillTrying words a start the daemon keeps retrying. It names the server
+// by the part of its address a person recognises.
+func (w *upWatch) stillTrying(st *daemon.Status) string {
+	host := "the server"
+	for _, server := range []string{w.server, st.Server, w.before.Server} {
+		if server != "" {
+			host = serverHost(server)
+			break
+		}
+	}
+	return "Can't reach " + host + " yet. Mnet keeps trying; `mnet status` shows progress and `mnet down` stops it."
 }
 
 // elsewhere reports a device that is in a network other than the one this

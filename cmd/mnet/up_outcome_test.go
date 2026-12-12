@@ -11,6 +11,8 @@ import (
 
 const refusedKey = "up: join: control: forbidden: invalid or expired auth key"
 
+const unreachable = "up: join: control: request transport failed (details withheld to protect device credentials)"
+
 func TestUpOutcomeFollowsOneRequestToItsEnd(t *testing.T) {
 	elsewhere := "up: this device is already enrolled in network \"home\" on control.example.com, and was asked to join a different one"
 	joined := daemon.Status{Status: "up", Server: "https://control.example.com", Network: "home", NodeName: "laptop", IPv4: "100.64.0.1"}
@@ -84,10 +86,36 @@ func TestUpOutcomeFollowsOneRequestToItsEnd(t *testing.T) {
 				{daemon.Status{Status: "waiting-approval", ApprovalURL: "https://control.example.com/approve/abc"}, 300 * time.Millisecond, upNeedsApproval,
 					[]string{"approve this device here:\nhttps://control.example.com/approve/abc"}, nil},
 			}},
-		{"a start the daemon will retry has not failed",
+		{"a server that cannot be reached is said at once, by its host, and the daemon keeps trying",
+			upWatch{before: daemon.Status{Status: "down"}, server: "https://control.example.com"},
+			[]sample{
+				{daemon.Status{Status: "joining", Server: "https://control.example.com"}, 150 * time.Millisecond, upPending, nil, nil},
+				{daemon.Status{Status: "down", Server: "https://control.example.com", LastError: unreachable, StartRetry: &daemon.StartRetry{Attempt: 2, InSec: 1}}, 300 * time.Millisecond, upRetrying,
+					[]string{"Can't reach control.example.com yet. Mnet keeps trying; `mnet status` shows progress and `mnet down` stops it."},
+					[]string{"could not connect", "transport", "https://"}},
+			}},
+		{"a plain up names the server the device was saved with",
+			upWatch{before: daemon.Status{Status: "down", Server: "https://saved.example.com:8443/"}},
+			[]sample{
+				{daemon.Status{Status: "down", Server: "https://saved.example.com:8443/", LastError: unreachable, StartRetry: &daemon.StartRetry{Attempt: 2, InSec: 1}}, 300 * time.Millisecond, upRetrying,
+					[]string{"Can't reach saved.example.com:8443 yet."}, nil},
+			}},
+		{"a retry that was pending before the request is not yet this request's",
+			upWatch{before: daemon.Status{Status: "down", LastError: unreachable, StartRetry: &daemon.StartRetry{Attempt: 5, InSec: 40}}, server: "https://control.example.com"},
+			[]sample{
+				{daemon.Status{Status: "down", LastError: unreachable, StartRetry: &daemon.StartRetry{Attempt: 5, InSec: 40}}, 50 * time.Millisecond, upPending, nil, nil},
+				{daemon.Status{Status: "down", LastError: unreachable, StartRetry: &daemon.StartRetry{Attempt: 2, InSec: 1}}, 200 * time.Millisecond, upRetrying, []string{"Can't reach control.example.com yet."}, nil},
+			}},
+		{"the same pending retry seen long after the request is this request's",
+			upWatch{before: daemon.Status{Status: "down", LastError: unreachable, StartRetry: &daemon.StartRetry{Attempt: 2, InSec: 1}}, server: "https://control.example.com"},
+			[]sample{
+				{daemon.Status{Status: "down", LastError: unreachable, StartRetry: &daemon.StartRetry{Attempt: 2, InSec: 1}}, 150 * time.Millisecond, upPending, nil, nil},
+				{daemon.Status{Status: "down", LastError: unreachable, StartRetry: &daemon.StartRetry{Attempt: 2, InSec: 1}}, 2500 * time.Millisecond, upRetrying, []string{"Can't reach control.example.com yet."}, nil},
+			}},
+		{"a retry with no known server still says something plain",
 			upWatch{before: daemon.Status{Status: "down"}},
 			[]sample{
-				{daemon.Status{Status: "down", LastError: "up: join: control: unreachable", StartRetry: &daemon.StartRetry{Attempt: 2, InSec: 3}}, 300 * time.Millisecond, upPending, nil, nil},
+				{daemon.Status{Status: "down", LastError: unreachable, StartRetry: &daemon.StartRetry{Attempt: 2, InSec: 1}}, 300 * time.Millisecond, upRetrying, []string{"Can't reach the server yet."}, nil},
 			}},
 		{"an expired approval is a failure",
 			upWatch{before: daemon.Status{Status: "key-expired"}},
@@ -145,5 +173,20 @@ func TestUpOutcomeWhenTheWatchRunsOut(t *testing.T) {
 func TestRefusedKeyTextMatchesTheControlPlane(t *testing.T) {
 	if !strings.Contains(refusedKey, control.ErrBadAuthKey.Error()) || refusedKeyText != control.ErrBadAuthKey.Error() {
 		t.Fatalf("refusedKeyText %q does not match the control plane's %q", refusedKeyText, control.ErrBadAuthKey.Error())
+	}
+}
+
+// Scripts tell the three ends of `mnet up` apart by its exit status, and
+// the usage text says which is which.
+func TestUpExitStatusSeparatesConnectedStillTryingAndFailed(t *testing.T) {
+	for verdict, want := range map[upVerdict]int{upConnected: 0, upNeedsApproval: 0, upRetrying: 75, upPending: 75, upFailed: 1} {
+		if got := upExitStatus(verdict); got != want {
+			t.Errorf("verdict %d exits %d, want %d", verdict, got, want)
+		}
+	}
+	for _, want := range []string{"exit status 0", "75", "exit status 1", "mnet status", "mnet down"} {
+		if !strings.Contains(usageText, want) {
+			t.Errorf("usage text does not mention %q", want)
+		}
 	}
 }

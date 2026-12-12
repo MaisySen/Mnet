@@ -6,8 +6,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -340,5 +342,95 @@ func TestLeaveThenJoinAnotherServerEndToEnd(t *testing.T) {
 	output, err = runInviteCLI(t, "--state", state, "leave", "now")
 	if err == nil || !strings.Contains(output, "no arguments") {
 		t.Fatalf("leave with a trailing word: %v\n%s", err, output)
+	}
+}
+
+// `mnet up` on a computer that cannot reach its server yet says so at once,
+// ends with status 75, and leaves the daemon trying: when the server comes
+// back the computer connects without anyone running the command again.
+func TestUpKeepsTryingWhileTheServerIsUnreachableEndToEnd(t *testing.T) {
+	store, err := control.Open(t.TempDir() + "/control.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	network, err := store.CreateNetwork("home")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := store.CreateAuthKey(network.ID, "fixture", false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An address nothing listens on yet.
+	reserved, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := reserved.Addr().String()
+	reserved.Close()
+
+	state := startInviteDaemon(t)
+	output, err := runInviteCLI(t, "--state", state, "up", "--server", "http://"+address, "--network", "home", "--auth-key", key.Key, "--name", "laptop")
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 75 {
+		t.Fatalf("up with the server unreachable: %v\n%s", err, output)
+	}
+	want := "Can't reach " + address + " yet. Mnet keeps trying; `mnet status` shows progress and `mnet down` stops it.\n"
+	if output != want {
+		t.Fatalf("up printed %q, want %q", output, want)
+	}
+	output, err = runInviteCLI(t, "--state", state, "status")
+	if err != nil || !strings.Contains(output, "retry:   start attempt") || strings.Contains(output, key.Key) {
+		t.Fatalf("status while retrying: %v\n%s", err, output)
+	}
+
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		t.Skipf("the reserved address was taken: %v", err)
+	}
+	server, _, err := control.NewServer(store, relay.NewHub(), "http://"+address, "pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewUnstartedServer(server.Handler())
+	ts.Listener.Close()
+	ts.Listener = listener
+	ts.Start()
+	defer func() {
+		// The daemon outlives this function and holds a long poll open.
+		ts.CloseClientConnections()
+		ts.Close()
+	}()
+	output, err = runInviteCLI(t, "--state", state, "wait", "--timeout", "45s")
+	if err != nil || !strings.HasPrefix(output, "up: ") {
+		t.Fatalf("the daemon did not connect once the server was back: %v\n%s", err, output)
+	}
+	// Asking again on a connected computer is a success.
+	output, err = runInviteCLI(t, "--state", state, "up")
+	if err != nil || !strings.Contains(output, "Connected to home as laptop") {
+		t.Fatalf("up on the connected computer: %v\n%s", err, output)
+	}
+}
+
+// `mnet down` ends the retrying that an unanswered `mnet up` left behind.
+func TestDownStopsAnUpThatIsStillTryingEndToEnd(t *testing.T) {
+	reserved, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := reserved.Addr().String()
+	reserved.Close()
+	state := startInviteDaemon(t)
+	output, err := runInviteCLI(t, "--state", state, "up", "--server", "http://"+address, "--network", "home")
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 75 || !strings.HasPrefix(output, "Can't reach "+address+" yet.") {
+		t.Fatalf("up with the server unreachable: %v\n%s", err, output)
+	}
+	if output, err = runInviteCLI(t, "--state", state, "down"); err != nil || output != "down\n" {
+		t.Fatalf("down: %v\n%s", err, output)
+	}
+	output, err = runInviteCLI(t, "--state", state, "status")
+	if err != nil || strings.Contains(output, "retry:") || !strings.HasPrefix(output, "status:  down\n") {
+		t.Fatalf("status after down: %v\n%s", err, output)
 	}
 }

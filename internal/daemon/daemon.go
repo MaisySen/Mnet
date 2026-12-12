@@ -81,7 +81,7 @@ type Daemon struct {
 	// Protected by applyMu.
 	meshAddr string
 
-	// retry is the service start that is still being attempted, if any.
+	// retry is the start that is still being attempted, if any.
 	// Protected by mu. retryDelay replaces its backoff in tests.
 	retry      *startRetry
 	retryDelay func(failures int) time.Duration
@@ -467,6 +467,14 @@ func (d *Daemon) join(ctx context.Context, authKey string) error {
 // joinLocked joins with joinMu already held (rejoin's path).
 func (d *Daemon) joinLocked(ctx context.Context, authKey string) error {
 	resp, err := d.postJoin(ctx, authKey)
+	if errors.Is(err, controlclient.ErrUnauthorized) && d.replaceUnenrolledKey() {
+		// The control plane holds a device with this device's key and wants
+		// the credential it issued for it. This device has none: an earlier
+		// join reached the server and its answer was lost on the way back.
+		// That key pair can never be used again, so join as a new device.
+		log.Printf("mnetd: the control plane already holds this device's key from a join whose answer never arrived; joining again with a new key")
+		resp, err = d.postJoin(ctx, authKey)
+	}
 	if err != nil && authKey != "" && d.state.NodeID != "" {
 		// One-time auth keys are consumed by the first join (Prepare on
 		// mobile), so the re-join in Up comes back 403. A node the
@@ -528,6 +536,25 @@ func (d *Daemon) joinLocked(ctx context.Context, authKey string) error {
 			return nil
 		}
 	}
+}
+
+// replaceUnenrolledKey gives a device that holds no control-plane credential
+// a new key pair, and reports whether it did. Nothing was ever issued for
+// the old pair to this device, so nothing is lost with it. An enrolled
+// device keeps its pair: its credential belongs to that key.
+func (d *Daemon) replaceUnenrolledKey() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.state.NodeID != "" || d.state.NodeToken != "" || d.state.PrivateKey == "" {
+		return false
+	}
+	private, public := d.state.PrivateKey, d.state.PublicKey
+	d.state.PrivateKey, d.state.PublicKey = "", ""
+	if err := d.state.EnsureKey(d.cfg.StateDir); err != nil {
+		d.state.PrivateKey, d.state.PublicKey = private, public
+		return false
+	}
+	return true
 }
 
 // client returns the current control-plane client. join swaps it
