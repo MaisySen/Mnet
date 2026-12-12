@@ -57,7 +57,7 @@ The Android steps download their test libraries with Maven on first use, from Ma
 | `android-minimal-vpn-baseline.yml`, `android-tracing-capability.yml` | Edits to the workflow file, manual | Engineering baselines, not product acceptance. |
 | `ios.yml` | Manual only | The one workflow that reads secrets: archives, signs and uploads to TestFlight. |
 
-`scripts/test-workflows.py` holds the rules every workflow must keep: a `contents: read` token, a timeout on every job, a concurrency group, no automatic trigger on a workflow that reads secrets, versioned actions and toolchains, no swallowed failure, pipelines only under `shell: bash`, no secret or dispatch input pasted into shell text.
+`scripts/test-workflows.py` holds the rules every workflow must keep: a `contents: read` token, a timeout on every job, a concurrency group, no automatic trigger on a workflow that reads secrets, every action named by a full commit with its release as a comment, toolchains by version, no swallowed failure, pipelines only under `shell: bash`, no secret or dispatch input pasted into shell text.
 
 ## Adding a check so it cannot be forgotten
 
