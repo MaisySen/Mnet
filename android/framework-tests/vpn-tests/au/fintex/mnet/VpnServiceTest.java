@@ -531,6 +531,22 @@ public class VpnServiceTest {
   }finally{LeaveNetwork.listen(null);}
  }
  private static final String[] NETWORK_DETAILS={"server","network","authkey","name","exitnode",MnetVpnService.JOINED_KEY,"needs_invite"};
+ // The home page reads the join from saved state when it hears "up". It must already be there.
+ public static class ListenedTo extends MnetVpnService{
+  static final java.util.List<String> heard=new java.util.concurrent.CopyOnWriteArrayList<>();
+  @Override public void sendBroadcast(Intent intent){
+   if(ACTION_STATUS.equals(intent.getAction()))heard.add(intent.getStringExtra(EXTRA_STATUS)+" joined="+getSharedPreferences("mnet",0).getBoolean(JOINED_KEY,false));
+   super.sendBroadcast(intent);
+  }
+ }
+ @Test public void theJoinIsRecordedBeforeAnyoneHearsThatThePhoneIsUp()throws Exception{
+  ListenedTo.heard.clear();
+  MnetVpnService listened=Robolectric.buildService(ListenedTo.class).create().get();
+  java.lang.reflect.Method send=MnetVpnService.class.getDeclaredMethod("broadcast",String.class);send.setAccessible(true);
+  send.invoke(listened,"{\"status\":\"connecting\"}");
+  send.invoke(listened,"{\"status\":\"up\",\"ipv4\":\"100.64.0.2\"}");
+  assertEquals(java.util.Arrays.asList("{\"status\":\"connecting\"} joined=false","{\"status\":\"up\",\"ipv4\":\"100.64.0.2\"} joined=true"),ListenedTo.heard);
+ }
  @Test public void leavingClosesTheEngineBeforeTheIdentityIsRemovedAndForgetsTheNetwork()throws Exception{
   configure();
   SharedPreferences prefs=service.getSharedPreferences("mnet",0);

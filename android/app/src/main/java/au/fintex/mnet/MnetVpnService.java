@@ -511,14 +511,20 @@ public class MnetVpnService extends VpnService {
         i.putExtra(EXTRA_ALWAYS_ON, VpnAlwaysOn.managed(this));
         lastAlwaysOn = i.getBooleanExtra(EXTRA_ALWAYS_ON, false);
         lastStatus = json;
-        sendBroadcast(i);
+        JSONObject st = null;
         try {
-            JSONObject st = new JSONObject(json);
-            String state = st.optString("status");
-            if ("up".equals(state) || "waiting-approval".equals(state) || "key-expired".equals(state)) {
-                SharedPreferences prefs = getSharedPreferences("mnet", MODE_PRIVATE);
-                if (!prefs.getBoolean(JOINED_KEY, false)) prefs.edit().putBoolean(JOINED_KEY, true).apply();
-            }
+            st = new JSONObject(json);
+        } catch (Exception unreadable) {
+        }
+        String state = st == null ? "" : st.optString("status");
+        // Recorded before anyone hears the status: the home page reads it when "up" arrives.
+        if ("up".equals(state) || "waiting-approval".equals(state) || "key-expired".equals(state)) {
+            SharedPreferences prefs = getSharedPreferences("mnet", MODE_PRIVATE);
+            if (!prefs.getBoolean(JOINED_KEY, false)) prefs.edit().putBoolean(JOINED_KEY, true).apply();
+        }
+        sendBroadcast(i);
+        if (st == null) return;
+        try {
             // The notification says what the engine reports, not more.
             String text = "up".equals(state) ? getString(R.string.notification_title) + ": " + st.optString("ipv4")
                     : "waiting-approval".equals(state) ? "Waiting for approval. Open Mnet for the link."
