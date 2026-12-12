@@ -230,8 +230,61 @@ func (s *Server) audit(r *http.Request, event, actor, detail string, ok bool) {
 		fmt.Fprintf(os.Stderr, "mnet-control: audit: %v\n", err)
 		return
 	}
+	if s.auditMaxBytes > 0 {
+		f = s.rotateAuditLocked(f, int64(len(b))+1)
+		if f == nil {
+			return
+		}
+	}
 	defer f.Close()
 	fmt.Fprintln(f, string(b))
+}
+
+// DefaultAuditMaxBytes is the audit log size mnet-control rotates at unless
+// told otherwise.
+const DefaultAuditMaxBytes = 10 << 20
+
+// rotatedAuditSuffix names the one full audit log that is kept.
+const rotatedAuditSuffix = ".1"
+
+// rotateAuditLocked starts a new audit log when next more bytes would take
+// the open one past the limit. The full log is renamed to <log>.1, replacing
+// the one kept before, so at most two files exist. It was created or
+// tightened as a private file when it was opened and keeps that protection
+// under its new name; the new log is created private by openAuditLocked.
+//
+// An event is never dropped for the limit. An empty log is not rotated, so
+// an event larger than the limit is written alone. When rotation is refused
+// (something other than a regular file sits at <log>.1, or the rename
+// fails) the reason goes to the server log and the event is appended to the
+// log as it is. Returns the file to write to, or nil when there is none.
+// Caller holds auditMu.
+func (s *Server) rotateAuditLocked(f *os.File, next int64) *os.File {
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 || info.Size()+next <= s.auditMaxBytes {
+		return f
+	}
+	kept := s.auditPath + rotatedAuditSuffix
+	// Rename replaces a link without following it, but a link there is not
+	// something this server made: leave it and say so, as for the log itself.
+	if existing, err := os.Lstat(kept); err == nil && !existing.Mode().IsRegular() {
+		fmt.Fprintf(os.Stderr, "mnet-control: audit: %s must be a regular file; the audit log was not rotated and keeps growing\n", kept)
+		return f
+	} else if err != nil && !os.IsNotExist(err) {
+		fmt.Fprintf(os.Stderr, "mnet-control: audit: the audit log was not rotated and keeps growing: %v\n", err)
+		return f
+	}
+	// Windows does not rename an open file.
+	f.Close()
+	if err := os.Rename(s.auditPath, kept); err != nil {
+		fmt.Fprintf(os.Stderr, "mnet-control: audit: the audit log was not rotated and keeps growing: %v\n", err)
+	}
+	f, err = s.openAuditLocked()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "mnet-control: audit: %v\n", err)
+		return nil
+	}
+	return f
 }
 
 // openAuditLocked opens the audit log for appending, with the protection

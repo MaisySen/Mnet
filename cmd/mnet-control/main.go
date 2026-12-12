@@ -36,6 +36,7 @@ func main() {
 		showVer      = flag.Bool("version", false, "print version and exit")
 		defNet       = flag.String("default-network", os.Getenv("MNET_DEFAULT_NETWORK"), "create this network when the store starts empty (or MNET_DEFAULT_NETWORK); survives hosts with ephemeral disks")
 		maxPending   = flag.Int("max-pending-per-network", control.DefaultMaxPendingPerNetwork, "never-approved join requests one network keeps before it refuses further joins without an auth key; 0 for no limit")
+		auditMax     = flag.Int64("audit-max-bytes", control.DefaultAuditMaxBytes, "size in bytes the audit log may reach before it is renamed to <log>.1 (replacing the one kept before) and started again; 0 for no limit")
 		pendingAge   = flag.Duration("pending-max-age", control.DefaultPendingMaxAge, "remove a join request nobody approved after this long and release its mesh address; 0 to keep requests until approved or denied")
 	)
 	flag.Parse()
@@ -51,6 +52,9 @@ func main() {
 	if err := store.SetPendingPolicy(control.PendingPolicy{MaxPerNetwork: *maxPending, MaxAge: *pendingAge}); err != nil {
 		log.Fatalf("-max-pending-per-network, -pending-max-age: %v", err)
 	}
+	if *auditMax < 0 {
+		log.Fatalf("-audit-max-bytes cannot be negative; use 0 for no limit")
+	}
 	hub := relay.NewHub()
 	publicBase := *base
 	if publicBase == "" {
@@ -62,7 +66,7 @@ func main() {
 	if strings.TrimSpace(*proxies) != "" {
 		proxyCIDRs = strings.Split(*proxies, ",")
 	}
-	srv, generated, err := control.NewServerWithOptions(store, hub, publicBase, *password, control.ServerOptions{TrustedProxyCIDRs: proxyCIDRs})
+	srv, generated, err := control.NewServerWithOptions(store, hub, publicBase, *password, control.ServerOptions{TrustedProxyCIDRs: proxyCIDRs, AuditMaxBytes: *auditMax})
 	if err != nil {
 		log.Fatalf("server: %v", err)
 	}

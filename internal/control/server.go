@@ -51,6 +51,7 @@ type Server struct {
 	leaveLim      *ipLimiters // per address: devices removing themselves, each a full state save
 	startLim      *ipLimiters // login starts: 20 + 60/min over a state's 10 minutes stays under maxPendingOIDCStates
 	auditPath     string      // append-only audit log, <store>.audit.jsonl
+	auditMaxBytes int64       // rotate to <auditPath>.1 before passing this size; 0: never
 	auditMu       sync.Mutex
 	clientAddress func(*http.Request) string
 	metrics       *metrics
@@ -63,6 +64,10 @@ type ServerOptions struct {
 	// TrustedProxyCIDRs lists only reverse proxies that sanitize or append
 	// X-Forwarded-For. Empty (the default) trusts no forwarding headers.
 	TrustedProxyCIDRs []string
+	// AuditMaxBytes is the size the audit log may reach before it is renamed
+	// to <log>.1, replacing the one kept before, and started again. Zero
+	// means no limit.
+	AuditMaxBytes int64
 }
 
 // NewServer builds a server with no trusted forwarding proxies.
@@ -80,6 +85,9 @@ func NewServerWithOptions(store *Store, hub *relay.Hub, publicBase, adminPasswor
 			return nil, "", fmt.Errorf("invalid trusted proxy CIDR %q: %w", raw, err)
 		}
 		trusted = append(trusted, network)
+	}
+	if opts.AuditMaxBytes < 0 {
+		return nil, "", fmt.Errorf("the audit log size limit cannot be negative; use 0 for no limit")
 	}
 	baseURL, err := url.Parse(publicBase)
 	if err != nil || baseURL == nil || (baseURL.Scheme != "http" && baseURL.Scheme != "https") || baseURL.Hostname() == "" || baseURL.ForceQuery || baseURL.User != nil || baseURL.RawQuery != "" || baseURL.Fragment != "" || (baseURL.Path != "" && baseURL.Path != "/") {
@@ -120,6 +128,7 @@ func NewServerWithOptions(store *Store, hub *relay.Hub, publicBase, adminPasswor
 		endpointLim:   newIPLimiters(endpointChangesPerMinute, endpointChangeBurst),
 		leaveLim:      newIPLimiters(60, 20),
 		auditPath:     store.Path() + ".audit.jsonl",
+		auditMaxBytes: opts.AuditMaxBytes,
 		metrics:       &metrics{StartedAt: time.Now().UTC()},
 	}
 	// Events are dropped, not fatal, when the log cannot be written. Find a
@@ -127,6 +136,14 @@ func NewServerWithOptions(store *Store, hub *relay.Hub, publicBase, adminPasswor
 	if _, err := os.Lstat(s.auditPath); err == nil {
 		if err := privatefs.ProtectFile(s.auditPath); err != nil {
 			return nil, "", fmt.Errorf("audit log %s must be a private regular file: %w", s.auditPath, err)
+		}
+	}
+	// The same for the file rotation replaces, when this server rotates.
+	if kept := s.auditPath + rotatedAuditSuffix; s.auditMaxBytes > 0 {
+		if _, err := os.Lstat(kept); err == nil {
+			if err := privatefs.ProtectFile(kept); err != nil {
+				return nil, "", fmt.Errorf("kept audit log %s must be a private regular file: %w", kept, err)
+			}
 		}
 	}
 	s.clientAddress = func(r *http.Request) string { return proxyAddress(r, trusted) }

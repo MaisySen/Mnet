@@ -195,3 +195,44 @@ func TestNegativePendingRequestFlagsStopStartup(t *testing.T) {
 		}
 	}
 }
+
+// The audit log limit is an operator setting. It must reach the server: a
+// small limit leaves a kept file beside the log after a few events.
+func TestAuditMaxBytesFlagRotatesTheLog(t *testing.T) {
+	dir := t.TempDir()
+	state := filepath.Join(dir, "state.json")
+	base, _, logs := startControl(t, "-data", state, "-default-network", "home", "-audit-max-bytes", "400")
+	for i := byte(1); i <= 12; i++ {
+		if code, _ := joinKeyless(t, base, i); code != 200 {
+			t.Fatalf("join %d: %d\n%s", i, code, logs.String())
+		}
+	}
+	current, err := os.Stat(state + ".audit.jsonl")
+	if err != nil || current.Size() > 400 {
+		t.Fatalf("audit log after 12 joins with -audit-max-bytes 400: %v %v", current, err)
+	}
+	if kept, err := os.Stat(state + ".audit.jsonl.1"); err != nil || kept.Size() == 0 || kept.Size() > 400 {
+		t.Fatalf("kept audit log: %v %v", kept, err)
+	}
+}
+
+func TestNegativeAuditMaxBytesStopsStartup(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-listen", "127.0.0.1:0", "-data", filepath.Join(t.TempDir(), "state.json"), "-admin-password", "fixture", "-audit-max-bytes", "-1")
+	cmd.Env = []string{"MNET_CONTROL_TEST_RUN_MAIN=1"}
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "-audit-max-bytes") || !strings.Contains(string(out), "cannot be negative") {
+		t.Errorf("started or failed without the reason: %v\n%s", err, out)
+	}
+}
+
+// Left alone, the limit is 10 MiB, and the usage text says what 0 means.
+func TestAuditMaxBytesDefault(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-h")
+	cmd.Env = []string{"MNET_CONTROL_TEST_RUN_MAIN=1"}
+	out, _ := cmd.CombinedOutput()
+	usage := string(out)
+	at := strings.Index(usage, "-audit-max-bytes")
+	if at < 0 || !strings.Contains(usage[at:], "default 10485760") || !strings.Contains(usage[at:], "0 for no limit") {
+		t.Fatalf("usage does not describe -audit-max-bytes:\n%s", usage)
+	}
+}
