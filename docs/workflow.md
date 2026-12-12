@@ -9,7 +9,7 @@ One path for every change. Each stage names its exact command, what a pass prove
 | 3. Fix | Change the code. Rerun the same test, then the package: `go test -race -count=1 ./internal/NAME`. | The defect is gone on this machine. | No regression elsewhere. |
 | 4. Local verify | `sh scripts/verify.sh` | Every step listed as PASS passed here, from this working tree. | Steps listed as SKIPPED, other operating systems, hosted runners, a device. |
 | 5. Hosted CI | Push a branch and open a pull request; `.github/workflows/ci.yml` runs. | Linux, Windows, macOS, X11 session and kernel TUN jobs passed for that exact commit. | Android or iOS runtime behavior, signing, deployment. |
-| 6. Device acceptance | `sh scripts/verify.sh --device` with exactly one phone attached. | The attached-phone acceptance script passed on that phone. | Other models, OS versions or store review. |
+| 6. Device acceptance | `sh android/build.sh`, then `sh scripts/verify.sh --device`, then `python3 scripts/phone-connected-journey.py`, with exactly one phone attached and a person at it. See [Checks on an attached phone](#checks-on-an-attached-phone). | The steps each script lists as PASS passed on that phone. | Steps listed as NOT-RUN, TLS, a real network or server, other models, OS versions or store review. |
 | 7. Release build | `sh scripts/release-build.sh` on the verified commit. | Twelve binaries and `dist/SHA256SUMS` were built from exactly that commit. | That they were tested, signed, uploaded or deployed. |
 
 After stage 7, record the exact source, artifact version and verification layer in STATUS and RELEASES, as the [documentation index](README.md) requires.
@@ -59,6 +59,36 @@ The Android steps download their test libraries with Maven on first use, from Ma
 
 `scripts/test-workflows.py` holds the rules every workflow must keep: a `contents: read` token, a timeout on every job, a concurrency group, no automatic trigger on a workflow that reads secrets, every action named by a full commit with its release as a comment, toolchains by version, no swallowed failure, pipelines only under `shell: bash`, no secret or dispatch input pasted into shell text.
 
+## Checks on an attached phone
+
+Two scripts, both for exactly one phone attached by USB with USB debugging allowed. Both refuse a phone that is not a Samsung unless `--any-device` is given, and refuse to touch an installed copy of Mnet unless `--replace-existing` is given, because replacing it erases its saved identity. Neither uses root. Both end with every step as `PASS`, `FAIL` or `NOT-RUN`; a `NOT-RUN` step is not evidence.
+
+The computer needs `adb`, Python 3, Go, JDK 17, an Android SDK with platform 36 and build-tools 36.0.0, NDK 27.2.12479018, and `gomobile` with `gobind` on `PATH`, with `ANDROID_HOME` and `ANDROID_NDK_HOME` set, as `android/build.sh` says.
+
+```sh
+sh android/build.sh
+MNET_DEVICE_OPTIONS="--replace-existing --vpn-wait 0 --hosting-wait 0" sh scripts/verify.sh --device
+python3 scripts/phone-connected-journey.py --replace-existing
+```
+
+**Before joining: `scripts/samsung-device-acceptance.sh`**, run by `verify.sh --device`. It installs the normal build from `android/out/mnet.apk`, taps through Mnet's own pages before anything is joined (first page, invite field, a refused link, the privacy dialog, the sharing page), turns the phone sideways and enlarges the text, and removes the build. The two waits are set to 0 above because the next script covers the connected part.
+
+**Connected: `scripts/phone-connected-journey.py`.** It starts a throwaway server and one test device on the computer, and the phone reaches them through the cable (`adb reverse`), so no network, account or deployed server is involved. It installs a test build of the committed source that may talk plain HTTP to the computer, which the normal build may not. It taps nothing. Run it in a terminal you can see: it asks for each tap on a line that starts with `ON THE PHONE`, and waits up to five minutes for each (`--step-wait`).
+
+| Step | You, on the phone | What is checked |
+| --- | --- | --- |
+| `install` | nothing | The test build installs and Mnet comes to the front. |
+| `join` | Join, Agree, allow the VPN request, allow notifications | The server lists the phone as approved and connected, the VPN service runs in the foreground, and the phone has the address the server gave it. |
+| `tunnel` | nothing | Pings from the phone to the test device are answered over the tunnel. |
+| `share` | Share this screen, Start hosting, allow the capture, Allow viewing | Sharing runs in the foreground, its notification offers Stop sharing, and the test device decodes a picture of the screen. |
+| `leave` | View connection details, Leave this network, Leave | The server no longer lists the phone, its tunnel address is gone, and the audit log has one leave record. |
+| `qr-join` | Camera at the QR code in the terminal, open the link, Open in Mnet, Join | The phone joins a second network with an invite that was only ever shown as that QR code. Skipped with `--no-camera`. |
+| `second-network` | Join | Only when the QR step did not join: the same, with the link opened over adb. |
+| `clean-log` | nothing | No crash or not-responding report for Mnet since the start, and none of this run's invite keys in the phone's log. |
+| `cleanup` | nothing | The test build and the port forward are removed, the server and test device stopped. |
+
+The results go to `phone-journey-<time>/results.txt` and `summary.json`, with the phone's model and Android version and no key. Nothing in this run shows that Mnet works over TLS, over Wi-Fi or mobile data, against a deployed server, after a change of network, or over hours on battery.
+
 ## Adding a check so it cannot be forgotten
 
 - A Go test: any `-run` or `-fuzz` selection in a workflow or gate script must match an existing test function in the named package. `go test` exits 0 when a selection matches nothing, so the invariant check fails instead.
@@ -70,5 +100,5 @@ The Android steps download their test libraries with Maven on first use, from Ma
 
 - `scripts/check-secrets.sh` is a pattern gate over tracked files. It does not read history, untracked files or release artifacts.
 - The invariant check reads files. It cannot show that a hosted run passed; read the run for the exact commit.
-- Hosted Android and iOS jobs are simulations, emulators or unsigned builds unless the workflow says otherwise. Physical-device support needs stage 6 on that device.
+- Hosted Android and iOS jobs are simulations, emulators or unsigned builds unless the workflow says otherwise. Physical-device support needs stage 6 on that device. Stage 6 itself goes through the USB cable to a server on the same computer: it is not a test of a network.
 - `scripts/public-validation.sh` is a manual experiment that exposes a temporary control plane through a public tunnel. It is not part of this path.
