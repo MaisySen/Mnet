@@ -4,7 +4,14 @@ import android.app.Notification;
 import android.app.NotificationManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.net.VpnService;
+import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.ParcelFileDescriptor;
 import android.util.Log;
 
@@ -206,6 +213,7 @@ public class MnetVpnService extends VpnService {
             Log.i(TAG, "interface established, starting node");
             localNode.start(fd, server, network, name, authKey);
             Log.i(TAG, "mesh node started; details stay in private app status");
+            watchNetwork(run, localNode);
             if (WORKERS.active(run)) broadcastLoop(run, localNode);
         } catch (Exception e) {
             String msg = e.getMessage() == null ? e.toString() : e.getMessage();
@@ -224,6 +232,7 @@ public class MnetVpnService extends VpnService {
             Log.e(TAG, "mesh failed; details stay in private app status");
             if (WORKERS.active(run)) stopMesh(code, msg, link);
         } finally {
+            unwatchNetwork(localNode);
             try {
                 if (localNode != null) localNode.close();
             } finally {
@@ -235,6 +244,104 @@ public class MnetVpnService extends VpnService {
                 WORKERS.finish(run);
             }
         }
+    }
+
+    // While connected, Android says when the phone's own connection changes:
+    // Wi-Fi to mobile data, a new address, a network lost. The engine is told
+    // at once, so it finds its peers again instead of waiting to notice.
+    // Only the fact of a change is passed on, never a network name or address.
+    private final class NetworkWatch extends ConnectivityManager.NetworkCallback {
+        private final Node engine;
+        private final ConnectivityManager connectivity;
+        private final HandlerThread thread = new HandlerThread("mnet-network");
+        private final Handler handler;
+        // Mnet's own tunnel is a network too. Android forgets a network's kind once it is lost.
+        private final java.util.Set<Network> tunnels = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+        private boolean registered;
+        private volatile boolean stopped;
+        // Several reports about one change become one word to the engine, never on the main thread.
+        private final Runnable tell = new Runnable() {
+            @Override public void run() { if (!stopped) engine.networkChanged(); }
+        };
+
+        NetworkWatch(Node engine) {
+            this.engine = engine;
+            connectivity = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            thread.start();
+            handler = new Handler(thread.getLooper());
+        }
+
+        synchronized void start() {
+            if (stopped || connectivity == null) return;
+            try {
+                // The phone's own networks, not a VPN: under Mnet's VPN the app's
+                // default network is the tunnel itself, which says nothing here.
+                connectivity.registerNetworkCallback(new NetworkRequest.Builder()
+                        .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                        .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(), this);
+                registered = true;
+            } catch (RuntimeException refused) {
+                // Reconnecting is only slower without it. The connection goes on.
+                Log.w(TAG, "network change reports unavailable");
+            }
+        }
+
+        synchronized void stop() {
+            stopped = true;
+            if (registered) {
+                registered = false;
+                try { connectivity.unregisterNetworkCallback(this); } catch (RuntimeException gone) { }
+            }
+            handler.removeCallbacks(tell);
+            thread.quit();
+        }
+
+        private boolean tunnel(Network network) {
+            try {
+                NetworkCapabilities capabilities = connectivity.getNetworkCapabilities(network);
+                if (capabilities == null) return tunnels.contains(network);
+                boolean vpn = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+                if (vpn) tunnels.add(network);
+                return vpn;
+            } catch (RuntimeException unreadable) {
+                return false;
+            }
+        }
+
+        private void changed(Network network, boolean lost) {
+            if (stopped) return;
+            boolean own = tunnel(network);
+            if (lost) tunnels.remove(network);
+            if (own) return;
+            handler.removeCallbacks(tell);
+            handler.post(tell);
+        }
+
+        @Override public void onAvailable(Network network) { changed(network, false); }
+        @Override public void onLost(Network network) { changed(network, true); }
+        @Override public void onLinkPropertiesChanged(Network network, LinkProperties properties) { changed(network, false); }
+    }
+
+    private NetworkWatch watch;
+
+    private void watchNetwork(VpnWorkerGate.Ticket run, Node engine) {
+        NetworkWatch started;
+        synchronized (this) {
+            if (!WORKERS.active(run) || watch != null) return;
+            started = watch = new NetworkWatch(engine);
+        }
+        started.start();
+    }
+
+    // Null ends whatever is being watched; a node ends only its own watch.
+    private void unwatchNetwork(Node engine) {
+        NetworkWatch ended;
+        synchronized (this) {
+            ended = watch;
+            if (ended == null || (engine != null && ended.engine != engine)) return;
+            watch = null;
+        }
+        ended.stop();
     }
 
     // A stop this service explains in its own words, with the code the page
@@ -429,6 +536,7 @@ public class MnetVpnService extends VpnService {
         // The next Connect is refused until this worker has exited. Wake it from
         // its status interval instead of leaving that refusal up for a second.
         if (stopped != null && stopped != Thread.currentThread()) stopped.interrupt();
+        unwatchNetwork(null);
         if (stopping != null) closeAside(stopping);
         clearRunMark();
         stopForeground(true);

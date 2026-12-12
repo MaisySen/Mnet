@@ -431,6 +431,78 @@ public class VpnServiceTest {
    assertTrue("the stop never ended",MnetVpnService.awaitStopped(5000));closerDone();
   }finally{release.countDown();awaitWorker();closerDone();}
  }
+ // What Android reports about the phone's own connection. Mnet listens while it is connected, so the engine finds its peers again at once.
+ private static org.robolectric.shadows.ShadowConnectivityManager connectivity(){return Shadows.shadowOf((android.net.ConnectivityManager)RuntimeEnvironment.getApplication().getSystemService(Context.CONNECTIVITY_SERVICE));}
+ private static java.util.List<android.net.ConnectivityManager.NetworkCallback> listeners(){return new java.util.ArrayList<>(connectivity().getNetworkCallbacks());}
+ private static android.net.Network network(int id,int transport){
+  android.net.Network network=org.robolectric.shadows.ShadowNetwork.newInstance(id);
+  android.net.NetworkCapabilities capabilities=org.robolectric.shadows.ShadowNetworkCapabilities.newInstance();Shadows.shadowOf(capabilities).addTransportType(transport);
+  connectivity().setNetworkCapabilities(network,capabilities);return network;
+ }
+ // The engine fake: counts what it was told about the network, and notes a call that came on the main thread.
+ private static class Told extends mobile.Node{
+  final java.util.concurrent.atomic.AtomicInteger changes=new java.util.concurrent.atomic.AtomicInteger();volatile boolean onMain;
+  @Override public void networkChanged(){if(Thread.currentThread()==android.os.Looper.getMainLooper().getThread())onMain=true;changes.incrementAndGet();}
+  boolean reaches(int count)throws Exception{long end=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);while(changes.get()<count&&System.nanoTime()<end)Thread.sleep(2);return changes.get()>=count;}
+  // Long enough for a call that should not come to show itself.
+  int afterAWhile()throws Exception{Thread.sleep(150);return changes.get();}
+ }
+ private Told connected()throws Exception{
+  Told engine=new Told();mobile.Mobile.factory=()->engine;configure();
+  assertTrue("Mnet listened for network changes before it was connected",listeners().isEmpty());
+  service.onStartCommand(null,0,1);assertTrue(awaitPublished("\"status\":\"up\""));return engine;
+ }
+ @Test public void theEngineHearsWhenThePhonesOwnConnectionChanges()throws Exception{
+  Told engine=connected();
+  assertEquals("one listener while connected",1,listeners().size());android.net.ConnectivityManager.NetworkCallback listener=listeners().get(0);
+  android.net.Network wifi=network(101,android.net.NetworkCapabilities.TRANSPORT_WIFI),mobileData=network(102,android.net.NetworkCapabilities.TRANSPORT_CELLULAR);
+  int heard=engine.changes.get();
+  listener.onAvailable(wifi);assertTrue("a new connection never reached the engine",engine.reaches(++heard));
+  listener.onLinkPropertiesChanged(wifi,new android.net.LinkProperties());assertTrue("a new address never reached the engine",engine.reaches(++heard));
+  listener.onLost(wifi);assertTrue("a lost connection never reached the engine",engine.reaches(++heard));
+  listener.onAvailable(mobileData);assertTrue("mobile data taking over never reached the engine",engine.reaches(++heard));
+  assertFalse("the engine was told on the main thread",engine.onMain);
+ }
+ @Test public void mnetsOwnTunnelIsNotTakenForAChangeOfConnection()throws Exception{
+  Told engine=connected();android.net.ConnectivityManager.NetworkCallback listener=listeners().get(0);
+  android.net.Network tunnel=network(201,android.net.NetworkCapabilities.TRANSPORT_VPN);
+  int heard=engine.afterAWhile();
+  listener.onAvailable(tunnel);listener.onLinkPropertiesChanged(tunnel,new android.net.LinkProperties());
+  assertEquals("Mnet's own tunnel was reported to the engine as a network change",heard,engine.afterAWhile());
+  // Android no longer knows a lost network's kind. The tunnel is remembered from when it appeared.
+  connectivity().setNetworkCapabilities(tunnel,null);listener.onLost(tunnel);
+  assertEquals("the tunnel going away was reported as a network change",heard,engine.afterAWhile());
+ }
+ @Test public void nothingIsHeardOnceTheConnectionHasStopped()throws Exception{
+  Told engine=connected();android.net.ConnectivityManager.NetworkCallback listener=listeners().get(0);
+  android.net.Network wifi=network(101,android.net.NetworkCapabilities.TRANSPORT_WIFI);
+  listener.onAvailable(wifi);assertTrue(engine.reaches(1));
+  service.onStartCommand(new Intent().setAction("disconnect"),0,2);
+  assertTrue("Mnet went on listening for network changes after it stopped",listeners().isEmpty());
+  awaitWorker();closerDone();int heard=engine.afterAWhile();
+  // A report already on its way from Android when the stop came.
+  listener.onLost(wifi);listener.onAvailable(wifi);listener.onLinkPropertiesChanged(wifi,new android.net.LinkProperties());
+  assertEquals("the engine was told of a network change after the connection stopped",heard,engine.afterAWhile());
+ }
+ @Test public void aConnectionThatEndsOnItsOwnStopsListeningToo()throws Exception{
+  Told[] engine={null};java.util.concurrent.atomic.AtomicBoolean broken=new java.util.concurrent.atomic.AtomicBoolean();
+  mobile.Mobile.factory=()->engine[0]=new Told(){@Override public String status(){if(broken.get())throw new IllegalStateException("engine stopped");return super.status();}};
+  configure();service.onStartCommand(null,0,1);assertTrue(awaitPublished("\"status\":\"up\""));
+  assertEquals(1,listeners().size());android.net.ConnectivityManager.NetworkCallback listener=listeners().get(0);
+  broken.set(true);awaitWorker();
+  assertTrue("a connection that ended on its own went on listening",listeners().isEmpty());
+  int heard=engine[0].afterAWhile();listener.onAvailable(network(101,android.net.NetworkCapabilities.TRANSPORT_WIFI));
+  assertEquals(heard,engine[0].afterAWhile());
+ }
+ @Implements(android.net.ConnectivityManager.class) public static class NoListening extends org.robolectric.shadows.ShadowConnectivityManager{
+  @Implementation protected void registerNetworkCallback(android.net.NetworkRequest request,android.net.ConnectivityManager.NetworkCallback callback){throw new SecurityException("not allowed to watch the network");}
+ }
+ // Hearing about network changes makes reconnecting quicker. Being refused it must not cost the connection.
+ @Test @Config(shadows={NoListening.class}) public void aPhoneThatWillNotReportNetworkChangesStillConnects()throws Exception{
+  Told engine=new Told();mobile.Mobile.factory=()->engine;configure();
+  service.onStartCommand(null,0,1);assertTrue(awaitPublished("\"status\":\"up\""));assertTrue(running());
+  service.onStartCommand(new Intent().setAction("disconnect"),0,2);awaitWorker();assertFalse(running());
+ }
  private int awaitLeave()throws Exception{
   java.util.concurrent.atomic.AtomicInteger result=new java.util.concurrent.atomic.AtomicInteger();
   LeaveNetwork.listen(result::set);

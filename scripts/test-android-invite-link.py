@@ -5,7 +5,9 @@ import unittest
 import xml.etree.ElementTree as ET
 ROOT=Path(__file__).resolve().parents[1]
 A='{http://schemas.android.com/apk/res/android}'
-PERMISSIONS={'android.permission.INTERNET','android.permission.FOREGROUND_SERVICE','android.permission.FOREGROUND_SERVICE_SPECIAL_USE',
+# ACCESS_NETWORK_STATE: the VPN service hears when the phone changes network (Wi-Fi to mobile data), so the engine reconnects at once.
+# It reads no network names or addresses. Adding a permission here is a decision, not a fix for a failing check.
+PERMISSIONS={'android.permission.INTERNET','android.permission.ACCESS_NETWORK_STATE','android.permission.FOREGROUND_SERVICE','android.permission.FOREGROUND_SERVICE_SPECIAL_USE',
     'android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION','android.permission.POST_NOTIFICATIONS','au.fintex.mnet.permission.PRIVATE_STATUS'}
 class InviteLink(unittest.TestCase):
     def setUp(self):
