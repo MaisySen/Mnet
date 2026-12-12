@@ -72,7 +72,6 @@ def main():
         ns = '{http://schemas.android.com/apk/res/android}'
         tree.getroot().find('application').set(ns + 'debuggable', 'true')
         tree.getroot().find('application').set(ns + 'usesCleartextTraffic', 'true')
-        ET.SubElement(tree.getroot(), 'uses-permission', {ns + 'name': 'android.permission.ACCESS_NETWORK_STATE'})
         tree.write(manifest, encoding='utf-8', xml_declaration=True)
         env = os.environ.copy()
         env.pop('MNET_RELEASE_KEYSTORE', None)

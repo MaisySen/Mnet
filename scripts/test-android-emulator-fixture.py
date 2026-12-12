@@ -127,6 +127,15 @@ class Guards(unittest.TestCase):
         self.assertIn('independentOSDNSPassed=',fixture)
         self.assertIn('DNSProof.verifySystem(peer,null)',fixture)
         self.assertLess(fixture.index('hashRoundTrip();hashRoundTrip();'),fixture.index('if(dnsFailure!=null)'))
+    def test_runners_do_not_add_a_permission_the_app_already_declares(self):
+        # The app itself declares ACCESS_NETWORK_STATE since it started telling
+        # the engine about network changes. A runner that still adds it to the
+        # staged manifest would install an app that names it twice.
+        manifest=(ROOT / 'android/app/src/main/AndroidManifest.xml').read_text()
+        self.assertEqual(manifest.count('"android.permission.ACCESS_NETWORK_STATE"'),1)
+        for name in ['android-emulator-validation.py','android-control-acceptance.py']:
+            runner=(ROOT / 'scripts' / name).read_text()
+            self.assertNotIn("ET.SubElement(tree.getroot(), 'uses-permission'",runner,name)
     def test_independent_network_snapshot_is_passive_and_redacted(self):
         source=(ROOT / 'android/instrumentation/au/fintex/mnet/fixture/NetworkSnapshot.java').read_text()
         fixture=(ROOT / 'android/instrumentation/au/fintex/mnet/fixture/IndependentAppInstrumentation.java').read_text()
