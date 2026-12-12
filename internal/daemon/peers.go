@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -69,6 +70,9 @@ func (d *Daemon) refreshPaths() {
 
 func (d *Daemon) applyMapLocked(m *netmap.Map) {
 	m = unexpiredMap(m, time.Now())
+	for i := range m.Peers {
+		m.Peers[i].Routes = acceptedPeerRoutes(m.Peers[i].Routes)
+	}
 	d.deviceMu.RLock()
 	defer d.deviceMu.RUnlock()
 	if d.dev == nil {
@@ -163,9 +167,32 @@ func (d *Daemon) applyMapLocked(m *netmap.Map) {
 			d.setErr(err)
 		}
 	}
+	d.followMeshAddressLocked(m)
 	if d.dns != nil {
 		d.dns.Update(m)
 	}
+}
+
+// acceptedPeerRoutes keeps the advertised routes this device will give a
+// peer. Each becomes a WireGuard allowed IP, and a prefix belongs to one peer
+// only, so a route inside the mesh range would move another peer's address
+// (or all of them) to the advertiser. The control plane drops such routes at
+// join, but this device does not rely on that: an older server, or state
+// saved before the filter existed, can still send them. An unparseable entry
+// is dropped too, because the device refuses the whole configuration for it
+// and every peer would lose its update. The result is a new slice; the
+// received map is not modified.
+func acceptedPeerRoutes(routes []string) []string {
+	mesh := netip.MustParsePrefix("100.64.0.0/10")
+	var kept []string
+	for _, raw := range routes {
+		p, err := netip.ParsePrefix(raw)
+		if err != nil || p.Masked().Overlaps(mesh) {
+			continue
+		}
+		kept = append(kept, raw)
+	}
+	return kept
 }
 
 // Never choose an underlay endpoint that the current mesh routes back
@@ -266,15 +293,25 @@ func (d *Daemon) denyMap(m *netmap.Map) {
 }
 
 func (d *Daemon) mapLoop(ctx context.Context) {
+	changes := d.networkChanges()
 	for {
 		var since int64
 		if m := d.currentMap(); m != nil {
 			since = m.Version
 		}
-		m, err := d.client().WaitMap(ctx, since)
+		cc := d.client()
+		var m *netmap.Map
+		var err error
+		moved := untilChange(ctx, changes, func(ctx context.Context) { m, err = cc.WaitMap(ctx, since) })
 		if err != nil {
 			if ctx.Err() != nil {
 				return
+			}
+			if moved {
+				// The poll was waiting on the network the machine has left,
+				// where it would have stayed until its timeout. Ask again
+				// now. This cannot spin: changes arrive a settle time apart.
+				continue
 			}
 			if errors.Is(err, controlclient.ErrForbidden) {
 				d.denyMap(&netmap.Map{})
@@ -282,16 +319,15 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 				continue
 			}
 			if errors.Is(err, controlclient.ErrUnauthorized) {
-				// Revocation must stop existing dataplane authorization before
-				// waiting for a fresh join/approval.
-				d.denyMap(&netmap.Map{})
-				d.rejoin(ctx)
+				d.rejoin(ctx, cc)
 				continue
 			}
-			waitContext(ctx, 2*time.Second)
+			// A change of network ends the wait: the new one may work.
+			pause(ctx, changes, 2*time.Second)
 			continue
 		}
 		if m.Self.Approved {
+			d.clearErr(rejoinError) // authorized again, with or without a re-join
 			d.applyMap(m)
 		} else {
 			d.denyMap(m)
@@ -301,9 +337,13 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 
 // endpointLoop discovers and reports our public and local endpoints.
 func (d *Daemon) endpointLoop(ctx context.Context) {
-	changes := watchNetworkChanges(ctx)
+	changes := d.networkChanges()
 	for {
-		d.discoverEndpoints(ctx)
+		if untilChange(ctx, changes, d.discoverEndpoints) {
+			// The machine changed networks while this round was probing or
+			// reporting: what it found is about the old one. Start over.
+			continue
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -326,9 +366,7 @@ func (d *Daemon) discoverEndpoints(ctx context.Context) {
 
 	req, txid := stun.NewRequest()
 	d.startStunProbe(txid, time.Now())
-	for _, srv := range stun.DefaultServers {
-		_ = d.bind.WriteStun(req, srv)
-	}
+	d.sendStunProbes(ctx, req)
 	// Give responses a moment, the handler fills stunResult.
 	waitContext(ctx, 1200*time.Millisecond)
 	if ctx.Err() != nil {
@@ -366,8 +404,110 @@ func (d *Daemon) discoverEndpoints(ctx context.Context) {
 	for e := range eps {
 		out = append(out, e)
 	}
-	if err := d.client().ReportEndpoints(ctx, out); err != nil {
-		d.setErr(fmt.Errorf("report endpoints: %w", err))
+	d.reportEndpoints(ctx, out)
+}
+
+// The control plane admits a burst of endpoint changes from one device and
+// then 4 a minute. Staying at that steady rate keeps a device inside its
+// budget without knowing how much of the burst is left.
+const (
+	endpointChangeWindow     = time.Minute
+	endpointChangesPerWindow = 4
+	// endpointHold is the wait after a refused report that named none.
+	endpointHold = time.Minute
+)
+
+// endpointReports is what the endpoint loop remembers between reports.
+type endpointReports struct {
+	now       func() time.Time // nil reads the wall clock
+	accepted  []string         // sorted list the control plane last accepted
+	known     bool             // accepted holds a report
+	changes   []time.Time      // changed reports sent within the last window
+	holdUntil time.Time        // the control plane asked for no report before this
+}
+
+// admit reports whether list may be sent at now, and counts it when it is a
+// change. Repeating the accepted list is the device's sign of life and is
+// never a change; a change beyond the budget waits for a later round.
+func (e *endpointReports) admit(list []string, now time.Time) bool {
+	if now.Before(e.holdUntil) {
+		return false
+	}
+	if e.known && slices.Equal(list, e.accepted) {
+		return true
+	}
+	recent := e.changes[:0]
+	for _, at := range e.changes {
+		if now.Sub(at) < endpointChangeWindow {
+			recent = append(recent, at)
+		}
+	}
+	e.changes = recent
+	if len(e.changes) >= endpointChangesPerWindow {
+		return false
+	}
+	e.changes = append(e.changes, now)
+	return true
+}
+
+// reportEndpoints sends one discovered endpoint list to the control plane,
+// no more often than the control plane accepts changes from one device.
+func (d *Daemon) reportEndpoints(ctx context.Context, out []string) {
+	slices.Sort(out)
+	out = slices.Compact(out)
+	e := &d.endpoints
+	now := time.Now()
+	if e.now != nil {
+		now = e.now()
+	}
+	if !e.admit(out, now) {
+		return
+	}
+	err := d.client().ReportEndpoints(ctx, out)
+	if controlclient.RateLimited(err) {
+		// The last accepted endpoints stay in force and the control plane
+		// was reached: this is its pacing, not a failure to show, and it
+		// says nothing about this device's authorization.
+		wait := askedWait(err, endpointHold)
+		e.holdUntil = now.Add(wait)
+		log.Printf("mnetd: the control plane limited endpoint reports; next report in %s", wait.Round(time.Second))
+		d.clearErr(endpointReportError)
+		return
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return // Down canceled the report; that is not a failure to show
+		}
+		d.setErr(fmt.Errorf(endpointReportError+"%w", err))
+		return
+	}
+	e.accepted, e.known = out, true
+	// This recurring report recovered: stop showing its own earlier failure.
+	d.clearErr(endpointReportError)
+}
+
+const endpointReportError = "report endpoints: "
+
+// stunLookupBudget bounds name resolution for one discovery round.
+const stunLookupBudget = 2 * time.Second
+
+// sendStunProbes resolves server names under the loop context before writing
+// from the WireGuard socket. The socket write's own resolution cannot be
+// canceled: with DNS silently dropped it held this loop, and so Down or a
+// service stop, for the system resolver's whole retry budget per server.
+func (d *Daemon) sendStunProbes(ctx context.Context, req []byte) {
+	lookup, cancel := context.WithTimeout(ctx, stunLookupBudget)
+	defer cancel()
+	for _, srv := range stun.DefaultServers {
+		host, port, err := net.SplitHostPort(srv)
+		if err != nil {
+			continue
+		}
+		addrs, err := net.DefaultResolver.LookupNetIP(lookup, "ip4", host)
+		if err != nil || len(addrs) == 0 {
+			continue
+		}
+		_ = d.bind.WriteStun(req, net.JoinHostPort(addrs[0].Unmap().String(), port))
 	}
 }
 
@@ -493,17 +633,30 @@ func (d *Daemon) pathLoop(ctx context.Context) {
 
 // relayLoop keeps the relay socket connected.
 func (d *Daemon) relayLoop(ctx context.Context) {
+	changes := d.networkChanges()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		default:
 		}
-		if d.dev == nil || d.client() == nil {
+		cc := d.client()
+		if d.dev == nil || cc == nil {
 			waitContext(ctx, time.Second)
 			continue
 		}
-		r, err := d.client().DialRelay(ctx, d.state.PublicKey, d.bind.Inject)
+		var r *controlclient.Relay
+		var err error
+		moved := untilChange(ctx, changes, func(ctx context.Context) { r, err = cc.DialRelay(ctx, d.state.PublicKey, d.bind.Inject) })
+		if moved {
+			// Dialled across a change of network. Whatever came of it
+			// belongs to the old one.
+			if r != nil {
+				r.Close()
+				<-r.Done()
+			}
+			continue
+		}
 		if err != nil {
 			if errors.Is(err, controlclient.ErrForbidden) {
 				d.denyMap(&netmap.Map{})
@@ -511,14 +664,11 @@ func (d *Daemon) relayLoop(ctx context.Context) {
 				continue
 			}
 			if errors.Is(err, controlclient.ErrUnauthorized) {
-				// Revocation must stop existing dataplane authorization before
-				// waiting for a fresh join/approval.
-				d.denyMap(&netmap.Map{})
-				d.rejoin(ctx)
+				d.rejoin(ctx, cc)
 				continue
 			}
 			log.Printf("mnetd: relay dial failed: %v (retrying)", err)
-			waitContext(ctx, 3*time.Second)
+			pause(ctx, changes, 3*time.Second)
 			continue
 		}
 		d.mu.Lock()
@@ -531,9 +681,16 @@ func (d *Daemon) relayLoop(ctx context.Context) {
 			r.Close()
 			return
 		case <-r.Done():
+			d.bind.SetRelaySender(nil)
+			pause(ctx, changes, 2*time.Second)
+		case <-changes:
+			// This connection was opened on the network the machine has
+			// left. It would say nothing until its read window ran out;
+			// close it and dial on the new network now.
+			d.bind.SetRelaySender(nil)
+			r.Close()
+			<-r.Done()
 		}
-		d.bind.SetRelaySender(nil)
-		waitContext(ctx, 2*time.Second)
 	}
 }
 

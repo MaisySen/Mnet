@@ -2,26 +2,41 @@
 
 package daemon
 
-// Roaming support: subscribe to kernel link/address events over
-// rtnetlink so the daemon re-resolves its endpoints as soon as the
-// machine changes networks, instead of waiting out the 45 second
-// discovery interval. Events are debounced: the first event starts a
-// 2 second settle window, then one signal fires.
+// Roaming support: subscribe to kernel link and address events over
+// rtnetlink, so the daemon learns that the machine changed networks when
+// it happens.
 
 import (
 	"context"
-	"sync/atomic"
-	"time"
+	"errors"
+	"os"
 
 	"golang.org/x/sys/unix"
 )
 
-// watchNetworkChanges returns a channel that receives one signal per
-// settled network change, or nil when rtnetlink is unavailable.
-func watchNetworkChanges(ctx context.Context) <-chan struct{} {
-	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_DGRAM, unix.NETLINK_ROUTE)
+// watchNetwork reports each change of the machine's addresses until ctx
+// ends. The kernel says when to look; many of its events (a Wi-Fi scan, a
+// counter) change nothing, so the addresses decide. Where the kernel feed
+// is refused, as it may be inside an app sandbox, it polls instead.
+func watchNetwork(ctx context.Context, w *addressWatch, changed func()) {
+	w.rebase()
+	fed := watchNetlink(ctx, func() {
+		if w.changed() {
+			changed()
+		}
+	})
+	if !fed {
+		pollAddresses(ctx, addressPollInterval, w, changed)
+	}
+}
+
+// watchNetlink calls event for every batch of link or address events until
+// ctx ends, and then returns true. It returns false when the feed is not
+// available or broke.
+func watchNetlink(ctx context.Context, event func()) bool {
+	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, unix.NETLINK_ROUTE)
 	if err != nil {
-		return nil
+		return false
 	}
 	sa := &unix.SockaddrNetlink{
 		Family: unix.AF_NETLINK,
@@ -29,52 +44,27 @@ func watchNetworkChanges(ctx context.Context) <-chan struct{} {
 	}
 	if err := unix.Bind(fd, sa); err != nil {
 		unix.Close(fd)
-		return nil
+		return false
 	}
-	ch := make(chan struct{}, 1)
-	var closed atomic.Bool
-	go func() {
-		<-ctx.Done()
-		closed.Store(true)
-		unix.Close(fd) // unblocks the reader
-	}()
-	go func() {
-		defer close(ch)
-		buf := make([]byte, 8192)
-		var timer *time.Timer
-		var timerC <-chan time.Time
-		for {
-			// Poll with a short deadline so a pending debounce timer
-			// can fire without a further event.
-			tv := unix.NsecToTimeval(300 * 1e6)
-			unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &tv)
-			n, err := unix.Read(fd, buf)
-			switch {
-			case err == nil && n > 0:
-				if timerC == nil {
-					timer = time.NewTimer(2 * time.Second)
-					timerC = timer.C
-				}
-			case closed.Load():
-				if timer != nil {
-					timer.Stop()
-				}
-				return
-			default:
-				// timeout: deliver a settled signal if one is due
-				if timerC != nil {
-					select {
-					case <-timerC:
-						select {
-						case ch <- struct{}{}:
-						default:
-						}
-						timerC = nil
-					default:
-					}
-				}
-			}
+	// As a file the socket waits in the runtime's poller, where closing it
+	// ends a read at once.
+	f := os.NewFile(uintptr(fd), "rtnetlink")
+	defer f.Close()
+	stop := context.AfterFunc(ctx, func() { f.Close() })
+	defer stop()
+	buf := make([]byte, 8192)
+	for {
+		n, err := f.Read(buf)
+		switch {
+		case ctx.Err() != nil:
+			return true
+		case err == nil && n > 0:
+			event()
+		case errors.Is(err, unix.ENOBUFS):
+			// The kernel dropped events this socket was too slow for.
+			event()
+		default:
+			return false
 		}
-	}()
-	return ch
+	}
 }

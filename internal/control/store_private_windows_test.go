@@ -5,6 +5,7 @@ package control
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"unsafe"
 
@@ -91,4 +92,38 @@ func TestControlStateWindowsDACLAfterLoadAndReplacement(t *testing.T) {
 	if err != nil || len(matches) != 0 {
 		t.Fatal("state temporary files leaked")
 	}
+}
+
+// The audit log sits beside the state file and names devices, networks and
+// client addresses. An existing log with inherited or broad grants must get
+// the same protected owner-only DACL when the server first writes to it.
+func TestControlAuditLogWindowsDACLAfterOpenAndRotation(t *testing.T) {
+	s := auditServer(t)
+	broad, err := windows.SecurityDescriptorFromString("D:(A;;FA;;;WD)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	acl, _, err := broad.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, detail := range []string{"existing", "rotated"} {
+		os.Remove(s.auditPath)
+		if err := os.WriteFile(s.auditPath, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := windows.SetNamedSecurityInfo(s.auditPath, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION, nil, nil, acl, nil); err != nil {
+			t.Fatal(err)
+		}
+		s.audit(nil, "fixture", "admin", detail, true)
+		assertControlPrivateDACL(t, s.auditPath)
+		raw, err := os.ReadFile(s.auditPath)
+		if err != nil || !strings.Contains(string(raw), detail) {
+			t.Fatalf("audit event %q not written: %v", detail, err)
+		}
+	}
+	// A log the server creates itself is private from its first byte.
+	os.Remove(s.auditPath)
+	s.audit(nil, "fixture", "admin", "created", true)
+	assertControlPrivateDACL(t, s.auditPath)
 }

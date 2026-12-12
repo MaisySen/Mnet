@@ -36,21 +36,48 @@ public class HostingActivity extends Activity {
                 refreshHostingState();
             }
             if (HostSessionService.ACTION_LOG.equals(intent.getAction())) {
-                append(intent.getStringExtra(HostSessionService.EXTRA_LOG));
+                // The service already kept the line. The broadcast says "read again".
+                showLog(true);
             } else if (HostSessionService.ACTION_ASK.equals(intent.getAction())) {
-                String peer = intent.getStringExtra(HostSessionService.EXTRA_PEER);
-                String requestId = intent.getStringExtra(HostSessionService.EXTRA_REQUEST);
-                if (!HostSessionService.consentPending(requestId)) return;
-                new AlertDialog.Builder(HostingActivity.this)
-                        .setTitle("Session request")
-                        .setMessage(peer + " wants to view this phone. Remote control stays off unless you approve it separately.")
-                        .setPositiveButton("Allow viewing", (d, w) -> HostSessionService.answerSession(requestId, true))
-                        .setNegativeButton("Refuse", (d, w) -> HostSessionService.answerSession(requestId, false))
-                        .setOnCancelListener(d -> HostSessionService.answerSession(requestId, false))
-                        .show();
+                showSessionRequest(intent.getStringExtra(HostSessionService.EXTRA_PEER),
+                        intent.getStringExtra(HostSessionService.EXTRA_REQUEST));
             }
         }
     };
+
+    private AlertDialog sessionRequest;
+    private String sessionRequestId;
+
+    // One dialog per exact request, whether it arrived live or while this page was away.
+    private void showSessionRequest(String peer, String requestId) {
+        if (!HostSessionService.consentPending(requestId)) return;
+        if (requestId.equals(sessionRequestId) && sessionRequest != null && sessionRequest.isShowing()) return;
+        sessionRequestId = requestId;
+        sessionRequest = new AlertDialog.Builder(HostingActivity.this)
+                .setTitle("Session request")
+                .setMessage(peer + " wants to view this phone. Remote control stays off unless you approve it separately.")
+                .setPositiveButton("Allow viewing", (d, w) -> HostSessionService.answerSession(requestId, true))
+                .setNegativeButton("Refuse", (d, w) -> HostSessionService.answerSession(requestId, false))
+                .setOnCancelListener(d -> HostSessionService.answerSession(requestId, false))
+                .show();
+        watchSessionRequest(sessionRequest, requestId);
+    }
+
+    // A request ends without an answer from here too: the wait runs out, the
+    // viewer goes, or sharing stops. Its question must not stay on screen, where
+    // answering it would do nothing.
+    private void watchSessionRequest(AlertDialog dialog, String requestId) {
+        dialog.getWindow().getDecorView().postDelayed(new Runnable() {
+            @Override public void run() {
+                if (!dialog.isShowing()) return;
+                if (HostSessionService.consentPending(requestId)) {
+                    dialog.getWindow().getDecorView().postDelayed(this, 1000);
+                } else {
+                    dialog.dismiss();
+                }
+            }
+        }, 1000);
+    }
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -66,6 +93,9 @@ public class HostingActivity extends Activity {
 
         LinearLayout sharing = AppUi.card(root);
         hostStatus = AppUi.text(sharing, "Not sharing", 20, AppUi.INK, true);
+        // Sharing starts and stops from Android's prompt, the notification and the
+        // viewer's side too. A screen reader says so when it happens.
+        hostStatus.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
         AppUi.gap(sharing, 8);
         sharingHint = AppUi.text(sharing, "Android will ask which screen to share. Viewers still need your approval. Avoid opening sensitive content while sharing.", 14, AppUi.MUTED, false);
         autoAccept = new Switch(this);
@@ -79,11 +109,26 @@ public class HostingActivity extends Activity {
         start.setId(R.id.start_hosting_button);
         start.setOnClickListener(v -> {
             if (capturePending) return;
+            if (MnetVpnService.currentNode() == null) {
+                // Android's capture consent is single-use: do not ask for one that cannot host.
+                hostStatus.setText("Connect to your network first");
+                sharingHint.setText("Screen sharing needs an active Mnet connection. Go back to Mnet, connect, then start hosting.");
+                return;
+            }
             capturePending = true;
             refreshHostingState();
             pendingAutoAccept = autoAccept.isChecked();
             MediaProjectionManager mpm = getSystemService(MediaProjectionManager.class);
-            startActivityForResult(mpm.createScreenCaptureIntent(), 42);
+            try {
+                startActivityForResult(mpm.createScreenCaptureIntent(), 42);
+            } catch (android.content.ActivityNotFoundException missing) {
+                // No prompt opened, so no result will come back to release the Start.
+                capturePending = false;
+                pendingAutoAccept = false;
+                refreshHostingState();
+                hostStatus.setText("Screen sharing is not available");
+                sharingHint.setText("This device has no Android screen-sharing prompt for Mnet to open. A work profile or device policy can remove it.");
+            }
         });
         stop = AppUi.button(footer, "Stop hosting", false);
         stop.setTextColor(new android.content.res.ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{}},
@@ -113,7 +158,23 @@ public class HostingActivity extends Activity {
         log.setHintTextColor(AppUi.MUTED);
         log.setMinHeight(AppUi.dp(this, 52));
         log.setTextIsSelectable(true);
+        if (saved != null) {
+            // Android's capture prompt is still open across a rotation, fold or
+            // display change. Its one result must find the Start that owns it.
+            capturePending = saved.getBoolean(STATE_CAPTURE_PENDING);
+            pendingAutoAccept = saved.getBoolean(STATE_PENDING_AUTO_ACCEPT);
+        }
         refreshHostingState();
+    }
+
+    private static final String STATE_CAPTURE_PENDING = "capture_pending";
+    private static final String STATE_PENDING_AUTO_ACCEPT = "pending_auto_accept";
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putBoolean(STATE_CAPTURE_PENDING, capturePending);
+        out.putBoolean(STATE_PENDING_AUTO_ACCEPT, capturePending && pendingAutoAccept);
     }
 
     private void refreshHostingState() {
@@ -125,8 +186,23 @@ public class HostingActivity extends Activity {
         autoAccept.setEnabled(!active && !capturePending && !starting);
     }
 
+    // The engine is asked off the main thread. One review at a time: a second
+    // tap while it answers must not open a second dialog.
+    private boolean reviewingControl;
     void showControlConsent(){
-        SessionControl.Decision decision=HostSessionService.openControlDecision();
+        if(reviewingControl)return;
+        reviewingControl=true;
+        HostSessionService.openControlDecision(decision->{
+            reviewingControl=false;
+            if(isFinishing()||isDestroyed()){
+                // Nobody is here to decide, and control was paused for a dialog that will not be shown. Leave it off.
+                if(decision!=null)HostSessionService.answerControl(decision.id,false);
+                return;
+            }
+            showControlDecision(decision);
+        });
+    }
+    private void showControlDecision(SessionControl.Decision decision){
         if(decision==null){new AlertDialog.Builder(this).setTitle("No control request").setMessage("The viewer must request control first using a compatible app. Viewing alone never enables input.").setPositiveButton("OK",null).show();return;}
         String session=decision.id;
         boolean allowed=decision.wasAllowed;
@@ -151,7 +227,7 @@ public class HostingActivity extends Activity {
                 .setTitle("Remote-control accessibility access")
                 .setMessage("Mnet uses Android Accessibility to let a connected viewer you approve " +
                         "tap and scroll on this phone while you are hosting a session. " +
-                        "The viewer's pointer commands are sent over the mesh to control the phone. " +
+                        "The viewer's pointer commands are sent over your private network to control the phone. " +
                         "This accessibility service does not read text or window contents, collect " +
                         "accessibility events, or type text. Screen sharing is a separate permission " +
                         "and shows your screen to the viewer. Do not share sensitive screens. " +
@@ -159,8 +235,13 @@ public class HostingActivity extends Activity {
                         "If you decline, remote taps and scrolling will not work; VPN and viewing " +
                         "remain available. Agree to open Android Settings? You must still choose " +
                         "whether to enable Mnet there.")
-                .setPositiveButton("Agree", (d, w) ->
-                        startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)))
+                .setPositiveButton("Agree", (d, w) -> {
+                    try {
+                        startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                    } catch (android.content.ActivityNotFoundException missing) {
+                        android.widget.Toast.makeText(this, "Open Android Settings, then Accessibility, and turn on Mnet there.", android.widget.Toast.LENGTH_LONG).show();
+                    }
+                })
                 .setNegativeButton("Not now", (d, w) -> { })
                 .show();
     }
@@ -191,11 +272,26 @@ public class HostingActivity extends Activity {
         }
     }
 
+    // This page's own lines go into the service's log too, so that they are
+    // still there after a rotation or a trip to the app being shared.
     private void append(String s) {
-        if (s == null) {
-            return;
-        }
-        runOnUiThread(() -> log.append(s + "\n"));
+        HostSessionService.record(s);
+        showLog(true);
+    }
+
+    // How much of the service's list this page has shown.
+    private long logShown;
+
+    // A screen reader would read a changed list from its first line each time.
+    // The new lines alone are spoken. What happened while the page was away is
+    // shown, and left for the person to read.
+    private void showLog(boolean speakNew) {
+        runOnUiThread(() -> {
+            log.setText(HostSessionService.sessionLog());
+            StringBuilder fresh = new StringBuilder();
+            logShown = HostSessionService.recordedSince(logShown, fresh);
+            if (speakNew && fresh.length() > 0) log.announceForAccessibility(fresh);
+        });
     }
 
     @Override
@@ -206,13 +302,25 @@ public class HostingActivity extends Activity {
         f.addAction(HostSessionService.ACTION_STATE);
         f.addAction(HostSessionService.ACTION_ASK);
         VpnPlatform.registerPrivateReceiver(this, receiver, f);
+        HostSessionService.pageInFront(true);
         starting = false;
         refreshHostingState();
+        showLog(false);
+        String[] missed = HostSessionService.pendingSessionRequest();
+        if (missed != null) showSessionRequest(missed[0], missed[1]);
     }
 
     @Override
     protected void onPause() {
         unregisterReceiver(receiver);
+        HostSessionService.pageInFront(false);
         super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        // Dismissing is not an answer: the recreated page offers the same request again.
+        if (sessionRequest != null) sessionRequest.dismiss();
+        super.onDestroy();
     }
 }

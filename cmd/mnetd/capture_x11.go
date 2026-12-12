@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"image"
 	"image/jpeg"
+	"math"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
@@ -35,8 +37,13 @@ type x11Host struct {
 	lastRGBA  *image.RGBA
 	jpegQ     atomic.Int32
 	textMode  string
-	remapKC   byte
+	textKeys  []textKey   // spare keycodes bound for out-of-layout text
+	closing   atomic.Bool // Close was called: stop pacing text
 }
+
+// remapSettle is how long clients get to read a key typed from a spare
+// keycode before that keycode is rebound or handed back.
+const remapSettle = 150 * time.Millisecond
 
 func newX11Capturer() (session.Capturer, error) {
 	c, err := xgb.NewConn()
@@ -62,7 +69,12 @@ func newX11Injector() (session.Injector, error) {
 		c.Close()
 		return nil, err
 	}
-	return &x11Host{conn: c}, nil
+	// The capturer is a separate x11Host. This one must derive the same frame
+	// scale itself, or frame-space pointer events land unscaled on any screen
+	// whose long edge exceeds the 1280-pixel capture cap.
+	scr := xproto.Setup(c).DefaultScreen(c)
+	w, h := int(scr.WidthInPixels), int(scr.HeightInPixels)
+	return &x11Host{conn: c, root: scr.Root, w: w, h: h, scale: capScale(w, h)}, nil
 }
 
 // capScale picks a downscale factor so the long edge is <= 1280.
@@ -208,16 +220,20 @@ func (x *x11Host) Inject(ev session.InputEvent) error {
 	if x.conn == nil || x.closed.Load() {
 		return fmt.Errorf("injector not connected")
 	}
-	scale := 1
+	scale, frameW, frameH := 1, 0, 0
 	if x.w > 0 && x.scale > 0 {
 		scale = x.scale
+		frameW, frameH = x.Geometry()
 	}
 	switch ev.Kind {
 	case "pointer":
 		switch ev.Action {
 		case "move", "down", "up", "click":
-			xtest.FakeInput(x.conn, xproto.MotionNotify, 0, 0, x.root,
-				int16(ev.X*scale), int16(ev.Y*scale), 0)
+			rootX, rootY, err := x11PointerTarget(ev, frameW, frameH, scale)
+			if err != nil {
+				return err
+			}
+			xtest.FakeInput(x.conn, xproto.MotionNotify, 0, 0, x.root, rootX, rootY, 0)
 			if ev.Action == "move" {
 				return nil
 			}
@@ -287,6 +303,7 @@ func keycodeFor(c *xgb.Conn, sym xproto.Keysym) byte {
 // closes its dedicated X connection. It is safe for repeated host Stop calls.
 // A running platform action is serialized, not forcibly interrupted.
 func (x *x11Host) Close() error {
+	x.closing.Store(true)
 	x.closeOnce.Do(func() {
 		x.inputMu.Lock()
 		defer x.inputMu.Unlock()
@@ -303,8 +320,60 @@ func (x *x11Host) Close() error {
 			}
 			x.pressed[btn] = false
 		}
+		// Hand back the spare keycodes text typing bound, or every session
+		// would cost this display some until none is left. Clients translate
+		// a key event with the map they hold when they read it, so give text
+		// typed just before this Close a moment to be read first.
+		var wait time.Duration
+		for _, key := range x.textKeys {
+			if key.sym != 0 {
+				wait = max(wait, remapSettle-time.Since(key.used))
+			}
+		}
+		if wait > 0 {
+			x.conn.Sync()
+			time.Sleep(wait)
+		}
+		for i, key := range x.textKeys {
+			if key.sym == 0 {
+				continue // taken but never bound
+			}
+			if mapping, err := xproto.GetKeyboardMapping(x.conn, xproto.Keycode(key.code), 1).Reply(); err != nil {
+				x.closeErr = errors.Join(x.closeErr, err)
+			} else if err = xproto.ChangeKeyboardMappingChecked(x.conn, 1, xproto.Keycode(key.code), mapping.KeysymsPerKeycode, make([]xproto.Keysym, mapping.KeysymsPerKeycode)).Check(); err != nil {
+				x.closeErr = errors.Join(x.closeErr, err)
+			}
+			x.textKeys[i].sym = 0
+		}
+		x.textKeys = nil
 		x.conn.Sync()
 		x.conn.Close()
 	})
 	return x.closeErr
+}
+
+// x11PointerTarget maps a frame-space pointer event to root coordinates. The
+// viewer chooses the numbers, so they are bounded before the product is cut
+// to the 16 bits X carries: a press outside the frame is refused rather than
+// landing somewhere the viewer did not point, while a move or release is held
+// at the frame edge so a held button is always released.
+func x11PointerTarget(ev session.InputEvent, frameW, frameH, scale int) (int16, int16, error) {
+	if scale < 1 {
+		scale = 1
+	}
+	// Unknown or oversized geometry still cannot exceed what X can address.
+	if addressable := math.MaxInt16/scale + 1; frameW < 1 || frameW > addressable {
+		frameW = addressable
+	}
+	if addressable := math.MaxInt16/scale + 1; frameH < 1 || frameH > addressable {
+		frameH = addressable
+	}
+	x, y := ev.X, ev.Y
+	if x < 0 || y < 0 || x >= frameW || y >= frameH {
+		if ev.Action == "down" || ev.Action == "click" {
+			return 0, 0, fmt.Errorf("pointer press outside the %dx%d frame", frameW, frameH)
+		}
+		x, y = min(max(x, 0), frameW-1), min(max(y, 0), frameH-1)
+	}
+	return int16(x * scale), int16(y * scale), nil
 }

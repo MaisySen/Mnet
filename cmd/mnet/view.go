@@ -199,15 +199,26 @@ func sessionDesktop(peer string, pointer bool) {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	err = runDesktopWindow(ctx, display, func(ctx context.Context) (*session.Mux, error) {
-		access, name, err := prepareDesktopView(ctx, peer)
-		if err != nil {
-			return nil, err
-		}
-		return dialSessionTryAuthorizedContext(ctx, access, name)
+		return dialDesktopEntry(ctx, pointer, func(ctx context.Context) (*cliSessionAuthorization, string, error) {
+			return prepareDesktopView(ctx, peer)
+		})
 	}, pointer)
 	if err != nil {
 		fatal(err.Error())
 	}
+}
+
+// Both native entries make this one host attempt. Only the pointer entry
+// advertises the control stream: the attended host opens it for no one else,
+// and without it Ask Pointer could never become available. Every grant still
+// needs the host's separate local answer.
+func dialDesktopEntry(ctx context.Context, pointer bool, prepare func(context.Context) (*cliSessionAuthorization, string, error)) (*session.Mux, error) {
+	access, name, err := prepare(ctx)
+	if err != nil {
+		return nil, err
+	}
+	access.pointerControl = pointer
+	return dialSessionTryAuthorizedContext(ctx, access, name)
 }
 
 // Unlike the legacy terminal status helper, this path returns errors instead
@@ -283,10 +294,8 @@ func browseDesktopOnce(ctx context.Context, hc *http.Client, base string) error 
 		return err
 	}
 	return runDesktopWindow(ctx, display, func(ctx context.Context) (*session.Mux, error) {
-		access, name, err := prepareDesktopChoice(ctx, *choice)
-		if err != nil {
-			return nil, err
-		}
-		return dialSessionTryAuthorizedContext(ctx, access, name)
+		return dialDesktopEntry(ctx, choice.Pointer, func(ctx context.Context) (*cliSessionAuthorization, string, error) {
+			return prepareDesktopChoice(ctx, *choice)
+		})
 	}, choice.Pointer)
 }

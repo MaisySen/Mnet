@@ -39,15 +39,19 @@ func EnsureToken(dir string) (string, error) {
 	if err := privatefs.EnsureDir(dir); err != nil {
 		return "", err
 	}
-	if _, err := os.Lstat(tokenPath(dir)); err == nil {
-		if err := privatefs.ProtectFile(tokenPath(dir)); err != nil {
+	path := tokenPath(dir)
+	if info, err := os.Lstat(path); err == nil {
+		if err := privatefs.ProtectFile(path); err != nil {
 			return "", err
 		}
-		return ReadToken(dir)
+		token, err := ReadToken(dir)
+		if err != nil {
+			// A damaged capability authenticates nobody. It is not replaced
+			// here: a file this daemon did not write needs the operator's eye.
+			return "", fmt.Errorf("local API token file %s is unusable (%d bytes: %v) and was not changed; stop mnetd, remove that file and start mnetd again to create a new one", path, info.Size(), err)
+		}
+		return token, nil
 	} else if !os.IsNotExist(err) {
-		return "", err
-	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}
 	var raw [32]byte
@@ -55,30 +59,15 @@ func EnsureToken(dir string) (string, error) {
 		return "", err
 	}
 	value := hex.EncodeToString(raw[:])
-	f, err := os.OpenFile(tokenPath(dir), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if os.IsExist(err) {
+	// The name appears only once the value is complete and synced. A daemon
+	// killed during creation leaves no empty token to block the next start.
+	err := privatefs.WriteNewFile(path, []byte(value))
+	if errors.Is(err, os.ErrExist) {
 		return ReadToken(dir)
 	}
 	if err != nil {
 		return "", err
 	}
-	ok := false
-	defer func() {
-		f.Close()
-		if !ok {
-			os.Remove(tokenPath(dir))
-		}
-	}()
-	if _, err = f.WriteString(value); err != nil {
-		return "", err
-	}
-	if err = f.Sync(); err != nil {
-		return "", err
-	}
-	if err = f.Close(); err != nil {
-		return "", err
-	}
-	ok = true
 	return value, nil
 }
 

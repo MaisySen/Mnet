@@ -13,6 +13,7 @@ These documents describe a development project, not a production-readiness guara
 | --- | --- |
 | [Multies brand and UI recovery](multies-brand-alignment.md) | Current implemented screens, inspected synthetic previews, source provenance and open platform limits. |
 | [Project status](STATUS.md) | Source, released artifacts, last deployment verification, evidence and open work. |
+| [Verification workflow](workflow.md) | One path from audit to release: failing test, fix, `scripts/verify.sh`, hosted CI, device acceptance and release build, with what each stage proves and does not prove. |
 | [Product scope](product-scope.md) | Desired account/device/startup experience and current platform gaps. |
 | [Operations](operations.md) | Setup, local state, service operation, authentication, routing limits and recovery. |
 | [Architecture](architecture.md) | Components and trust boundaries. |

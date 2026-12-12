@@ -23,6 +23,7 @@ targets:
       - path: MnetApp.swift
       - path: TunnelManagerPolicy.swift
       - path: EnrollmentPreferences.swift
+      - path: Invite.swift
       - path: StatusReadGate.swift
     dependencies:
       - target: MnetTunnel

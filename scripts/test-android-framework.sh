@@ -16,7 +16,7 @@ if [ "${1:-}" = vpn ]; then
 else
     cp -R "$ROOT/android/framework-tests/tests/." "$OUT/src/test/java/"
 fi
-for source in DocumentSaveActivity DocumentExport AppUi ContentInsets MainActivity HostingActivity HostSessionService SessionControl SessionConsent ProjectionGuard VpnPlatform CaptureEncoder ViewerActivity ViewerGate ViewerTap; do
+for source in DocumentSaveActivity DocumentExport AppUi ContentInsets DeviceName Invite LeaveNetwork MainActivity HostingActivity HostSessionService SessionControl SessionConsent ProjectionGuard VpnPlatform CaptureEncoder ViewerActivity ViewerGate ViewerTap; do
     cp "$ROOT/android/app/src/main/java/au/fintex/mnet/$source.java" "$OUT/src/main/java/au/fintex/mnet/"
 done
 if [ "${1:-}" = vpn ]; then
@@ -26,6 +26,7 @@ if [ "${1:-}" = vpn ]; then
 fi
 cd "$OUT"
 "$MVN" -B -Dmaven.repo.local="$REPO" test-compile
+MVN=$MVN MNET_MAVEN_REPO=$REPO sh "$ROOT/scripts/prefetch-robolectric-android.sh"
 # Maven resolves AARs but does not put their nested classes.jar on its JVM
 # classpath. Extract the pinned AndroidX transitive runtime artifacts only.
 python3 - "$REPO" "$OUT/libs" <<'PY'

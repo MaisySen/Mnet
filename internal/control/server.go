@@ -5,11 +5,14 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +20,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"fintex.au/mnet/internal/netmap"
+	"fintex.au/mnet/internal/privatefs"
 	"fintex.au/mnet/internal/relay"
 )
 
@@ -25,6 +29,7 @@ type Server struct {
 	store      *Store
 	hub        *relay.Hub
 	publicBase string
+	origin     string // publicBase as a browser serializes its Origin header
 	relayURL   string // public WS URL advertised to clients
 	upgrader   websocket.Upgrader
 	sessions   map[string]time.Time // admin session token -> expiry
@@ -42,10 +47,19 @@ type Server struct {
 
 	loginLim      *ipLimiters // admin login brute-force protection
 	joinLim       *ipLimiters // join flood protection
+	endpointLim   *ipLimiters // per device: endpoint changes, each a full state save
+	leaveLim      *ipLimiters // per address: devices removing themselves, each a full state save
+	startLim      *ipLimiters // login starts: 20 + 60/min over a state's 10 minutes stays under maxPendingOIDCStates
 	auditPath     string      // append-only audit log, <store>.audit.jsonl
+	auditMaxBytes int64       // rotate to <auditPath>.1 before passing this size; 0: never
 	auditMu       sync.Mutex
 	clientAddress func(*http.Request) string
 	metrics       *metrics
+
+	appURL     string // where the operator says the app is installed from; "" when not given
+	inviteHTML string // the invite page, with the app link when appURL is set
+
+	relayAttaching func() // tests only: runs between relay authorization and attach
 }
 
 // ServerOptions configures control-plane request trust.
@@ -53,6 +67,14 @@ type ServerOptions struct {
 	// TrustedProxyCIDRs lists only reverse proxies that sanitize or append
 	// X-Forwarded-For. Empty (the default) trusts no forwarding headers.
 	TrustedProxyCIDRs []string
+	// AuditMaxBytes is the size the audit log may reach before it is renamed
+	// to <log>.1, replacing the one kept before, and started again. Zero
+	// means no limit.
+	AuditMaxBytes int64
+	// AppURL is where the operator says the Mnet app is installed from. It
+	// must be an absolute https address with a host and no user name or
+	// password. When set, the invite page and the dashboard link to it.
+	AppURL string
 }
 
 // NewServer builds a server with no trusted forwarding proxies.
@@ -71,11 +93,27 @@ func NewServerWithOptions(store *Store, hub *relay.Hub, publicBase, adminPasswor
 		}
 		trusted = append(trusted, network)
 	}
+	if opts.AuditMaxBytes < 0 {
+		return nil, "", fmt.Errorf("the audit log size limit cannot be negative; use 0 for no limit")
+	}
+	appURL, err := cleanAppURL(opts.AppURL)
+	if err != nil {
+		return nil, "", err
+	}
 	baseURL, err := url.Parse(publicBase)
 	if err != nil || baseURL == nil || (baseURL.Scheme != "http" && baseURL.Scheme != "https") || baseURL.Hostname() == "" || baseURL.ForceQuery || baseURL.User != nil || baseURL.RawQuery != "" || baseURL.Fragment != "" || (baseURL.Path != "" && baseURL.Path != "/") {
 		return nil, "", fmt.Errorf("public base URL must be an absolute http(s) origin without credentials, path, query or fragment")
 	}
 	publicBase = strings.TrimRight(baseURL.String(), "/")
+	// Browsers send a lowercase host and omit the scheme's default port.
+	origin := strings.ToLower(baseURL.Hostname())
+	if strings.Contains(origin, ":") {
+		origin = "[" + origin + "]"
+	}
+	origin = baseURL.Scheme + "://" + origin
+	if port := baseURL.Port(); port != "" && !(baseURL.Scheme == "http" && port == "80") && !(baseURL.Scheme == "https" && port == "443") {
+		origin += ":" + port
+	}
 	generated := ""
 	if adminPassword == "" {
 		b := make([]byte, 12)
@@ -85,6 +123,7 @@ func NewServerWithOptions(store *Store, hub *relay.Hub, publicBase, adminPasswor
 	}
 	s := &Server{
 		publicBase: publicBase,
+		origin:     origin,
 		store:      store,
 		hub:        hub,
 		relayURL:   strings.TrimRight(publicBase, "/") + "/api/relay/ws",
@@ -96,15 +135,38 @@ func NewServerWithOptions(store *Store, hub *relay.Hub, publicBase, adminPasswor
 		adminPassword: adminPassword,
 		loginLim:      newIPLimiters(10, 5),
 		joinLim:       newIPLimiters(60, 20),
+		startLim:      newIPLimiters(60, 20),
+		endpointLim:   newIPLimiters(endpointChangesPerMinute, endpointChangeBurst),
+		leaveLim:      newIPLimiters(60, 20),
 		auditPath:     store.Path() + ".audit.jsonl",
+		auditMaxBytes: opts.AuditMaxBytes,
+		appURL:        appURL,
+		inviteHTML:    invitePageFor(appURL),
 		metrics:       &metrics{StartedAt: time.Now().UTC()},
 	}
+	// Events are dropped, not fatal, when the log cannot be written. Find a
+	// log this server will refuse (a link, a directory) before serving.
+	if _, err := os.Lstat(s.auditPath); err == nil {
+		if err := privatefs.ProtectFile(s.auditPath); err != nil {
+			return nil, "", fmt.Errorf("audit log %s must be a private regular file: %w", s.auditPath, err)
+		}
+	}
+	// The same for the file rotation replaces, when this server rotates.
+	if kept := s.auditPath + rotatedAuditSuffix; s.auditMaxBytes > 0 {
+		if _, err := os.Lstat(kept); err == nil {
+			if err := privatefs.ProtectFile(kept); err != nil {
+				return nil, "", fmt.Errorf("kept audit log %s must be a private regular file: %w", kept, err)
+			}
+		}
+	}
 	s.clientAddress = func(r *http.Request) string { return proxyAddress(r, trusted) }
-	s.loginLim.address = s.clientAddress
-	s.joinLim.address = s.clientAddress
 	onLimited := func() { s.metrics.bump(&s.metrics.RateLimited) }
-	s.loginLim.onLimit = onLimited
-	s.joinLim.onLimit = onLimited
+	for _, lim := range []*ipLimiters{s.loginLim, s.joinLim, s.startLim} {
+		lim.address = s.clientAddress
+		lim.onLimit = onLimited
+	}
+	// Keyed by device, not address: only devices in the store have a bucket.
+	s.endpointLim.maxBuckets = math.MaxInt
 	return s, generated, nil
 }
 
@@ -116,19 +178,22 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.handleHealthz)
 	mux.HandleFunc("/account/", s.handleAccountPage)
-	mux.HandleFunc("/account/api/login", s.handleAccountLogin)
+	mux.HandleFunc("/account/api/login", s.startLim.limit(s.handleAccountLogin))
 	mux.HandleFunc("/account/oidc/callback", s.handleAccountCallback)
 	mux.HandleFunc("/account/api/devices", s.handleAccountDevices)
 	mux.HandleFunc("/account/api/logout", s.handleAccountLogout)
 	mux.HandleFunc("/", s.handleLanding)
 	mux.HandleFunc("/admin", s.handleDashboardPage)
+	mux.HandleFunc("/admin/", s.handleAdminSubtree)
 	mux.HandleFunc("/join/approve", s.handleApprovePage)
-	mux.HandleFunc("/oidc/start", s.handleOIDCStart)
+	mux.HandleFunc("/invite", s.handleInvitePage)
+	mux.HandleFunc("/oidc/start", s.startLim.limit(s.handleOIDCStart))
 	mux.HandleFunc("/oidc/callback", s.handleOIDCCallback)
 	mux.HandleFunc("/api/join", s.joinLim.limit(s.handleJoin))
 	mux.HandleFunc("/api/join/status", s.handleJoinStatus)
 	mux.HandleFunc("/api/map", s.handleMap)
 	mux.HandleFunc("/api/endpoints", s.handleEndpoints)
+	mux.HandleFunc("/api/leave", s.handleLeave)
 	mux.HandleFunc("/api/relay/ws", s.handleRelayWS)
 	mux.HandleFunc("/admin/api/login", s.loginLim.limit(s.handleAdminLogin))
 	mux.HandleFunc("/admin/api/logout", s.adminOnly(s.handleAdminLogout))
@@ -136,9 +201,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/admin/api/networks", s.adminOnly(s.handleAdminNetworks))
 	mux.HandleFunc("/admin/api/authkeys", s.adminOnly(s.handleAdminAuthKeys))
 	mux.HandleFunc("/admin/api/authkeys/delete", s.adminOnly(s.handleAdminAuthKeyDelete))
+	mux.HandleFunc("/admin/api/invites", s.adminOnly(s.handleAdminInvite))
 	mux.HandleFunc("/admin/api/nodes/approve", s.adminOnly(s.handleAdminNodeApprove))
 	mux.HandleFunc("/admin/api/nodes/deny", s.adminOnly(s.handleAdminNodeDeny))
 	mux.HandleFunc("/admin/api/nodes/delete", s.adminOnly(s.handleAdminNodeDelete))
+	mux.HandleFunc("/admin/api/nodes/routes", s.adminOnly(s.handleAdminNodeRoutes))
+	mux.HandleFunc("/admin/api/networks/sso", s.adminOnly(s.handleAdminNetworkSSO))
 	mux.HandleFunc("/admin/api/nodes/expire", s.adminOnly(s.handleAdminNodeExpire))
 	mux.HandleFunc("/admin/api/memberships", s.adminOnly(s.handleAdminMembership))
 	mux.HandleFunc("/admin/api/acl", s.adminOnly(s.handleAdminACL))
@@ -154,6 +222,19 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func writeErr(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, netmap.APIError{Error: msg})
+}
+
+// writeStoreErr answers a refused admin change. The dashboard reads a 4xx
+// as "rejected, nothing changed" and a 5xx as "outcome unknown, inspect
+// before retrying", so a change that could not be written to disk must be a
+// 500. Its cause stays in the server log.
+func writeStoreErr(w http.ResponseWriter, route string, err error, rejected int) {
+	if errors.Is(err, ErrNotSaved) {
+		log.Printf("%s: %v", route, err)
+		writeErr(w, http.StatusInternalServerError, "the change could not be saved and was not applied; check the server log")
+		return
+	}
+	writeErr(w, rejected, err.Error())
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -193,8 +274,13 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 	req.NodeID = r.Header.Get("X-Node-ID")
 	req.NodeToken = r.Header.Get("X-Node-Token")
 	resp, err := s.store.Join(req)
+	if err == ErrPendingFull && s.ExpirePending() > 0 {
+		// Requests past their age were still holding the queue.
+		resp, err = s.store.Join(req)
+	}
 	if err != nil {
-		s.audit(r, "join", req.Name, req.Network+": "+err.Error(), false)
+		// Valid network names and IDs are far shorter; keep the reason readable.
+		s.audit(r, "join", req.Name, auditText(req.Network, 64)+": "+err.Error(), false)
 		s.metrics.bump(&s.metrics.JoinsFailed)
 		switch err {
 		case ErrUnauthorized:
@@ -205,8 +291,20 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusForbidden, err.Error())
 		case ErrBadName:
 			writeErr(w, http.StatusBadRequest, "names use lowercase letters, numbers and dashes")
-		default:
+		case ErrBadPubKey:
 			writeErr(w, http.StatusBadRequest, err.Error())
+		case ErrPendingFull:
+			// Not a fault and not this caller's doing: the network holds its
+			// limit of unanswered requests. The same route already answers
+			// 429 with Retry-After when its rate limit is reached.
+			s.metrics.bump(&s.metrics.PendingRefused)
+			w.Header().Set("Retry-After", "300")
+			writeErr(w, http.StatusTooManyRequests, err.Error()+"; ask the network operator to approve or deny waiting requests, or join with an auth key, then try again")
+		default:
+			// Allocation and persistence faults can name the operator's
+			// state path. Keep the detail in the server and audit logs.
+			log.Printf("join: %v", err)
+			writeErr(w, http.StatusInternalServerError, "enrollment could not be saved; try again later")
 		}
 		return
 	}
@@ -281,6 +379,15 @@ func fmt_Sscanf(s string, v *int64) {
 	*v = n
 }
 
+// A device reports its endpoints every 45 seconds and when its network
+// changes, and most reports repeat the stored list. Each real change saves
+// the whole state and wakes the device's peers, so one device gets a burst
+// for roaming and then a slow refill.
+const (
+	endpointChangeBurst      = 8
+	endpointChangesPerMinute = 4
+)
+
 func (s *Server) handleEndpoints(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "POST only")
@@ -295,10 +402,58 @@ func (s *Server) handleEndpoints(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &up) {
 		return
 	}
-	if err := s.store.SetEndpoints(node.ID, up.Endpoints); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+	err := s.store.SetEndpointsAdmitted(node.ID, up.Endpoints, func() bool { return s.endpointLim.allow(node.ID) })
+	if errors.Is(err, ErrEndpointChurn) {
+		s.metrics.bump(&s.metrics.RateLimited)
+		w.Header().Set("Retry-After", "60")
+		writeErr(w, http.StatusTooManyRequests, "endpoints changed too often; the last accepted endpoints are kept, retry later")
 		return
 	}
+	if err != nil {
+		log.Printf("endpoints: %v", err)
+		writeErr(w, http.StatusInternalServerError, "endpoints could not be saved; try again later")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleLeave removes the calling device from its network: the record, its
+// credential and its place in every peer's map, exactly as an operator's
+// removal does. The caller is identified the way the endpoints route
+// identifies it and answered the same way when it is not a current device.
+// No body is read. A device still waiting for approval withdraws its request.
+//
+// A removal saves the whole state and wakes the device's peers. A device can
+// leave once, so the budget is kept per client address: it is the one the
+// join route gives the same address, since each leave needs a join first.
+func (s *Server) handleLeave(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST only")
+		return
+	}
+	node, ok := s.nodeAuth(r)
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "unknown node or token")
+		return
+	}
+	if !s.leaveLim.allow(limiterKey(s.clientAddress(r))) {
+		s.metrics.bump(&s.metrics.RateLimited)
+		w.Header().Set("Retry-After", "60")
+		writeErr(w, http.StatusTooManyRequests, "too many devices left from this address; this device is still in the network, retry later")
+		return
+	}
+	if err := s.store.DeleteNode(node.ID); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			// Removed by someone else since it was authorized: no longer a device.
+			writeErr(w, http.StatusUnauthorized, "unknown node or token")
+			return
+		}
+		log.Printf("leave: %v", err)
+		writeErr(w, http.StatusInternalServerError, "the device could not be removed; try again later")
+		return
+	}
+	s.audit(r, "node_leave", node.Name, node.ID, true)
+	s.hub.Detach(node.ID)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -318,7 +473,14 @@ func (s *Server) handleRelayWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.store.Touch(node.ID)
-	s.hub.AttachScoped(node.ID, node.NetworkID, node.PubKey, ws, func(src, dst string, payload []byte) {
+	if s.relayAttaching != nil {
+		s.relayAttaching()
+	}
+	// The device was authorized before the upgrade round trip. Ask again
+	// once the hub can see the connection, so a removal or expiry in
+	// between cannot leave an idle socket that reads as a connected device.
+	admitted := func() bool { return s.store.RelayAdmitted(node.ID, node.NetworkID, node.PubKey) }
+	s.hub.AttachScopedChecked(node.ID, node.NetworkID, node.PubKey, ws, admitted, func(src, dst string, payload []byte) {
 		if s.store.RelayAllowed(node.ID, dst) {
 			s.hub.ForwardScopedChecked(node.NetworkID, src, dst, payload, func() bool { return s.store.RelayAllowed(node.ID, dst) })
 		}
@@ -398,14 +560,17 @@ func (s *Server) adminOnly(next http.HandlerFunc) http.HandlerFunc {
 			writeErr(w, http.StatusUnauthorized, "sign in first")
 			return
 		}
-		readOnly := r.URL.Path == "/admin/api/state" || r.URL.Path == "/admin/api/metrics"
-		method := http.MethodPost
-		if readOnly {
+		// One method changes each route. Some can also be read with GET.
+		method, readable := http.MethodPost, false
+		switch r.URL.Path {
+		case "/admin/api/state", "/admin/api/metrics":
 			method = http.MethodGet
-		} else if r.URL.Path == "/admin/api/acl" {
-			method = http.MethodPut
+		case "/admin/api/acl", "/admin/api/networks/sso":
+			method, readable = http.MethodPut, true
+		case "/admin/api/memberships":
+			readable = true
 		}
-		if r.Method != method && !((r.URL.Path == "/admin/api/acl" || r.URL.Path == "/admin/api/memberships") && r.Method == http.MethodGet) {
+		if r.Method != method && !(readable && r.Method == http.MethodGet) {
 			w.Header().Set("Allow", method)
 			writeErr(w, http.StatusMethodNotAllowed, "unsupported admin method")
 			return
@@ -421,11 +586,23 @@ func (s *Server) adminOnly(next http.HandlerFunc) http.HandlerFunc {
 
 func (s *Server) handleAdminState(w http.ResponseWriter, r *http.Request) {
 	snap := s.store.Snapshot()
+	policy := s.store.PendingPolicy()
 	writeJSON(w, http.StatusOK, struct {
 		*Snapshot
 		Online       map[string]bool `json:"online"` // legacy pubkey view
 		OnlineByNode map[string]bool `json:"online_by_node"`
-	}{snap, s.hub.OnlineMap(), s.hub.OnlineNodes()})
+		Pending      pendingState    `json:"pending"`
+		AppURL       string          `json:"app_url,omitempty"` // where to get the app, when the operator said
+		SSOEnabled   bool            `json:"sso_enabled"`       // devices can be approved by signing in
+	}{snap, s.hub.OnlineMap(), s.hub.OnlineNodes(), pendingState{policy.MaxPerNetwork, int64(policy.MaxAge / time.Second), s.store.PendingFullNetworks()}, s.appURL, s.oidcProvider() != nil})
+}
+
+// pendingState tells the dashboard which networks refuse new approval
+// requests and when unanswered ones are removed. Zero means no bound.
+type pendingState struct {
+	MaxPerNetwork int      `json:"max_per_network"`
+	MaxAgeSeconds int64    `json:"max_age_seconds"`
+	FullNetworks  []string `json:"full_networks"` // network IDs at the limit
 }
 
 func (s *Server) handleAdminNetworks(w http.ResponseWriter, r *http.Request) {
@@ -441,7 +618,7 @@ func (s *Server) handleAdminNetworks(w http.ResponseWriter, r *http.Request) {
 	}
 	n, err := s.store.CreateNetwork(body.Name)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeStoreErr(w, "create network", err, http.StatusBadRequest)
 		return
 	}
 	writeJSON(w, http.StatusOK, n)
@@ -461,13 +638,28 @@ func (s *Server) handleAdminAuthKeys(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
-	k, err := s.store.CreateAuthKey(body.NetworkID, body.Note, body.Reusable, time.Duration(body.TTLHours)*time.Hour)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	// Zero means no expiry. A negative or overflowing lifetime would reach
+	// the store as "no expiry" too, so refuse it instead of minting one.
+	if body.TTLHours < 0 || int64(body.TTLHours) > int64(math.MaxInt64/time.Hour) {
+		writeErr(w, http.StatusBadRequest, "ttl_hours must be 0 (no expiry) or a positive number of hours")
 		return
 	}
-	s.audit(r, "authkey_create", "admin", body.NetworkID, true)
-	writeJSON(w, http.StatusOK, k)
+	if k, ok := s.createAuthKey(w, r, "authkey_create", body.NetworkID, body.Note, body.Reusable, time.Duration(body.TTLHours)*time.Hour); ok {
+		writeJSON(w, http.StatusOK, k)
+	}
+}
+
+// createAuthKey mints a join key for an operator request and records it in
+// the audit log under event, with the network and never the key. On refusal
+// it has already answered and returns false.
+func (s *Server) createAuthKey(w http.ResponseWriter, r *http.Request, event, networkID, note string, reusable bool, ttl time.Duration) (*netmap.AuthKey, bool) {
+	k, err := s.store.CreateAuthKey(networkID, note, reusable, ttl)
+	if err != nil {
+		writeStoreErr(w, "create auth key", err, http.StatusBadRequest)
+		return nil, false
+	}
+	s.audit(r, event, "admin", networkID, true)
+	return k, true
 }
 
 func (s *Server) handleAdminAuthKeyDelete(w http.ResponseWriter, r *http.Request) {
@@ -478,7 +670,7 @@ func (s *Server) handleAdminAuthKeyDelete(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := s.store.DeleteAuthKey(body.ID); err != nil {
-		writeErr(w, http.StatusNotFound, err.Error())
+		writeStoreErr(w, "delete auth key", err, http.StatusNotFound)
 		return
 	}
 	s.audit(r, "authkey_delete", "admin", body.ID, true)
@@ -493,7 +685,7 @@ func (s *Server) handleAdminNodeApprove(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err := s.store.ApproveNode(body.NodeID); err != nil {
-		writeErr(w, http.StatusNotFound, err.Error())
+		writeStoreErr(w, "approve device", err, http.StatusNotFound)
 		return
 	}
 	s.audit(r, "node_approve", "admin", body.NodeID, true)
@@ -514,7 +706,7 @@ func (s *Server) handleAdminNodeExpire(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.ExpireNode(body.NodeID); err != nil {
-		writeErr(w, http.StatusNotFound, err.Error())
+		writeStoreErr(w, "expire device", err, http.StatusNotFound)
 		return
 	}
 	s.hub.Detach(body.NodeID)
@@ -530,7 +722,7 @@ func (s *Server) handleAdminNodeDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.DeleteNode(body.NodeID); err != nil {
-		writeErr(w, http.StatusNotFound, err.Error())
+		writeStoreErr(w, "remove device", err, http.StatusNotFound)
 		return
 	}
 	s.audit(r, "node_delete", "admin", body.NodeID, true)
@@ -557,19 +749,26 @@ func (s *Server) handleAdminMetrics(w http.ResponseWriter, r *http.Request) {
 		LoginsOK:     s.metrics.LoginsOK,
 		LoginsFailed: s.metrics.LoginsFailed,
 		RateLimited:  s.metrics.RateLimited,
+
+		PendingRefused: s.metrics.PendingRefused,
+		PendingExpired: s.metrics.PendingExpired,
 	}
 	s.metrics.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"started_at":       m.StartedAt,
-		"uptime_seconds":   int64(time.Since(m.StartedAt).Seconds()),
-		"joins_ok":         m.JoinsOK,
-		"joins_failed":     m.JoinsFailed,
-		"logins_ok":        m.LoginsOK,
-		"logins_failed":    m.LoginsFailed,
-		"rate_limited":     m.RateLimited,
-		"networks":         len(snap.Networks),
-		"nodes_approved":   approved,
-		"nodes_pending":    pending,
-		"nodes_online_now": len(s.hub.OnlineNodes()),
+		"started_at":     m.StartedAt,
+		"uptime_seconds": int64(time.Since(m.StartedAt).Seconds()),
+		"joins_ok":       m.JoinsOK,
+		"joins_failed":   m.JoinsFailed,
+		"logins_ok":      m.LoginsOK,
+		"logins_failed":  m.LoginsFailed,
+		"rate_limited":   m.RateLimited,
+		// Requests refused because their network's approval queue was full,
+		// and unanswered requests removed after the configured age.
+		"joins_refused_pending_full": m.PendingRefused,
+		"pending_expired":            m.PendingExpired,
+		"networks":                   len(snap.Networks),
+		"nodes_approved":             approved,
+		"nodes_pending":              pending,
+		"nodes_online_now":           len(s.hub.OnlineNodes()),
 	})
 }

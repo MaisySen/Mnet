@@ -45,6 +45,9 @@ type FileReceiver struct {
 	// Authorized checks current session access at storage boundaries. Nil keeps
 	// the receiver's existing explicit destination policy without an extra gate.
 	Authorized func() bool
+	// Quota bounds what Dir may hold across transfers and sessions. Nil keeps
+	// only the per-file MaxBytes limit.
+	Quota *ReceiveQuota
 }
 
 // Handle runs one incoming file stream to completion.
@@ -128,6 +131,22 @@ func (r FileReceiver) Handle(s Stream) {
 		return
 	}
 
+	// An approved export has its own per-file local decision and destination.
+	// Configured-directory reception is otherwise bounded only per file.
+	var reservation *receiveReservation
+	if r.Quota != nil && destination.export == nil {
+		var err error
+		if reservation, err = r.Quota.admit(destination.dir, offer.Size); err != nil {
+			if errors.Is(err, errReceiveQuota) {
+				refuse("receiver storage quota reached")
+			} else {
+				refuse("receiver storage unavailable")
+			}
+			return
+		}
+		// Registered before the staging file exists, so it runs after Abort.
+		defer reservation.release()
+	}
 	begin := r.beginStorage
 	if begin == nil {
 		begin = beginPathReceive
@@ -147,7 +166,14 @@ func (r FileReceiver) Handle(s Stream) {
 		}
 		return
 	}
-	defer storage.Abort()
+	staged := true
+	abort := func() {
+		if staged {
+			staged = false
+			storage.Abort()
+		}
+	}
+	defer abort()
 	if err = r.Mux.SendJSON(s.ID, PriBulk, FileAccept{OK: true}); err != nil {
 		return
 	}
@@ -192,6 +218,7 @@ func (r FileReceiver) Handle(s Stream) {
 		}
 		_, _ = h.Write(fr.Payload)
 		n += int64(written)
+		reservation.wrote(int64(written))
 		if written > 0 {
 			progressBy = time.Now().Add(idle)
 		}
@@ -215,6 +242,13 @@ func (r FileReceiver) Handle(s Stream) {
 	if err = storage.Publish(); err != nil {
 		ack(false, digest)
 		return
+	}
+	if reservation != nil {
+		// Drop the staging link and the reservation before the sender learns
+		// of completion, so its next offer is measured against the published
+		// file alone rather than against both.
+		abort()
+		reservation.release()
 	}
 	ack(true, digest)
 	if r.OnDone != nil && allowed() {
@@ -283,7 +317,7 @@ func SendFile(m *Mux, path string) error {
 		return fmt.Errorf("session: bad accept: %w", err)
 	}
 	if !accept.OK {
-		return fmt.Errorf("session: file refused: %s", accept.Reason)
+		return fmt.Errorf("session: file refused: %s", remoteReasonText(accept.Reason))
 	}
 	if accept.Offset < 0 || accept.Offset > st.Size() {
 		return fmt.Errorf("session: invalid receiver offset")

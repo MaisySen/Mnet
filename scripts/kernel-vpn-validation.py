@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -261,6 +262,27 @@ print(json.dumps(k))
         def subnet_ready():
             routes = json.loads(run('ip', '-n', spaces['a'], '-N', '-j', 'route', 'show', 'exact', '10.9.0.0/24'))
             return any(r.get('dev') == 'mnet0' and str(r.get('protocol')) == '242' for r in routes)
+        # A subnet a device offers reaches nobody until the owner approves it.
+        # The peer map is already in use (the mesh ping above), so an
+        # unapproved route would be installed by now if it were handed out.
+        if json.loads(run('ip', '-n', spaces['a'], '-N', '-j', 'route', 'show', 'exact', '10.9.0.0/24')):
+            raise RuntimeError('offered subnet was handed out before the owner approved it')
+        early = subprocess.run(ns('a', 'ping', '-c', '1', '-W', '1', '10.9.0.2'), capture_output=True, timeout=3)
+        if early.returncode == 0:
+            raise RuntimeError('unapproved subnet was reachable')
+        route_script = tmp / 'route.py'
+        route_script.write_text(r'''
+import http.cookiejar,json,sys,urllib.request
+from pathlib import Path
+jar=http.cookiejar.LWPCookieJar(str(Path(__file__).with_name('admin.cookies')))
+jar.load(ignore_discard=True)
+opener=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+node=next(n for n in json.loads(Path(sys.argv[1]).read_text())['nodes'].values() if n['name']=='b')
+req=urllib.request.Request('http://198.18.10.1:8080/admin/api/nodes/routes',json.dumps({'node_id':node['id'],'route':'10.9.0.0/24','approve':True}).encode(),{'Content-Type':'application/json'})
+json.load(opener.open(req,timeout=3))
+''')
+        run(*ns('c', sys.executable, route_script, tmp / 'control.json'))
+        print('PASS offered subnet is not installed or reachable until the owner approves it', flush=True)
         try:
             wait_for(subnet_ready, 'owned advertised subnet OS route')
         except RuntimeError:
@@ -575,9 +597,12 @@ jar.save(ignore_discard=True);os.chmod(jar.filename,0o600)
         print('PASS received 403 clears kernel VPN peers and denies mesh/LAN until approval; same identities recover', flush=True)
         # With the control/relay process dead, transfers cannot silently
         # succeed by falling back to the shared control-plane WebSocket.
+        # mnet-control stops in order when asked, so a clean exit is the
+        # expected end here; anything else means it died some other way.
         control.terminate()
-        if control.wait(timeout=5) == 0:
-            raise RuntimeError('fixture control unexpectedly exited cleanly')
+        stopped = control.wait(timeout=5)
+        if stopped not in (0, -signal.SIGTERM):
+            raise RuntimeError('fixture control ended with status %d when asked to stop' % stopped)
         print('PASS direct WireGuard UDP endpoints; control/relay process stopped', flush=True)
         ready = tmp / 'ready-lan'
         lan_server = start('d', [sys.executable, '-c', SERVER, '10.9.0.2', ready], 'lan-tcp')

@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"sync/atomic"
@@ -32,6 +33,13 @@ func CertificateKey(cert *x509.Certificate) string {
 	h := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
 	return hex.EncodeToString(h[:])
 }
+
+// ErrPeerNotAuthenticated marks a connection that ended before it proved the
+// pinned peer key: not TLS 1.3 with this protocol, no single certificate, or a
+// different key. Such a connection has reached neither the approval nor any
+// input backend, and says nothing about the pinned peer.
+var ErrPeerNotAuthenticated = errors.New("desk peer not authenticated")
+
 func authenticate(conn *tls.Conn, peer string) error {
 	if conn == nil || !digest(peer) {
 		return errors.New("desk TLS peer absent")
@@ -115,6 +123,21 @@ func NewApproval(binding Binding, layout *Compiled, live func() bool, create fun
 	return &Approval{binding: binding, layout: layout, live: live, create: create}, nil
 }
 
+// Authenticate completes the handshake and proves the approved primary's
+// pinned key on conn, within the wire deadline. It consumes nothing: the
+// approval stays unused and no backend is created, so a caller may discard a
+// connection that fails here and keep waiting for the pinned primary. Every
+// failure wraps ErrPeerNotAuthenticated. The caller keeps ownership of conn.
+func (a *Approval) Authenticate(conn *tls.Conn) error {
+	if conn == nil {
+		return fmt.Errorf("%w: desk TLS unavailable", ErrPeerNotAuthenticated)
+	}
+	if err := authenticate(conn, a.binding.Primary); err != nil {
+		return fmt.Errorf("%w: %w", ErrPeerNotAuthenticated, err)
+	}
+	return nil
+}
+
 // ServePair owns exactly this connection and releases its backend before it
 // returns or acknowledges stop. No video/text/file/clipboard stream exists.
 func (a *Approval) ServePair(conn *tls.Conn) (result error) {
@@ -122,7 +145,7 @@ func (a *Approval) ServePair(conn *tls.Conn) (result error) {
 		return errors.New("desk TLS unavailable")
 	}
 	defer conn.NetConn().Close()
-	if err := authenticate(conn, a.binding.Primary); err != nil {
+	if err := a.Authenticate(conn); err != nil {
 		return err
 	}
 	hello, err := readWire(conn)

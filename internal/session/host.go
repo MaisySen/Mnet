@@ -123,9 +123,12 @@ type HostOptions struct {
 	FileApprovalRequired bool
 	FileApproval         *FileApprovalGate
 	FileDir              string
-	OnChat               func(ChatMessage)
-	OnFile               func(string, int64)
-	Recorder             *Recorder
+	// FileQuota bounds what FileDir may hold across transfers and sessions.
+	// Nil keeps only the per-file limit; share one value between sessions.
+	FileQuota *ReceiveQuota
+	OnChat    func(ChatMessage)
+	OnFile    func(string, int64)
+	Recorder  *Recorder
 }
 
 func ServeHost(m *Mux, cap Capturer, inj Injector, fps int) *Host {
@@ -153,7 +156,7 @@ func ServeHostWithOptions(m *Mux, cap Capturer, inj Injector, fps int, opts Host
 	h.onChat = opts.OnChat
 	h.onFile = opts.OnFile
 	h.rec = opts.Recorder
-	h.Incoming = FileReceiver{Mux: m, Dir: opts.FileDir, RequireApproval: opts.FileApprovalRequired, Approval: opts.FileApproval, Authorized: h.allowed, OnDone: func(name string, size int64) {
+	h.Incoming = FileReceiver{Mux: m, Dir: opts.FileDir, RequireApproval: opts.FileApprovalRequired, Approval: opts.FileApproval, Quota: opts.FileQuota, Authorized: h.allowed, OnDone: func(name string, size int64) {
 		h.hmu.RLock()
 		f := h.onFile
 		h.hmu.RUnlock()

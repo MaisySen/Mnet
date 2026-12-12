@@ -24,9 +24,14 @@ const (
 	// MaxPacket bounds a single relayed datagram.
 	MaxPacket = 2048
 
+	// PingInterval is how often the hub pings every relay connection. A
+	// client that has heard nothing for well over this long has lost the
+	// path and should reconnect rather than wait for TCP to notice.
+	PingInterval = 45 * time.Second
+
 	writeWait = 10 * time.Second
 	pongWait  = 60 * time.Second
-	pingEvery = 45 * time.Second
+	pingEvery = PingInterval
 	// A short, bounded wait absorbs scheduler bursts without unbounded
 	// queues or holding the hub lock while a destination is slow.
 	forwardQueueWait = 100 * time.Millisecond
@@ -126,6 +131,16 @@ func (h *Hub) Attach(nodeID, pubkey string, ws *websocket.Conn, onPacket func(sr
 
 // AttachScoped isolates identical public keys and destinations by network.
 func (h *Hub) AttachScoped(nodeID, scope, pubkey string, ws *websocket.Conn, onPacket func(src, dst string, payload []byte)) {
+	h.AttachScopedChecked(nodeID, scope, pubkey, ws, nil, onPacket)
+}
+
+// AttachScopedChecked asks admitted once, after the connection is
+// registered and before it is pumped, and drops the connection when the
+// answer is no. The caller authorized the node before a network round trip
+// (the WebSocket upgrade). A node removed in that gap has already had Detach
+// run against nothing; because this check follows the registration, either
+// it or a later Detach always sees the connection.
+func (h *Hub) AttachScopedChecked(nodeID, scope, pubkey string, ws *websocket.Conn, admitted func() bool, onPacket func(src, dst string, payload []byte)) {
 	key := scope + "\x00" + pubkey
 	c := &conn{ws: ws, send: make(chan queuedPacket, 64), done: make(chan struct{}), nodeID: nodeID}
 	h.mu.Lock()
@@ -142,7 +157,6 @@ func (h *Hub) AttachScoped(nodeID, scope, pubkey string, ws *websocket.Conn, onP
 	h.mu.Unlock()
 
 	var writer sync.WaitGroup
-	writer.Add(1)
 	defer func() {
 		c.close()
 		writer.Wait()
@@ -155,6 +169,10 @@ func (h *Hub) AttachScoped(nodeID, scope, pubkey string, ws *websocket.Conn, onP
 		}
 		h.mu.Unlock()
 	}()
+	if admitted != nil && !admitted() {
+		return
+	}
+	writer.Add(1)
 	// Gorilla permits one concurrent data writer. Ping and data share
 	// this loop; closing the socket interrupts either a blocked read/write.
 	go func() {

@@ -5,6 +5,7 @@ from PIL import Image
 os.chdir(pathlib.Path(__file__).resolve().parent.parent)
 out=pathlib.Path(tempfile.mkdtemp(prefix='mnet-home.'));print(out,flush=True)
 subprocess.run(['go','build','-race','-o',str(out/'mnet'),'./cmd/mnet'],check=True)
+subprocess.run(['go','test','-race','-c','-o',str(out/'native.test'),'./cmd/mnet'],check=True)
 state=out/'state';state.mkdir(mode=0o700);token=secrets.token_hex(32);(state/'local-api-token').write_text(token);(state/'local-api-token').chmod(0o600)
 class Server(socketserver.ThreadingMixIn,socketserver.UnixStreamServer):daemon_threads=True
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -35,13 +36,22 @@ def window(pattern):
  return result.stdout.strip().splitlines()[-1] if result.returncode==0 and result.stdout.strip() else None
 def action(*args):subprocess.run(['xdotool',*args],env=env,check=True)
 def screenshot(wid,name):
- path=out/(name+'.png');subprocess.run(['import','-display',env['DISPLAY'],'-window',wid,str(path)],check=True);image=Image.open(path).convert('RGB');assert image.size==(900,560);assert image.getpixel((20,110))==(28,42,59);assert image.getpixel((680,486))==(48,71,97);return path
+ path=out/(name+'.png');subprocess.run(['import','-display',env['DISPLAY'],'-window',wid,str(path)],check=True);image=Image.open(path).convert('RGB');assert image.size==(900,560)
+ # No wait and no retry: a home window that has its name has already shown
+ # its finished picture, and repaints replace that picture in one request.
+ card,close=image.getpixel((20,110)),image.getpixel((680,486))
+ assert card==(28,42,59) and close==(48,71,97),'named home window shown unfinished in '+name+': card pixel '+str(card)+', Close pixel '+str(close)
+ return path
 def launch(with_layout=False):
  global client
  with (out/'client.log').open('w') as log:client=subprocess.Popen([str(out/'mnet'),'--state',str(state),'open',*(['--layout',str(layout)] if with_layout else [])],env=env,stdout=log,stderr=log)
 try:
  with (out/'display').open('w') as fd,(out/'x.log').open('w') as log:x=subprocess.Popen(['Xvfb','-noreset','-nolisten','tcp','-displayfd',str(fd.fileno()),'-screen','0','1024x768x24'],pass_fds=(fd.fileno(),),stdout=log,stderr=log)
  env['DISPLAY']=':'+poll(lambda:(out/'display').read_text().strip(),'display')
+ # The paint ordering itself, watched from a second X connection: the home is
+ # complete when first named, and no native tool window shows an unfinished
+ # picture while repainting.
+ subprocess.run([str(out/'native.test'),'-test.run=^TestNativeHomeWindowIsNeverSeenUnfinished$|^TestNativeToolWindowsRepaintWithoutShowingUnfinishedPictures$','-test.timeout=60s'],env=env|{'MNET_NATIVE_PAINT_X11_TEST':'1'},check=True)
  launch();home=poll(lambda:window('^Mnet: three tools'),'home');screenshot(home,'home');assert not server.reads
  action('windowfocus',home,'mousemove','--window',home,'100','370','click','1');time.sleep(.1);assert not server.reads and window('^Mnet: three tools'),'disabled layout activated'
  # Every transition closes and joins the prior home. A child Escape returns a

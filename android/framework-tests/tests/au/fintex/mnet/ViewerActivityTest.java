@@ -24,6 +24,53 @@ public class ViewerActivityTest {
   android.view.MotionEvent e=android.view.MotionEvent.obtain(1,2,action,x,y,0);
   screen.dispatchTouchEvent(e);e.recycle();
  }
+ private static String pageText(android.app.Activity a){
+  StringBuilder out=new StringBuilder();collect(a.findViewById(android.R.id.content),out);return out.toString();
+ }
+ private static void collect(View v,StringBuilder out){
+  if(v instanceof android.widget.TextView)out.append(((android.widget.TextView)v).getText()).append('\n');
+  if(v instanceof android.view.ViewGroup){android.view.ViewGroup g=(android.view.ViewGroup)v;for(int i=0;i<g.getChildCount();i++)collect(g.getChildAt(i),out);}
+ }
+ // People know a device by its name. The address is shown only when no name came with it.
+ @Test public void viewerNamesTheDeviceWhenItWasChosenFromTheList() throws Exception {
+  MnetVpnService.node=null;
+  ActivityController<ViewerActivity> named=Robolectric.buildActivity(ViewerActivity.class,new Intent().putExtra("peer_ip","100.64.0.7").putExtra("peer_name","office-laptop")).create().start().resume();
+  try{
+   String page=pageText(named.get());
+   assertTrue(page,page.contains("office-laptop\n"));assertFalse("the address is shown beside the name: "+page,page.contains("100.64.0.7"));
+  }finally{named.pause().stop().destroy();}
+  for(String noName:new String[]{null,""," "}){
+   Intent intent=new Intent().putExtra("peer_ip","100.64.0.7");if(noName!=null)intent.putExtra("peer_name",noName);
+   ActivityController<ViewerActivity> typed=Robolectric.buildActivity(ViewerActivity.class,intent).create().start().resume();
+   try{assertTrue(pageText(typed.get()),pageText(typed.get()).contains("100.64.0.7\n"));}finally{typed.pause().stop().destroy();}
+  }
+ }
+ // The manifest keeps this Activity across rotation and window resizing (source-checked by
+ // check-android-viewer-lifecycle.py). Recreating it would end the session and ask the host again.
+ @Test public void rotationKeepsTheSessionAndRefitsThePicture() throws Exception {
+  mobile.SessionViewer viewer=new mobile.SessionViewer();
+  MnetVpnService.node=new mobile.Node(){@Override public mobile.SessionViewer connectSessionWithControl(String peer,mobile.ViewerCallbacks cb,mobile.ControlCallbacks control){return viewer;}};
+  ActivityController<ViewerActivity> controller=Robolectric.buildActivity(ViewerActivity.class,new Intent().putExtra("peer_ip","100.64.0.2")).create().start().resume();
+  try {
+   ViewerActivity activity=controller.get();
+   java.lang.reflect.Field screenField=ViewerActivity.class.getDeclaredField("screen");screenField.setAccessible(true);
+   View picture=(View)((ImageView)screenField.get(activity)).getParent();
+   java.lang.reflect.Field gateField=ViewerActivity.class.getDeclaredField("viewers");gateField.setAccessible(true);
+   @SuppressWarnings("unchecked") ViewerGate<mobile.SessionViewer> gate=(ViewerGate<mobile.SessionViewer>)gateField.get(activity);
+   long publishedBy=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+   while(gate.current()==null&&System.nanoTime()<publishedBy){Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();Thread.sleep(1);}
+   assertSame(viewer,gate.current());
+   android.content.res.Configuration landscape=new android.content.res.Configuration(activity.getResources().getConfiguration());
+   landscape.orientation=android.content.res.Configuration.ORIENTATION_LANDSCAPE;landscape.screenWidthDp=740;landscape.screenHeightDp=360;
+   activity.onConfigurationChanged(landscape);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertEquals("picture kept its portrait height in a 360dp-high window",AppUi.dp(activity,200),picture.getLayoutParams().height);
+   android.content.res.Configuration tall=new android.content.res.Configuration(landscape);
+   tall.orientation=android.content.res.Configuration.ORIENTATION_PORTRAIT;tall.screenWidthDp=360;tall.screenHeightDp=800;
+   activity.onConfigurationChanged(tall);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertEquals(AppUi.dp(activity,416),picture.getLayoutParams().height);
+   assertSame("session must survive the change",viewer,gate.current());assertFalse(viewer.closed);
+  } finally {controller.pause().stop().destroy();MnetVpnService.node=null;}
+ }
  @Test public void completedMotionEventInjectsOnceAndCancelDragDoNot() throws Exception {
   mobile.SessionViewer viewer=new mobile.SessionViewer();
   java.util.concurrent.atomic.AtomicReference<mobile.ViewerCallbacks> callbacks=new java.util.concurrent.atomic.AtomicReference<>();

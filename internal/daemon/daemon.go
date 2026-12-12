@@ -8,11 +8,14 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.zx2c4.com/wireguard/device"
@@ -75,6 +78,26 @@ type Daemon struct {
 	serving  *ifacectl.Serving
 	cancel   context.CancelFunc
 
+	// meshAddr is the address the interface and DNS listener were given.
+	// Protected by applyMu.
+	meshAddr string
+
+	// retry is the start that is still being attempted, if any.
+	// Protected by mu. retryDelay replaces its backoff in tests.
+	retry      *startRetry
+	retryDelay func(failures int) time.Duration
+
+	// net is the running start's network-change feed; nil while stopped.
+	// netSettle and netWatch replace its settle time and its platform
+	// source in tests.
+	net       atomic.Pointer[netChanges]
+	netSettle time.Duration
+	netWatch  func(ctx context.Context, w *addressWatch, changed func())
+
+	// rejoinDenied: this running node's own approval request was denied.
+	// Protected by joinMu.
+	rejoinDenied bool
+
 	mapChanged  chan struct{} // wake local authorization-expiry guard
 	lastMap     *netmap.Map
 	approvalURL string
@@ -88,6 +111,8 @@ type Daemon struct {
 	stunMu     sync.Mutex
 	stunTx     map[stun.TxID]time.Time
 	stunResult string
+	// endpoints paces endpoint reports. Only the endpoint loop uses it.
+	endpoints endpointReports
 }
 
 // New makes a stopped daemon.
@@ -128,6 +153,18 @@ func (d *Daemon) State() State {
 // useExit is a peer name or mesh IP to send internet traffic through.
 // Persists; takes effect on the next Up.
 func (d *Daemon) SetRouting(advertiseExit bool, routes []string, useExit string) error {
+	return d.setRouting(advertiseExit, routes, useExit, false)
+}
+
+// RequestRouting is SetRouting for roles a person asks for with a start
+// (mnetd flags, a local API Up). Roles that Up would refuse are refused here
+// and not saved: a saved unsupported role fails every later start until it
+// is reset, for something the person asked for once and never got.
+func (d *Daemon) RequestRouting(advertiseExit bool, routes []string, useExit string) error {
+	return d.setRouting(advertiseExit, routes, useExit, true)
+}
+
+func (d *Daemon) setRouting(advertiseExit bool, routes []string, useExit string, startable bool) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.closed {
@@ -135,6 +172,9 @@ func (d *Daemon) SetRouting(advertiseExit bool, routes []string, useExit string)
 	}
 	if d.status != "down" {
 		return fmt.Errorf("routing changes apply while down; node is %s", d.status)
+	}
+	if startable && d.unsupportedRouting(advertiseExit, routes, useExit) {
+		return errors.New(unsupportedRoutingText + "; the requested routing roles were not saved, start without them for mesh-only mode")
 	}
 	previousExit, previousRoutes, previousUse := d.state.ExitNode, d.state.AdvertiseRoutes, d.state.UseExitNode
 	d.state.ExitNode = advertiseExit
@@ -147,14 +187,27 @@ func (d *Daemon) SetRouting(advertiseExit bool, routes []string, useExit string)
 	return nil
 }
 
+const unsupportedRoutingText = "exit routing and non-Linux/mobile subnet serving are not supported (managed Linux serves private IPv4 subnets only)"
+
+// unsupportedRouting is the one rule for roles this build cannot start with.
+func (d *Daemon) unsupportedRouting(advertiseExit bool, routes []string, useExit string) bool {
+	return useExit != "" || advertiseExit || (len(routes) > 0 && (!d.cfg.ManagedIface || runtime.GOOS != "linux"))
+}
+
 // checkStartupRoutingLocked rejects unsupported roles before enrollment or
-// host changes. The caller holds d.mu.
+// host changes. The caller holds d.mu. Only roles saved by an earlier
+// version or by SetRouting reach it, so it names the way to clear them.
 func (d *Daemon) checkStartupRoutingLocked() error {
-	if d.state.UseExitNode != "" || d.state.ExitNode || (len(d.state.AdvertiseRoutes) > 0 && (!d.cfg.ManagedIface || runtime.GOOS != "linux")) {
-		return fmt.Errorf("exit routing and non-Linux/mobile subnet serving are not supported; use mesh-only mode or managed Linux private IPv4 subnets")
+	if d.unsupportedRouting(d.state.ExitNode, d.state.AdvertiseRoutes, d.state.UseExitNode) {
+		return errors.New(unsupportedRoutingText + "; the saved routing roles ask for them, clear them with `mnet up --reset-routing` (in the mobile app, clear the exit node) to start in mesh-only mode")
 	}
 	return nil
 }
+
+// alreadyStartedError refuses Up because an earlier attempt owns the node.
+type alreadyStartedError struct{ status string }
+
+func (e alreadyStartedError) Error() string { return "already " + e.status }
 
 // Up brings the mesh up. server, network and authKey are only needed on the
 // first join; after that the saved state is enough.
@@ -177,8 +230,9 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 		return fmt.Errorf("node is closed")
 	}
 	if d.status != "down" {
+		started := alreadyStartedError{status: d.status}
 		d.mu.Unlock()
-		return fmt.Errorf("already %s", d.status)
+		return started
 	}
 	// Publish cancellation with startup admission, before disk or control I/O.
 	ctx, cancel := context.WithCancel(context.Background())
@@ -234,15 +288,14 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 			d.state.NodeName = nodeName
 		}
 		if d.state.Server == "" || d.state.Network == "" {
-			return fmt.Errorf("need --server and --network for the first join")
+			return fmt.Errorf("need an invite link (or --server and --network) for the first join")
 		}
 		if d.state.NodeName == "" {
 			host, _ := os.Hostname()
-			if host == "" {
-				host = "node"
-			}
-			d.state.NodeName = host
+			d.state.NodeName = defaultJoinName(host)
 		}
+		// Also repairs a name saved by an earlier attempt that was refused.
+		d.state.NodeName = joinName(d.state.NodeName)
 		if err := d.state.Save(d.cfg.StateDir); err != nil {
 			return err
 		}
@@ -268,6 +321,9 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 	}
 
 	if err := d.startDevice(); err != nil {
+		// A device that was created but not configured or brought up is
+		// already closed. Do not leave it installed behind a down status.
+		d.stopDevice()
 		d.setDown()
 		cancel()
 		return err
@@ -291,6 +347,9 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 			cancel()
 			return fmt.Errorf("configure interface: %w (need root or admin?)", err)
 		}
+		d.applyMu.Lock()
+		d.meshAddr = m.Self.IPv4
+		d.applyMu.Unlock()
 	}
 	if d.cfg.ManagedIface && runtime.GOOS == "linux" {
 		d.subnets = ifacectl.NewSubnetRoutes(d.cfg.IfName)
@@ -356,12 +415,77 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 	}
 	d.mu.Unlock()
 
-	for _, loop := range []func(context.Context){d.mapLoop, d.endpointLoop, d.pathLoop, d.relayLoop, d.expiryLoop} {
+	for _, loop := range append(d.watchNetworkChanges(), d.mapLoop, d.endpointLoop, d.pathLoop, d.relayLoop, d.expiryLoop) {
 		d.loops.Add(1)
 		go func(f func(context.Context)) { defer d.loops.Done(); f(ctx) }(loop)
 	}
 	return nil
 }
+
+// watchNetworkChanges installs this start's network-change feed and returns
+// the loops that drive it. The other loops subscribe when they start.
+func (d *Daemon) watchNetworkChanges() []func(context.Context) {
+	settle, watch := d.netSettle, d.netWatch
+	if settle == 0 {
+		settle = networkSettle
+	}
+	if watch == nil {
+		watch = watchNetwork
+	}
+	changes := newNetChanges(settle)
+	addresses := &addressWatch{read: func() ([]string, error) {
+		meshIP := ""
+		if m := d.currentMap(); m != nil {
+			meshIP = m.Self.IPv4
+		}
+		return underlayAddresses(meshIP)
+	}}
+	changes.before = func() {
+		log.Printf("mnetd: network changed; reconnecting to the control plane and the relay")
+		// The addresses as they are now are the ones recovered onto: the
+		// daemon's own later look must not report this change again.
+		addresses.rebase()
+		// Before any loop asks again: kept connections to the control
+		// plane were opened from the old address.
+		if cc := d.client(); cc != nil {
+			cc.ResetConnections()
+		}
+	}
+	d.net.Store(changes)
+	return []func(context.Context){
+		changes.run,
+		func(ctx context.Context) { watch(ctx, addresses, changes.signal) },
+	}
+}
+
+// approvalPoll is how often a device waiting for approval asks for the answer.
+var approvalPoll = 3 * time.Second
+
+// rejoinPause is the wait after a re-join that failed.
+var rejoinPause = func(err error) time.Duration { return askedWait(err, 10*time.Second) }
+
+// controlWaitCap bounds a wait the control plane asks for with Retry-After.
+// The header comes from the network and must not park a device for a day.
+const controlWaitCap = 10 * time.Minute
+
+// askedWait is the caller's own wait, or the longer one the control plane
+// asked for with the reply that produced err, up to controlWaitCap.
+func askedWait(err error, own time.Duration) time.Duration {
+	asked := controlclient.RetryAfter(err)
+	if asked > controlWaitCap {
+		asked = controlWaitCap
+	}
+	if asked > own {
+		return asked
+	}
+	return own
+}
+
+// rejoinError prefixes a failed re-join in status until one succeeds.
+const rejoinError = "rejoin: "
+
+// errApprovalDenied ends an approval wait whose pending request no longer exists.
+var errApprovalDenied = errors.New("approval request was denied or removed on the control plane; start again to submit a new request")
 
 // join registers and waits for approval when needed.
 // postJoin sends one join request.
@@ -380,12 +504,21 @@ func (d *Daemon) postJoin(ctx context.Context, authKey string) (*netmap.JoinResp
 func (d *Daemon) join(ctx context.Context, authKey string) error {
 	d.joinMu.Lock()
 	defer d.joinMu.Unlock()
+	d.rejoinDenied = false // a new start may ask for approval again
 	return d.joinLocked(ctx, authKey)
 }
 
 // joinLocked joins with joinMu already held (rejoin's path).
 func (d *Daemon) joinLocked(ctx context.Context, authKey string) error {
 	resp, err := d.postJoin(ctx, authKey)
+	if errors.Is(err, controlclient.ErrUnauthorized) && d.replaceUnenrolledKey() {
+		// The control plane holds a device with this device's key and wants
+		// the credential it issued for it. This device has none: an earlier
+		// join reached the server and its answer was lost on the way back.
+		// That key pair can never be used again, so join as a new device.
+		log.Printf("mnetd: the control plane already holds this device's key from a join whose answer never arrived; joining again with a new key")
+		resp, err = d.postJoin(ctx, authKey)
+	}
 	if err != nil && authKey != "" && d.state.NodeID != "" {
 		// One-time auth keys are consumed by the first join (Prepare on
 		// mobile), so the re-join in Up comes back 403. A node the
@@ -397,6 +530,7 @@ func (d *Daemon) joinLocked(ctx context.Context, authKey string) error {
 	if err != nil {
 		return fmt.Errorf("join: %w", err)
 	}
+	d.clearErr(rejoinError) // the request was accepted; approval may still follow
 	d.mu.Lock()
 	d.state.NodeID = resp.NodeID
 	d.state.NodeToken = resp.NodeToken
@@ -421,20 +555,50 @@ func (d *Daemon) joinLocked(ctx context.Context, authKey string) error {
 	d.approvalURL = resp.ApprovalURL
 	d.mu.Unlock()
 	log.Printf("mnetd: waiting for approval; open the approval URL from local status")
+	pause := approvalPoll
 	for {
-		select {
-		case <-ctx.Done():
+		waitContext(ctx, pause)
+		if ctx.Err() != nil {
 			return ctx.Err()
-		case <-time.After(3 * time.Second):
 		}
+		pause = approvalPoll
 		st, err := (&controlclient.Client{Base: d.state.Server}).JoinStatus(ctx, resp.NodeID, resp.NodeToken)
+		if errors.Is(err, controlclient.ErrUnauthorized) {
+			// Deny deletes the pending request: its link is dead and no later
+			// poll can succeed. Transient failures below keep waiting.
+			d.mu.Lock()
+			d.approvalURL = ""
+			d.mu.Unlock()
+			return errApprovalDenied
+		}
 		if err != nil {
+			// A poll the control plane deferred names its own wait.
+			pause = askedWait(err, approvalPoll)
 			continue
 		}
 		if st.Approved {
 			return nil
 		}
 	}
+}
+
+// replaceUnenrolledKey gives a device that holds no control-plane credential
+// a new key pair, and reports whether it did. Nothing was ever issued for
+// the old pair to this device, so nothing is lost with it. An enrolled
+// device keeps its pair: its credential belongs to that key.
+func (d *Daemon) replaceUnenrolledKey() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.state.NodeID != "" || d.state.NodeToken != "" || d.state.PrivateKey == "" {
+		return false
+	}
+	private, public := d.state.PrivateKey, d.state.PublicKey
+	d.state.PrivateKey, d.state.PublicKey = "", ""
+	if err := d.state.EnsureKey(d.cfg.StateDir); err != nil {
+		d.state.PrivateKey, d.state.PublicKey = private, public
+		return false
+	}
+	return true
 }
 
 // client returns the current control-plane client. join swaps it
@@ -445,23 +609,58 @@ func (d *Daemon) client() *controlclient.Client {
 	return d.cc
 }
 
-// rejoin registers the node again after the control plane forgot it
-// (state wipe on the server, deleted node). Uses the saved auth key.
-func (d *Daemon) rejoin(ctx context.Context) {
+// rejoin registers the node again after the control plane stopped
+// authorizing it: forgotten (state wipe on the server, deleted node) or
+// expired. A saved auth key renews by itself. Without one, the saved node
+// credential still submits a fresh approval request, which is the only way an
+// expired dashboard-approved device can be approved again.
+//
+// refused is the client whose request was turned away. The map poll and the
+// relay connection each notice the same loss; the loop that arrives after
+// the other already replaced that client has nothing left to answer, and
+// must not withdraw the map the replacement identity was given.
+func (d *Daemon) rejoin(ctx context.Context, refused *controlclient.Client) {
 	d.joinMu.Lock()
 	defer d.joinMu.Unlock()
-	if d.state.AuthKey == "" {
-		log.Printf("mnetd: control plane no longer knows this node and no auth key is saved; re-run `mnetd -up -auth-key ...`")
+	if d.client() != refused {
+		return
+	}
+	// Revocation must stop existing dataplane authorization before waiting
+	// for a fresh join/approval.
+	d.denyMap(&netmap.Map{})
+	if d.rejoinDenied {
+		// The request this running node submitted was denied. Do not submit
+		// another on every unauthorized poll; the next Up starts over.
 		waitContext(ctx, 30*time.Second)
 		return
 	}
-	log.Printf("mnetd: control plane no longer knows this node; re-joining")
+	log.Printf("mnetd: control plane no longer authorizes this node; re-joining")
 	// Keep the credential for an expired but still-known identity.
 	// A deleted identity can enroll anew using the saved valid auth key.
 	if err := d.joinLocked(ctx, d.state.AuthKey); err != nil {
-		log.Printf("mnetd: rejoin: %v", err)
-		waitContext(ctx, 10*time.Second)
+		if errors.Is(err, errApprovalDenied) {
+			d.rejoinDenied = true
+			d.setErr(fmt.Errorf(rejoinError+"%w", err))
+			return
+		}
+		if ctx.Err() != nil {
+			return // Down canceled the re-join; that is not a failure to show
+		}
+		// The node is running without authorization. Say why it cannot get
+		// it back; the control plane's reason names what the user can do.
+		d.setErr(fmt.Errorf(rejoinError+"%w", err))
+		waitContext(ctx, rejoinPause(err))
 	}
+}
+
+// clearErr stops showing a recurring operation's own earlier failure once it
+// recovered. Any other operation's error stays.
+func (d *Daemon) clearErr(prefix string) {
+	d.mu.Lock()
+	if strings.HasPrefix(d.lastErr, prefix) {
+		d.lastErr = ""
+	}
+	d.mu.Unlock()
 }
 
 func (d *Daemon) startDevice() error {
@@ -554,10 +753,13 @@ func (d *Daemon) stopDevice() {
 		d.dev.Close()
 		d.dev = nil
 	}
+	// The device owned and closed both; the next start installs its own.
+	d.tun, d.bind = nil, nil
 	if d.dns != nil {
 		d.dns.Close()
 		d.dns = nil
 	}
+	d.meshAddr = ""
 	d.localDNS = nil
 }
 
@@ -573,23 +775,36 @@ func (d *Daemon) Close() {
 
 // Down tears the mesh down.
 func (d *Daemon) Down() {
+	d.retire()
+	d.lifecycleMu.Lock()
+	defer d.lifecycleMu.Unlock()
+	d.stopLocked()
+}
+
+// retire ends every start that is queued, running or waiting to be tried
+// again, without waiting for it. The caller takes lifecycleMu next.
+func (d *Daemon) retire() {
 	d.mu.Lock()
 	d.stopGeneration++
+	d.endStartRetryLocked()
 	cancel := d.cancel
 	d.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
-	d.lifecycleMu.Lock()
-	defer d.lifecycleMu.Unlock()
-	// Up may have published its cancellation function after the first read.
+}
+
+// stopLocked stops the running mesh. Requires lifecycleMu, after retire.
+func (d *Daemon) stopLocked() {
+	// Up may have published its cancellation function after retire read it.
 	d.mu.Lock()
-	cancel = d.cancel
+	cancel := d.cancel
 	d.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
 	d.loops.Wait()
+	d.net.Store(nil)
 	d.stopDevice()
 	d.setDown()
 }

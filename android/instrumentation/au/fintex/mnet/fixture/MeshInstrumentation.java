@@ -363,17 +363,17 @@ public class MeshInstrumentation extends Instrumentation {
         pulseStopped.set(true);SystemClock.sleep(700);
         if(au.fintex.mnet.HostSessionService.controlAllowed()||remoteTapped.get())throw new IllegalStateException("view consent granted input");
         await(()->"pending".equals(new org.json.JSONObject(au.fintex.mnet.MnetVpnService.currentNode().sessionControlStatus()).optString("state")),"screen-control-request");
-        await(()->{AccessibilityNodeInfo root=getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getRootInActiveWindow();return root!=null&&clickText(root,"Remote control");},"screen-control-decline-open");
+        await(()->{AccessibilityNodeInfo root=getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getRootInActiveWindow();return root!=null&&clickText(root,"Review remote control");},"screen-control-decline-open");
         await(()->{AccessibilityNodeInfo root=getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getRootInActiveWindow();return root!=null&&clickText(root,"View only");},"screen-control-decline");
         SystemClock.sleep(700);
         if(au.fintex.mnet.HostSessionService.controlAllowed()||remoteTapped.get())throw new IllegalStateException("decline allowed input");
         await(()->"pending".equals(new org.json.JSONObject(au.fintex.mnet.MnetVpnService.currentNode().sessionControlStatus()).optString("state")),"screen-control-new-request");
-        await(()->{AccessibilityNodeInfo root=getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getRootInActiveWindow();return root!=null&&clickText(root,"Remote control");},"screen-control-open");
+        await(()->{AccessibilityNodeInfo root=getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getRootInActiveWindow();return root!=null&&clickText(root,"Review remote control");},"screen-control-open");
         stage="screen-control-approval";
         AccessibilityNodeInfo controlDialog=captureSettledDialog("Allow remote control?","fixture-consent.png","Allow control","View only");
         if(!clickText(controlDialog,"Allow control"))throw new IllegalStateException("control approval unavailable");
         await(remoteTapped::get, "remote-mesh-gesture-click");
-        await(()->{AccessibilityNodeInfo root=getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getRootInActiveWindow();return root!=null&&clickText(root,"Remote control");},"screen-control-revoke-open");
+        await(()->{AccessibilityNodeInfo root=getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getRootInActiveWindow();return root!=null&&clickText(root,"Review remote control");},"screen-control-revoke-open");
         AccessibilityNodeInfo revokeDialog=captureSettledDialog("Revoke remote control?","fixture-consent.png","Revoke control","Keep control");
         if(au.fintex.mnet.HostSessionService.controlAllowed())throw new IllegalStateException("input remained active in host controls");
         checkpoint("screen-control-revoke");
@@ -407,11 +407,12 @@ public class MeshInstrumentation extends Instrumentation {
                 return clickText(root, "Close");
             }, "privacy-support-close");
             // startActivitySync may return before the first display traversal.
-            // Wait for a laid-out field, then let SurfaceFlinger present it.
+            // Wait for the laid-out main button, then let SurfaceFlinger present
+            // it. The manual form's fields stay closed under Advanced.
             await(() -> {
                 java.util.concurrent.atomic.AtomicBoolean drawn = new java.util.concurrent.atomic.AtomicBoolean();
                 runOnMainSync(() -> {
-                    android.view.View field = activity.findViewById(R.id.server_url);
+                    android.view.View field = activity.findViewById(R.id.connect_button);
                     drawn.set(field != null && field.isShown() && field.getWidth() > 0 && field.getHeight() > 0);
                 });
                 return drawn.get();
@@ -429,7 +430,14 @@ public class MeshInstrumentation extends Instrumentation {
             try (FileOutputStream file = new FileOutputStream(new File(getTargetContext().getFilesDir(), "fixture-launch.png"))) {
                 if (launchImage == null || !launchImage.compress(Bitmap.CompressFormat.PNG, 100, file)) throw new IOException("screenshot unavailable");
             }
-            // Exercise decline before any enrollment values enter the UI.
+            // This fixture does not drive Android's notification-permission prompt.
+            // Mark it as already asked so it cannot cover the consent dialogs below.
+            getTargetContext().getSharedPreferences("mnet", 0).edit().putBoolean("notifications_asked", true).commit();
+            // Exercise decline before the enrollment key enters the UI. With no
+            // server or network the main button opens the invite field, so name
+            // those two first: neither is a secret.
+            set(R.id.server_url, options.getString("server"));
+            set(R.id.network_name, "android-emulator");
             click(R.id.connect_button);
             vpnDisclosure(false, true);
             await(() -> {
@@ -439,11 +447,8 @@ public class MeshInstrumentation extends Instrumentation {
                         && MnetVpnService.currentNode() == null
                         && !getTargetContext().getSharedPreferences("mnet", 0).getBoolean("vpn_disclosure_v1", false);
             }, "vpn-disclosure-decline-stays-off");
-            set(R.id.server_url, options.getString("server"));
-            set(R.id.network_name, "android-emulator");
             set(R.id.auth_key, options.getString("key"));
             set(R.id.device_name, "android-emulator");
-            set(R.id.exit_node, "");
             click(R.id.connect_button);
             vpnDisclosure(true, false);
             vpnConsent();
@@ -456,6 +461,8 @@ public class MeshInstrumentation extends Instrumentation {
             // A new actual worker/Node must recover saved identity after stop.
             await(() -> { for (Thread thread : Thread.getAllStackTraces().keySet()) if ("mnet-vpn".equals(thread.getName()) && thread.isAlive()) return false; return true; }, "worker-exit-before-reconnect");
             waitForIdleSync();
+            // The app ignores a second toggle tap within its double-tap guard.
+            SystemClock.sleep(1000);
             click(R.id.connect_button);
             vpnConsent();
             await(this::up, "reconnect-vpn-up");

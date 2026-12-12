@@ -314,7 +314,10 @@ func (b *Bind) ParseEndpoint(s string) (conn.Endpoint, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &conn.StdNetEndpoint{AddrPort: ua.AddrPort()}, nil
+	// The resolver returns IPv4 in its 16-byte form. Keep the IPv4 identity
+	// so device state and status print a.b.c.d:port, as for received packets.
+	ap := ua.AddrPort()
+	return &conn.StdNetEndpoint{AddrPort: netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())}, nil
 }
 
 // BatchSize is one: every receive call returns a single packet.

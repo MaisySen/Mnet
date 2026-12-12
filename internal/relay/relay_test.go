@@ -209,3 +209,72 @@ func TestSlowDestinationDoesNotHoldHubLock(t *testing.T) {
 	close(a.done)
 	<-done
 }
+
+// The admission check runs after the connection is registered, so a Detach
+// that ran too early is made up for. A refused connection is closed, never
+// listed as online, and an admitted one behaves exactly as before.
+func TestAttachScopedCheckedDropsAnUnadmittedConnection(t *testing.T) {
+	h := NewHub()
+	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	admit := make(chan bool, 1)
+	registered := make(chan bool, 1)
+	returned := make(chan struct{}, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		h.AttachScopedChecked("node", "net", key, ws, func() bool {
+			registered <- h.OnlineNodes()["node"]
+			return <-admit
+		}, nil)
+		returned <- struct{}{}
+	}))
+	defer srv.Close()
+	dial := func() *websocket.Conn {
+		t.Helper()
+		c, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	refused := dial()
+	defer refused.Close()
+	if !<-registered {
+		t.Fatal("admission was asked before the connection was registered, so an early Detach could be missed")
+	}
+	admit <- false
+	select {
+	case <-returned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("unadmitted connection kept being served")
+	}
+	if h.OnlineNodes()["node"] || len(h.OnlineMap()) != 0 {
+		t.Fatal("unadmitted connection listed as online")
+	}
+	refused.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := refused.ReadMessage(); err == nil {
+		t.Fatal("unadmitted connection delivered a message")
+	} else if timeout, ok := err.(interface{ Timeout() bool }); ok && timeout.Timeout() {
+		t.Fatal("unadmitted connection left open")
+	}
+	admitted := dial()
+	defer admitted.Close()
+	<-registered
+	admit <- true
+	deadline := time.Now().Add(2 * time.Second)
+	for !h.ForwardScoped("net", key, key, []byte("packet")) {
+		if time.Now().After(deadline) {
+			t.Fatal("admitted connection does not receive traffic")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	admitted.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, payload, err := admitted.ReadMessage(); err != nil || !bytes.HasSuffix(payload, []byte("packet")) {
+		t.Fatalf("admitted connection: %q %v", payload, err)
+	}
+	if !h.OnlineNodes()["node"] {
+		t.Fatal("admitted connection not listed as online")
+	}
+}

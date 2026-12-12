@@ -7,14 +7,26 @@ public class Node {
  public void start(long fd,String server,String network,String name,String key){}
  public String status(){statusReads++;return "{\"status\":\"up\",\"dns_ready\":true,\"ipv4\":\"100.64.0.2\"}";}
  public void close(){closed=true;}
+ // mobile/failure.go: why the last prepare/start failed, empty after a success.
+ public volatile String failureCode="";
+ public String lastFailureCode(){return failureCode;}
  public void startSessionHost(HostCallbacks c){}
  public void startSessionHostWithControl(HostCallbacks c,ControlCallbacks control){}
  public String wireSession="fixture-session",wireRequest="fixture-request",wireState="unavailable";public long wireRevision=1;
  public String sessionControlStatus(){return "{\"session\":\""+wireSession+"\",\"request\":\""+wireRequest+"\",\"revision\":"+wireRevision+",\"state\":\""+wireState+"\"}";}
  public void decideSessionControl(String session,String request,boolean allow){if(!wireSession.equals(session)||!wireRequest.equals(request)||!(wireState.equals("pending")||wireState.equals("paused")))throw new IllegalStateException();wireState=allow?"allowed":"declined";wireRevision++;}
- public void pauseSessionControl(String session,String request){if(!wireState.equals("allowed"))throw new IllegalStateException();wireState="paused";wireRevision++;}
- public void revokeSessionControl(String session,String request){wireState="revoked";wireRevision++;}
- public void stopSessionHost(){}
+ // mobile/session.go hostControlFor: every decision names the request it is for, and an older one is refused.
+ private void current(String session,String request){if(!wireSession.equals(session)||!wireRequest.equals(request))throw new IllegalStateException("stale control decision");}
+ public void pauseSessionControl(String session,String request){current(session,request);if(!wireState.equals("allowed"))throw new IllegalStateException();wireState="paused";wireRevision++;}
+ public void revokeSessionControl(String session,String request){current(session,request);wireState="revoked";wireRevision++;}
+ // mobile/mobile.go: Leave stops the node, tells the server and deletes the saved identity. It throws only if the identity could not be removed.
+ public volatile int leaves;
+ public void leave()throws Exception{leaves++;}
+ // Cheap, any thread, nothing when not running.
+ public volatile int networkChanges;
+ public void networkChanged(){networkChanges++;}
+ public volatile int hostStops;
+ public void stopSessionHost(){hostStops++;}
  public SessionViewer connectSession(String peer,ViewerCallbacks callback){return new SessionViewer();}
  public SessionViewer connectSessionWithControl(String peer,ViewerCallbacks callback,ControlCallbacks control){return connectSession(peer,callback);}
 }

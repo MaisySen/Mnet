@@ -27,6 +27,21 @@ class Guards(unittest.TestCase):
         self.assertIn('verifyDatagramContrast(expected,network,meshSource,false);',(ROOT / 'android/instrumentation/au/fintex/mnet/fixture/DNSProof.java').read_text())
         self.assertLess(source.index('DNSProof.verifyConnectedContrast('),source.index('DNSProof.verifyUnconnected('))
         self.assertIn('response.getPort()!=53',diagnostic)
+    def test_test_build_marks_only_a_copy_of_the_manifest(self):
+        import tempfile
+        import android_test_build
+        tracked = ROOT / 'android/app/src/main/AndroidManifest.xml'
+        before = tracked.read_text()
+        self.assertNotIn('usesCleartextTraffic="true"', before)
+        self.assertNotIn('debuggable', before)
+        with tempfile.TemporaryDirectory() as scratch:
+            copy = Path(scratch) / 'AndroidManifest.xml'
+            copy.write_text(before)
+            android_test_build.allow_local_http(copy)
+            after = copy.read_text()
+        self.assertIn('usesCleartextTraffic="true"', after)
+        self.assertIn('debuggable="true"', after)
+        self.assertEqual(before, tracked.read_text())
     def test_child_failure_does_not_echo_captured_data(self):
         with self.assertRaisesRegex(RuntimeError, '^fixture child command failed$'):
             module.run([sys.executable, '-c', "raise SystemExit('synthetic-private-marker')"])
@@ -35,7 +50,10 @@ class Guards(unittest.TestCase):
     def test_gate_requires_disposable_runner(self):
         code = (ROOT / 'scripts/android-emulator-validation.py').read_text()
         self.assertIn("os.environ.get('GITHUB_ACTIONS') != 'true'", code)
-        self.assertIn("env.pop('MNET_RELEASE_KEYSTORE', None)", code)
+        build = (ROOT / 'scripts/android_test_build.py').read_text()
+        self.assertIn("android_test_build.build(ROOT, staged, os.environ['MNET_ANDROID_AAR'], run)", code)
+        self.assertIn("env.pop('MNET_RELEASE_KEYSTORE', None)", build)
+        self.assertIn("['git', 'archive', 'HEAD']", build)
         self.assertIn("shutil.rmtree(root)", code)
     def test_artifact_allowlist_excludes_installable_and_state(self):
         workflow = (ROOT / '.github/workflows/android-emulator.yml').read_text()
@@ -127,6 +145,15 @@ class Guards(unittest.TestCase):
         self.assertIn('independentOSDNSPassed=',fixture)
         self.assertIn('DNSProof.verifySystem(peer,null)',fixture)
         self.assertLess(fixture.index('hashRoundTrip();hashRoundTrip();'),fixture.index('if(dnsFailure!=null)'))
+    def test_runners_do_not_add_a_permission_the_app_already_declares(self):
+        # The app itself declares ACCESS_NETWORK_STATE since it started telling
+        # the engine about network changes. A runner that still adds it to the
+        # staged manifest would install an app that names it twice.
+        manifest=(ROOT / 'android/app/src/main/AndroidManifest.xml').read_text()
+        self.assertEqual(manifest.count('"android.permission.ACCESS_NETWORK_STATE"'),1)
+        for name in ['android-emulator-validation.py','android-control-acceptance.py']:
+            runner=(ROOT / 'scripts' / name).read_text()
+            self.assertNotIn("ET.SubElement(tree.getroot(), 'uses-permission'",runner,name)
     def test_independent_network_snapshot_is_passive_and_redacted(self):
         source=(ROOT / 'android/instrumentation/au/fintex/mnet/fixture/NetworkSnapshot.java').read_text()
         fixture=(ROOT / 'android/instrumentation/au/fintex/mnet/fixture/IndependentAppInstrumentation.java').read_text()
@@ -173,6 +200,29 @@ class Guards(unittest.TestCase):
         self.assertIn('captureSettledDialog("Allow remote control?"',test)
         self.assertIn('captureSettledDialog("Revoke remote control?"',test)
         self.assertIn('input remained active in host controls',test)
+    def test_fixtures_click_labels_the_app_really_has(self):
+        # Both fixtures press buttons by their exact text. A label that only
+        # resembles the app's (a card title, an older wording) is never found
+        # on a device, and the run ends without saying which word was wrong.
+        import re
+        labels = set()
+        for path in (ROOT / 'android/app/src/main/java/au/fintex/mnet').glob('*.java'):
+            for line in path.read_text().splitlines():
+                if re.search(r'AppUi\.button\(|set(Positive|Negative|Neutral)Button\(|\.setText\(', line):
+                    labels |= set(re.findall(r'"((?:[^"\\]|\\.)*)"', line))
+        self.assertGreaterEqual(len(labels), 30)
+        # Words on Android's own screens (VPN, capture and accessibility prompts).
+        system = {'Allow', 'Downloaded apps', 'Entire screen', 'Installed apps', 'Share entire screen',
+                  'Share one app', 'Share screen', 'Start', 'Start now', 'Use Mnet', 'Mnet'}
+        for name in ['ControlAcceptance.java', 'MeshInstrumentation.java']:
+            source = (ROOT / 'android/instrumentation/au/fintex/mnet/fixture' / name).read_text()
+            clicked = set(re.findall(r'button\("([^"]+)"\)', source))
+            clicked |= set(re.findall(r'clickText\([^;]*?,\s*(?:\w+\s*\?\s*)?"([^"]+)"', source))
+            clicked |= set(re.findall(r'clickText\([^;]*?\?\s*"[^"]+"\s*:\s*"([^"]+)"', source))
+            clicked.discard('button-')
+            self.assertGreaterEqual(len(clicked), 15, name)
+            self.assertEqual(sorted(clicked - labels - system), [], name + ' presses text the app does not have')
+
     def test_sampled_walkthrough_stops_before_return_to_keys(self):
         source = (ROOT / 'scripts/android-emulator-validation.py').read_text()
         self.assertIn("['exec-out', 'screencap', '-p']", source)

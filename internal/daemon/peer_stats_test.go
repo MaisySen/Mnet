@@ -28,7 +28,7 @@ func TestStatsReadsActualDeviceIPC(t *testing.T) {
 	key := pubKeyOf(t, 11)
 	d.applyMap(&netmap.Map{Peers: []netmap.Node{{PubKey: key, IPv4: "100.64.0.2", Endpoints: []string{"127.0.0.1:12345"}}}})
 	st := d.stats()[key]
-	if st == nil || !strings.HasSuffix(st.endpoint, "]:12345") || st.keepalive != 25 {
+	if st == nil || st.endpoint != "127.0.0.1:12345" || st.keepalive != 25 {
 		t.Fatalf("device stats=%+v", st)
 	}
 	// Make the healthy timestamp fixture current for path-health calculations.

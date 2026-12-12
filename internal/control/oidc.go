@@ -95,8 +95,8 @@ func NewOIDCProvider(ctx context.Context, cfg OIDCConfig) (*OIDCProvider, error)
 		}
 	}
 	for i, domain := range cfg.AllowedEmailDomains {
-		domain = strings.ToLower(strings.TrimSpace(domain))
-		if domain == "" || strings.ContainsAny(domain, "@/*: \t\r\n") || strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, ".") {
+		domain, ok := cleanEmailDomain(domain)
+		if !ok {
 			return nil, fmt.Errorf("oidc allowed email domain must be an exact domain")
 		}
 		cfg.AllowedEmailDomains[i] = domain
@@ -221,24 +221,7 @@ func (p *OIDCProvider) Exchange(ctx context.Context, code, redirectURL, expected
 }
 
 func (p *OIDCProvider) identityAllowed(c *OIDCClaims) bool {
-	for _, sub := range p.cfg.AllowedSubjects {
-		if sub == c.Subject {
-			return true
-		}
-	}
-	if !c.EmailVerified {
-		return false
-	}
-	local, domain, ok := strings.Cut(c.Email, "@")
-	if !ok || local == "" || strings.Contains(domain, "@") {
-		return false
-	}
-	for _, allowed := range p.cfg.AllowedEmailDomains {
-		if strings.EqualFold(domain, allowed) {
-			return true
-		}
-	}
-	return false
+	return identityMatches(p.cfg.AllowedSubjects, p.cfg.AllowedEmailDomains, c)
 }
 
 // verifyIDToken checks signature (RS256 against the issuer JWKS), issuer,

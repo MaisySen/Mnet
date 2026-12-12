@@ -655,7 +655,11 @@ try:
   assert replay.returncode!=0 and 'already consumed' in replay.stderr,'invalid-input run replay was not refused'
   assert not live_window('recipient',displays[1]),'invalid-input replay retained status'
   print('PASS actual exact-key/exact-run '+malformed+' retires native held key/right-button before client TLS close, closes status/listener and retains consumed run',flush=True)
- # First-connection failures consume approval, not an invitation to retry.
+ # A connection that never proves the reviewed primary key is a stranger: it
+ # is dropped with no input authority and cannot use up the approved run, so
+ # a port probe is not a way to cancel someone else's Shared Desk. The first
+ # connection that does prove the key is the run's only attempt; its failure
+ # consumes approval and is not an invitation to retry.
  # All certificates/keys are generated only for these disposable processes.
  for mode,token in (('plaintext','d1'),('wrong-role-certificate','d2'),('pending-tls-stop','d3'),('exact-key-wrong-run','d4')):
   path=out/'recipient'/'run.json';fresh=json.loads(path.read_text());fresh['binding']['run']=token*32;fresh['lifetime_seconds']=30;path.write_text(json.dumps(fresh))
@@ -678,19 +682,38 @@ try:
      wrong=dict(fresh['binding'],run='0'*64);body=json.dumps(dict(kind='hello',binding=wrong)).encode();raw.sendall(len(body).to_bytes(4,'big')+body)
     try:raw.recv(1)
     except (ssl.SSLError,ConnectionResetError):pass
-   else:
-    # An accepted TCP socket blocked before ClientHello must remain locally
-    # stoppable without waiting for its TLS timeout or starting an injector.
-    time.sleep(.1)
-    if waiting.poll() is not None:raise AssertionError('pending TLS retired before local stop check')
-    if (pathlib.Path('/proc')/str(waiting.pid)/'task'/str(waiting.pid)/'children').read_text().strip():raise AssertionError('pending TLS created native child')
+   if mode!='exact-key-wrong-run':
+    if mode=='pending-tls-stop':
+     # An accepted TCP socket blocked before ClientHello must remain locally
+     # stoppable without waiting for its TLS timeout or starting an injector.
+     time.sleep(.1)
+    else:
+     # The stranger is refused and named in the local log while the reviewed
+     # run keeps its listener for the one peer that can prove the key.
+     refusal='TLS handshake failed' if mode=='plaintext' else 'TLS peer or protocol differs'
+     poll(lambda:refusal in (out/'recipient.log').read_text() and 'without the reviewed primary key' in (out/'recipient.log').read_text(),mode+' stranger refusal recorded')
+     time.sleep(.1)
+     with socket.socket() as probe:
+      probe.settimeout(.2)
+      if probe.connect_ex((address[0],int(address[1])))!=0:raise AssertionError('unauthenticated connection consumed the reviewed run')
+    if waiting.poll() is not None:raise AssertionError(mode+' retired the run before local stop check')
+    if (pathlib.Path('/proc')/str(waiting.pid)/'task'/str(waiting.pid)/'children').read_text().strip():raise AssertionError(mode+' created native child')
     if keysbuttons(display_handles[1],1024)!=(False,False):raise AssertionError('untrusted socket changed recipient input')
+    if live_window('recipient',displays[1],'receiving'):raise AssertionError('untrusted socket made the run receive input')
     wid=live_capture('recipient',displays[1],'waiting','-'+mode)
-    command(displays[1],'windowfocus',wid,'mousemove','--window',wid,'850','290','click','1')
+    # A socket accepted just before Stop still has its whole TLS deadline
+    # left, so a prompt exit is the local stop and not that deadline. The
+    # click lands inside the 720x300 window's Stop band.
+    fresh_silent=socket.create_connection((address[0],int(address[1])),timeout=1);time.sleep(.05)
+    try:
+     command(displays[1],'windowfocus',wid,'mousemove','--window',wid,'360','264','click','1')
+     waiting.wait(timeout=1.5)
+    finally:fresh_silent.close()
    waiting.wait(timeout=4)
   finally:raw.close()
   if waiting.returncode==0:raise AssertionError('first connection failure became success')
   diagnostic=(out/'recipient.log').read_text()
+  if mode!='exact-key-wrong-run' and 'canceled or accept failed' not in diagnostic:raise AssertionError(mode+' local stop was not the terminal reason')
   if mode=='wrong-role-certificate' and 'TLS peer or protocol differs' not in diagnostic:raise AssertionError('wrong-role exact-key refusal missing')
   if mode=='exact-key-wrong-run' and 'exact local approval mismatch' not in diagnostic:raise AssertionError('exact primary key bypassed run binding')
   if keysbuttons(display_handles[1],1024)!=(False,False):raise AssertionError('refused peer left native input held')
@@ -701,7 +724,8 @@ try:
    if probe.connect_ex((address[0],int(address[1])))==0:raise AssertionError('untrusted first connection kept listener for retry')
   replay=subprocess.run([str(out/'mnetd'),'-desk-run',str(path)],env=env|{'DISPLAY':displays[1]},capture_output=True,text=True,timeout=3)
   if replay.returncode==0 or 'already consumed' not in replay.stderr:raise AssertionError('first connection failure renewed approval')
-  print('PASS actual first-connection '+mode+' retires listener/status with failure and consumed run; no retry or input authority',flush=True)
+  if mode in ('plaintext','wrong-role-certificate'):print('PASS actual unauthenticated '+mode+' connection is dropped without input authority while the reviewed run keeps waiting; local stop retires listener/status with failure and consumed run',flush=True)
+  else:print('PASS actual first-connection '+mode+' retires listener/status with failure and consumed run; no retry or input authority',flush=True)
  # The deadline includes local review and waiting. Check the actual listener
  # and process both end rather than leaving a dormant approved service.
  spec['binding']['run']='b'*64;spec['lifetime_seconds']=2;path=out/'recipient'/'run.json';path.write_text(json.dumps(spec))

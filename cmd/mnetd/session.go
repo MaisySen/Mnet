@@ -2,15 +2,19 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"fintex.au/mnet/internal/daemon"
 	"fintex.au/mnet/internal/session"
@@ -47,8 +51,26 @@ type sessionLogger struct {
 	path string
 }
 
+// auditPeerText bounds a peer-supplied label before it is stored. A refusal
+// records the name an unverified socket claimed, which may be 16 KiB of hello
+// metadata chosen to rewrite a terminal or imitate another audit line.
+func auditPeerText(s string) string {
+	var out []rune
+	for _, r := range s {
+		if len(out) == 64 {
+			break
+		}
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == utf8.RuneError {
+			r = '?'
+		}
+		out = append(out, r)
+	}
+	return string(out)
+}
+
 func (l *sessionLogger) log(ev sessionAudit) {
 	ev.At = time.Now().UTC()
+	ev.Viewer = auditPeerText(ev.Viewer)
 	b, err := json.Marshal(ev)
 	if err != nil {
 		return
@@ -64,27 +86,6 @@ func (l *sessionLogger) log(ev sessionAudit) {
 	f.Write(append(b, '\n'))
 }
 
-// Headless authorization is immediate. Bound untrusted hello/reply I/O so a
-// silent socket cannot occupy the listener loop forever.
-type sessionHelloListener struct {
-	net.Listener
-	budget   time.Duration
-	accepted *net.Conn
-}
-
-func (listener sessionHelloListener) Accept() (net.Conn, error) {
-	conn, err := listener.Listener.Accept()
-	if err != nil {
-		return nil, err
-	}
-	if err := conn.SetDeadline(time.Now().Add(listener.budget)); err != nil {
-		conn.Close()
-		return nil, err
-	}
-	*listener.accepted = conn
-	return conn, nil
-}
-
 func listenHeadlessSession(listener net.Listener, name string, budget time.Duration, accept func(session.Hello, net.Addr) (bool, string)) (*session.Mux, error) {
 	return listenSessionWithApproval(listener, name, budget, func(h session.Hello, from net.Addr, _ net.Conn) (bool, string) { return accept(h, from) })
 }
@@ -95,12 +96,26 @@ func listenAttendedSessionWithApproval(listener net.Listener, name string, budge
 	return listenSessionMode(listener, name, budget, accept, true)
 }
 func listenSessionMode(listener net.Listener, name string, budget time.Duration, accept func(session.Hello, net.Addr, net.Conn) (bool, string), attended bool) (*session.Mux, error) {
-	var conn net.Conn
-	listen := session.Listen
-	if attended {
-		listen = session.ListenAttended
+	conn, err := listener.Accept()
+	if err != nil {
+		return nil, err
 	}
-	mux, err := listen(sessionHelloListener{listener, budget, &conn}, name, func(h session.Hello, from net.Addr) (bool, string) { return accept(h, from, conn) })
+	return acceptSessionMode(conn, name, budget, accept, attended)
+}
+
+// acceptSessionMode runs the hello exchange on one accepted connection. The
+// budget bounds untrusted hello and reply I/O on this connection alone; it is
+// cleared once the session is admitted.
+func acceptSessionMode(conn net.Conn, name string, budget time.Duration, accept func(session.Hello, net.Addr, net.Conn) (bool, string), attended bool) (*session.Mux, error) {
+	if err := conn.SetDeadline(time.Now().Add(budget)); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	handshake := session.Accept
+	if attended {
+		handshake = session.AcceptAttended
+	}
+	mux, err := handshake(conn, name, func(h session.Hello, from net.Addr) (bool, string) { return accept(h, from, conn) })
 	if err != nil {
 		return nil, err
 	}
@@ -109,6 +124,21 @@ func listenSessionMode(listener net.Listener, name string, budget time.Duration,
 		return nil, err
 	}
 	return mux, nil
+}
+
+// sessionReceiveQuota sizes the cumulative limit on <state>/received-files
+// from MNET_RECEIVE_QUOTA_MIB (whole mebibytes, 1 to 1048576). Empty selects
+// the default. A value that is not such a size is reported and also leaves the
+// default in force: a typing mistake must not remove the limit.
+func sessionReceiveQuota(value string) (*session.ReceiveQuota, error) {
+	if value == "" {
+		return &session.ReceiveQuota{}, nil
+	}
+	mib, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || mib < 1 || mib > 1<<20 || strconv.FormatInt(mib, 10) != value {
+		return &session.ReceiveQuota{}, fmt.Errorf("MNET_RECEIVE_QUOTA_MIB must be a whole number of mebibytes from 1 to 1048576; keeping the default %d MiB", session.DefaultReceiveQuotaBytes>>20)
+	}
+	return &session.ReceiveQuota{Bytes: mib << 20}, nil
 }
 
 // runSessionHost waits for the mesh to come up, then hosts remote
@@ -122,15 +152,17 @@ func runSessionHost(owner *sessionHostOwner, d *daemon.Daemon, stateDir string, 
 }
 
 func runSessionHostWithUI(owner *sessionHostOwner, d *daemon.Daemon, stateDir string, autoAccept bool, allow map[string]bool, recordDir string, ui attendedUI) {
-	var attendedDone <-chan struct{}
-	defer func() {
-		owner.Close()
-		if attendedDone != nil {
-			<-attendedDone
-		}
-	}()
-	var attendedBusy atomic.Bool
-	audit := &sessionLogger{path: filepath.Join(stateDir, "sessions.jsonl")}
+	host := &sessionHost{
+		owner: owner, peers: d.SessionPeers, stateDir: stateDir, autoAccept: autoAccept, allow: allow, recordDir: recordDir, ui: ui,
+		audit: &sessionLogger{path: filepath.Join(stateDir, "sessions.jsonl")}, helloBudget: 15 * time.Second,
+		capturer: newCapturer, injector: newInjector,
+	}
+	defer owner.Close()
+	// One quota for every session of this host: they share one directory.
+	var quotaErr error
+	if host.quota, quotaErr = sessionReceiveQuota(os.Getenv("MNET_RECEIVE_QUOTA_MIB")); quotaErr != nil {
+		log.Printf("mnetd: session host: %v", quotaErr)
+	}
 	var ip string
 	for {
 		st := d.Status()
@@ -155,154 +187,321 @@ func runSessionHostWithUI(owner *sessionHostOwner, d *daemon.Daemon, stateDir st
 	}
 	defer ln.Close()
 	log.Printf("mnetd: session host listening on %s", addr)
-	nodeName := d.Status().NodeName
+	host.nodeName = d.Status().NodeName
+	host.serve(ln)
+}
+
+// sessionHost is one running session listener: the admission policy it was
+// started with and the sessions it currently owns.
+type sessionHost struct {
+	owner       *sessionHostOwner
+	nodeName    string
+	peers       func() []daemon.SessionPeer
+	stateDir    string
+	autoAccept  bool
+	allow       map[string]bool
+	recordDir   string
+	ui          attendedUI
+	audit       *sessionLogger
+	helloBudget time.Duration
+	capturer    func(string) (session.Capturer, error)
+	injector    func() (session.Injector, error)
+	quota       *session.ReceiveQuota // shared by every session's file reception
+
+	attendedBusy atomic.Bool
+	handlers     sync.WaitGroup // connections between accept and admission
+	attended     sync.WaitGroup // attended sessions, through local cleanup
+
+	mu           sync.Mutex
+	pending      map[string]int // connections still in hello, by source address
+	pendingTotal int
+	sessions     int // admitted headless sessions
+}
+
+// Admission limits of one session host. A connection that has not finished
+// its hello costs a goroutine and a socket, so few may wait at once and one
+// source address may hold only a small share of them. An admitted headless
+// session captures and encodes the screen for its viewer, so their number is
+// bounded too. The attended host already serves one session at a time.
+const (
+	maxPendingHello          = 32
+	maxPendingHelloPerSource = 2
+	maxHostSessions          = 4
+)
+
+func sessionSource(addr net.Addr) string {
+	if tcp, ok := addr.(*net.TCPAddr); ok && tcp != nil {
+		return tcp.IP.String()
+	}
+	if addr == nil {
+		return ""
+	}
+	return addr.String()
+}
+
+func (s *sessionHost) reservePending(source string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pendingTotal >= maxPendingHello || s.pending[source] >= maxPendingHelloPerSource {
+		return false
+	}
+	if s.pending == nil {
+		s.pending = map[string]int{}
+	}
+	s.pending[source]++
+	s.pendingTotal++
+	return true
+}
+
+func (s *sessionHost) releasePending(source string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pendingTotal--
+	if s.pending[source]--; s.pending[source] <= 0 {
+		delete(s.pending, source)
+	}
+}
+
+func (s *sessionHost) reserveSession() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sessions >= maxHostSessions {
+		return false
+	}
+	s.sessions++
+	return true
+}
+
+func (s *sessionHost) releaseSession() {
+	s.mu.Lock()
+	s.sessions--
+	s.mu.Unlock()
+}
+
+// serve accepts connections until the owner closes, then ends everything the
+// host owns and joins pending hellos and attended local cleanup. Each
+// connection reads its hello on its own goroutine under its own deadline, so
+// a socket that connects and says nothing delays no one else.
+func (s *sessionHost) serve(ln net.Listener) {
+	defer func() {
+		s.owner.Close()
+		s.handlers.Wait()
+		s.attended.Wait()
+	}()
+	listener := ownedSessionListener{ln, s.owner}
 	for {
-		start := time.Now()
-		var viewer, viewerIP, refuseWhy string
-		admittedAttended := false
-		negotiateControl := false
-		budget := 15 * time.Second
-		var admittedKey string
-		var admittedSource net.Addr
-		listen := listenSessionWithApproval
-		if ui != nil {
-			listen = listenAttendedSessionWithApproval
-		}
-		m, err := listen(ownedSessionListener{ln, owner}, nodeName, budget, func(h session.Hello, from net.Addr, conn net.Conn) (bool, string) {
-			viewer = h.NodeName
-			refuseWhy = ""
-			if from != nil {
-				viewerIP, _, _ = net.SplitHostPort(from.String())
+		conn, err := listener.Accept()
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return
 			}
-			if !autoAccept && ui == nil {
-				refuseWhy = "host runs headless; restart mnetd with -session-auto-accept"
+			// Not a closed listener (descriptor exhaustion, say): never spin.
+			log.Printf("mnetd: session host: %v", err)
+			select {
+			case <-s.owner.ctx.Done():
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+			continue
+		}
+		source := sessionSource(conn.RemoteAddr())
+		if !s.reservePending(source) {
+			// Over the pre-hello allowance: no reply is owed to a socket that
+			// has not identified itself, and none is attempted.
+			conn.Close()
+			continue
+		}
+		s.handlers.Add(1)
+		go func() {
+			defer s.handlers.Done()
+			var once sync.Once
+			release := func() { once.Do(func() { s.releasePending(source) }) }
+			defer release()
+			s.admit(func(accept func(session.Hello, net.Addr, net.Conn) (bool, string)) (*session.Mux, error) {
+				m, err := acceptSessionMode(conn, s.nodeName, s.helloBudget, accept, s.ui != nil)
+				release()
+				return m, err
+			})
+		}()
+	}
+}
+
+// admit runs one connection from hello to a served session. handshake performs
+// the hello exchange and calls the admission decision it is given.
+func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Conn) (bool, string)) (*session.Mux, error)) {
+	owner, ui, allow, audit := s.owner, s.ui, s.allow, s.audit
+	start := time.Now()
+	var viewer, viewerIP, refuseWhy string
+	admittedAttended := false
+	negotiateControl := false
+	var admittedKey string
+	var admittedSource net.Addr
+	// A headless session holds one of the host's places from admission until
+	// its resources are released; every earlier exit returns it here.
+	sessionHeld := false
+	defer func() {
+		if sessionHeld {
+			s.releaseSession()
+		}
+	}()
+	m, err := handshake(func(h session.Hello, from net.Addr, conn net.Conn) (bool, string) {
+		viewer = h.NodeName
+		refuseWhy = ""
+		if from != nil {
+			viewerIP, _, _ = net.SplitHostPort(from.String())
+		}
+		if !s.autoAccept && ui == nil {
+			refuseWhy = "host runs headless; restart mnetd with -session-auto-accept"
+			return false, refuseWhy
+		}
+		canonical, key, ok := daemon.MatchSessionPeer(s.peers(), h.NodeName, from)
+		if !ok {
+			refuseWhy = "current peer identity unavailable or ambiguous"
+			return false, "identity check failed"
+		}
+		viewer, admittedKey, admittedSource = canonical, key, from
+		if !allowedViewer(allow, h.NodeName) {
+			refuseWhy = "not on the allow list"
+			return false, "node is not on this host's allow list"
+		}
+		if ui != nil {
+			if !s.attendedBusy.CompareAndSwap(false, true) {
+				refuseWhy = "attended desktop already has a session"
 				return false, refuseWhy
 			}
-			canonical, key, ok := daemon.MatchSessionPeer(d.SessionPeers(), h.NodeName, from)
-			if !ok {
-				refuseWhy = "current peer identity unavailable or ambiguous"
-				return false, "identity check failed"
+			admittedAttended = true
+			// Only an authenticated, allow-listed peer gets time for a local answer.
+			currentPeer := func() bool {
+				name, key, ok := daemon.MatchSessionPeer(s.peers(), viewer, admittedSource)
+				return ok && name == viewer && key == admittedKey && allowedViewer(allow, viewer)
 			}
-			viewer, admittedKey, admittedSource = canonical, key, from
-			if !allowedViewer(allow, h.NodeName) {
-				refuseWhy = "not on the allow list"
-				return false, "node is not on this host's allow list"
+			if !approveAttendedConnection(owner.ctx, ui, viewer, conn, currentPeer) {
+				refuseWhy = "local viewing approval unavailable, declined or retired"
+				return false, refuseWhy
 			}
-			if ui != nil {
-				if !attendedBusy.CompareAndSwap(false, true) {
-					refuseWhy = "attended desktop already has a session"
-					return false, refuseWhy
-				}
-				admittedAttended = true
-				// Only an authenticated, allow-listed peer gets time for a local answer.
-				currentPeer := func() bool {
-					name, key, ok := daemon.MatchSessionPeer(d.SessionPeers(), viewer, admittedSource)
-					return ok && name == viewer && key == admittedKey && allowedViewer(allow, viewer)
-				}
-				if !approveAttendedConnection(owner.ctx, ui, viewer, conn, currentPeer) {
-					refuseWhy = "local viewing approval unavailable, declined or retired"
-					return false, refuseWhy
-				}
-				negotiateControl = h.ControlV1
+			negotiateControl = h.ControlV1
+		} else {
+			if !s.reserveSession() {
+				refuseWhy = "host already has its maximum number of sessions"
+				return false, refuseWhy
 			}
-			return true, ""
-		})
+			sessionHeld = true
+		}
+		return true, ""
+	})
+	if err != nil {
+		if admittedAttended {
+			s.attendedBusy.Store(false)
+		}
+		select {
+		case <-owner.ctx.Done():
+			return
+		default:
+		}
+		log.Printf("mnetd: session host: %v", err)
+		if viewer != "" && refuseWhy != "" {
+			audit.log(sessionAudit{Event: "refuse", Viewer: viewer, SourceIP: viewerIP, Reason: refuseWhy})
+		}
+		return
+	}
+	authorized := func() bool {
+		currentName, currentKey, ok := daemon.MatchSessionPeer(s.peers(), viewer, admittedSource)
+		return ok && currentName == viewer && currentKey == admittedKey && allowedViewer(allow, viewer)
+	}
+	if !authorized() {
+		if admittedAttended {
+			s.attendedBusy.Store(false)
+		}
+		m.Close()
+		return
+	}
+	var safety attendedSafety
+	if ui != nil {
+		safety, err = newAttendedSafety()
 		if err != nil {
-			if admittedAttended {
-				attendedBusy.Store(false)
-			}
-			select {
-			case <-owner.ctx.Done():
-				return
-			default:
-			}
-			log.Printf("mnetd: session host: %v", err)
-			if viewer != "" && refuseWhy != "" {
-				audit.log(sessionAudit{Event: "refuse", Viewer: viewer, SourceIP: viewerIP, Reason: refuseWhy})
-			}
-			continue
-		}
-		authorized := func() bool {
-			currentName, currentKey, ok := daemon.MatchSessionPeer(d.SessionPeers(), viewer, admittedSource)
-			return ok && currentName == viewer && currentKey == admittedKey && allowedViewer(allow, viewer)
-		}
-		if !authorized() {
-			if admittedAttended {
-				attendedBusy.Store(false)
-			}
+			log.Printf("mnetd: attended host: %v", err)
 			m.Close()
-			continue
+			s.attendedBusy.Store(false)
+			return
 		}
-		var safety attendedSafety
-		if ui != nil {
-			safety, err = newAttendedSafety()
-			if err != nil {
-				log.Printf("mnetd: attended host: %v", err)
-				m.Close()
-				attendedBusy.Store(false)
-				continue
+	}
+	cap, capErr := s.capturer(s.stateDir)
+	if capErr != nil {
+		if safety != nil {
+			if err := safety.Close(); err != nil {
+				log.Printf("mnetd: attended safety cleanup failed: %v", err)
+				owner.Close()
 			}
 		}
-		cap, capErr := newCapturer(stateDir)
-		if capErr != nil {
-			if safety != nil {
-				if err := safety.Close(); err != nil {
-					log.Printf("mnetd: attended safety cleanup failed: %v", err)
-					owner.Close()
-				}
-			}
-			log.Printf("mnetd: session host: capture unavailable: %v", capErr)
-			if admittedAttended {
-				attendedBusy.Store(false)
-			}
-			m.Close()
-			continue
+		log.Printf("mnetd: session host: capture unavailable: %v", capErr)
+		if admittedAttended {
+			s.attendedBusy.Store(false)
 		}
-		if ui != nil {
-			authorized = attendedSafetyAuthorized(safety, authorized)
-			_, sessionDone := serveAttendedSession(owner.ctx, m, viewer, negotiateControl, ui, cap, newAttendedInjector, authorized)
-			attendedDone = bindAttendedSafety(owner.ctx, m, safety, sessionDone, func(err error) { log.Printf("mnetd: attended safety cleanup failed: %v", err); owner.Close() })
-			go func(done <-chan struct{}, viewer, source string, start time.Time) {
-				<-done
-				attendedBusy.Store(false)
-				audit.log(sessionAudit{Event: "attended-end", Viewer: viewer, SourceIP: source, Duration: time.Since(start).Round(time.Second).String()})
-			}(attendedDone, viewer, viewerIP, start)
-			audit.log(sessionAudit{Event: "attended-view", Viewer: viewer, SourceIP: viewerIP})
-			continue
+		m.Close()
+		return
+	}
+	if ui != nil {
+		authorized = attendedSafetyAuthorized(safety, authorized)
+		_, sessionDone := serveAttendedSession(owner.ctx, m, viewer, negotiateControl, ui, cap, newAttendedInjector, authorized)
+		attendedDone := bindAttendedSafety(owner.ctx, m, safety, sessionDone, func(err error) { log.Printf("mnetd: attended safety cleanup failed: %v", err); owner.Close() })
+		s.attended.Add(1)
+		go func(done <-chan struct{}, viewer, source string, start time.Time) {
+			defer s.attended.Done()
+			<-done
+			s.attendedBusy.Store(false)
+			audit.log(sessionAudit{Event: "attended-end", Viewer: viewer, SourceIP: source, Duration: time.Since(start).Round(time.Second).String()})
+		}(attendedDone, viewer, viewerIP, start)
+		audit.log(sessionAudit{Event: "attended-view", Viewer: viewer, SourceIP: viewerIP})
+		return
+	}
+	inj, injErr := s.injector()
+	if injErr != nil {
+		log.Printf("mnetd: session host: input injection unavailable: %v", injErr)
+	}
+	useCaptureScale(cap, inj)
+	var rec *session.Recorder
+	recPath := ""
+	if s.recordDir != "" {
+		os.MkdirAll(s.recordDir, 0o700)
+		recPath = filepath.Join(s.recordDir, fmt.Sprintf("%s-%s.mjpeg", viewer, start.UTC().Format("20060102-150405")))
+		if r, err := session.NewRecorder(recPath); err == nil {
+			rec = r
+		} else {
+			log.Printf("mnetd: session recording unavailable: %v", err)
+			recPath = ""
 		}
-		inj, injErr := newInjector()
-		if injErr != nil {
-			log.Printf("mnetd: session host: input injection unavailable: %v", injErr)
-		}
-		var rec *session.Recorder
-		recPath := ""
-		if recordDir != "" {
-			os.MkdirAll(recordDir, 0o700)
-			recPath = filepath.Join(recordDir, fmt.Sprintf("%s-%s.mjpeg", viewer, start.UTC().Format("20060102-150405")))
-			if r, err := session.NewRecorder(recPath); err == nil {
-				rec = r
-			} else {
-				log.Printf("mnetd: session recording unavailable: %v", err)
-				recPath = ""
+	}
+	h := session.ServeHostWithOptions(m, cap, inj, 8, session.HostOptions{
+		FileDir: filepath.Join(s.stateDir, "received-files"), FileQuota: s.quota, Recorder: rec, Authorized: authorized,
+	})
+	log.Printf("mnetd: session started for %s (%s)", viewer, viewerIP)
+	audit.log(sessionAudit{Event: "accept", Viewer: viewer, SourceIP: viewerIP, Reason: recPath})
+	sessionHeld = false // the session's own goroutine returns the place
+	go func(viewer, viewerIP string, start time.Time, rec *session.Recorder, recPath string) {
+		defer s.releaseSession()
+		<-m.Closed()
+		h.Stop()
+		if rec != nil {
+			if err := rec.Close(); err != nil {
+				log.Printf("mnetd: session recording incomplete: %v", err)
 			}
+			log.Printf("mnetd: session recording %s: %s", recPath, rec)
 		}
-		h := session.ServeHostWithOptions(m, cap, inj, 8, session.HostOptions{
-			FileDir: filepath.Join(stateDir, "received-files"), Recorder: rec, Authorized: authorized,
-		})
-		log.Printf("mnetd: session started for %s (%s)", viewer, viewerIP)
-		audit.log(sessionAudit{Event: "accept", Viewer: viewer, SourceIP: viewerIP, Reason: recPath})
-		go func(viewer, viewerIP string, start time.Time, rec *session.Recorder, recPath string) {
-			<-m.Closed()
-			h.Stop()
-			if rec != nil {
-				if err := rec.Close(); err != nil {
-					log.Printf("mnetd: session recording incomplete: %v", err)
-				}
-				log.Printf("mnetd: session recording %s: %s", recPath, rec)
-			}
-			dur := time.Since(start).Round(time.Second)
-			log.Printf("mnetd: session with %s ended after %s", viewer, dur)
-			audit.log(sessionAudit{Event: "end", Viewer: viewer, SourceIP: viewerIP, Duration: dur.String(), Reason: recPath})
-		}(viewer, viewerIP, start, rec, recPath)
+		dur := time.Since(start).Round(time.Second)
+		log.Printf("mnetd: session with %s ended after %s", viewer, dur)
+		audit.log(sessionAudit{Event: "end", Viewer: viewer, SourceIP: viewerIP, Duration: dur.String(), Reason: recPath})
+	}(viewer, viewerIP, start, rec, recPath)
+}
+
+// useCaptureScale tells an injector that maps frame coordinates to desktop
+// pixels itself how far its capturer downscales the frames those coordinates
+// refer to. Backends that share one source of truth implement neither side.
+func useCaptureScale(cap session.Capturer, inj session.Injector) {
+	source, ok := cap.(interface{ FrameScale() int })
+	if !ok {
+		return
+	}
+	if target, ok := inj.(interface{ SetFrameScale(int) }); ok {
+		target.SetFrameScale(source.FrameScale())
 	}
 }

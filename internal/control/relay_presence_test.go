@@ -99,3 +99,55 @@ func TestAdminRelayPresenceUsesNodeNotPublicKey(t *testing.T) {
 	second.Close()
 	check(false, false)
 }
+
+// The relay route authorizes the device, then upgrades the connection, then
+// registers it. A device removed or expired in between has already had its
+// "detach" run against nothing, so the late registration must not leave an
+// idle socket that the dashboard shows as a connected device.
+func TestRelayAttachAfterRemovalOrExpiryDoesNotStayOnline(t *testing.T) {
+	for _, action := range []string{"delete", "expire"} {
+		t.Run(action, func(t *testing.T) {
+			st := scaleStore(t, 1)
+			if err := st.saveLocked(); err != nil {
+				t.Fatal(err)
+			}
+			hub := relay.NewHub()
+			app, _, err := NewServer(st, hub, "http://localhost", "fixture")
+			if err != nil {
+				t.Fatal(err)
+			}
+			app.sessions["fixture-session"] = time.Now().Add(time.Minute)
+			const id = "node-000000"
+			app.relayAttaching = func() {
+				req := httptest.NewRequest("POST", "http://localhost/admin/api/nodes/"+action, strings.NewReader(`{"node_id":"`+id+`"}`))
+				req.Header.Set("Content-Type", "application/json")
+				req.AddCookie(&http.Cookie{Name: "mnet_admin", Value: "fixture-session"})
+				rec := httptest.NewRecorder()
+				app.Handler().ServeHTTP(rec, req)
+				if rec.Code != 200 {
+					t.Errorf("admin %s: %d %s", action, rec.Code, rec.Body)
+				}
+			}
+			server := httptest.NewServer(app.Handler())
+			defer server.Close()
+			ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/api/relay/ws?node_id="+id+"&token=synthetic-benchmark-token", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ws.Close()
+			ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+			if _, _, err = ws.ReadMessage(); err == nil {
+				t.Fatal("unexpected relay message")
+			} else if timeout, ok := err.(interface{ Timeout() bool }); ok && timeout.Timeout() {
+				t.Fatalf("relay socket of a device that was %sd before it attached stayed open", action)
+			}
+			deadline := time.Now().Add(2 * time.Second)
+			for hub.OnlineNodes()[id] || hub.Online("synthetic-000000") {
+				if time.Now().After(deadline) {
+					t.Fatalf("device shown as connected after admin %s", action)
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		})
+	}
+}

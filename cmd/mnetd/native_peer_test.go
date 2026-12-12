@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"fintex.au/mnet/internal/daemon"
 	"fintex.au/mnet/internal/session"
 	"golang.zx2c4.com/wireguard/tun"
 	"image/jpeg"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -27,10 +29,17 @@ func TestNativeKernelPeerFixture(t *testing.T) {
 	if path == "" {
 		t.Skip("disposable native kernel CI fixture only")
 	}
-	if os.Getenv("GITHUB_ACTIONS") != "true" {
-		t.Fatal("requires disposable GitHub Actions runner")
+	if !nativePeerAllowed(os.Getenv) {
+		t.Fatal("requires a disposable GitHub Actions runner, or MNET_NATIVE_PEER_OPERATOR_RUN=1 from scripts/phone-connected-journey.py")
 	}
-	var config struct{ Server, Network, Key, Root string }
+	// ViewOnly and ScreenSeconds are for a run with a person at the phone:
+	// nothing asks to control it, and there is time to answer its question.
+	var config struct {
+		Server, Network, Key, Root string
+		ViewOnly                   bool
+		ScreenSeconds              int
+		StartSeconds               int // how long to wait for screen-start; 600 when unset
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal("read private fixture configuration")
@@ -65,7 +74,15 @@ func TestNativeKernelPeerFixture(t *testing.T) {
 			go serveNativePeerHash(conn)
 		}
 	}()
-	go nativePeerScreenProof(peer, config.Root)
+	screenWait := 90 * time.Second
+	if config.ScreenSeconds > 0 {
+		screenWait = time.Duration(config.ScreenSeconds) * time.Second
+	}
+	startWait := 600 * time.Second
+	if config.StartSeconds > 0 {
+		startWait = time.Duration(config.StartSeconds) * time.Second
+	}
+	go nativePeerScreenProof(peer, config.Root, config.ViewOnly, startWait, screenWait)
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
@@ -250,25 +267,42 @@ func TestNativePeerTCPFlags(t *testing.T) {
 	}
 }
 
-// Opt-in marker exists only in the disposable Android fixture.
-func nativePeerScreenProof(peer *proofNodeT, root string) {
-	for i := 0; i < 600; i++ {
-		if _, err := os.Stat(filepath.Join(root, "screen-start")); err == nil {
-			break
-		}
-		time.Sleep(time.Second)
-		if i == 599 {
-			return
-		}
-	}
-	deadline := time.Now().Add(90 * time.Second)
-	for time.Now().Before(deadline) {
-		var target string
-		for _, p := range peer.d.Status().Peers {
+// The hosted runner is disposable. Anywhere else this peer runs only for the
+// script that says so, which gives it a server and a key of its own making.
+func nativePeerAllowed(env func(string) string) bool {
+	return env("GITHUB_ACTIONS") == "true" || env("MNET_NATIVE_PEER_OPERATOR_RUN") == "1"
+}
+
+// The device to view. An empty marker is the emulator fixture's: its device
+// has a fixed name. A marker with an IPv4 address names the device itself.
+// Anything else names nothing.
+func nativePeerScreenTarget(marker []byte, peers []daemon.PeerStatus) string {
+	text := strings.TrimSpace(string(marker))
+	if text == "" {
+		for _, p := range peers {
 			if p.Name == "android-emulator" {
-				target = p.IPv4
+				return p.IPv4
 			}
 		}
+		return ""
+	}
+	if addr, err := netip.ParseAddr(text); err == nil && addr.Is4() {
+		return addr.String()
+	}
+	return ""
+}
+
+// Opt-in marker exists only in the disposable Android fixture and in an
+// operator's run with a phone.
+func nativePeerScreenProof(peer *proofNodeT, root string, viewOnly bool, startWait, wait time.Duration) {
+	marker, ok := nativePeerAwaitMarker(root, startWait, time.Second)
+	if !ok {
+		return
+	}
+	var attempts nativePeerAttempts
+	deadline := time.Now().Add(wait)
+	for time.Now().Before(deadline) {
+		target := nativePeerScreenTarget(marker, peer.d.Status().Peers)
 		if target == "" {
 			time.Sleep(time.Second)
 			continue
@@ -280,6 +314,8 @@ func nativePeerScreenProof(peer *proofNodeT, root string) {
 			time.Sleep(time.Second)
 			continue
 		}
+		attempts.reached.Add(1)
+		attempts.write(root)
 		conn.SetDeadline(time.Now().Add(75 * time.Second))
 		mux, err := session.DialWithControl(conn, "userspace-peer", nil, true)
 		if err != nil {
@@ -287,6 +323,8 @@ func nativePeerScreenProof(peer *proofNodeT, root string) {
 			time.Sleep(time.Second)
 			continue
 		}
+		attempts.admitted.Add(1)
+		attempts.write(root)
 		conn.SetDeadline(time.Time{})
 		var frames atomic.Int32
 		control := session.NewViewerControl(nil)
@@ -300,12 +338,19 @@ func nativePeerScreenProof(peer *proofNodeT, root string) {
 			// Compatibility only: explicit request, one retry after the fixture's
 			// first decline. Revocation never auto-requests or restores a grant.
 			state := control.Snapshot().State
-			if (state == "available" && controlRequests == 0) || (state == "declined" && controlRequests == 1) {
+			if !viewOnly && ((state == "available" && controlRequests == 0) || (state == "declined" && controlRequests == 1)) {
 				if control.Request() == nil {
 					controlRequests++
 				}
 			}
 			flags := map[string]bool{"decoded_frames": frames.Load() >= 2, "one_decoded_frame": frames.Load() >= 1, "viewer_connected": true, "geometry_received": viewer.Geometry() != nil, "closed_after_stop": false}
+			if viewOnly && frames.Load() >= 1 {
+				// Seen is enough. Close, so the phone is not left being watched.
+				data, _ := json.Marshal(flags)
+				writeScreenProof(root, data)
+				mux.Close()
+				return
+			}
 			if frames.Load() >= 2 {
 				var point struct{ X, Y, Width, Height int }
 				if data, e := os.ReadFile(filepath.Join(root, "input-target.json")); e == nil && json.Unmarshal(data, &point) == nil && point.Width > 0 && point.Height > 0 {
@@ -331,10 +376,105 @@ func nativePeerScreenProof(peer *proofNodeT, root string) {
 	}
 }
 
+// How far the viewer got, as two counts and nothing else: connections that
+// reached the phone's sharing port, and sessions the phone let in.
+type nativePeerAttempts struct{ reached, admitted atomic.Int32 }
+
+func (a *nativePeerAttempts) write(root string) {
+	data, _ := json.Marshal(map[string]int32{"reached": a.reached.Load(), "admitted": a.admitted.Load()})
+	path := filepath.Join(root, "screen-attempts.next")
+	if os.WriteFile(path, data, 0o600) == nil {
+		_ = os.Rename(path, filepath.Join(root, "screen-attempts.json"))
+	}
+}
+
+// The screen-start marker's contents, once it is there, or false after wait.
+func nativePeerAwaitMarker(root string, wait, poll time.Duration) ([]byte, bool) {
+	deadline := time.Now().Add(wait)
+	for {
+		if data, err := os.ReadFile(filepath.Join(root, "screen-start")); err == nil {
+			return data, true
+		}
+		if !time.Now().Before(deadline) {
+			return nil, false
+		}
+		time.Sleep(poll)
+	}
+}
+
 // Atomic replacement avoids transient empty JSON while the runner reads flags.
 func writeScreenProof(root string, data []byte) {
 	path := filepath.Join(root, "screen-proof.next")
 	if os.WriteFile(path, data, 0o600) == nil {
 		_ = os.Rename(path, filepath.Join(root, "screen-proof.json"))
+	}
+}
+
+func TestNativePeerRunsOnlyWhereAskedFor(t *testing.T) {
+	env := func(values map[string]string) func(string) string {
+		return func(name string) string { return values[name] }
+	}
+	if nativePeerAllowed(env(nil)) {
+		t.Fatal("ran with neither the hosted runner nor the operator's switch")
+	}
+	if !nativePeerAllowed(env(map[string]string{"GITHUB_ACTIONS": "true"})) {
+		t.Fatal("refused the hosted runner")
+	}
+	if !nativePeerAllowed(env(map[string]string{"MNET_NATIVE_PEER_OPERATOR_RUN": "1"})) {
+		t.Fatal("refused the operator's switch")
+	}
+	if nativePeerAllowed(env(map[string]string{"MNET_NATIVE_PEER_OPERATOR_RUN": "true"})) {
+		t.Fatal("took a value other than 1 for the operator's switch")
+	}
+}
+
+func TestNativePeerScreenTarget(t *testing.T) {
+	peers := []daemon.PeerStatus{{Name: "laptop", IPv4: "100.64.0.9"}, {Name: "android-emulator", IPv4: "100.64.0.2"}}
+	// The emulator fixture's marker is empty: the device is found by its fixed name.
+	if got := nativePeerScreenTarget(nil, peers); got != "100.64.0.2" {
+		t.Fatalf("empty marker: %q", got)
+	}
+	if got := nativePeerScreenTarget(nil, peers[:1]); got != "" {
+		t.Fatalf("no device of that name yet: %q", got)
+	}
+	// An operator's run names the phone by the address the server gave it.
+	if got := nativePeerScreenTarget([]byte("100.64.0.9\n"), peers); got != "100.64.0.9" {
+		t.Fatalf("address in the marker: %q", got)
+	}
+	for _, bad := range []string{"laptop", "100.64.0.9 extra", "fd00::1", "999.1.1.1"} {
+		if got := nativePeerScreenTarget([]byte(bad), peers); got != "" {
+			t.Fatalf("marker %q was taken as %q", bad, got)
+		}
+	}
+}
+
+func TestNativePeerWaitsForTheMarkerAsLongAsItIsTold(t *testing.T) {
+	root := t.TempDir()
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		_ = os.WriteFile(filepath.Join(root, "screen-start"), []byte("100.64.0.2\n"), 0o600)
+	}()
+	if _, ok := nativePeerAwaitMarker(root, 50*time.Millisecond, 10*time.Millisecond); ok {
+		t.Fatal("took a marker written after the wait")
+	}
+	marker, ok := nativePeerAwaitMarker(root, 2*time.Second, 10*time.Millisecond)
+	if !ok || strings.TrimSpace(string(marker)) != "100.64.0.2" {
+		t.Fatalf("marker within the wait: %q %v", marker, ok)
+	}
+}
+
+func TestNativePeerViewAttemptsAreCountsOnly(t *testing.T) {
+	root := t.TempDir()
+	var attempts nativePeerAttempts
+	attempts.reached.Add(2)
+	attempts.admitted.Add(1)
+	attempts.write(root)
+	data, err := os.ReadFile(filepath.Join(root, "screen-attempts.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if json.Unmarshal(data, &got) != nil || len(got) != 2 || got["reached"] != float64(2) || got["admitted"] != float64(1) {
+		t.Fatalf("attempts file: %s", data)
 	}
 }

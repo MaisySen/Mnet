@@ -12,6 +12,9 @@ mnet-control.json
 /android/out/
 /android/debug.keystore
 android/out-aab/
+# Evidence directories of the attached-phone scripts.
+/samsung-acceptance-*/
+/phone-journey-*/
 
 /mnet
 /mnetd
