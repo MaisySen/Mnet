@@ -38,6 +38,7 @@ func TestNativeKernelPeerFixture(t *testing.T) {
 		Server, Network, Key, Root string
 		ViewOnly                   bool
 		ScreenSeconds              int
+		StartSeconds               int // how long to wait for screen-start; 600 when unset
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -77,7 +78,11 @@ func TestNativeKernelPeerFixture(t *testing.T) {
 	if config.ScreenSeconds > 0 {
 		screenWait = time.Duration(config.ScreenSeconds) * time.Second
 	}
-	go nativePeerScreenProof(peer, config.Root, config.ViewOnly, screenWait)
+	startWait := 600 * time.Second
+	if config.StartSeconds > 0 {
+		startWait = time.Duration(config.StartSeconds) * time.Second
+	}
+	go nativePeerScreenProof(peer, config.Root, config.ViewOnly, startWait, screenWait)
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
@@ -289,18 +294,10 @@ func nativePeerScreenTarget(marker []byte, peers []daemon.PeerStatus) string {
 
 // Opt-in marker exists only in the disposable Android fixture and in an
 // operator's run with a phone.
-func nativePeerScreenProof(peer *proofNodeT, root string, viewOnly bool, wait time.Duration) {
-	var marker []byte
-	for i := 0; i < 600; i++ {
-		data, err := os.ReadFile(filepath.Join(root, "screen-start"))
-		if err == nil {
-			marker = data
-			break
-		}
-		time.Sleep(time.Second)
-		if i == 599 {
-			return
-		}
+func nativePeerScreenProof(peer *proofNodeT, root string, viewOnly bool, startWait, wait time.Duration) {
+	marker, ok := nativePeerAwaitMarker(root, startWait, time.Second)
+	if !ok {
+		return
 	}
 	deadline := time.Now().Add(wait)
 	for time.Now().Before(deadline) {
@@ -374,6 +371,20 @@ func nativePeerScreenProof(peer *proofNodeT, root string, viewOnly bool, wait ti
 	}
 }
 
+// The screen-start marker's contents, once it is there, or false after wait.
+func nativePeerAwaitMarker(root string, wait, poll time.Duration) ([]byte, bool) {
+	deadline := time.Now().Add(wait)
+	for {
+		if data, err := os.ReadFile(filepath.Join(root, "screen-start")); err == nil {
+			return data, true
+		}
+		if !time.Now().Before(deadline) {
+			return nil, false
+		}
+		time.Sleep(poll)
+	}
+}
+
 // Atomic replacement avoids transient empty JSON while the runner reads flags.
 func writeScreenProof(root string, data []byte) {
 	path := filepath.Join(root, "screen-proof.next")
@@ -417,5 +428,20 @@ func TestNativePeerScreenTarget(t *testing.T) {
 		if got := nativePeerScreenTarget([]byte(bad), peers); got != "" {
 			t.Fatalf("marker %q was taken as %q", bad, got)
 		}
+	}
+}
+
+func TestNativePeerWaitsForTheMarkerAsLongAsItIsTold(t *testing.T) {
+	root := t.TempDir()
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		_ = os.WriteFile(filepath.Join(root, "screen-start"), []byte("100.64.0.2\n"), 0o600)
+	}()
+	if _, ok := nativePeerAwaitMarker(root, 50*time.Millisecond, 10*time.Millisecond); ok {
+		t.Fatal("took a marker written after the wait")
+	}
+	marker, ok := nativePeerAwaitMarker(root, 2*time.Second, 10*time.Millisecond)
+	if !ok || strings.TrimSpace(string(marker)) != "100.64.0.2" {
+		t.Fatalf("marker within the wait: %q %v", marker, ok)
 	}
 }

@@ -240,20 +240,21 @@ class Control:
 class Peer:
     """The test device: a userspace Mnet node that answers over the tunnel and can ask to view."""
 
-    def __init__(self, binary, work, server, network, key, screen_seconds):
+    def __init__(self, binary, work, server, network, key, screen_seconds, start_seconds, timeout_seconds):
         self.work = Path(work) / 'peer'
         self.work.mkdir()
         os.chmod(self.work, 0o700)
         config = self.work / 'peer.json'
         config.write_text(json.dumps({'Server': server, 'Network': network, 'Key': key, 'Root': str(self.work),
-                                      'ViewOnly': True, 'ScreenSeconds': screen_seconds}))
+                                      'ViewOnly': True, 'ScreenSeconds': screen_seconds,
+                                      'StartSeconds': start_seconds}))
         os.chmod(config, 0o600)
         env = os.environ.copy()
         env['MNET_NATIVE_PEER_CONFIG'] = str(config)
         env['MNET_NATIVE_PEER_OPERATOR_RUN'] = '1'
         env.pop('GITHUB_ACTIONS', None)
         self.log = (self.work / 'peer.log').open('w')
-        self.process = subprocess.Popen([str(binary), '-test.run', '^TestNativeKernelPeerFixture$', '-test.timeout', '60m'],
+        self.process = subprocess.Popen([str(binary), '-test.run', '^TestNativeKernelPeerFixture$', '-test.timeout', '%ds' % timeout_seconds],
                                         stdout=self.log, stderr=subprocess.STDOUT, env=env, cwd=self.work)
         ready = self.work / 'peer-ready.json'
         deadline = time.monotonic() + 60
@@ -284,6 +285,18 @@ class Peer:
     def stop(self):
         stop_process(self.process)
         self.log.close()
+
+
+def peer_waits(step_wait, screen_wait):
+    """How long the test device waits for the viewing step, and how long it may run at all.
+
+    The viewing step comes after two waits for the person (join, start sharing)
+    and the checks between them; the device then stays up through leave and the
+    second network. A test device that gave up early would fail the share step
+    on a run that did nothing wrong.
+    """
+    start = 3 * step_wait + 300
+    return start, start + screen_wait + 3 * step_wait + 600
 
 
 def stop_process(process):
@@ -728,7 +741,8 @@ def main(argv=None):
         control = Control(binaries / 'mnet-control', work, args.port)
         first = control.network(FIRST)
         peer_key = control.authkey(first)
-        peer = Peer(binaries / 'native-peer', work, control.base, FIRST, peer_key, 180)
+        start_seconds, timeout_seconds = peer_waits(args.step_wait, 180)
+        peer = Peer(binaries / 'native-peer', work, control.base, FIRST, peer_key, 180, start_seconds, timeout_seconds)
 
         def show_qr(rows):
             (work / 'invite-qr.svg').write_text(qr_svg(rows))

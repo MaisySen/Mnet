@@ -541,6 +541,17 @@ class Pieces(unittest.TestCase):
                 signal.signal(number, handler)
         self.assertIn('stop_on_signals()', (ROOT / 'scripts/phone-connected-journey.py').read_text().split('def main(')[1])
 
+    def test_the_peer_waits_for_the_viewing_step_as_long_as_the_run_can_take(self):
+        # The viewing step comes after up to two waits for the person and the steps between.
+        for step_wait in (60, 300, 900):
+            start, timeout = journey_module.peer_waits(step_wait, 180)
+            self.assertGreaterEqual(start, 3 * step_wait + 300)
+            # The test device stays up through leave and the second network too.
+            self.assertGreaterEqual(timeout, start + 180 + 3 * step_wait + 300)
+        source = (ROOT / 'scripts/phone-connected-journey.py').read_text()
+        self.assertIn("'StartSeconds': start_seconds", source)
+        self.assertNotIn("'-test.timeout', '60m'", source)
+
     def test_the_peer_is_started_view_only_and_only_for_this_script(self):
         source = (ROOT / 'scripts/phone-connected-journey.py').read_text()
         peer = (ROOT / 'cmd/mnetd/native_peer_test.go').read_text()
