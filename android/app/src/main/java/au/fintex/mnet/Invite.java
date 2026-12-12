@@ -45,6 +45,11 @@ final class Invite {
         return server.substring(server.indexOf("://") + 3);
     }
 
+    /** What the invite is for, in a few words. It never holds the key, so it can be shown. */
+    String summary() {
+        return network + " on " + host();
+    }
+
     @Override
     public String toString() {
         return "invite to " + network + " on " + host();

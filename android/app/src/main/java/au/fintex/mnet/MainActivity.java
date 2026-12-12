@@ -93,6 +93,28 @@ public class MainActivity extends Activity {
             return true;
         });
         clearErrorOnEdit(inviteLink);
+        // What is in this field can be a one-time key. Android is not given it to
+        // save: a rotation keeps it in memory (onRetainNonConfigurationInstance).
+        inviteLink.setSaveEnabled(false);
+        inviteLink.addTextChangedListener(new android.text.TextWatcher() {
+            private boolean pasted;
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
+                // Nobody types this much in one edit. It was pasted with the keyboard.
+                pasted = count >= PASTED_AT_ONCE;
+            }
+            @Override public void afterTextChanged(android.text.Editable text) {
+                if (showingSummary) return;
+                // The person changed what the field shows, so it no longer stands for the invite.
+                heldInvite = null;
+                if (!pasted) return;
+                try {
+                    hold(Invite.parse(text.toString()));
+                } catch (IllegalArgumentException notAnInvite) {
+                    // Left as typed. Continue says what is wrong with it.
+                }
+            }
+        });
         Button paste = AppUi.button(invitePanel, "Paste", false);
         paste.setId(R.id.invite_paste_button);
         paste.setOnClickListener(v -> pasteInvite());
@@ -210,6 +232,8 @@ public class MainActivity extends Activity {
         authKey = field(setupFields, "Auth key (first time only)", R.string.authkey_hint, R.id.auth_key);
         authKey.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         authKey.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+        // A key is never written to the state Android saves. Rotation keeps it in memory.
+        authKey.setSaveEnabled(false);
         name = field(setupFields, "This device name", R.string.name_hint, R.id.device_name);
         EditText[] orderedFields = {server, network, authKey, name};
         for (int i = 0; i < orderedFields.length; i++) {
@@ -257,6 +281,14 @@ public class MainActivity extends Activity {
         if (saved != null && saved.getBoolean(STATE_SETUP_OPEN)) setSetupOpen(true);
         if (saved != null && saved.getBoolean(STATE_DETAILS_OPEN)) detailsCard.setVisibility(android.view.View.VISIBLE);
         inviteOpen = saved != null && saved.getBoolean(STATE_INVITE_OPEN);
+        // Kept in memory across a rotation, a fold or a font-size change.
+        Kept kept = (Kept) getLastNonConfigurationInstance();
+        if (kept != null) {
+            if (kept.held != null) hold(kept.held);
+            else inviteLink.setText(kept.inviteText);
+            if (kept.authKey != null) authKey.setText(kept.authKey);
+            keptAsked = kept.asked;
+        }
         refreshActions();
         // A page put back after rotation still holds the intent that first
         // opened it. Its link was asked about then, and is not asked about again.
@@ -347,8 +379,29 @@ public class MainActivity extends Activity {
 
     private static final String STATE_SETUP_OPEN = "setup_open", STATE_INVITE_OPEN = "invite_open", STATE_DETAILS_OPEN = "details_open";
     private static final String STATE_DIALOG = "open_dialog";
-    private static final String STATE_PEER_TEXT = "peer_text", STATE_INVITE = "invite_asked";
-    private static final String DIALOG_PEER = "peer", DIALOG_PRIVACY = "privacy", DIALOG_DISCLOSURE = "disclosure", DIALOG_INVITE = "invite";
+    private static final String STATE_PEER_TEXT = "peer_text";
+    private static final String DIALOG_PEER = "peer", DIALOG_PRIVACY = "privacy", DIALOG_DISCLOSURE = "disclosure";
+    // The question about an invite, and the sentence that refuses a link that is not one.
+    private static final String DIALOG_INVITE = "invite", DIALOG_REFUSED = "invite_refused";
+
+    // What must outlive a rotation but must never be written to the state
+    // Android saves to disk: an invite and its one-time key. After Android has
+    // ended the app this is gone, and the person pastes the link again.
+    private static final class Kept {
+        Invite held, asked;
+        String inviteText, authKey;
+    }
+    private Invite keptAsked;
+
+    @Override
+    public Object onRetainNonConfigurationInstance() {
+        Kept kept = new Kept();
+        kept.held = heldInvite;
+        kept.inviteText = heldInvite == null ? inviteLink.getText().toString() : "";
+        kept.authKey = authKey.getText().toString();
+        if (openDialog != null && openDialog.isShowing() && DIALOG_INVITE.equals(openDialogKind)) kept.asked = askedInvite;
+        return kept;
+    }
 
     // The one dialog of this page that is open, if any. Rotation, a fold or a
     // font-size change recreates the page. The dialog in use is shown again.
@@ -375,7 +428,6 @@ public class MainActivity extends Activity {
         if (openDialog != null && openDialog.isShowing()) {
             out.putString(STATE_DIALOG, openDialogKind);
             if (DIALOG_PEER.equals(openDialogKind) && peerInput != null) out.putString(STATE_PEER_TEXT, peerInput.getText().toString());
-            if (DIALOG_INVITE.equals(openDialogKind)) out.putString(STATE_INVITE, askedInvite);
         }
     }
 
@@ -388,16 +440,10 @@ public class MainActivity extends Activity {
         else if (DIALOG_PRIVACY.equals(kind)) showPrivacySupport();
         // Shown again for the person to answer. Never answered for them.
         else if (DIALOG_DISCLOSURE.equals(kind)) showVpnDisclosure();
-        else if (DIALOG_INVITE.equals(kind)) {
-            String link = saved.getString(STATE_INVITE, "");
-            Invite invite = null;
-            try {
-                invite = Invite.parse(link);
-            } catch (IllegalArgumentException refused) {
-                // It was the refusal that was open.
-            }
-            showInvite(invite, link);
-        }
+        else if (DIALOG_REFUSED.equals(kind)) showInvite(null);
+        // The invite itself is not in the saved state. Without it there is nothing to ask.
+        else if (DIALOG_INVITE.equals(kind) && keptAsked != null) showInvite(keptAsked);
+        keptAsked = null;
     }
 
     @Override
@@ -759,32 +805,54 @@ public class MainActivity extends Activity {
             inviteLink.requestFocus();
             return;
         }
-        inviteLink.setText(text.length() > PASTE_LIMIT ? text.substring(0, PASTE_LIMIT) : text);
-        // Show the start of the link, which names the server, not the key at its end.
-        inviteLink.setSelection(0);
-        continueWithInvite(false);
+        try {
+            // An invite goes straight to its summary. The link is never put in the field.
+            hold(Invite.parse(text));
+        } catch (IllegalArgumentException refused) {
+            inviteLink.setText(text.length() > PASTE_LIMIT ? text.substring(0, PASTE_LIMIT) : text);
+            inviteLink.setSelection(0);
+            inviteLink.setError(refused.getMessage());
+            inviteLink.requestFocus();
+        }
     }
 
-    private void continueWithInvite() {
-        continueWithInvite(true);
+    // An edit this long was pasted, not typed.
+    private static final int PASTED_AT_ONCE = 16;
+
+    // The invite the field stands for. The link carries a one-time key, so the
+    // field shows what the invite is for and the invite stays in memory only.
+    private Invite heldInvite;
+    private boolean showingSummary;
+
+    private void hold(Invite invite) {
+        showingSummary = true;
+        try {
+            inviteLink.setText(invite.summary());
+        } finally {
+            showingSummary = false;
+        }
+        inviteLink.setSelection(0);
+        heldInvite = invite;
     }
 
     // Reads what is in the invite field. Nothing is saved or started here.
-    private void continueWithInvite(boolean ask) {
-        String link = inviteLink.getText().toString();
-        Invite invite;
-        try {
-            invite = Invite.parse(link);
-        } catch (IllegalArgumentException refused) {
-            inviteLink.setError(refused.getMessage());
-            inviteLink.requestFocus();
-            return;
+    private void continueWithInvite() {
+        Invite invite = heldInvite;
+        if (invite == null) {
+            try {
+                invite = Invite.parse(inviteLink.getText().toString());
+            } catch (IllegalArgumentException refused) {
+                inviteLink.setError(refused.getMessage());
+                inviteLink.requestFocus();
+                return;
+            }
+            hold(invite);
         }
-        if (ask) showInvite(invite, link);
+        showInvite(invite);
     }
 
-    // The link behind the open invite dialog, kept only to show that dialog again.
-    private String askedInvite;
+    // The invite behind the open question, kept in memory to show it again after a rotation.
+    private Invite askedInvite;
 
     // A link this page was opened with and has not asked about yet.
     private String openedLink;
@@ -817,7 +885,7 @@ public class MainActivity extends Activity {
         } catch (IllegalArgumentException refused) {
             // Told below, without repeating what the link held.
         }
-        showInvite(invite, invite == null ? "" : link);
+        showInvite(invite);
     }
 
     private String joinName() {
@@ -830,7 +898,7 @@ public class MainActivity extends Activity {
 
     // Asks about an invite. Reading one changes nothing: only the person's
     // answer does, and the key it carries is never put on screen.
-    private void showInvite(Invite invite, String link) {
+    private void showInvite(Invite invite) {
         SharedPreferences prefs = getSharedPreferences("mnet", MODE_PRIVATE);
         String joined = joinedNetwork();
         android.app.AlertDialog.Builder ask = new android.app.AlertDialog.Builder(this);
@@ -859,8 +927,8 @@ public class MainActivity extends Activity {
         // One dialog at a time. A link that arrives over an open one takes its
         // place, which answers nothing for the person.
         if (openDialog != null) openDialog.dismiss();
-        askedInvite = link;
-        track(dialog, DIALOG_INVITE);
+        askedInvite = invite;
+        track(dialog, invite == null ? DIALOG_REFUSED : DIALOG_INVITE);
         dialog.show();
     }
 

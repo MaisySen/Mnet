@@ -159,6 +159,8 @@ public final class InviteTest {
         Invite invite = Invite.parse("https://control.example.com:8443/invite#n=home&k=" + KEY);
         if (!"control.example.com:8443".equals(invite.host())) throw new AssertionError("host shown to the person: " + invite.host());
         if (invite.toString().contains(KEY)) throw new AssertionError("an invite prints its key");
+        // What the invite field shows in place of the link.
+        if (!"home on control.example.com:8443".equals(invite.summary())) throw new AssertionError("summary shown to the person: " + invite.summary());
         if (Invite.REFUSAL.contains("mnet_")) throw new AssertionError("refusal carries a key");
         System.out.println("PASS invite links read by the same rules as internal/invite, "
                 + (invites.length + alsoInvites.length) + " accepted and " + (notInvites.length + alsoNotInvites.length + refusedHere.length + 1) + " refused; JVM only");

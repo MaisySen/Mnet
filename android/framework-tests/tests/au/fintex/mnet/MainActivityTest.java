@@ -96,8 +96,8 @@ public class MainActivityTest {
   android.app.AlertDialog before=latestDialog();
   Button paste=activity.findViewById(R.id.invite_paste_button);
   copy("  "+LINK+"\n");paste.performClick();
-  assertEquals(LINK,inviteField().getText().toString());assertNull(inviteField().getError());
-  assertEquals("the start of the link, which names the server, is not what shows",0,inviteField().getSelectionStart());
+  assertEquals("the pasted link, with its key, is readable in the field",SUMMARY,inviteField().getText().toString());assertNull(inviteField().getError());
+  assertFalse("the key is on screen",everythingOnScreen(null).contains("mnet_"));
   assertSame("pasting must not answer for the person",before,latestDialog());nothingSavedOrStarted();
   copy("something else that was copied");paste.performClick();
   assertEquals("something else that was copied",inviteField().getText().toString());
@@ -112,6 +112,89 @@ public class MainActivityTest {
   copy(huge.toString());paste.performClick();
   assertTrue(inviteField().getText().length()<=600);assertNotNull(inviteField().getError());
   nothingSavedOrStarted();
+ }
+ // What the invite field shows once it holds an invite: what it is for, never its key.
+ private static final String SUMMARY="home on control.example.com";
+ // Every text a saved instance state holds, however deep: what Android writes to disk when it ends the app.
+ private static void savedText(Object value,StringBuilder out,java.util.Set<Object> seen,int depth)throws Exception{
+  if(value==null||depth>12)return;
+  if(value instanceof CharSequence){out.append(value).append('\n');return;}
+  if(value instanceof Number||value instanceof Boolean||value instanceof Character||value instanceof Class)return;
+  if(!seen.add(value))return;
+  if(value instanceof android.os.Bundle){android.os.Bundle b=(android.os.Bundle)value;for(String key:b.keySet()){out.append(key).append('\n');savedText(b.get(key),out,seen,depth+1);}return;}
+  if(value instanceof android.util.SparseArray){android.util.SparseArray<?> a=(android.util.SparseArray<?>)value;for(int i=0;i<a.size();i++)savedText(a.valueAt(i),out,seen,depth+1);return;}
+  if(value instanceof java.util.Collection){for(Object item:(java.util.Collection<?>)value)savedText(item,out,seen,depth+1);return;}
+  if(value.getClass().isArray()){if(!value.getClass().getComponentType().isPrimitive())for(Object item:(Object[])value)savedText(item,out,seen,depth+1);return;}
+  if(!(value instanceof android.os.Parcelable))return;
+  for(Class<?> c=value.getClass();c!=null&&c!=Object.class;c=c.getSuperclass())for(java.lang.reflect.Field f:c.getDeclaredFields()){
+   if(java.lang.reflect.Modifier.isStatic(f.getModifiers())||f.getType().isPrimitive())continue;
+   f.setAccessible(true);savedText(f.get(value),out,seen,depth+1);
+  }
+ }
+ private String savedState()throws Exception{
+  android.os.Bundle out=new android.os.Bundle();controller.saveInstanceState(out);
+  StringBuilder all=new StringBuilder();savedText(out,all,java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()),0);return all.toString();
+ }
+ private String everyViewText(){StringBuilder all=new StringBuilder();collectText(activity.findViewById(android.R.id.content),all);return all.toString();}
+ // The one-time key in a pasted link must not be readable on the page, and must never reach the state Android saves.
+ @Test public void theInviteKeyIsNeitherReadableInTheFieldNorSavedWithThePage()throws Exception{
+  notSetUp();activity.findViewById(R.id.connect_button).performClick();
+  copy(LINK);activity.findViewById(R.id.invite_paste_button).performClick();
+  assertEquals(SUMMARY,inviteField().getText().toString());
+  assertFalse("the key is in a view",everyViewText().contains("mnet_"));
+  String saved=savedState();
+  // The walk does read what fields hold: the typed server is there.
+  assertTrue("the saved state was not read: "+saved,saved.contains("https://fixture.invalid"));
+  assertFalse("the key was written to the saved state",saved.contains("mnet_"));
+  assertFalse("the link was written to the saved state",saved.contains("control.example.com/invite"));
+  // The same with the question open, which used to save the link to show it again.
+  activity.findViewById(R.id.invite_continue_button).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  android.app.AlertDialog asked=latestDialog();assertEquals("Join home?",Shadows.shadowOf(asked).getTitle().toString());
+  saved=savedState();assertFalse("the key was written to the saved state",saved.contains("mnet_"));assertFalse(saved.contains("control.example.com/invite"));
+  assertFalse("the key is in a view",everyViewText().contains("mnet_"));assertFalse(everythingOnScreen(asked).contains("mnet_"));
+  // A rotation keeps the invite in memory: the question and the field come back, and Join still joins.
+  recreate();
+  android.app.AlertDialog restored=latestDialog();assertNotSame(asked,restored);assertTrue(restored.isShowing());
+  assertEquals("Join home?",Shadows.shadowOf(restored).getTitle().toString());
+  assertEquals(SUMMARY,inviteField().getText().toString());assertFalse(everyViewText().contains("mnet_"));
+  android.os.Bundle whileAsking=new android.os.Bundle();controller.saveInstanceState(whileAsking);
+  restored.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  assertEquals("VPN data disclosure",Shadows.shadowOf(latestDialog()).getTitle().toString());
+  assertEquals("home",((EditText)activity.findViewById(R.id.network_name)).getText().toString());
+  // The manual form now holds the key, hidden. It is not written to the saved state either.
+  assertEquals(KEY,((EditText)activity.findViewById(R.id.auth_key)).getText().toString());
+  assertFalse("the key was written to the saved state",savedState().contains("mnet_"));
+  recreate();assertEquals("a rotation lost the key of the join in progress",KEY,((EditText)activity.findViewById(R.id.auth_key)).getText().toString());
+  latestDialog().dismiss();
+  // After Android has ended the app, only the saved state is left. The person pastes again.
+  android.app.AlertDialog last=latestDialog();
+  controller.pause().stop().destroy();
+  controller=Robolectric.buildActivity(MainActivity.class).create(whileAsking).start().restoreInstanceState(whileAsking).resume();activity=controller.get();
+  Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  assertSame("a question came back without its invite",last,latestDialog());
+  assertEquals("",inviteField().getText().toString());assertEquals("",((EditText)activity.findViewById(R.id.auth_key)).getText().toString());
+  assertEquals("the invite field closed",android.view.View.VISIBLE,((android.view.View)field("invitePanel")).getVisibility());
+  assertFalse(everyViewText().contains("mnet_"));nothingSavedOrStarted();
+ }
+ // A link pasted with the keyboard's own paste arrives as one edit. It is held the same way as with the Paste button.
+ @Test public void aLinkPastedIntoTheFieldIsShownAsASummaryAndEditingItLetsItGo()throws Exception{
+  notSetUp();activity.findViewById(R.id.connect_button).performClick();android.app.AlertDialog before=latestDialog();
+  inviteField().setText(" "+LINK+"\n");
+  assertEquals(SUMMARY,inviteField().getText().toString());assertNull(inviteField().getError());
+  assertSame("a paste answered for the person",before,latestDialog());nothingSavedOrStarted();
+  // Changing what the field shows lets go of the invite. A summary is not a link.
+  inviteField().getText().append("m");
+  activity.findViewById(R.id.invite_continue_button).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  assertEquals("That is not a Mnet invite link. Ask whoever invited you to send it again.",String.valueOf(inviteField().getError()));
+  assertEquals(SUMMARY+"m",inviteField().getText().toString());assertSame(before,latestDialog());
+  // A link typed a letter at a time is left alone until the person says it is finished.
+  inviteField().setText("");
+  for(char c:LINK.toCharArray())inviteField().getText().append(c);
+  assertEquals("typing was interrupted",LINK,inviteField().getText().toString());
+  inviteField().onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  assertEquals(SUMMARY,inviteField().getText().toString());
+  android.app.AlertDialog asked=latestDialog();assertNotSame(before,asked);assertEquals("Join home?",Shadows.shadowOf(asked).getTitle().toString());
+  assertFalse("the key is on screen",everythingOnScreen(asked).contains("mnet_"));nothingSavedOrStarted();
  }
  private static final String TRUST="Only continue if someone you trust sent you this link.";
  private String joinName(){return DeviceName.fit(android.os.Build.MODEL);}
@@ -148,6 +231,8 @@ public class MainActivityTest {
   assertFalse("the key is in the question",body.contains("mnet_")||body.contains(KEY));assertPlain("invite question",body);
   assertEquals("Join",label(asked,android.app.AlertDialog.BUTTON_POSITIVE));assertEquals("Not now",label(asked,android.app.AlertDialog.BUTTON_NEGATIVE));
   assertEquals("",label(asked,android.app.AlertDialog.BUTTON_NEUTRAL));
+  assertEquals("the link, with its key, stayed readable in the field",SUMMARY,inviteField().getText().toString());
+  assertFalse("the key is on screen",everythingOnScreen(asked).contains("mnet_"));
   assertEquals("the invite was put in the settings before the person agreed","",((EditText)activity.findViewById(R.id.network_name)).getText().toString());
   assertEquals("",((EditText)activity.findViewById(R.id.auth_key)).getText().toString());
   nothingSavedOrStarted();
@@ -451,6 +536,8 @@ public class MainActivityTest {
   assertEquals("https://control.example.com/inv",inviteField().getText().toString());
   assertNotEquals(android.view.View.VISIBLE,activity.findViewById(R.id.connect_button).getVisibility());
   nothingSavedOrStarted();
+  // What is typed there is kept in memory for the rotation. Android is not given it to save.
+  assertFalse("the invite field's text was written to the saved state",savedState().contains("control.example.com/inv"));
  }
  @Test public void keyboardOrderIsExplicitAndDoneNeverConnects()throws Exception{
   int[] ids={R.id.server_url,R.id.network_name,R.id.auth_key,R.id.device_name};
