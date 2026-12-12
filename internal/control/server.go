@@ -48,6 +48,7 @@ type Server struct {
 	loginLim      *ipLimiters // admin login brute-force protection
 	joinLim       *ipLimiters // join flood protection
 	endpointLim   *ipLimiters // per device: endpoint changes, each a full state save
+	leaveLim      *ipLimiters // per address: devices removing themselves, each a full state save
 	startLim      *ipLimiters // login starts: 20 + 60/min over a state's 10 minutes stays under maxPendingOIDCStates
 	auditPath     string      // append-only audit log, <store>.audit.jsonl
 	auditMu       sync.Mutex
@@ -117,6 +118,7 @@ func NewServerWithOptions(store *Store, hub *relay.Hub, publicBase, adminPasswor
 		joinLim:       newIPLimiters(60, 20),
 		startLim:      newIPLimiters(60, 20),
 		endpointLim:   newIPLimiters(endpointChangesPerMinute, endpointChangeBurst),
+		leaveLim:      newIPLimiters(60, 20),
 		auditPath:     store.Path() + ".audit.jsonl",
 		metrics:       &metrics{StartedAt: time.Now().UTC()},
 	}
@@ -161,6 +163,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/join/status", s.handleJoinStatus)
 	mux.HandleFunc("/api/map", s.handleMap)
 	mux.HandleFunc("/api/endpoints", s.handleEndpoints)
+	mux.HandleFunc("/api/leave", s.handleLeave)
 	mux.HandleFunc("/api/relay/ws", s.handleRelayWS)
 	mux.HandleFunc("/admin/api/login", s.loginLim.limit(s.handleAdminLogin))
 	mux.HandleFunc("/admin/api/logout", s.adminOnly(s.handleAdminLogout))
@@ -379,6 +382,46 @@ func (s *Server) handleEndpoints(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "endpoints could not be saved; try again later")
 		return
 	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleLeave removes the calling device from its network: the record, its
+// credential and its place in every peer's map, exactly as an operator's
+// removal does. The caller is identified the way the endpoints route
+// identifies it and answered the same way when it is not a current device.
+// No body is read. A device still waiting for approval withdraws its request.
+//
+// A removal saves the whole state and wakes the device's peers. A device can
+// leave once, so the budget is kept per client address: it is the one the
+// join route gives the same address, since each leave needs a join first.
+func (s *Server) handleLeave(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST only")
+		return
+	}
+	node, ok := s.nodeAuth(r)
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "unknown node or token")
+		return
+	}
+	if !s.leaveLim.allow(limiterKey(s.clientAddress(r))) {
+		s.metrics.bump(&s.metrics.RateLimited)
+		w.Header().Set("Retry-After", "60")
+		writeErr(w, http.StatusTooManyRequests, "too many devices left from this address; this device is still in the network, retry later")
+		return
+	}
+	if err := s.store.DeleteNode(node.ID); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			// Removed by someone else since it was authorized: no longer a device.
+			writeErr(w, http.StatusUnauthorized, "unknown node or token")
+			return
+		}
+		log.Printf("leave: %v", err)
+		writeErr(w, http.StatusInternalServerError, "the device could not be removed; try again later")
+		return
+	}
+	s.audit(r, "node_leave", node.Name, node.ID, true)
+	s.hub.Detach(node.ID)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
