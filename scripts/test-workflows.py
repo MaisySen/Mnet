@@ -785,7 +785,12 @@ class DocsIndexTests(unittest.TestCase):
         self.assertIn("(workflow.md)", (docs / "README.md").read_text())
         text = guide.read_text()
         optional = {"scripts/samsung-device-acceptance.sh"}  # written separately; verify.sh checks for it at run time
-        for path in sorted(repo_files(text) - optional):
+        # Named because a step installs it: made by android/build.sh and ignored by git.
+        built = {"android/out/mnet.apk"}
+        ignored = (ROOT / ".gitignore").read_text()
+        self.assertIn("/android/out/", ignored)
+        self.assertIn("OUT=$ROOT/android/out", (ROOT / "android/build.sh").read_text())
+        for path in sorted(repo_files(text) - optional - built):
             self.assertTrue((ROOT / path).exists(), "workflow guide names missing %s" % path)
         for entry in ("scripts/verify.sh", "scripts/local-gates.sh", "scripts/test-workflows.py", "scripts/release-build.sh"):
             self.assertIn(entry, text)
