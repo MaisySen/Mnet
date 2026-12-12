@@ -278,6 +278,11 @@ class Peer:
     def saw_frame(self):
         return self._flags('screen-proof.json').get('one_decoded_frame') is True
 
+    def view_attempts(self):
+        """Counts only: connections that reached the phone's sharing port, and sessions let in."""
+        flags = self._flags('screen-attempts.json')
+        return {name: flags[name] for name in ('reached', 'admitted') if isinstance(flags.get(name), int)}
+
     def saw_connection(self):
         flags = self._flags('peer-packets.json')
         return flags.get('peerInboundSYN') is True and flags.get('peerOutboundSYNACK') is True
@@ -503,7 +508,14 @@ class Journey:
         self.ask('Mnet asks whether %s may view this phone. Tap Allow viewing. If the question goes away, it comes '
                  'back within a few seconds. You have %d seconds.' % (PEER_NAME, self.screen_wait))
         if not self.until(self.peer.saw_frame, self.screen_wait + 15):
-            faults.append('the test device decoded no picture of the screen within %d seconds' % self.screen_wait)
+            attempts = self.peer.view_attempts()
+            if attempts.get('admitted'):
+                how = 'it was let in but got no picture'
+            elif attempts.get('reached'):
+                how = 'it reached the phone %d times and was not let in' % attempts['reached']
+            else:
+                how = "it never reached the phone's sharing port"
+            faults.append('the test device decoded no picture of the screen within %d seconds (%s)' % (self.screen_wait, how))
         if faults:
             return self.record('FAIL', 'share', 'screen sharing is running, but ' + '; '.join(faults))
         self.record('PASS', 'share', 'screen sharing runs in the foreground and the test device decoded a picture of the '

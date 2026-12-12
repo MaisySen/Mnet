@@ -299,6 +299,7 @@ func nativePeerScreenProof(peer *proofNodeT, root string, viewOnly bool, startWa
 	if !ok {
 		return
 	}
+	var attempts nativePeerAttempts
 	deadline := time.Now().Add(wait)
 	for time.Now().Before(deadline) {
 		target := nativePeerScreenTarget(marker, peer.d.Status().Peers)
@@ -313,6 +314,8 @@ func nativePeerScreenProof(peer *proofNodeT, root string, viewOnly bool, startWa
 			time.Sleep(time.Second)
 			continue
 		}
+		attempts.reached.Add(1)
+		attempts.write(root)
 		conn.SetDeadline(time.Now().Add(75 * time.Second))
 		mux, err := session.DialWithControl(conn, "userspace-peer", nil, true)
 		if err != nil {
@@ -320,6 +323,8 @@ func nativePeerScreenProof(peer *proofNodeT, root string, viewOnly bool, startWa
 			time.Sleep(time.Second)
 			continue
 		}
+		attempts.admitted.Add(1)
+		attempts.write(root)
 		conn.SetDeadline(time.Time{})
 		var frames atomic.Int32
 		control := session.NewViewerControl(nil)
@@ -368,6 +373,18 @@ func nativePeerScreenProof(peer *proofNodeT, root string, viewOnly bool, startWa
 		}
 		mux.Close()
 		return
+	}
+}
+
+// How far the viewer got, as two counts and nothing else: connections that
+// reached the phone's sharing port, and sessions the phone let in.
+type nativePeerAttempts struct{ reached, admitted atomic.Int32 }
+
+func (a *nativePeerAttempts) write(root string) {
+	data, _ := json.Marshal(map[string]int32{"reached": a.reached.Load(), "admitted": a.admitted.Load()})
+	path := filepath.Join(root, "screen-attempts.next")
+	if os.WriteFile(path, data, 0o600) == nil {
+		_ = os.Rename(path, filepath.Join(root, "screen-attempts.json"))
 	}
 }
 
@@ -443,5 +460,21 @@ func TestNativePeerWaitsForTheMarkerAsLongAsItIsTold(t *testing.T) {
 	marker, ok := nativePeerAwaitMarker(root, 2*time.Second, 10*time.Millisecond)
 	if !ok || strings.TrimSpace(string(marker)) != "100.64.0.2" {
 		t.Fatalf("marker within the wait: %q %v", marker, ok)
+	}
+}
+
+func TestNativePeerViewAttemptsAreCountsOnly(t *testing.T) {
+	root := t.TempDir()
+	var attempts nativePeerAttempts
+	attempts.reached.Add(2)
+	attempts.admitted.Add(1)
+	attempts.write(root)
+	data, err := os.ReadFile(filepath.Join(root, "screen-attempts.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if json.Unmarshal(data, &got) != nil || len(got) != 2 || got["reached"] != float64(2) || got["admitted"] != float64(1) {
+		t.Fatalf("attempts file: %s", data)
 	}
 }

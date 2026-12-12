@@ -139,6 +139,7 @@ class FakePeer:
 
     def __init__(self):
         self.viewing, self.frame, self.connection, self.stopped = None, False, False, False
+        self.attempts = {}
 
     def view(self, address):
         self.viewing = address
@@ -148,6 +149,9 @@ class FakePeer:
 
     def saw_connection(self):
         return self.connection
+
+    def view_attempts(self):
+        return self.attempts
 
     def stop(self):
         self.stopped = True
@@ -426,6 +430,24 @@ class Failing(Case):
         results = self.go(person=('join', 'share', 'leave', 'scan'))
         self.assertEqual(results['share'][0], 'FAIL')
         self.assertIn('decoded no picture of the screen within 20 seconds', results['share'][1])
+        self.assertIn('it never reached the phone', results['share'][1])
+
+    def test_a_share_failure_says_how_far_the_test_device_got(self):
+        cases = [({'reached': 3, 'admitted': 0}, 'it reached the phone 3 times and was not let in'),
+                 ({'reached': 1, 'admitted': 1}, 'it was let in but got no picture')]
+        for attempts, said in cases:
+            self.setUp()
+            original = FakePeer.__init__
+
+            def init(peer, attempts=attempts):
+                original(peer)
+                peer.attempts = attempts
+            FakePeer.__init__ = init
+            try:
+                results = self.go(person=('join', 'share', 'leave', 'scan'))
+            finally:
+                FakePeer.__init__ = original
+            self.assertIn(said, results['share'][1])
 
     def test_server_still_lists_the_phone(self):
         results = self.go(person=('join', 'share', 'allow'))
