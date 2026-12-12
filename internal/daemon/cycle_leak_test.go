@@ -3,7 +3,6 @@
 package daemon
 
 import (
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"runtime"
@@ -13,6 +12,7 @@ import (
 	"golang.zx2c4.com/wireguard/tun/tuntest"
 
 	"fintex.au/mnet/internal/control"
+	"fintex.au/mnet/internal/controlclient"
 	"fintex.au/mnet/internal/relay"
 )
 
@@ -96,7 +96,7 @@ func TestRepeatedUpDownReleasesGoroutinesAndDescriptors(t *testing.T) {
 		// The control client keeps idle HTTP connections between cycles. The
 		// server's side is left alone: closing it would end a leaked relay
 		// socket for the daemon and hide the leak.
-		http.DefaultTransport.(*http.Transport).CloseIdleConnections()
+		(&controlclient.Client{}).ResetConnections()
 	}
 	// The baseline is taken before the first cycle, not after a warm-up: a
 	// second relay connection for one key replaces the first at the server,

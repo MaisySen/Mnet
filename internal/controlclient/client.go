@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -60,6 +61,52 @@ func (c *Client) url(path string) string {
 	return strings.TrimRight(c.Base, "/") + path
 }
 
+// pool carries the requests of every Client that brings no HTTP client of
+// its own. It is a copy of the default transport, so proxy settings apply,
+// and ResetConnections replaces it.
+var pool atomic.Pointer[http.Transport]
+
+func pooled() *http.Transport {
+	for {
+		if t := pool.Load(); t != nil {
+			return t
+		}
+		pool.CompareAndSwap(nil, newTransport())
+	}
+}
+
+func newTransport() *http.Transport {
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		return base.Clone()
+	}
+	return &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		ForceAttemptHTTP2:   true,
+		MaxIdleConns:        100,
+		IdleConnTimeout:     90 * time.Second,
+		TLSHandshakeTimeout: 10 * time.Second,
+	}
+}
+
+// ResetConnections makes every later request dial a new connection. A kept
+// connection belongs to the network address the device had when it was
+// opened; after the device moves it can stay silent until a timeout.
+//
+// Idle connections are closed now. A request still in flight keeps its
+// connection until it ends, and closing idle ones alone would let the next
+// request share that connection over HTTP/2, so the pool itself is replaced.
+// A caller-supplied HTTP client is not replaced: its idle connections are
+// closed.
+func (c *Client) ResetConnections() {
+	if c.HTTP != nil {
+		c.HTTP.CloseIdleConnections()
+		return
+	}
+	if old := pool.Swap(newTransport()); old != nil {
+		old.CloseIdleConnections()
+	}
+}
+
 func (c *Client) do(req *http.Request, out any) error {
 	return c.exchange(req, out, false)
 }
@@ -77,7 +124,7 @@ func (c *Client) exchange(req *http.Request, out any, explain bool, secrets ...s
 	}
 	hc := c.HTTP
 	if hc == nil {
-		hc = &http.Client{Timeout: 70 * time.Second}
+		hc = &http.Client{Timeout: 70 * time.Second, Transport: pooled()}
 	}
 	// Control replies may not select a new credential destination. Go's
 	// default redirect policy copies custom X-Node-* headers, and 307/308

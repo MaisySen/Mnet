@@ -100,6 +100,21 @@ func (n *Node) Leave() error {
 	return nil
 }
 
+// NetworkChanged tells the node that the phone's network changed: Wi-Fi to
+// cellular, a new Wi-Fi, airplane mode ending. Call it from the platform's
+// network callback (ConnectivityManager.NetworkCallback on Android,
+// NWPathMonitor on iOS). The node then replaces its connections to the
+// server at once, where it would otherwise wait up to 100 seconds for the
+// old ones to time out.
+//
+// It returns immediately, may be called from any thread and as often as the
+// platform reports, and does nothing while the node is not running. Calls
+// within two seconds of each other, and the node's own detection of the
+// same change, cause one recovery.
+func (n *Node) NetworkChanged() {
+	n.d.NetworkChanged()
+}
+
 // MeshIPv4 returns the assigned mesh address after a successful Start,
 // or an empty string.
 func (n *Node) MeshIPv4() string {

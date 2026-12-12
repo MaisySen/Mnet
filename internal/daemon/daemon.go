@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.zx2c4.com/wireguard/device"
@@ -85,6 +86,13 @@ type Daemon struct {
 	// Protected by mu. retryDelay replaces its backoff in tests.
 	retry      *startRetry
 	retryDelay func(failures int) time.Duration
+
+	// net is the running start's network-change feed; nil while stopped.
+	// netSettle and netWatch replace its settle time and its platform
+	// source in tests.
+	net       atomic.Pointer[netChanges]
+	netSettle time.Duration
+	netWatch  func(ctx context.Context, w *addressWatch, changed func())
 
 	// rejoinDenied: this running node's own approval request was denied.
 	// Protected by joinMu.
@@ -407,11 +415,47 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 	}
 	d.mu.Unlock()
 
-	for _, loop := range []func(context.Context){d.mapLoop, d.endpointLoop, d.pathLoop, d.relayLoop, d.expiryLoop} {
+	for _, loop := range append(d.watchNetworkChanges(), d.mapLoop, d.endpointLoop, d.pathLoop, d.relayLoop, d.expiryLoop) {
 		d.loops.Add(1)
 		go func(f func(context.Context)) { defer d.loops.Done(); f(ctx) }(loop)
 	}
 	return nil
+}
+
+// watchNetworkChanges installs this start's network-change feed and returns
+// the loops that drive it. The other loops subscribe when they start.
+func (d *Daemon) watchNetworkChanges() []func(context.Context) {
+	settle, watch := d.netSettle, d.netWatch
+	if settle == 0 {
+		settle = networkSettle
+	}
+	if watch == nil {
+		watch = watchNetwork
+	}
+	changes := newNetChanges(settle)
+	addresses := &addressWatch{read: func() ([]string, error) {
+		meshIP := ""
+		if m := d.currentMap(); m != nil {
+			meshIP = m.Self.IPv4
+		}
+		return underlayAddresses(meshIP)
+	}}
+	changes.before = func() {
+		log.Printf("mnetd: network changed; reconnecting to the control plane and the relay")
+		// The addresses as they are now are the ones recovered onto: the
+		// daemon's own later look must not report this change again.
+		addresses.rebase()
+		// Before any loop asks again: kept connections to the control
+		// plane were opened from the old address.
+		if cc := d.client(); cc != nil {
+			cc.ResetConnections()
+		}
+	}
+	d.net.Store(changes)
+	return []func(context.Context){
+		changes.run,
+		func(ctx context.Context) { watch(ctx, addresses, changes.signal) },
+	}
 }
 
 // approvalPoll is how often a device waiting for approval asks for the answer.
@@ -760,6 +804,7 @@ func (d *Daemon) stopLocked() {
 		cancel()
 	}
 	d.loops.Wait()
+	d.net.Store(nil)
 	d.stopDevice()
 	d.setDown()
 }

@@ -293,16 +293,25 @@ func (d *Daemon) denyMap(m *netmap.Map) {
 }
 
 func (d *Daemon) mapLoop(ctx context.Context) {
+	changes := d.networkChanges()
 	for {
 		var since int64
 		if m := d.currentMap(); m != nil {
 			since = m.Version
 		}
 		cc := d.client()
-		m, err := cc.WaitMap(ctx, since)
+		var m *netmap.Map
+		var err error
+		moved := untilChange(ctx, changes, func(ctx context.Context) { m, err = cc.WaitMap(ctx, since) })
 		if err != nil {
 			if ctx.Err() != nil {
 				return
+			}
+			if moved {
+				// The poll was waiting on the network the machine has left,
+				// where it would have stayed until its timeout. Ask again
+				// now. This cannot spin: changes arrive a settle time apart.
+				continue
 			}
 			if errors.Is(err, controlclient.ErrForbidden) {
 				d.denyMap(&netmap.Map{})
@@ -313,7 +322,8 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 				d.rejoin(ctx, cc)
 				continue
 			}
-			waitContext(ctx, 2*time.Second)
+			// A change of network ends the wait: the new one may work.
+			pause(ctx, changes, 2*time.Second)
 			continue
 		}
 		if m.Self.Approved {
@@ -327,9 +337,13 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 
 // endpointLoop discovers and reports our public and local endpoints.
 func (d *Daemon) endpointLoop(ctx context.Context) {
-	changes := watchNetworkChanges(ctx)
+	changes := d.networkChanges()
 	for {
-		d.discoverEndpoints(ctx)
+		if untilChange(ctx, changes, d.discoverEndpoints) {
+			// The machine changed networks while this round was probing or
+			// reporting: what it found is about the old one. Start over.
+			continue
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -619,6 +633,7 @@ func (d *Daemon) pathLoop(ctx context.Context) {
 
 // relayLoop keeps the relay socket connected.
 func (d *Daemon) relayLoop(ctx context.Context) {
+	changes := d.networkChanges()
 	for {
 		select {
 		case <-ctx.Done():
@@ -630,7 +645,18 @@ func (d *Daemon) relayLoop(ctx context.Context) {
 			waitContext(ctx, time.Second)
 			continue
 		}
-		r, err := cc.DialRelay(ctx, d.state.PublicKey, d.bind.Inject)
+		var r *controlclient.Relay
+		var err error
+		moved := untilChange(ctx, changes, func(ctx context.Context) { r, err = cc.DialRelay(ctx, d.state.PublicKey, d.bind.Inject) })
+		if moved {
+			// Dialled across a change of network. Whatever came of it
+			// belongs to the old one.
+			if r != nil {
+				r.Close()
+				<-r.Done()
+			}
+			continue
+		}
 		if err != nil {
 			if errors.Is(err, controlclient.ErrForbidden) {
 				d.denyMap(&netmap.Map{})
@@ -642,7 +668,7 @@ func (d *Daemon) relayLoop(ctx context.Context) {
 				continue
 			}
 			log.Printf("mnetd: relay dial failed: %v (retrying)", err)
-			waitContext(ctx, 3*time.Second)
+			pause(ctx, changes, 3*time.Second)
 			continue
 		}
 		d.mu.Lock()
@@ -655,9 +681,16 @@ func (d *Daemon) relayLoop(ctx context.Context) {
 			r.Close()
 			return
 		case <-r.Done():
+			d.bind.SetRelaySender(nil)
+			pause(ctx, changes, 2*time.Second)
+		case <-changes:
+			// This connection was opened on the network the machine has
+			// left. It would say nothing until its read window ran out;
+			// close it and dial on the new network now.
+			d.bind.SetRelaySender(nil)
+			r.Close()
+			<-r.Done()
 		}
-		d.bind.SetRelaySender(nil)
-		waitContext(ctx, 2*time.Second)
 	}
 }
 
