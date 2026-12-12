@@ -127,6 +127,20 @@ public class AccessibilityTest {
   ((Button)field(home,"detailsAction")).performClick();idle();check(size+" home, failed with details",home,width,height);
   status(home,"{\"status\":\"waiting-approval\",\"approval_url\":\"https://example.invalid/device/fixture\"}");check(size+" home, approval needed",home,width,height);
 
+  // A device that has joined: sharing is offered, and the details hold the way out of the network.
+  home.getSharedPreferences("mnet",0).edit().putString("server","https://control.example.com").putString("network","home").putBoolean(MnetVpnService.JOINED_KEY,true).commit();
+  MainActivity joined=start(MainActivity.class,null);
+  assertEquals(1,count(joined,"Share this screen"));assertEquals(0,count(joined,"Leave this network"));
+  ((Button)field(joined,"detailsAction")).performClick();idle();
+  assertEquals(1,count(joined,"Leave this network"));check(size+" home, joined with details and Leave this network",joined,width,height);
+  // The invite field once it holds an invite: a summary, with the same lasting label.
+  joined.getSharedPreferences("mnet",0).edit().clear().commit();
+  MainActivity fresh=start(MainActivity.class,null);
+  fresh.findViewById(R.id.connect_button).performClick();idle();
+  ((EditText)fresh.findViewById(R.id.invite_link)).setText("https://control.example.com/invite#n=home&k=mnet_AbC-123_xyzAbC-123_xyzAbC-123_x");
+  assertEquals("home on control.example.com",((EditText)fresh.findViewById(R.id.invite_link)).getText().toString());
+  check(size+" home, invite field holding an invite",fresh,width,height);assertEquals(R.id.invite_link,labelOf(fresh,"Invite link"));
+
   check(size+" hosting",start(HostingActivity.class,null),width,height);
 
   MnetVpnService.node=null;

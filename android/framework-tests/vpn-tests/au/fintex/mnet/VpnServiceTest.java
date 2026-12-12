@@ -413,6 +413,100 @@ public class VpnServiceTest {
    assertEquals(Service.START_NOT_STICKY,service.onStartCommand(null,0,3));errorContains("Previous VPN worker is still stopping");
   }finally{release.countDown();awaitWorker();closerDone();}
  }
+ // Leaving a network deletes the identity the engine keeps. That must wait for
+ // every run that could still write it: the worker, and a close still in flight.
+ @Test public void aStopIsOverOnlyOnceTheEngineHasClosed()throws Exception{
+  configure();java.util.concurrent.CountDownLatch release=new java.util.concurrent.CountDownLatch(1);
+  mobile.Mobile.factory=()->new mobile.Node(){
+   // The close a stop on the main thread hands to a thread of its own is the slow one here.
+   @Override public void close(){if("mnet-vpn-close".equals(Thread.currentThread().getName()))heldLikeNative(release);super.close();}
+  };
+  try{
+   assertTrue("nothing is running yet",MnetVpnService.awaitStopped(50));
+   service.onStartCommand(null,0,1);assertTrue(awaitPublished("\"status\":\"up\""));
+   assertFalse("a running connection counts as stopped",MnetVpnService.awaitStopped(60));
+   service.onStartCommand(new Intent().setAction("disconnect"),0,2);awaitWorker();
+   assertFalse("the engine is still closing",MnetVpnService.awaitStopped(120));
+   release.countDown();
+   assertTrue("the stop never ended",MnetVpnService.awaitStopped(5000));closerDone();
+  }finally{release.countDown();awaitWorker();closerDone();}
+ }
+ private int awaitLeave()throws Exception{
+  java.util.concurrent.atomic.AtomicInteger result=new java.util.concurrent.atomic.AtomicInteger();
+  LeaveNetwork.listen(result::set);
+  try{
+   long end=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(8);
+   while(result.get()==0&&System.nanoTime()<end){Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();Thread.sleep(2);}
+   assertFalse("leaving never ended",LeaveNetwork.leaving());return result.get();
+  }finally{LeaveNetwork.listen(null);}
+ }
+ private static final String[] NETWORK_DETAILS={"server","network","authkey","name","exitnode",MnetVpnService.JOINED_KEY,"needs_invite"};
+ @Test public void leavingClosesTheEngineBeforeTheIdentityIsRemovedAndForgetsTheNetwork()throws Exception{
+  configure();
+  SharedPreferences prefs=service.getSharedPreferences("mnet",0);
+  prefs.edit().putString("authkey","fixture-key").putString("name","fixture-phone").putString("exitnode","").putBoolean("needs_invite",true).putBoolean("notifications_asked",true).commit();
+  java.util.List<String> order=new java.util.concurrent.CopyOnWriteArrayList<>();
+  java.util.concurrent.atomic.AtomicInteger made=new java.util.concurrent.atomic.AtomicInteger();
+  mobile.Mobile.factory=()->{made.incrementAndGet();return new mobile.Node(){
+   @Override public void close(){try{Thread.sleep(30);}catch(InterruptedException slow){Thread.currentThread().interrupt();}order.add("closed");super.close();}
+   @Override public void leave(){order.add(android.os.Looper.myLooper()==android.os.Looper.getMainLooper()?"leave on the main thread":"leave");}
+  };};
+  service.onStartCommand(null,0,1);assertTrue(awaitPublished("\"status\":\"up\""));
+  assertTrue(prefs.getBoolean(MnetVpnService.JOINED_KEY,false));
+  assertTrue(LeaveNetwork.start(service));assertFalse("a second leave began",LeaveNetwork.start(service));
+  Intent stop=Shadows.shadowOf((Application)service.getApplicationContext()).getNextStartedService();
+  assertNotNull("the connection was not asked to stop",stop);assertEquals("disconnect",stop.getAction());assertEquals(MnetVpnService.class.getName(),stop.getComponent().getClassName());
+  // Until the service has stopped, the identity is left alone.
+  Thread.sleep(150);assertFalse("the identity was removed under a running engine",order.contains("leave"));
+  for(String kept:NETWORK_DETAILS)assertTrue(kept,prefs.contains(kept));
+  service.onStartCommand(stop,0,2);
+  assertEquals(LeaveNetwork.LEFT,awaitLeave());awaitWorker();closerDone();
+  assertEquals("the engine was asked to leave once, off the main thread",1,java.util.Collections.frequency(order,"leave"));
+  assertTrue("the engine was still closing when the identity was removed: "+order,order.indexOf("leave")>order.lastIndexOf("closed")&&order.contains("closed"));
+  for(String gone:NETWORK_DETAILS)assertFalse(gone+" was kept",prefs.contains(gone));
+  assertTrue(prefs.getBoolean(MnetVpnService.VPN_DISCLOSURE_KEY,false));assertTrue(prefs.getBoolean("notifications_asked",false));
+  assertNull("the status of the network that was left is still cached",MnetVpnService.lastStatus());
+  // What is left cannot connect: a start now ends before an engine is made.
+  int before=made.get();service.onStartCommand(null,0,3);awaitWorker();assertEquals(before,made.get());
+ }
+ @Test public void noConnectionStartsWhileThePhoneIsLeavingItsNetwork()throws Exception{
+  configure();java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(1),release=new java.util.concurrent.CountDownLatch(1);
+  java.util.concurrent.atomic.AtomicInteger made=new java.util.concurrent.atomic.AtomicInteger();
+  mobile.Mobile.factory=()->{made.incrementAndGet();return new mobile.Node(){@Override public void leave(){entered.countDown();heldLikeNative(release);}};};
+  try{
+   assertTrue(LeaveNetwork.start(service));
+   assertNull("a service that was not running was started to be stopped",Shadows.shadowOf((Application)service.getApplicationContext()).getNextStartedService());
+   assertTrue(entered.await(5,java.util.concurrent.TimeUnit.SECONDS));assertEquals(1,made.get());
+   // A start that arrives now, from Android or a stale tap, could write the identity back.
+   assertEquals(Service.START_NOT_STICKY,service.onStartCommand(null,0,1));
+   assertFalse(running());assertNull(worker());assertEquals("an engine was made while leaving",1,made.get());
+   errorContains("Mnet is leaving this network");
+  }finally{release.countDown();}
+  assertEquals(LeaveNetwork.LEFT,awaitLeave());
+  // Once it is over a new join can start.
+  configure();service.onStartCommand(null,0,2);assertTrue(awaitPublished("\"status\":\"up\""));
+ }
+ @Test public void leavingDoesNotTouchAConnectionThatAndroidKeepsOn()throws Exception{
+  // Before Android 10 the app cannot see always-on, and its own stop works.
+  if(android.os.Build.VERSION.SDK_INT<29)return;
+  configure();Mode.managed=true;java.util.concurrent.atomic.AtomicInteger left=new java.util.concurrent.atomic.AtomicInteger();
+  mobile.Mobile.factory=()->new mobile.Node(){@Override public void leave(){left.incrementAndGet();}};
+  service.onStartCommand(null,0,1);assertTrue(awaitPublished("\"status\":\"up\""));assertTrue(MnetVpnService.lastAlwaysOn());
+  assertTrue(LeaveNetwork.start(service));
+  assertEquals(LeaveNetwork.NOT_STOPPED,awaitLeave());
+  assertNull("a disconnect was sent that the service ignores",Shadows.shadowOf((Application)service.getApplicationContext()).getNextStartedService());
+  assertEquals(0,left.get());assertTrue(running());assertNotNull(MnetVpnService.currentNode());
+  for(String kept:new String[]{"server","network",MnetVpnService.JOINED_KEY})assertTrue(kept,service.getSharedPreferences("mnet",0).contains(kept));
+  // A connection that does not stop for any other reason is given up on, with nothing removed.
+  Mode.managed=false;awaitPublished("\"status\":\"up\"");
+  long wait=LeaveNetwork.stopWaitMillis;LeaveNetwork.stopWaitMillis=150;
+  try{
+   while(MnetVpnService.lastAlwaysOn()){Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();Thread.sleep(5);}
+   assertTrue(LeaveNetwork.start(service));
+   // The disconnect it sends never arrives here.
+   assertEquals(LeaveNetwork.NOT_STOPPED,awaitLeave());assertEquals(0,left.get());assertTrue(service.getSharedPreferences("mnet",0).contains("network"));
+  }finally{LeaveNetwork.stopWaitMillis=wait;}
+ }
  @Test public void manualNotificationHasDisconnectAndActionStops()throws Exception{
   Notification n=notification();assertNotNull(n.actions);assertEquals(1,n.actions.length);
   Intent action=Shadows.shadowOf(n.actions[0].actionIntent).getSavedIntent();assertEquals("disconnect",action.getAction());

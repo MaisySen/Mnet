@@ -18,6 +18,10 @@ final class VpnWorkerGate {
     synchronized void cancel(Ticket ticket) {
         if (owner == ticket && ticket != null) ticket.cancelled = true;
     }
+    // True once no worker owns the gate: none is running, and none is still on its way out.
+    synchronized boolean idle() {
+        return owner == null;
+    }
     synchronized void finish(Ticket ticket) {
         if (owner == ticket) owner = null;
     }

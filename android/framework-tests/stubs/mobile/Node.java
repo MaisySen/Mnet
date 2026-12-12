@@ -17,6 +17,12 @@ public class Node {
  public void decideSessionControl(String session,String request,boolean allow){if(!wireSession.equals(session)||!wireRequest.equals(request)||!(wireState.equals("pending")||wireState.equals("paused")))throw new IllegalStateException();wireState=allow?"allowed":"declined";wireRevision++;}
  public void pauseSessionControl(String session,String request){if(!wireState.equals("allowed"))throw new IllegalStateException();wireState="paused";wireRevision++;}
  public void revokeSessionControl(String session,String request){wireState="revoked";wireRevision++;}
+ // mobile/mobile.go: Leave stops the node, tells the server and deletes the saved identity. It throws only if the identity could not be removed.
+ public volatile int leaves;
+ public void leave()throws Exception{leaves++;}
+ // Cheap, any thread, nothing when not running.
+ public volatile int networkChanges;
+ public void networkChanged(){networkChanges++;}
  public volatile int hostStops;
  public void stopSessionHost(){hostStops++;}
  public SessionViewer connectSession(String peer,ViewerCallbacks callback){return new SessionViewer();}

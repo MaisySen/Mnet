@@ -26,7 +26,7 @@ import org.json.JSONObject;
 public class MainActivity extends Activity {
 
     private EditText server, network, authKey, name;
-    private Button toggle, detailsAction, shareScreen;
+    private Button toggle, detailsAction, shareScreen, leave;
     private TextView detailsHeading;
     private TextView status, connectionTitle, connectionHint, technicalDetail;
     private String openedDetail;
@@ -50,7 +50,8 @@ public class MainActivity extends Activity {
         @Override
         public void onReceive(Context ctx, Intent intent) {
             String json = intent.getStringExtra(MnetVpnService.EXTRA_STATUS);
-            if (json != null) {
+            // While leaving, the connection being stopped has nothing to say to the page.
+            if (json != null && !LeaveNetwork.leaving()) {
                 awaitingService = false;
                 alwaysOn = intent.getBooleanExtra(MnetVpnService.EXTRA_ALWAYS_ON, false);
                 render(json);
@@ -179,7 +180,7 @@ public class MainActivity extends Activity {
         detailsCard.setVisibility(android.view.View.GONE);
         detailsHeading = AppUi.text(detailsCard, "Connection details", 18, AppUi.INK, true);
         detailsHeading.setFocusableInTouchMode(true);
-        status = AppUi.text(detailsCard, "No active connection. Your connection details will appear here.", 14, AppUi.MUTED, false);
+        status = AppUi.text(detailsCard, NO_DETAILS, 14, AppUi.MUTED, false);
         status.setTextIsSelectable(true);
         technicalDetail = AppUi.text(detailsCard, "", 13, AppUi.MUTED, false);
         technicalDetail.setTextIsSelectable(true);
@@ -195,6 +196,12 @@ public class MainActivity extends Activity {
             detailsAction.requestFocus();
             detailsAction.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED);
         });
+        // The way out of a network. It sits with the details, away from the
+        // everyday buttons, and is there only while this device is on a network.
+        leave = AppUi.button(detailsCard, "Leave this network", false);
+        leave.setId(R.id.leave_network_button);
+        leave.setVisibility(android.view.View.GONE);
+        leave.setOnClickListener(v -> onLeave());
 
         // The other devices, once this one is connected. Tapping one replaces
         // typing its name or address.
@@ -381,6 +388,9 @@ public class MainActivity extends Activity {
     private static final String STATE_DIALOG = "open_dialog";
     private static final String STATE_PEER_TEXT = "peer_text";
     private static final String DIALOG_PEER = "peer", DIALOG_PRIVACY = "privacy", DIALOG_DISCLOSURE = "disclosure";
+    // The question before leaving a network, and a sentence about leaving that only needs OK.
+    private static final String DIALOG_LEAVE = "leave", DIALOG_TOLD = "told", STATE_TOLD = "told_text";
+    private String toldText;
     // The question about an invite, and the sentence that refuses a link that is not one.
     private static final String DIALOG_INVITE = "invite", DIALOG_REFUSED = "invite_refused";
 
@@ -428,6 +438,7 @@ public class MainActivity extends Activity {
         if (openDialog != null && openDialog.isShowing()) {
             out.putString(STATE_DIALOG, openDialogKind);
             if (DIALOG_PEER.equals(openDialogKind) && peerInput != null) out.putString(STATE_PEER_TEXT, peerInput.getText().toString());
+            if (DIALOG_TOLD.equals(openDialogKind)) out.putString(STATE_TOLD, toldText);
         }
     }
 
@@ -441,6 +452,9 @@ public class MainActivity extends Activity {
         // Shown again for the person to answer. Never answered for them.
         else if (DIALOG_DISCLOSURE.equals(kind)) showVpnDisclosure();
         else if (DIALOG_REFUSED.equals(kind)) showInvite(null);
+        // Asked again for the person to answer, unless the leave has begun or is over.
+        else if (DIALOG_LEAVE.equals(kind)) { if (!LeaveNetwork.leaving() && !joinedNetwork().isEmpty()) showLeaveQuestion(); }
+        else if (DIALOG_TOLD.equals(kind)) tell(saved.getString(STATE_TOLD, ""));
         // The invite itself is not in the saved state. Without it there is nothing to ask.
         else if (DIALOG_INVITE.equals(kind) && keptAsked != null) showInvite(keptAsked);
         keptAsked = null;
@@ -718,6 +732,7 @@ public class MainActivity extends Activity {
     }
 
     private void onToggle() {
+        if (LeaveNetwork.leaving()) return;
         if (connected) {
             if (alwaysOn) return;
             if (switchedJustNow()) return;
@@ -778,8 +793,13 @@ public class MainActivity extends Activity {
         invitePanel.setVisibility(asking ? android.view.View.VISIBLE : android.view.View.GONE);
         toggle.setVisibility(asking ? android.view.View.GONE : android.view.View.VISIBLE);
         say(toggle, connected ? "Disconnect" : ready ? "Connect" : "Join with an invite");
-        int share = joinedNetwork().isEmpty() ? android.view.View.GONE : android.view.View.VISIBLE;
+        boolean member = !joinedNetwork().isEmpty();
+        int share = member ? android.view.View.VISIBLE : android.view.View.GONE;
         if (shareScreen.getVisibility() != share) shareScreen.setVisibility(share);
+        if (leave.getVisibility() != share) leave.setVisibility(share);
+        // A device on a network can always reach its details, where Leave this
+        // network is, also before the connection has reported anything.
+        if (member && detailsAction.getVisibility() != android.view.View.VISIBLE) detailsAction.setVisibility(android.view.View.VISIBLE);
         // The idle sentence follows the button. An explanation of a problem stays.
         String hint = connectionHint.getText().toString();
         if (!connected && (hint.equals(JOIN_HINT) || hint.equals(CONNECT_HINT))) say(connectionHint, ready ? CONNECT_HINT : JOIN_HINT);
@@ -899,6 +919,12 @@ public class MainActivity extends Activity {
     // Asks about an invite. Reading one changes nothing: only the person's
     // answer does, and the key it carries is never put on screen.
     private void showInvite(Invite invite) {
+        if (invite != null && LeaveNetwork.leaving()) {
+            // Whether this device is on a network is changing right now.
+            if (openDialog != null) openDialog.dismiss();
+            tell("Mnet is leaving " + networkBeingLeft() + ". Open the invite again when that is done.");
+            return;
+        }
         SharedPreferences prefs = getSharedPreferences("mnet", MODE_PRIVATE);
         String joined = joinedNetwork();
         android.app.AlertDialog.Builder ask = new android.app.AlertDialog.Builder(this);
@@ -913,7 +939,8 @@ public class MainActivity extends Activity {
                     .setNegativeButton("Not now", null);
         } else if (!joined.equals(invite.network) || !sameServer(prefs.getString("server", ""), invite.server)) {
             // The engine keeps one identity for one network. Nothing is written over it.
-            ask.setMessage("This device is already on " + joined + ". A device can be on one network at a time. To move this one, clear Mnet's storage in Android Settings, then open the invite again.")
+            ask.setMessage("This device is already on " + joined + ". A device can be on one network at a time. To move this one, tap "
+                            + detailsAction.getText() + ", then Leave this network. After that, open the invite again.")
                     .setPositiveButton("OK", null);
         } else if (connected) {
             ask.setMessage("This device is already on " + joined + ".").setPositiveButton("OK", null);
@@ -935,7 +962,7 @@ public class MainActivity extends Activity {
     // The person agreed. The details go where typed ones would, and the same
     // disclosure and Android prompt follow. They are saved only after those.
     private void useInvite(Invite invite) {
-        if (connected) return;
+        if (connected || LeaveNetwork.leaving()) return;
         server.setText(invite.server);
         network.setText(invite.network);
         authKey.setText(invite.key);
@@ -948,7 +975,7 @@ public class MainActivity extends Activity {
 
     // The button at the foot of the manual form. It never disconnects.
     private void onManualConnect() {
-        if (connected) return;
+        if (connected || LeaveNetwork.leaving()) return;
         if (!ready()) {
             showMissingDetail();
             return;
@@ -970,8 +997,134 @@ public class MainActivity extends Activity {
         });
     }
 
+    private static final String NO_DETAILS = "No active connection. Your connection details will appear here.";
+
+    // The network a running leave is removing, for the sentences about it.
+    private String networkBeingLeft() {
+        String network = getSharedPreferences("mnet", MODE_PRIVATE).getString("network", "").trim();
+        return network.isEmpty() ? "this network" : network;
+    }
+
+    // A sentence the person only needs to read. It comes back after a rotation.
+    private void tell(String message) {
+        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+                .setMessage(message).setPositiveButton("OK", null).create();
+        toldText = message;
+        track(dialog, DIALOG_TOLD);
+        dialog.show();
+    }
+
+    // Leaving stops the connection first. Android Settings, not Mnet, stops an
+    // always-on connection, so that has to be turned off there before.
+    private boolean heldByAndroid() {
+        return alwaysOn && connected;
+    }
+
+    private void onLeave() {
+        if (LeaveNetwork.leaving() || joinedNetwork().isEmpty()) return;
+        if (heldByAndroid()) {
+            tell("Android Settings controls this always-on connection. Turn off Always-on VPN for Mnet in Android Settings, then tap Leave this network again.");
+            return;
+        }
+        showLeaveQuestion();
+    }
+
+    // Asked once. Nothing is stopped or removed before the answer.
+    private void showLeaveQuestion() {
+        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+                .setTitle("Leave " + joinedNetwork() + "?")
+                .setMessage("This phone will stop being part of it. To come back you will need a new invite.")
+                .setPositiveButton("Leave", (d, w) -> startLeaving())
+                .setNegativeButton("Cancel", null)
+                .create();
+        track(dialog, DIALOG_LEAVE);
+        dialog.show();
+    }
+
+    private void startLeaving() {
+        if (LeaveNetwork.leaving() || joinedNetwork().isEmpty()) return;
+        // The connection can have become always-on while the question was open.
+        if (heldByAndroid()) {
+            onLeave();
+            return;
+        }
+        if (!LeaveNetwork.start(this)) return;
+        showLeaving();
+    }
+
+    // The page while a leave runs. Nothing on it can start or stop a connection.
+    private void showLeaving() {
+        say(connectionTitle, "Leaving...");
+        say(connectionHint, "Removing this phone from " + networkBeingLeft() + ". This can take a few seconds.");
+        toggle.setEnabled(false);
+        leave.setEnabled(false);
+        manualConnect.setEnabled(false);
+    }
+
+    // How a leave ended, on the main thread. Also for one that ended while this page was away.
+    private void onLeaveEnded(int result) {
+        toggle.setEnabled(true);
+        leave.setEnabled(true);
+        manualConnect.setEnabled(true);
+        if (result == LeaveNetwork.LEFT) {
+            showFirstRun();
+            return;
+        }
+        // Nothing saved was changed. Show the connection as it is now.
+        String network = networkBeingLeft();
+        String latest = MnetVpnService.lastStatus();
+        if (latest != null) {
+            alwaysOn = MnetVpnService.lastAlwaysOn();
+            render(latest);
+        } else {
+            connected = false;
+            connectionTitle.setText("Not connected");
+            connectionHint.setText(canConnect() ? CONNECT_HINT : JOIN_HINT);
+            refreshActions();
+        }
+        tell(result == LeaveNetwork.NOT_STOPPED
+                ? "Mnet could not stop the connection, so this phone has not left " + network + ". If Always-on VPN is on for Mnet in Android Settings, turn it off, then tap Leave this network again."
+                : "Mnet could not finish leaving " + network + ", so this phone is still part of it. Tap Leave this network to try again.");
+    }
+
+    // The page of a phone that is on no network. The saved details are already
+    // gone. What the page still shows of the network goes with them, including
+    // anything Android put back into the fields after a rotation.
+    private void showFirstRun() {
+        connected = false;
+        alwaysOn = false;
+        awaitingService = false;
+        server.setText(getString(R.string.server_default));
+        network.setText("");
+        authKey.setText("");
+        name.setText(DeviceName.fit(android.os.Build.MODEL));
+        for (EditText field : new EditText[]{server, network, authKey, name, inviteLink}) field.setError(null);
+        inviteLink.setText("");
+        inviteOpen = false;
+        setSetupOpen(false);
+        detailsCard.setVisibility(android.view.View.GONE);
+        detailsAction.setVisibility(android.view.View.GONE);
+        detailsAction.setText("View connection details");
+        status.setText(NO_DETAILS);
+        technicalDetail.setText("");
+        technicalDetail.setVisibility(android.view.View.GONE);
+        openedDetail = null;
+        showDevices(false, null);
+        deviceRows.removeAllViews();
+        listed.clear();
+        devicesShown = null;
+        devicesEmpty.setVisibility(android.view.View.VISIBLE);
+        showBatteryNote(BATTERY_NONE);
+        connectionTitle.setText("Not connected");
+        connectionHint.setText(JOIN_HINT);
+        refreshActions();
+        // The button that was tapped is gone. Start again from the one thing to do here.
+        toggle.requestFocus();
+    }
+
     // The data disclosure is agreed to once. Android's VPN prompt follows it.
     private void connect() {
+        if (LeaveNetwork.leaving()) return;
         if (!getSharedPreferences("mnet", MODE_PRIVATE).getBoolean(MnetVpnService.VPN_DISCLOSURE_KEY, false)) {
             showVpnDisclosure();
             return;
@@ -1191,11 +1344,15 @@ public class MainActivity extends Activity {
         // system prompt. Re-read the service's latest status instead of keeping
         // an earlier "Connected" or "Connecting" on screen.
         String latest = MnetVpnService.lastStatus();
-        if (latest != null && !awaitingService) {
+        if (latest != null && !awaitingService && !LeaveNetwork.leaving()) {
             alwaysOn = MnetVpnService.lastAlwaysOn();
             render(latest);
         }
         checkBattery();
+        // After Android has put the fields back, so a leave that ended while
+        // this page was away clears what was restored.
+        if (LeaveNetwork.leaving()) showLeaving();
+        LeaveNetwork.listen(this::onLeaveEnded);
         // After the status above, so the question fits what the device is doing.
         inFront = true;
         askAboutOpenedLink();
@@ -1209,6 +1366,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         unregisterReceiver(statusReceiver);
+        LeaveNetwork.listen(null);
         awaitingService = false;
         inFront = false;
         super.onPause();

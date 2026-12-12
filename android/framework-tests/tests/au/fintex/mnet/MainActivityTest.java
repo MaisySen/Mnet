@@ -14,7 +14,13 @@ public class MainActivityTest {
  private ActivityController<MainActivity> controller;
  private MainActivity activity;
  @Before public void create(){controller=Robolectric.buildActivity(MainActivity.class).create().start().resume();activity=controller.get();((EditText)activity.findViewById(R.id.server_url)).setText("https://fixture.invalid");((EditText)activity.findViewById(R.id.network_name)).setText("fixture-network");}
- @After public void destroy(){controller.pause().stop().destroy();org.robolectric.shadows.ShadowVpnService.setPrepareResult(new Intent());}
+ @After public void destroy()throws Exception{
+  java.util.concurrent.CountDownLatch held=leaveHeld;if(held!=null)held.countDown();leaveHeld=null;
+  long end=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+  while(LeaveNetwork.leaving()&&System.nanoTime()<end){Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();Thread.sleep(2);}
+  controller.pause().stop().destroy();org.robolectric.shadows.ShadowVpnService.setPrepareResult(new Intent());
+  LeaveNetwork.listen(null);mobile.Mobile.factory=mobile.Node::new;MnetVpnService.alive=false;MnetVpnService.stops=true;MnetVpnService.events.clear();MnetVpnService.lastStatus=null;MnetVpnService.lastAlwaysOn=false;
+ }
  // Android returns no consent Intent once this app already holds VPN permission.
  private void vpnAlreadyPermitted(){org.robolectric.shadows.ShadowVpnService.setPrepareResult(null);}
  private Object field(String name)throws Exception{java.lang.reflect.Field f=MainActivity.class.getDeclaredField(name);f.setAccessible(true);return f.get(activity);}
@@ -327,7 +333,7 @@ public class MainActivityTest {
   for(String[] other:new String[][]{{"https://fixture.invalid","fixture-network"},{"https://control.example.com","work"},{"https://other.example.com","home"}}){
    saved(other[0],other[1],"fixture-saved-key");
    android.app.AlertDialog told=continueWith(LINK);
-   assertEquals("This device is already on "+other[1]+". A device can be on one network at a time. To move this one, clear Mnet's storage in Android Settings, then open the invite again.",Shadows.shadowOf(told).getMessage().toString());
+   assertEquals("This device is already on "+other[1]+". A device can be on one network at a time. To move this one, tap View connection details, then Leave this network. After that, open the invite again.",Shadows.shadowOf(told).getMessage().toString());
    assertEquals("OK",label(told,android.app.AlertDialog.BUTTON_POSITIVE));assertEquals("",label(told,android.app.AlertDialog.BUTTON_NEGATIVE));
    told.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
    android.content.SharedPreferences prefs=activity.getSharedPreferences("mnet",0);
@@ -492,7 +498,7 @@ public class MainActivityTest {
   same.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
   controller.newIntent(opening("mnet://invite?s=https%3A%2F%2Fcontrol.example.com&n=work&k="+KEY));Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
   android.app.AlertDialog other=latestDialog();assertNotSame(same,other);
-  assertEquals("This device is already on home. A device can be on one network at a time. To move this one, clear Mnet's storage in Android Settings, then open the invite again.",Shadows.shadowOf(other).getMessage().toString());
+  assertEquals("This device is already on home. A device can be on one network at a time. To move this one, tap View connection details, then Leave this network. After that, open the invite again.",Shadows.shadowOf(other).getMessage().toString());
   other.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
   android.content.SharedPreferences prefs=activity.getSharedPreferences("mnet",0);
   assertEquals("home",prefs.getString("network",null));assertEquals("fixture-saved-key",prefs.getString("authkey",null));
@@ -797,6 +803,210 @@ public class MainActivityTest {
   notSetUp();
   assertEquals("Mnet\nYour devices. Within reach.\nTHIS DEVICE\nNot connected\nJoin with an invite to get started.\nJoin with an invite\n"
    +"Advanced: set up manually\nPrivacy and support\n",pageWords());
+ }
+ private static final String FIRST_PAGE="Mnet\nYour devices. Within reach.\nTHIS DEVICE\nNot connected\nJoin with an invite to get started.\nJoin with an invite\nAdvanced: set up manually\nPrivacy and support\n";
+ private static final String[] NETWORK_DETAILS={"server","network","authkey","name","exitnode",MnetVpnService.JOINED_KEY,"needs_invite"};
+ private Button leaveButton(){return activity.findViewById(R.id.leave_network_button);}
+ // The page as it opens on a device that has joined a network and is not connected.
+ private void joinedTo(String network){
+  activity.getSharedPreferences("mnet",0).edit().putString("server","https://control.example.com").putString("network",network).putString("authkey","fixture-saved-key")
+   .putString("name","maisys-phone").putString("exitnode","").putBoolean(MnetVpnService.JOINED_KEY,true).putBoolean("needs_invite",true)
+   .putBoolean(MnetVpnService.VPN_DISCLOSURE_KEY,true).putBoolean("notifications_asked",true).commit();
+  controller.pause().stop().destroy();
+  controller=Robolectric.buildActivity(MainActivity.class).create().start().resume();activity=controller.get();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+ }
+ private void membershipIntact(String network){
+  android.content.SharedPreferences prefs=activity.getSharedPreferences("mnet",0);
+  assertEquals("https://control.example.com",prefs.getString("server",null));assertEquals(network,prefs.getString("network",null));assertEquals("fixture-saved-key",prefs.getString("authkey",null));
+  assertEquals("maisys-phone",prefs.getString("name",null));assertTrue(prefs.getBoolean(MnetVpnService.JOINED_KEY,false));assertTrue(prefs.getBoolean("needs_invite",false));
+ }
+ // Opens the details and taps Leave this network. Returns the dialog that answers.
+ private android.app.AlertDialog tapLeave()throws Exception{
+  assertTrue("a joined device has no way to its details",visible((android.view.View)field("detailsAction")));
+  if(!visible((android.view.View)field("detailsCard")))openDetails();
+  assertTrue("Leave this network is not offered",visible(leaveButton()));
+  android.app.AlertDialog before=latestDialog();leaveButton().performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  android.app.AlertDialog answer=latestDialog();assertNotSame("the tap was not answered",before,answer);assertTrue(answer.isShowing());return answer;
+ }
+ private void leaveEnds()throws Exception{
+  long end=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+  while(LeaveNetwork.leaving()&&System.nanoTime()<end){Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();Thread.sleep(2);}
+  assertFalse("leaving never ended",LeaveNetwork.leaving());Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+ }
+ // The engine's leave, as the page's helper reaches it. Counts the calls and says where they ran.
+ private final java.util.concurrent.atomic.AtomicInteger leaveCalls=new java.util.concurrent.atomic.AtomicInteger();
+ private volatile boolean leaveFails;
+ private volatile java.util.concurrent.CountDownLatch leaveHeld;
+ private void engine(){
+  mobile.Mobile.factory=()->new mobile.Node(){@Override public void leave()throws Exception{
+   leaveCalls.incrementAndGet();
+   MnetVpnService.events.add(android.os.Looper.myLooper()==android.os.Looper.getMainLooper()?"leave on the main thread":"leave");
+   java.util.concurrent.CountDownLatch held=leaveHeld;if(held!=null)held.await(10,java.util.concurrent.TimeUnit.SECONDS);
+   if(leaveFails)throw new Exception("fixture: remove https://control.example.com/?k=mnet_fixture-not-for-the-screen: permission denied");
+  }};
+ }
+ private void click(android.app.AlertDialog dialog,int which){dialog.getButton(which).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();}
+ @Test public void leaveIsOfferedInTheDetailsOfADeviceThatHasJoined()throws Exception{
+  assertFalse("offered with details typed but nothing joined",visible(leaveButton()));
+  status("down",false);openDetails();assertTrue(visible((android.view.View)field("detailsCard")));
+  assertFalse("offered on a device that has joined nothing",visible(leaveButton()));
+  joinedTo("home");
+  // Not connected, and no status yet: the details, and the way out, can still be reached.
+  assertTrue(visible((android.view.View)field("detailsAction")));assertEquals("View connection details",((Button)field("detailsAction")).getText().toString());
+  assertFalse("shown before the details were asked for",visible(leaveButton()));
+  openDetails();
+  assertTrue(visible(leaveButton()));assertEquals("Leave this network",leaveButton().getText().toString());assertTrue(leaveButton().isEnabled());
+  assertNull(Shadows.shadowOf(activity).getNextStartedService());membershipIntact("home");
+ }
+ @Test public void leaveAsksOnceAndCancelChangesNothing()throws Exception{
+  engine();joinedTo("home");
+  android.app.AlertDialog asked=tapLeave();
+  assertEquals("Leave home?",Shadows.shadowOf(asked).getTitle().toString());
+  assertEquals("This phone will stop being part of it. To come back you will need a new invite.",Shadows.shadowOf(asked).getMessage().toString());
+  assertEquals("Leave",label(asked,android.app.AlertDialog.BUTTON_POSITIVE));assertEquals("Cancel",label(asked,android.app.AlertDialog.BUTTON_NEGATIVE));assertEquals("",label(asked,android.app.AlertDialog.BUTTON_NEUTRAL));
+  assertPlain("leave question",Shadows.shadowOf(asked).getTitle()+" "+Shadows.shadowOf(asked).getMessage());
+  assertFalse("leaving began before the answer",LeaveNetwork.leaving());
+  click(asked,android.app.AlertDialog.BUTTON_NEGATIVE);
+  assertFalse(asked.isShowing());assertFalse(LeaveNetwork.leaving());assertEquals(0,leaveCalls.get());membershipIntact("home");
+  assertNull(Shadows.shadowOf(activity).getNextStartedService());assertEquals("Connect",((Button)activity.findViewById(R.id.connect_button)).getText().toString());
+  // The question is shown again after a rotation. It is never answered for the person.
+  android.app.AlertDialog again=tapLeave();recreate();
+  android.app.AlertDialog restored=latestDialog();assertNotSame(again,restored);assertTrue(restored.isShowing());assertFalse(again.isShowing());
+  assertEquals("Leave home?",Shadows.shadowOf(restored).getTitle().toString());
+  assertFalse(LeaveNetwork.leaving());assertEquals(0,leaveCalls.get());membershipIntact("home");
+  restored.cancel();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  recreate();assertSame("a question the person closed came back",restored,latestDialog());
+  assertEquals(0,leaveCalls.get());membershipIntact("home");assertTrue(MnetVpnService.events.isEmpty());
+ }
+ @Test public void leavingStopsTheConnectionRemovesTheMembershipAndShowsTheFirstPage()throws Exception{
+  engine();joinedTo("home");
+  MnetVpnService.alive=true;MnetVpnService.lastStatus="{\"status\":\"up\",\"ipv4\":\"100.64.0.2\",\"peers\":["+LAPTOP+"]}";
+  connectedWith(LAPTOP);
+  // What is about this phone and Mnet, not about the network, is kept.
+  activity.getSharedPreferences("mnet",0).edit().putInt(MnetVpnService.RUN_MARK_KEY,7).putBoolean(MnetVpnService.INTERRUPTED_KEY,true).commit();
+  leaveHeld=new java.util.concurrent.CountDownLatch(1);
+  click(tapLeave(),android.app.AlertDialog.BUTTON_POSITIVE);
+  assertTrue(LeaveNetwork.leaving());
+  assertEquals("Leaving...",text("connectionTitle"));assertEquals("Removing this phone from home. This can take a few seconds.",text("connectionHint"));
+  Button main=activity.findViewById(R.id.connect_button);assertFalse("the connection can be changed while leaving",main.isEnabled());assertFalse(leaveButton().isEnabled());
+  Intent stop=Shadows.shadowOf(activity).getNextStartedService();assertNotNull("the connection was not stopped",stop);
+  assertEquals("disconnect",stop.getAction());assertEquals(MnetVpnService.class.getName(),stop.getComponent().getClassName());
+  membershipIntact("home");
+  leaveHeld.countDown();leaveEnds();
+  // The engine is asked to leave only after the connection has really stopped, and never on the main thread.
+  assertEquals(java.util.Arrays.asList("await-stopped","leave"),MnetVpnService.events);assertEquals(1,leaveCalls.get());
+  android.content.SharedPreferences prefs=activity.getSharedPreferences("mnet",0);
+  for(String gone:NETWORK_DETAILS)assertFalse(gone+" was kept",prefs.contains(gone));
+  assertTrue(prefs.getBoolean(MnetVpnService.VPN_DISCLOSURE_KEY,false));assertTrue(prefs.getBoolean("notifications_asked",false));
+  assertEquals(7,prefs.getInt(MnetVpnService.RUN_MARK_KEY,0));assertTrue(prefs.getBoolean(MnetVpnService.INTERRUPTED_KEY,false));
+  assertNull("the last status of the network that was left is still cached",MnetVpnService.lastStatus);
+  assertEquals(FIRST_PAGE,pageWords());
+  assertTrue(main.isEnabled());assertEquals("",((EditText)activity.findViewById(R.id.network_name)).getText().toString());assertEquals("",((EditText)activity.findViewById(R.id.auth_key)).getText().toString());
+  assertFalse(everyViewText(),everyViewText().contains("office-laptop"));assertFalse(everyViewText().contains("100.64.0.2"));
+  assertNull("something else was started",Shadows.shadowOf(activity).getNextStartedService());
+  // The way back in is an invite, as on a phone that never joined.
+  main.performClick();assertEquals(android.view.View.VISIBLE,((android.view.View)field("invitePanel")).getVisibility());
+  acceptDisclosure();vpnAlreadyPermitted();inviteField().setText(LINK);
+  activity.findViewById(R.id.invite_continue_button).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  assertEquals("Join home?",Shadows.shadowOf(latestDialog()).getTitle().toString());
+  // And the app opens on the first page from now on.
+  latestDialog().dismiss();prefs.edit().remove(MnetVpnService.RUN_MARK_KEY).remove(MnetVpnService.INTERRUPTED_KEY).commit();
+  controller.pause().stop().destroy();
+  controller=Robolectric.buildActivity(MainActivity.class).create().start().resume();activity=controller.get();
+  assertEquals(FIRST_PAGE,pageWords());
+ }
+ @Test public void leavingADeviceThatIsNotConnectedStartsNoService()throws Exception{
+  engine();joinedTo("home");
+  click(tapLeave(),android.app.AlertDialog.BUTTON_POSITIVE);leaveEnds();
+  assertNull("a stopped service was started to be stopped",Shadows.shadowOf(activity).getNextStartedService());
+  assertEquals(java.util.Arrays.asList("await-stopped","leave"),MnetVpnService.events);
+  assertEquals(FIRST_PAGE,pageWords());
+ }
+ @Test public void nothingElseCanBeStartedWhileLeaving()throws Exception{
+  engine();joinedTo("home");leaveHeld=new java.util.concurrent.CountDownLatch(1);
+  click(tapLeave(),android.app.AlertDialog.BUTTON_POSITIVE);
+  android.app.AlertDialog before=latestDialog();
+  // Stale taps, as a double tap or a handler already queued would deliver them.
+  for(String handler:new String[]{"onLeave","startLeaving","onToggle","onManualConnect","connect"}){
+   java.lang.reflect.Method m=MainActivity.class.getDeclaredMethod(handler);m.setAccessible(true);m.invoke(activity);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  }
+  leaveButton().performClick();activity.findViewById(R.id.connect_button).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  assertSame("a second question opened",before,latestDialog());
+  assertNull(Shadows.shadowOf(activity).getNextStartedService());assertNull(Shadows.shadowOf(activity).getNextStartedActivityForResult());
+  // A status from the connection that is stopping does not put Connect back.
+  status("down",false);status("up",false);
+  assertEquals("Leaving...",text("connectionTitle"));assertFalse(((Button)activity.findViewById(R.id.connect_button)).isEnabled());
+  // An invite that arrives now is not asked about until the leave is over.
+  controller.newIntent(opening(APP_LINK));Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  android.app.AlertDialog told=latestDialog();assertNotSame(before,told);
+  assertEquals("Mnet is leaving home. Open the invite again when that is done.",Shadows.shadowOf(told).getMessage().toString());
+  assertEquals("OK",label(told,android.app.AlertDialog.BUTTON_POSITIVE));assertEquals("",label(told,android.app.AlertDialog.BUTTON_NEGATIVE));told.dismiss();
+  leaveHeld.countDown();leaveEnds();
+  assertEquals("the engine was asked to leave more than once",1,leaveCalls.get());assertEquals(FIRST_PAGE,pageWords());
+ }
+ @Test public void aLeaveThatFailsSaysSoAndKeepsTheMembership()throws Exception{
+  engine();leaveFails=true;joinedTo("home");MnetVpnService.alive=true;status("up",false);
+  // The service's last word once it has stopped.
+  leaveHeld=new java.util.concurrent.CountDownLatch(1);
+  android.app.AlertDialog before=tapLeave();click(before,android.app.AlertDialog.BUTTON_POSITIVE);
+  MnetVpnService.lastStatus="{\"status\":\"down\"}";MnetVpnService.alive=false;
+  leaveHeld.countDown();leaveEnds();
+  android.app.AlertDialog told=latestDialog();assertNotSame("the failure was not told",before,told);assertTrue(told.isShowing());
+  assertEquals("Mnet could not finish leaving home, so this phone is still part of it. Tap Leave this network to try again.",Shadows.shadowOf(told).getMessage().toString());
+  assertEquals("OK",label(told,android.app.AlertDialog.BUTTON_POSITIVE));assertEquals("",label(told,android.app.AlertDialog.BUTTON_NEGATIVE));
+  String screen=everythingOnScreen(told);assertFalse("the engine's wording is on screen",screen.contains("mnet_")||screen.contains("permission denied")||screen.contains("control.example.com/"));
+  membershipIntact("home");assertTrue(activity.getSharedPreferences("mnet",0).getBoolean(MnetVpnService.VPN_DISCLOSURE_KEY,false));
+  assertEquals("{\"status\":\"down\"}",MnetVpnService.lastStatus);
+  // Told again after a rotation, and the page is the joined one: Connect, and Leave to try again.
+  recreate();android.app.AlertDialog restored=latestDialog();assertNotSame(told,restored);assertTrue(restored.isShowing());
+  assertEquals(Shadows.shadowOf(told).getMessage().toString(),Shadows.shadowOf(restored).getMessage().toString());
+  click(restored,android.app.AlertDialog.BUTTON_POSITIVE);
+  Button main=activity.findViewById(R.id.connect_button);assertEquals("Connect",main.getText().toString());assertTrue(main.isEnabled());
+  assertEquals("Not connected",text("connectionTitle"));assertTrue(visible(activity.findViewById(R.id.host_session_button)));
+  leaveFails=false;
+  click(tapLeave(),android.app.AlertDialog.BUTTON_POSITIVE);leaveEnds();
+  assertEquals(2,leaveCalls.get());assertEquals(FIRST_PAGE,pageWords());
+ }
+ @Test public void anAlwaysOnConnectionMustBeTurnedOffInAndroidSettingsBeforeLeaving()throws Exception{
+  engine();joinedTo("home");MnetVpnService.alive=true;MnetVpnService.lastAlwaysOn=true;status("up",true);
+  android.app.AlertDialog told=tapLeave();
+  assertEquals("Android Settings controls this always-on connection. Turn off Always-on VPN for Mnet in Android Settings, then tap Leave this network again.",Shadows.shadowOf(told).getMessage().toString());
+  assertEquals("OK",label(told,android.app.AlertDialog.BUTTON_POSITIVE));assertEquals("",label(told,android.app.AlertDialog.BUTTON_NEGATIVE));
+  click(told,android.app.AlertDialog.BUTTON_POSITIVE);
+  assertFalse(LeaveNetwork.leaving());assertEquals(0,leaveCalls.get());assertTrue(MnetVpnService.events.isEmpty());membershipIntact("home");
+  assertNull("a disconnect was sent that Android would ignore",Shadows.shadowOf(activity).getNextStartedService());
+  assertEquals("Connected",text("connectionTitle"));
+  // Turned off in Settings: leaving asks as usual.
+  MnetVpnService.lastAlwaysOn=false;status("up",false);
+  android.app.AlertDialog asked=tapLeave();assertEquals("Leave home?",Shadows.shadowOf(asked).getTitle().toString());
+  // A connection that does not stop, whatever keeps it, is never left behind half removed.
+  MnetVpnService.stops=false;MnetVpnService.lastStatus="{\"status\":\"up\"}";
+  click(asked,android.app.AlertDialog.BUTTON_POSITIVE);leaveEnds();
+  android.app.AlertDialog stuck=latestDialog();assertNotSame(asked,stuck);
+  assertEquals("Mnet could not stop the connection, so this phone has not left home. If Always-on VPN is on for Mnet in Android Settings, turn it off, then tap Leave this network again.",Shadows.shadowOf(stuck).getMessage().toString());
+  assertEquals("the identity was removed under a running connection",0,leaveCalls.get());membershipIntact("home");
+  click(stuck,android.app.AlertDialog.BUTTON_POSITIVE);
+  assertEquals("Connected",text("connectionTitle"));assertEquals("Disconnect",((Button)activity.findViewById(R.id.connect_button)).getText().toString());assertTrue(activity.findViewById(R.id.connect_button).isEnabled());
+ }
+ @Test public void leavingGoesOnWhileThePageIsRecreatedOrAway()throws Exception{
+  engine();joinedTo("home");leaveHeld=new java.util.concurrent.CountDownLatch(1);
+  click(tapLeave(),android.app.AlertDialog.BUTTON_POSITIVE);
+  android.app.AlertDialog before=latestDialog();
+  recreate();
+  assertTrue(LeaveNetwork.leaving());assertEquals("Leaving...",text("connectionTitle"));
+  assertFalse(((Button)activity.findViewById(R.id.connect_button)).isEnabled());assertFalse(leaveButton().isEnabled());
+  assertSame("the question came back while leaving",before,latestDialog());
+  recreate();assertEquals("Leaving...",text("connectionTitle"));
+  leaveHeld.countDown();leaveEnds();
+  assertEquals(1,leaveCalls.get());assertEquals(FIRST_PAGE,pageWords());
+  assertEquals("details Android put back after the rotation outlived the leave","",((EditText)activity.findViewById(R.id.network_name)).getText().toString());
+  // The same when it ends while the page is behind another app.
+  joinedTo("work");leaveHeld=new java.util.concurrent.CountDownLatch(1);
+  click(tapLeave(),android.app.AlertDialog.BUTTON_POSITIVE);
+  controller.pause();leaveHeld.countDown();leaveEnds();
+  for(String gone:NETWORK_DETAILS)assertFalse(gone+" was kept",activity.getSharedPreferences("mnet",0).contains(gone));
+  controller.resume();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+  assertEquals(FIRST_PAGE,pageWords());assertTrue(((Button)activity.findViewById(R.id.connect_button)).isEnabled());
  }
  // Sharing needs a network to share on. The sharing page refuses without one, so the way to it waits too.
  @Test public void sharingIsOfferedOnlyOnceThisDeviceHasJoinedANetwork()throws Exception{
@@ -1264,7 +1474,9 @@ public class MainActivityTest {
   }
   peer.dismiss();
   activity.findViewById(R.id.privacy_support_button).performClick();
-  assertPlain("privacy notice",Shadows.shadowOf(latestDialog()).getMessage().toString());latestDialog().dismiss();
+  assertPlain("privacy notice",Shadows.shadowOf(latestDialog()).getMessage().toString());
+  // What the notice says is saved on the phone is what Leave this network removes.
+  assertTrue(Shadows.shadowOf(latestDialog()).getMessage().toString().contains("Mnet saves this device's network membership and identity on this phone."));latestDialog().dismiss();
   activity.findViewById(R.id.connect_button).performClick();
   assertEquals("VPN data disclosure",Shadows.shadowOf(latestDialog()).getTitle().toString());
   assertPlain("VPN disclosure",Shadows.shadowOf(latestDialog()).getMessage().toString());latestDialog().dismiss();

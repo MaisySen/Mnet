@@ -71,6 +71,27 @@ public class MnetVpnService extends VpnService {
     }
 
     private static final VpnWorkerGate WORKERS = new VpnWorkerGate();
+
+    // Leaving a network deletes the identity the engine keeps on this phone
+    // (LeaveNetwork). That waits here until no run of this process can still
+    // write it back: none is marked, no worker is inside the engine, and no
+    // close handed to a thread of its own (closeAside) is still in flight.
+    private static final java.util.concurrent.atomic.AtomicInteger CLOSING = new java.util.concurrent.atomic.AtomicInteger();
+
+    static boolean awaitStopped(long millis) throws InterruptedException {
+        long end = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(millis);
+        while (alive || !WORKERS.idle() || CLOSING.get() > 0) {
+            if (System.nanoTime() >= end) return false;
+            Thread.sleep(20);
+        }
+        return true;
+    }
+
+    // The last status describes a network this phone has now left.
+    static void forgetStatus() {
+        lastStatus = null;
+        lastAlwaysOn = false;
+    }
     private VpnWorkerGate.Ticket ticket;
     private volatile Node node;
     private Thread worker;
@@ -93,6 +114,11 @@ public class MnetVpnService extends VpnService {
         }
         if (running) {
             return START_STICKY;
+        }
+        if (LeaveNetwork.leaving()) {
+            // The saved identity is being removed. A run started now could write it back.
+            broadcast("{\"status\":\"down\",\"failure\":\"busy\",\"last_error\":\"Mnet is leaving this network. Wait until that is done, then join again.\"}");
+            return START_NOT_STICKY;
         }
         VpnWorkerGate.Ticket acquired = WORKERS.begin();
         if (acquired == null) {
@@ -249,7 +275,14 @@ public class MnetVpnService extends VpnService {
             stopping.close();
             return;
         }
-        Thread closing = new Thread(stopping::close, "mnet-vpn-close");
+        CLOSING.incrementAndGet();
+        Thread closing = new Thread(() -> {
+            try {
+                stopping.close();
+            } finally {
+                CLOSING.decrementAndGet();
+            }
+        }, "mnet-vpn-close");
         closer = closing;
         closing.start();
     }

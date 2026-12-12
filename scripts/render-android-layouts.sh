@@ -16,7 +16,7 @@ mkdir -p "$OUT/src/main/java/au/fintex/mnet" "$OUT/src/test/java" "$OUT/src/test
 cp -R "$ROOT/android/framework-tests/stubs/." "$OUT/src/main/java/"
 rm "$OUT/src/main/java/au/fintex/mnet/R.java"
 cp -R "$ROOT/android/framework-tests/layout-tests/." "$OUT/src/test/java/"
-for source in AppUi ContentInsets DeviceName Invite MainActivity HostingActivity HostSessionService SessionControl SessionConsent ProjectionGuard VpnPlatform CaptureEncoder ViewerActivity ViewerGate ViewerTap; do
+for source in AppUi ContentInsets DeviceName Invite LeaveNetwork MainActivity HostingActivity HostSessionService SessionControl SessionConsent ProjectionGuard VpnPlatform CaptureEncoder ViewerActivity ViewerGate ViewerTap; do
     cp "$ROOT/android/app/src/main/java/au/fintex/mnet/$source.java" "$OUT/src/main/java/au/fintex/mnet/"
 done
 BT=$SDK/build-tools/${MNET_ANDROID_BUILD_TOOLS:-36.0.0}
