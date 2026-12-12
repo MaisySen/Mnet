@@ -26,7 +26,7 @@ import org.json.JSONObject;
 public class MainActivity extends Activity {
 
     private EditText server, network, authKey, name;
-    private Button toggle, detailsAction;
+    private Button toggle, detailsAction, shareScreen;
     private TextView detailsHeading;
     private TextView status, connectionTitle, connectionHint, technicalDetail;
     private String openedDetail;
@@ -189,9 +189,10 @@ public class MainActivity extends Activity {
         viewBtn.setOnClickListener(v -> showPeerDialog(""));
         AppUi.gap(root, 14);
 
-        Button hostBtn = AppUi.button(root, "Share this screen", false);
-        hostBtn.setId(R.id.host_session_button);
-        hostBtn.setOnClickListener(v -> startActivity(new Intent(this, HostingActivity.class)));
+        // Sharing needs a network to share on, so it waits until this device is on one.
+        shareScreen = AppUi.button(root, "Share this screen", false);
+        shareScreen.setId(R.id.host_session_button);
+        shareScreen.setOnClickListener(v -> startActivity(new Intent(this, HostingActivity.class)));
 
         // Typing a server, a network and a key by hand is for people who run
         // their own network. It waits behind one quiet button.
@@ -705,6 +706,12 @@ public class MainActivity extends Activity {
         return getSharedPreferences("mnet", MODE_PRIVATE).getBoolean(MnetVpnService.JOINED_KEY, false);
     }
 
+    // The network this device is on, or nothing when it is on none. Details left
+    // by a first join that never worked are not a network this device is on.
+    private String joinedNetwork() {
+        return joinedOnce() || connected ? getSharedPreferences("mnet", MODE_PRIVATE).getString("network", "").trim() : "";
+    }
+
     // Whether the main button should offer Connect: there are details to
     // connect with, and they were not just refused for good.
     private boolean canConnect() {
@@ -725,6 +732,8 @@ public class MainActivity extends Activity {
         invitePanel.setVisibility(asking ? android.view.View.VISIBLE : android.view.View.GONE);
         toggle.setVisibility(asking ? android.view.View.GONE : android.view.View.VISIBLE);
         say(toggle, connected ? "Disconnect" : ready ? "Connect" : "Join with an invite");
+        int share = joinedNetwork().isEmpty() ? android.view.View.GONE : android.view.View.VISIBLE;
+        if (shareScreen.getVisibility() != share) shareScreen.setVisibility(share);
         // The idle sentence follows the button. An explanation of a problem stays.
         String hint = connectionHint.getText().toString();
         if (!connected && (hint.equals(JOIN_HINT) || hint.equals(CONNECT_HINT))) say(connectionHint, ready ? CONNECT_HINT : JOIN_HINT);
@@ -823,9 +832,7 @@ public class MainActivity extends Activity {
     // answer does, and the key it carries is never put on screen.
     private void showInvite(Invite invite, String link) {
         SharedPreferences prefs = getSharedPreferences("mnet", MODE_PRIVATE);
-        // Details left by a first join that never worked are not a network
-        // this device is on.
-        String joined = joinedOnce() || connected ? prefs.getString("network", "").trim() : "";
+        String joined = joinedNetwork();
         android.app.AlertDialog.Builder ask = new android.app.AlertDialog.Builder(this);
         if (invite == null) {
             ask.setMessage(Invite.REFUSAL).setPositiveButton("OK", null);

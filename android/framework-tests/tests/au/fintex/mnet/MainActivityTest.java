@@ -709,12 +709,33 @@ public class MainActivityTest {
  @Test public void firstPageSaysOnlyWhatIsNeededToStart(){
   notSetUp();
   assertEquals("Mnet\nYour devices. Within reach.\nTHIS DEVICE\nNot connected\nJoin with an invite to get started.\nJoin with an invite\n"
-   +"Share this screen\nAdvanced: set up manually\nPrivacy and support\n",pageWords());
+   +"Advanced: set up manually\nPrivacy and support\n",pageWords());
+ }
+ // Sharing needs a network to share on. The sharing page refuses without one, so the way to it waits too.
+ @Test public void sharingIsOfferedOnlyOnceThisDeviceHasJoinedANetwork()throws Exception{
+  android.view.View share=activity.findViewById(R.id.host_session_button);
+  assertFalse("offered with details typed but nothing joined",visible(share));
+  notSetUp();assertFalse("offered on the first-run page",visible(share));
+  // A first join that the server refused is not a network this device is on.
+  activity.getSharedPreferences("mnet",0).edit().putString("server","https://control.example.com").putString("network","home").commit();
+  statusJson("{\"status\":\"down\",\"failure\":\"key-rejected\",\"last_error\":\"join: control: fixture\"}");
+  assertFalse("offered after a join that never worked",visible(share));
+  // The service marks the device as joined once the engine has an identity on its network.
+  activity.getSharedPreferences("mnet",0).edit().putBoolean(MnetVpnService.JOINED_KEY,true).commit();
+  status("up",false);assertTrue("not offered while connected",visible(share));
+  status("down",false);assertTrue("taken away by a disconnect",visible(share));
+  share.performClick();
+  assertEquals(HostingActivity.class.getName(),Shadows.shadowOf(activity).getNextStartedActivity().getComponent().getClassName());
+  // The same after the app is opened again.
+  controller.pause().stop().destroy();
+  controller=Robolectric.buildActivity(MainActivity.class).create().start().resume();activity=controller.get();
+  assertTrue("not offered on a joined device that was just opened",visible(activity.findViewById(R.id.host_session_button)));
  }
  // Addresses, connection paths and the engine's wording are for support. They wait behind one button.
  @Test public void connectionDetailsStayClosedUntilAskedFor()throws Exception{
   android.view.View details=(android.view.View)field("detailsCard");
   assertFalse(visible(details));
+  saved("https://fixture.invalid","fixture-network","fixture-saved-key");
   connectedWith(LAPTOP,TABLET);
   assertFalse("details opened by themselves",visible(details));
   String words=pageWords();

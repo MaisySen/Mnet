@@ -60,8 +60,11 @@ def screen_nodes():
                    button('Paste', 'invite_paste_button', 1), button('Continue', 'invite_continue_button', 2)]
         else:
             top = [node('Not connected'), button('Join with an invite', 'connect_button', 0)]
-        low = [button('Share this screen', 'host_session_button', 0), button('Advanced: set up manually', '', 1),
-               button('Privacy and support', 'privacy_support_button', 2)]
+        # Share this screen is offered only once the phone has joined a network.
+        # A build from before that rule shows it on the first page.
+        low = [button('Advanced: set up manually', '', 1), button('Privacy and support', 'privacy_support_button', 2)]
+        if state.get('old_build'):
+            low.insert(0, button('Share this screen', 'host_session_button', 0))
         if state.get('setup_open'):
             low += [node('', PKG + ':id/server_url', 'android.widget.EditText', bounds=(60, 900, W - 60, 1000)),
                     node(state.get('typed_key', ''), PKG + ':id/auth_key', 'android.widget.EditText', password=True, bounds=(60, 1050, W - 60, 1150))]
@@ -361,12 +364,17 @@ class SamsungAcceptanceRunner(unittest.TestCase):
         result = self.run_runner()
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         for step in ('preflight-single-device', 'preflight-samsung', 'device-info', 'install', 'launch-home',
-                     'screen-home', 'screen-setup-form', 'screen-privacy-dialog', 'screen-hosting',
-                     'hosting-start-without-network', 'rotation-landscape', 'font-scale-1.3', 'screen-invite-field',
+                     'screen-home', 'screen-setup-form', 'screen-privacy-dialog',
+                     'rotation-landscape', 'font-scale-1.3', 'screen-invite-field',
                      'screen-invite-refused', 'screen-invite-link', 'standby-bucket', 'no-crash-or-anr', 'uninstall'):
             self.assertRegex(result.stdout, r'(?m)^PASS\s+' + step + r'\b', step + '\n' + result.stdout)
-        for step in ('vpn-foreground-service', 'vpn-notification', 'hosting-notification-stop', 'viewing-request-notification'):
+        # The sharing page is reached from a button that a phone which has not
+        # joined does not show, and this run never joins.
+        for step in ('screen-hosting', 'hosting-start-without-network', 'vpn-foreground-service', 'vpn-notification',
+                     'hosting-notification-stop', 'viewing-request-notification'):
             self.assertRegex(result.stdout, r'(?m)^NOT-RUN\s+' + step + r'\b')
+        self.assertRegex(result.stdout, r'(?m)^PASS\s+screen-home .*Share this screen is not offered')
+        self.assertFalse([tap for tap in self.final()['taps'] if tap[2].endswith('host_session_button')])
         self.assertNotRegex(result.stdout, r'(?m)^FAIL\b')
         self.assertIn('NOT-RUN steps are not evidence', result.stdout)
         final = self.final()
@@ -506,12 +514,16 @@ class SamsungAcceptanceRunner(unittest.TestCase):
         self.assertFalse([c for c in self.flat() if c.startswith('shell input tap')])
         self.assertNotIn(PACKAGE, self.final()['packages'])
 
-    def test_system_dialog_after_start_hosting_fails_and_is_never_tapped(self):
-        # An older build asks Android for capture consent even without a network.
+    def test_share_offered_before_joining_fails_and_the_sharing_page_is_never_opened(self):
+        # An older build offers Share this screen on the first page, where it
+        # cannot work, and asks Android for capture consent without a network.
         result = self.run_runner(state={'old_build': True})
         self.assertEqual(1, result.returncode, result.stdout + result.stderr)
-        self.assertRegex(result.stdout, r'(?m)^FAIL\s+hosting-start-without-network')
+        self.assertRegex(result.stdout, r'(?m)^FAIL\s+screen-home .*Share this screen')
+        for step in ('screen-hosting', 'hosting-start-without-network'):
+            self.assertRegex(result.stdout, r'(?m)^NOT-RUN\s+' + step + r'\b')
         final = self.final()
+        self.assertFalse([tap for tap in final['taps'] if tap[0] in ('hosting', 'system-capture') or tap[2].endswith('host_session_button')], final['taps'])
         self.assertEqual(0, final.get('foreign_taps', 0), 'tapped outside Mnet')
         self.assertEqual({'system:font_scale': '1.1', 'system:accelerometer_rotation': '1', 'system:user_rotation': '0'}, final['settings'])
 
