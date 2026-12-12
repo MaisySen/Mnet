@@ -10,6 +10,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -389,12 +391,9 @@ func TestRegistrarNativeJourney(t *testing.T) {
 	}
 }
 
-// Revocation through the native surface: enroll, operator-revoke, then every
-// access path must fail closed while the immutable receipt stays readable,
-// across a restart. The same device can never enroll again.
 // Relay churn through the native route: a replacement dial closes the prior
 // socket, and operator revocation through the admin API drops the open relay
-// socket immediately (hub.Detach wiring) in addition to refusing new dials.
+// socket before its read deadline (hub.Detach wiring) in addition to refusing new dials.
 func TestRegistrarNativeRelayChurn(t *testing.T) {
 	if os.Getenv("MNET_NATIVE_CHILD") != "1" {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestRegistrarNativeRelayChurn$", "-test.v", "-test.timeout=90s")
@@ -445,33 +444,39 @@ func TestRegistrarNativeRelayChurn(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	relayDial := func(secret string) (*websocket.Conn, error) {
+	relayDial := func(secret string) (*websocket.Conn, *http.Response, error) {
 		refRaw, _ := json.Marshal(contract.HistoryReceiptWire{Version: 1, Receipt: receipt.Receipt, ReceiptDigest: receipt.ReceiptDigest})
 		header := http.Header{}
 		header.Set("Authorization", registrarRelayScheme+secret)
 		header.Set(registrarRelayReferenceHeader, base64.RawURLEncoding.EncodeToString(refRaw))
 		dialer := websocket.Dialer{TLSClientConfig: server.Client().Transport.(*http.Transport).TLSClientConfig}
-		ws, _, err := dialer.Dial("wss"+strings.TrimPrefix(server.URL, "https")+registrarRelayPath, header)
-		return ws, err
+		dialer.HandshakeTimeout = 3 * time.Second
+		return dialer.Dial("wss"+strings.TrimPrefix(server.URL, "https")+registrarRelayPath, header)
 	}
-	closed := func(ws *websocket.Conn) bool {
-		ws.SetReadDeadline(time.Now().Add(3 * time.Second))
+	requireClosed := func(label string, ws *websocket.Conn) {
+		t.Helper()
+		if err := ws.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
 		_, _, err := ws.ReadMessage()
-		return err != nil
+		var timeout net.Error
+		if err == nil || (errors.As(err, &timeout) && timeout.Timeout()) {
+			t.Fatalf("%s did not close before the read deadline: %v", label, err)
+		}
 	}
 
 	// A replacement dial with the same credential closes the prior socket.
-	ws1, err := relayDial(f.secret)
+	ws1, _, err := relayDial(f.secret)
 	if err != nil {
 		t.Fatal("first dial refused", err)
 	}
-	ws2, err := relayDial(f.secret)
+	defer ws1.Close()
+	ws2, _, err := relayDial(f.secret)
 	if err != nil {
 		t.Fatal("replacement dial refused", err)
 	}
-	if !closed(ws1) {
-		t.Fatal("replaced socket stayed open")
-	}
+	defer ws2.Close()
+	requireClosed("replaced socket", ws1)
 
 	// Operator revocation through the admin API drops the open socket.
 	jar, err := cookiejar.New(nil)
@@ -493,14 +498,22 @@ func TestRegistrarNativeRelayChurn(t *testing.T) {
 		t.Fatal("admin expire failed", err)
 	}
 	expireResp.Body.Close()
-	if !closed(ws2) {
-		t.Fatal("revocation left the relay socket open")
+	requireClosed("revoked socket", ws2)
+	ws, refused, err := relayDial(f.secret)
+	if ws != nil {
+		ws.Close()
 	}
-	if _, err := relayDial(f.secret); err == nil {
-		t.Fatal("relay dial succeeded after revocation")
+	if refused != nil {
+		refused.Body.Close()
+	}
+	if !errors.Is(err, websocket.ErrBadHandshake) || refused == nil || refused.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected HTTP 403 on dial after revocation, got response %v, error %v", refused, err)
 	}
 }
 
+// Revocation through the native surface: enroll, operator-revoke, then every
+// access path must fail closed while the immutable receipt stays readable,
+// across a restart. The same device can never enroll again.
 func TestRegistrarNativeRevocation(t *testing.T) {
 	if os.Getenv("MNET_REVOKE_CHILD") != "1" {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestRegistrarNativeRevocation$", "-test.v", "-test.timeout=90s")
