@@ -71,7 +71,7 @@ On Android the same thing is **Leave this network**, at the bottom of **View con
 
 On the server, `POST /api/leave` is authenticated like every other device call (the device's ID and token in the request headers, no body). It removes only the caller, wakes the other devices' map polls, and records `node_leave` with the device's name and ID in the audit log. A second call with the same credential is refused as unknown. One client address may make 20 such calls at once and 60 a minute; past that the answer is 429 with `Retry-After` and the device stays.
 
-Checked on Linux with the real kernel interface in disposable network namespaces on 2026-12-12: join, leave (the server listed no device, the interface and the saved identity were gone), join a second network with the same state directory as a new device with a different key, and leave with the server stopped. The Android flow ran on Robolectric only; it has not been run on an emulator or a phone.
+Checked on Linux with the real kernel interface in disposable network namespaces on 2026-12-12: join, leave (the server listed no device, the interface and the saved identity were gone), join a second network with the same state directory as a new device with a different key, and leave with the server stopped. The Android flow also ran once by hand on an Android 14 emulator (join by invite, Leave this network, the server no longer listed the phone, join a second network), not on a phone.
 
 ## Staying connected
 
