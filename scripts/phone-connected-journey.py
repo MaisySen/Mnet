@@ -169,6 +169,8 @@ class Control:
         self.work, self.port = Path(work), port
         self.base = 'http://127.0.0.1:%d' % port
         with socket.socket() as check:
+            # As the server binds: a port only just closed is not in use.
+            check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 check.bind(('127.0.0.1', port))
             except OSError:
