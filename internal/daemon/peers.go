@@ -96,6 +96,13 @@ func (d *Daemon) applyMapLocked(m *netmap.Map) {
 	d.peersMu.Unlock()
 	var probes []device.NoisePublicKey
 	endpointFilter := newEndpointRouteFilter(m.Peers)
+	// Where the device is sending now, read once before anything is written.
+	var learned map[string]*peerStats
+	var current bytes.Buffer
+	if err := d.dev.IpcGetOperation(&current); err == nil {
+		learned = parsePeerStats(current.String())
+	}
+	now := time.Now()
 	for _, p := range m.Peers {
 		p.Endpoints = endpointFilter.safe(p.Endpoints)
 		pub, err := base64.StdEncoding.DecodeString(p.PubKey)
@@ -104,13 +111,18 @@ func (d *Daemon) applyMapLocked(m *netmap.Map) {
 		}
 		d.peersMu.Lock()
 		st := d.peers[p.PubKey]
+		var advertisedBefore []string
 		if st == nil {
 			st = &peerTrack{node: p}
 			d.peers[p.PubKey] = st
 		} else {
+			advertisedBefore = st.node.Endpoints
 			st.node = p
 		}
 		ep := st.currentEndpoint()
+		if keepsLearnedPath(learned[p.PubKey], ep, advertisedBefore, p.Endpoints, now) {
+			ep = ""
+		}
 		if st.probe && !st.onRelay && !strings.HasPrefix(ep, bind.RelayPrefix) {
 			var key device.NoisePublicKey
 			copy(key[:], pub)
@@ -268,6 +280,59 @@ func (f endpointRouteFilter) safe(endpoints []string) []string {
 		}
 	}
 	return safe
+}
+
+// keepsLearnedPath reports whether a map application must leave a peer's
+// endpoint in the device alone.
+//
+// WireGuard moves a peer's endpoint to wherever that peer's authenticated
+// packets come from. For a peer behind a NAT that address is often one no
+// map carries: the mapping the NAT made toward this device. It is the one
+// path known to work, and the addresses the peer advertises may not reach it
+// from here at all. Writing an advertised address over it cuts the peer off
+// until it next transmits, which with no traffic of its own is its keepalive,
+// up to 25 seconds later.
+//
+// So the learned endpoint stays while it is direct and the peer has completed
+// a handshake recently, the same test path selection uses for "nothing to
+// do". Two things still replace it at once. Path selection replaces it when
+// the handshake goes stale, by probing the advertised addresses. A map that
+// withdraws the address replaces it: if the peer used to advertise the
+// learned address, or another port on the same IP, and no longer does, it has
+// left that network or restarted, and waiting for the handshake to go stale
+// would leave it unreachable.
+func keepsLearnedPath(s *peerStats, chosen string, advertisedBefore, advertised []string, now time.Time) bool {
+	if s == nil || s.endpoint == "" || s.endpoint == chosen || strings.HasPrefix(s.endpoint, bind.RelayPrefix) {
+		return false
+	}
+	if s.handshake <= 0 || now.Unix()-s.handshake >= 90 {
+		return false
+	}
+	at, err := netip.ParseAddrPort(s.endpoint)
+	if err != nil {
+		return false
+	}
+	had := func(list []string) (address, host bool) {
+		for _, raw := range list {
+			candidate, err := netip.ParseAddrPort(raw)
+			if err != nil {
+				continue
+			}
+			if candidate.Addr().Unmap() == at.Addr().Unmap() {
+				host = true
+				if candidate.Port() == at.Port() {
+					address = true
+				}
+			}
+		}
+		return
+	}
+	addressBefore, hostBefore := had(advertisedBefore)
+	addressNow, hostNow := had(advertised)
+	if (addressBefore && !addressNow) || (hostBefore && !hostNow) {
+		return false
+	}
+	return true
 }
 
 func (st *peerTrack) currentEndpoint() string {
