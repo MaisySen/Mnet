@@ -1,5 +1,72 @@
 # Mnet project status
 
+## Both phone checks on a Samsung Galaxy A12s, pull request 3
+
+Updated 2026-12-13, Australia/Sydney. Source on `claude/cool-mayer-55h21g`, [pull request 3](https://github.com/MaisySen/Mnet/pull/3), not merged. This is the first physical phone for this pull request: a Samsung Galaxy A12s, model SM-A127F, Android 13 (SDK 33), One UI code 50100 (One UI 5.1), build TP1A.220624.014.A127FXXSDDXJ5, on USB to the owner's Windows 11 computer. The owner did the taps. A session on that computer ran everything else from Git Bash with the Windows `adb.exe`. The evidence directories stay on that computer and are not committed.
+
+**The computer.** Present: adb (platform-tools 37.0.0) with exactly this one phone in state `device`, Python 3.13, JDK 17.0.12 (not first on `PATH`, where JDK 21 was), and an Android SDK with platform 36 and build-tools 36.0.0. Installed for this run, in the user's own folders: Go 1.26.12, the version in `go.mod` (checksum checked against go.dev); NDK 27.2.12479018 through sdkmanager; and gomobile and gobind at the `golang.org/x/mobile` version in `go.mod`, as the hosted workflows do, followed by `gomobile init`. Nothing failed to install. `android/build.sh` does not run unchanged in Git Bash: `d8` and `apksigner` ship only as `.bat` files, Git Bash has no `zip`, and Windows `javac` cannot open the `/c/...` paths in its argument file. The APK was built with wrappers for those four outside the repository (a Python stand-in for `zip`), and nothing in the repository was changed for them. The engine library and the APK were built at `8156198`. The commits after it, before this entry, change only `scripts/`.
+
+**Found on this computer and phone, and fixed, each with a test that failed first.**
+- `verify.sh --device` skipped the phone as "adb shows 0, and 2 in another state": Windows adb ends each line with CR LF and adds a blank line. It now drops the carriage returns (`31d0dce`).
+- The journey stopped with an error before its first step: it named `signal.SIGHUP`, which Python on Windows lacks. It now sets the stop handlers the platform has (`22f4fa1`).
+- `rotation-landscape` failed twice with "after rotating: process changed or not reachable: privacy_support_button". Mnet was fine: same process, page drawn, the button below the fold of a page that scrolls. Sideways, this phone starts the window beside its camera cutout at x 43, and the only node at 0,0 is an empty navigation bar background, so the script swiped from 0,0 to 0,0. It now swipes inside the window (`8953253`).
+- `clean-log` failed with "an invite key appears 1 times in the phone's log". Mnet did not write it: Android's record of the start shows only `dat=mnet://invite/...`. This phone's adbd logs every command line it is given, and the journey sent the invite link as one. The link now goes to the phone's shell on standard input (`ab245b2`). The emulator's adbd does not log commands, so the rehearsals passed.
+
+The tests of the two phone scripts cannot run on Windows, because their stand-in adb is a script Windows will not execute. They were run on Linux (WSL): 39 journey tests and 44 acceptance tests pass, as do `test-verify.sh` and `test-workflows.py`.
+
+**Before joining.** `MNET_DEVICE_OPTIONS="--replace-existing --vpn-wait 0 --hosting-wait 0" sh scripts/verify.sh --only device --device`, three times. Run 1 at `31d0dce`: 15 PASS, 1 FAIL (`rotation-landscape`), 6 NOT-RUN. During run 1 this computer's adb server was also reachable from the internet through an SSH tunnel started before this session, and an offline network device appeared in adb's list. The owner stopped the tunnel before run 2. Run 2 at `31d0dce`: the same 15, 1 and 6, the same failure. Run 3 at `8953253`: 16 PASS, no FAIL, 6 NOT-RUN, and `verify.sh` reported `PASS device:acceptance (283s)`. Each run restored the rotation and font scale and removed Mnet. Run 3, step by step:
+
+| Step | Run 3 | Detail |
+| --- | --- | --- |
+| `preflight-single-device` | PASS | one authorised device |
+| `preflight-samsung` | PASS | manufacturer samsung |
+| `device-info` | PASS | SM-A127F, Android 13 (SDK 33), One UI 5.1, font scale 1.0 |
+| `install` | PASS | installed from the given APK |
+| `launch-home` | PASS | MainActivity in front |
+| `screen-home` | PASS | Join with an invite and Privacy reachable, Share this screen not offered before joining |
+| `screen-setup-form` | PASS | the manual setup form opens |
+| `screen-privacy-dialog` | PASS | the privacy dialog opens |
+| `screen-hosting` | NOT-RUN | the sharing page appears only after joining, and this script never joins |
+| `hosting-start-without-network` | NOT-RUN | needs the sharing page |
+| `rotation-landscape` | PASS | same process, controls reachable (FAIL in runs 1 and 2, above) |
+| `font-scale-1.3` | PASS | relaunched at 1.3, controls reachable; the screenshot shows the text fitting |
+| `screen-invite-field` | PASS | Join with an invite opens the invite field |
+| `screen-invite-refused` | PASS | text that is not an invite opened nothing; it says "That is not a Mnet invite link. Ask whoever invited you to send it again.", in a bubble that covers the Paste button |
+| `screen-invite-link` | PASS | the dummy link asked "Join acceptance?" and Not now started nothing |
+| `vpn-foreground-service` | NOT-RUN | `--vpn-wait 0` |
+| `hosting-notification-stop` | NOT-RUN | `--hosting-wait 0` |
+| `viewing-request-notification` | NOT-RUN | needs a second device asking to view |
+| `standby-bucket` | PASS | bucket 10, not restricted; installed as battery optimised |
+| `no-crash-or-anr` | PASS | none for Mnet since the start |
+| `uninstall` | PASS | Mnet removed |
+| `vpn-notification` | NOT-RUN | not reached |
+
+**Connected.** `python3 scripts/phone-connected-journey.py --replace-existing`, twice, with a test build of the committed source that allows plain HTTP to this computer. Run 1 at `8953253`: 4 PASS, 3 FAIL, 2 NOT-RUN. Run 2 at `ab245b2`: 7 PASS, 1 FAIL, 1 NOT-RUN. The QR code was shown in a browser on this computer's screen and read by the phone's camera.
+
+| Step | Run 1 | Run 2 | Detail |
+| --- | --- | --- | --- |
+| `install` | PASS | PASS | the test build installed and Mnet in front |
+| `join` | PASS | PASS | approved and connected on the server, VPN service in the foreground, the phone has the address the server gave it |
+| `tunnel` | FAIL | FAIL | both: "no ping to the test device was answered and it saw no connection from the phone" (see below) |
+| `share` | PASS | PASS | sharing in the foreground, the test device decoded a picture of the screen, the notification offers Stop sharing |
+| `leave` | FAIL | PASS | run 1: "the server still lists the phone after 300 seconds"; the owner had tapped Disconnect, not Leave this network, so the FAIL is right and says nothing about leaving. Run 2: the server no longer lists the phone, its tunnel address is gone, one leave record |
+| `qr-join` | NOT-RUN | PASS | run 1: the phone was still on the first network. Run 2: joined the second network from an invite only ever shown as a QR code |
+| `second-network` | NOT-RUN | NOT-RUN | run 1: still on the first network. Run 2: the QR code had already joined |
+| `clean-log` | FAIL | PASS | run 1: the key that adbd logged (fixed above). Run 2: no crash or not-responding report, no key of the run in the log |
+| `cleanup` | PASS | PASS | test build and port forward removed, server and test device stopped |
+
+**The tunnel failure, not fixed.** Measured in run 2: the journey printed join PASS at 15:20:19.7 and the tunnel FAIL at 15:20:34.6, and the test device first recorded the phone's connection to its port 45993 at 15:21:00.6, 41 seconds after join. Only the tunnel step's `nc` connects to that port, so its packet crossed the tunnel after the step had given up, and `share` passed over the same tunnel minutes later. Read from the source: `selectPaths` in `internal/daemon/peers.go` gives a new peer only its direct endpoints for 30 seconds before the relay, and the step waits about 15 seconds. Not established: that the working path was the relay, why no direct path worked (this computer's firewall blocks unsolicited inbound traffic on its public Wi-Fi profile and had no rule for the test device, which is a candidate only), and that the emulator rehearsals used a direct path. It is not a phone setting. The step was left as it is, because a longer wait would record a 41-second gap as a pass.
+
+**Seen by the owner, not looked into.** In `qr-join`, after the camera opened the invite page in the browser and Open in Mnet then Join, the phone went back to the browser's invite page instead of staying in Mnet. The join itself succeeded.
+
+**Not run, and what this does not show.** The phone talked to a throwaway server on this computer, through the USB cable (`adb reverse`), over plain HTTP, with a test build that allows that. So TLS, Wi-Fi or mobile data as the way to a server, a deployed server, a change of network and hours on battery are untested. No direct path between the phone and the test device was seen, so nothing shows Mnet traffic crossing Wi-Fi, though the phone was on Wi-Fi. The normal build was used only before joining. Not run on this phone: the acceptance script's VPN, notification and viewing-request steps (the journey covered the VPN service and Stop sharing), the sharing page before joining, and `second-network`. One phone, one computer, one set of taps per run.
+
+**Open.**
+- For the owner: should a new peer use the relay while its direct endpoints are probed? Where direct UDP does not work, a phone that has just joined cannot reach its peers for about half a minute, and the journey's tunnel step fails.
+- After a join from a browser link, the phone returns to the browser.
+- `android/build.sh` needs the four wrappers above to run in Git Bash.
+- The hosted results for these commits belong to the next entry.
+
 ## Checks for an attached phone, rehearsed on an emulator, pull request 3
 
 Updated 2026-12-12, Australia/Sydney. Source on `claude/cool-mayer-55h21g`, [pull request 3](https://github.com/MaisySen/Mnet/pull/3), not merged. No physical phone belongs to this entry: the Samsung is plugged into a computer this session cannot reach, so the tools for it were built here and rehearsed on an emulator.
