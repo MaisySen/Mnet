@@ -14,12 +14,15 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"fintex.au/mnet/internal/daemon"
 	"fintex.au/mnet/internal/privatefs"
 	"fintex.au/mnet/internal/session"
 )
 
+// mnet session browse | view <peer> | point <peer>   native Linux X11 viewer
 // mnet session connect <peer> [--save-frames DIR] [--send-file PATH]
 // mnet session send <peer> <file>
 // mnet session log                 hosted-session audit on this node
@@ -31,6 +34,7 @@ func runSession(args []string) {
 	if len(args) < 1 || (args[0] != "log" && args[0] != "browse" && len(args) < 2) {
 		fatal("usage: mnet session browse\n" +
 			"       mnet session view <peer>\n" +
+			"       mnet session point <peer>\n" +
 			"       mnet session connect <peer> [--save-frames DIR] [--send-file PATH]\n" +
 			"       mnet session send <peer> <file>\n" +
 			"       mnet session log")
@@ -57,29 +61,59 @@ func runSession(args []string) {
 	case "connect":
 		peer := args[1]
 		saveDir, sendFile, err := parseSessionConnectOptions(args[2:])
+		if err == nil && sendFile != "" {
+			err = sessionSendableFile(sendFile)
+		}
 		if err != nil {
 			fatal(err.Error())
 			return
 		}
 		sessionConnect(peer, saveDir, sendFile)
 	case "send":
-		if len(args) < 3 {
+		if len(args) != 3 {
 			fatal("usage: mnet session send <peer> <file>")
+			return
+		}
+		if err := sessionSendableFile(args[2]); err != nil {
+			fatal(err.Error())
+			return
 		}
 		sessionConnectSend(args[1], args[2])
 	case "log":
+		if len(args) != 1 {
+			fatal("usage: mnet session log")
+			return
+		}
 		sessionLog()
 	default:
 		fatal("unknown session subcommand: " + args[0])
 	}
 }
 
+// sessionSendableFile refuses, before any connection, a path that cannot be
+// sent. The transfer checks the opened file again: this only keeps a typing
+// mistake from dialing a host (and prompting an attended one) for nothing.
+func sessionSendableFile(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("cannot send file: %v", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("cannot send %s: not a regular file", path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("cannot send file: %v", err)
+	}
+	return f.Close()
+}
+
 var errCLISessionIdentity = errors.New("session host identity unavailable or changed")
 
 func dialAuthorizedCLI(conn net.Conn, name string, budget time.Duration, peer daemon.SessionPeer, lookup func() ([]daemon.SessionPeer, error)) (*session.Mux, error) {
-	return dialAuthorizedCLIMode(conn, name, budget, peer, lookup, false)
+	return dialAuthorizedCLIMode(conn, name, budget, peer, lookup, false, false)
 }
-func dialAuthorizedCLIMode(conn net.Conn, name string, budget time.Duration, peer daemon.SessionPeer, lookup func() ([]daemon.SessionPeer, error), attended bool) (*session.Mux, error) {
+func dialAuthorizedCLIMode(conn net.Conn, name string, budget time.Duration, peer daemon.SessionPeer, lookup func() ([]daemon.SessionPeer, error), attended, control bool) (*session.Mux, error) {
 	if lookup == nil {
 		conn.Close()
 		return nil, fmt.Errorf("session authorization unavailable")
@@ -105,6 +139,9 @@ func dialAuthorizedCLIMode(conn net.Conn, name string, budget time.Duration, pee
 	dial := session.DialWithPeerVerifier
 	if attended {
 		dial = session.DialAttendedView
+		if control {
+			dial = session.DialAttendedControl
+		}
 	}
 	mux, err := dial(conn, name, func(reply session.HelloReply, from net.Addr) error {
 		if !check(reply.NodeName, from) {
@@ -127,6 +164,9 @@ type cliSessionAuthorization struct {
 	lookup          func() ([]daemon.SessionPeer, error)
 	denied          atomic.Bool
 	requireAttended bool
+	// pointerControl advertises the control stream for the attended pointer
+	// entry only. It is a capability, not a request or a grant.
+	pointerControl bool
 }
 
 func (a *cliSessionAuthorization) check() bool {
@@ -232,7 +272,7 @@ func dialSessionTryAuthorizedContext(ctx context.Context, a *cliSessionAuthoriza
 	if err != nil {
 		return nil, err
 	}
-	m, err := dialAuthorizedCLIContextMode(ctx, conn, name, 70*time.Second, a.peer, a.lookup, a.requireAttended)
+	m, err := dialAuthorizedCLIContextMode(ctx, conn, name, 70*time.Second, a.peer, a.lookup, a.requireAttended, a.pointerControl)
 	if err != nil {
 		if errors.Is(err, errCLISessionIdentity) {
 			a.denied.Store(true)
@@ -249,15 +289,15 @@ func dialSessionTryAuthorizedContext(ctx context.Context, a *cliSessionAuthoriza
 
 // The run owns its socket through pending hello and active mux lifetime.
 func dialAuthorizedCLIContext(ctx context.Context, conn net.Conn, name string, budget time.Duration, peer daemon.SessionPeer, lookup func() ([]daemon.SessionPeer, error)) (*session.Mux, error) {
-	return dialAuthorizedCLIContextMode(ctx, conn, name, budget, peer, lookup, false)
+	return dialAuthorizedCLIContextMode(ctx, conn, name, budget, peer, lookup, false, false)
 }
-func dialAuthorizedCLIContextMode(ctx context.Context, conn net.Conn, name string, budget time.Duration, peer daemon.SessionPeer, lookup func() ([]daemon.SessionPeer, error), attended bool) (*session.Mux, error) {
+func dialAuthorizedCLIContextMode(ctx context.Context, conn net.Conn, name string, budget time.Duration, peer daemon.SessionPeer, lookup func() ([]daemon.SessionPeer, error), attended, control bool) (*session.Mux, error) {
 	if err := ctx.Err(); err != nil {
 		conn.Close()
 		return nil, err
 	}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	mux, err := dialAuthorizedCLIMode(conn, name, budget, peer, lookup, attended)
+	mux, err := dialAuthorizedCLIMode(conn, name, budget, peer, lookup, attended, control)
 	if err != nil {
 		stop()
 		conn.Close()
@@ -301,37 +341,11 @@ func sessionConnect(peer, saveDir, sendPath string) {
 	lines := make(chan string, 16)
 	go func() { defer cancel(); scanSessionLines(ctx, os.Stdin, os.Stdout, lines) }()
 
-	backoff := 500 * time.Millisecond
-	first := true
 	sentFile := false
-	for {
-		if !first {
-			fmt.Printf("\nreconnecting in %s...\n", backoff)
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(backoff):
-			}
-			backoff *= 2
-			if backoff > 15*time.Second {
-				backoff = 15 * time.Second
-			}
-		}
-		m, err := dialSessionTryAuthorizedContext(ctx, access, name)
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			if access.denied.Load() {
-				fmt.Println("session ended: current peer authorization unavailable or changed")
-				return
-			}
-			fmt.Printf("session connect failed: %v\n", err)
-			first = false
-			continue
-		}
-		backoff = 500 * time.Millisecond
-		first = false
+	dial := func(ctx context.Context) (*session.Mux, error) {
+		return dialSessionTryAuthorizedContext(ctx, access, name)
+	}
+	serve := func(m *session.Mux) bool {
 		fmt.Printf("session to %s established (chat lines go to the host; ctrl-c ends)\n", peer)
 		v := session.ConnectViewer(m)
 		wireViewerAuthorized(v, name, saveDir, access)
@@ -352,29 +366,94 @@ func sessionConnect(peer, saveDir, sendPath string) {
 		// Pump chat until the session drops or stdin closes. A drop
 		// loops back to a redial; the host sends a fresh keyframe, so
 		// the picture resumes on its own.
-		dead := false
-		for !dead {
+		for {
 			select {
 			case <-ctx.Done():
 				m.Close()
 				fmt.Println("\nsession ended")
-				return
+				return false
 			case line := <-lines:
 				if ctx.Err() != nil {
 					m.Close()
-					return
+					return false
 				}
 				if !access.check() {
 					m.Close()
-					return
+					return false
 				}
 				if err := v.SendChat(name, line); err != nil {
 					fmt.Printf("\nchat failed: %v\n", err)
 				}
 			case <-m.Closed():
 				fmt.Println("\nconnection lost")
-				dead = true
+				return true
 			}
+		}
+	}
+	if err := sessionConnectLoop(ctx, os.Stdout, dial, access.denied.Load, sessionConnectPause, serve); err != nil {
+		fatal(sessionConnectFailure(err))
+	}
+}
+
+// sessionConnectFailure is the one-line reason a connect run ended in error.
+func sessionConnectFailure(err error) string {
+	var refused *session.RefusedError
+	if errors.As(err, &refused) {
+		return "the host refused this session, not retrying: " + refused.Reason
+	}
+	return err.Error()
+}
+
+func sessionConnectPause(ctx context.Context, wait time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(wait):
+		return true
+	}
+}
+
+// sessionConnectLoop owns the redial policy of `mnet session connect`. Only a
+// failed transport is redialed; a host refusal is returned as the run's error.
+// serve runs one established session and reports whether its transport was
+// lost (redial) rather than ended by this side. pause reports false once the
+// run is canceled.
+func sessionConnectLoop(ctx context.Context, out io.Writer, dial func(context.Context) (*session.Mux, error), denied func() bool, pause func(context.Context, time.Duration) bool, serve func(*session.Mux) bool) error {
+	backoff := 500 * time.Millisecond
+	first := true
+	for {
+		if !first {
+			fmt.Fprintf(out, "\nreconnecting in %s...\n", backoff)
+			if !pause(ctx, backoff) {
+				return nil
+			}
+			backoff *= 2
+			if backoff > 15*time.Second {
+				backoff = 15 * time.Second
+			}
+		}
+		first = false
+		m, err := dial(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			if denied() {
+				fmt.Fprintln(out, "session ended: current peer authorization unavailable or changed")
+				return nil
+			}
+			// The host answered and declined. Asking again would only repeat the
+			// question (an attended host is prompted on every hello).
+			var refused *session.RefusedError
+			if errors.As(err, &refused) {
+				return err
+			}
+			fmt.Fprintf(out, "session connect failed: %v\n", err)
+			continue
+		}
+		backoff = 500 * time.Millisecond
+		if !serve(m) {
+			return nil
 		}
 	}
 }
@@ -399,15 +478,33 @@ func sessionLog() {
 			continue
 		}
 		when := ev.At.Local().Format("2006-01-02 15:04:05")
-		out := fmt.Sprintf("%s  %-7s %-20s %-12s", when, ev.Event, ev.Viewer, ev.SourceIP)
+		out := fmt.Sprintf("%s  %-7s %-20s %-12s", when, sessionTerminalText(ev.Event, 16), sessionTerminalText(ev.Viewer, 64), sessionTerminalText(ev.SourceIP, 64))
 		if ev.Duration != "" {
-			out += "  " + ev.Duration
+			out += "  " + sessionTerminalText(ev.Duration, 32)
 		}
 		if ev.Reason != "" {
-			out += "  " + ev.Reason
+			out += "  " + sessionTerminalText(ev.Reason, 256)
 		}
 		fmt.Println(out)
 	}
+}
+
+// sessionTerminalText keeps peer-written text on one bounded terminal line.
+// Audit refusals record the name an unverified socket claimed and chat lines
+// come from the remote host, so neither is trusted to be free of escape
+// sequences, line breaks or bidirectional overrides.
+func sessionTerminalText(s string, limit int) string {
+	var out []rune
+	for _, r := range s {
+		if len(out) == limit {
+			break
+		}
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == utf8.RuneError {
+			r = '?'
+		}
+		out = append(out, r)
+	}
+	return string(out)
 }
 
 // wireViewer attaches the frame and chat handlers for one connection.
@@ -433,7 +530,8 @@ func wireViewerAuthorized(v *session.Viewer, name, saveDir string, access *cliSe
 		if access.denied.Load() {
 			return
 		}
-		fmt.Printf("\n%s: %s\n> ", cm.From, cm.Text)
+		// Host-written text: keep it one bounded, printable terminal line.
+		fmt.Printf("\n%s: %s\n> ", sessionTerminalText(cm.From, 64), sessionTerminalText(cm.Text, 4096))
 	})
 }
 

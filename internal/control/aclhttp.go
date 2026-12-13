@@ -40,7 +40,7 @@ func (s *Server) handleAdminACL(w http.ResponseWriter, r *http.Request) {
 			if err == ErrNotFound {
 				code = http.StatusNotFound
 			}
-			writeErr(w, code, err.Error())
+			writeStoreErr(w, "save policy", err, code)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "saved"})

@@ -20,6 +20,15 @@ public final class VpnStartupConfigTest {
                 }
             }
         }
+        // The form no longer has a field for it, so the sentence cannot point at one.
+        try {
+            new VpnStartupConfig("https://fixture.invalid", "home", "", "phone", "legacy-private-exit");
+            throw new AssertionError("unsupported exit accepted");
+        } catch (IllegalArgumentException expected) {
+            if (expected.getMessage().contains("field") || expected.getMessage().contains("Connection settings") || !expected.getMessage().contains("tap Connect")) {
+                throw new AssertionError("refusal points at a field that no longer exists: " + expected.getMessage());
+            }
+        }
         VpnStartupConfig noKey = new VpnStartupConfig("https://fixture.invalid", "home", null, null, null);
         if (!noKey.authKey.isEmpty() || !noKey.name.isEmpty()) throw new AssertionError("optional values not normalized");
         System.out.println("PASS Android immutable startup config, missing configuration/unsupported exit refusal and safe errors; JVM only");

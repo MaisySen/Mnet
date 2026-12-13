@@ -6,8 +6,15 @@ other platform, wrapped in a NetworkExtension packet tunnel.
 ## What is here
 
 - `MnetApp.swift`: SwiftUI app entry point.
-- `ContentView.swift`: join form (control server, network, auth key,
-  device name) and live VPN status.
+- `ContentView.swift`: live VPN status and joining. It opens
+  `mnet://invite` links (the app registers the `mnet` scheme) and reads a
+  pasted invite, asks "Join NETWORK?" once, and only then saves and
+  connects. The manual form (control server, network, auth key, device
+  name) is under "Advanced: set up manually".
+- `Invite.swift`: the invite rules, a Swift copy of
+  `internal/invite/invite.go` with the same test cases
+  (`ios-tests/InviteTest.swift`; `scripts/test-ios-invite.py` fails if a
+  Go case is missing).
 - `PacketTunnelProvider.swift`: the `NEPacketTunnelProvider` extension.
   It joins the mesh first to learn the assigned address, configures the
   tunnel settings (100.64.0.0/10 mesh route, explicit 198.18.0.53/32
@@ -17,7 +24,7 @@ other platform, wrapped in a NetworkExtension packet tunnel.
 
 ## Status
 
-Source integration only. No signed Mnet iOS release, TestFlight delivery or physical-device VPN/session test is established. The shared Go tests do not replace NetworkExtension entitlement, signing, consent and on-device validation. The XcodeGen spec still has an older marketing version; align it with a selected release before distribution. See [project status](../docs/STATUS.md).
+Source integration only. The invite flow has not been run on a simulator or a device: the hosted macOS job compiles it and runs the invite table. Leaving a network is not built for iOS, so an invite for a different network replaces the saved details and the engine refuses the join if this device already belongs to another one. No signed Mnet iOS release, TestFlight delivery or physical-device VPN/session test is established. The shared Go tests do not replace NetworkExtension entitlement, signing, consent and on-device validation. The XcodeGen spec still has an older marketing version; align it with a selected release before distribution. See [project status](../docs/STATUS.md).
 
 The app source now selects an exact Mnet tunnel provider, refuses duplicate matching profiles and keeps refresh/disconnect lookup read-only. Preference load/save errors no longer become an assumed missing configuration. Only explicit Connect may save/enable a profile. See [profile ownership](../docs/ios-vpn-profile-ownership.md) for source/Swift-check scope and limits. This is not physical-device profile or VPN acceptance.
 

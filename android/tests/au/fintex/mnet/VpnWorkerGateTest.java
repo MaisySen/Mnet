@@ -6,11 +6,15 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class VpnWorkerGateTest {
     public static void main(String[] args) throws Exception {
         VpnWorkerGate gate = new VpnWorkerGate();
+        if (!gate.idle()) throw new AssertionError("a new gate has a worker");
         VpnWorkerGate.Ticket first = gate.begin();
         if (!gate.active(first) || gate.begin() != null) throw new AssertionError("duplicate worker");
         gate.cancel(first);
         if (gate.active(first) || gate.begin() != null) throw new AssertionError("cancel released ownership before exit");
+        // Leaving a network waits for this: a cancelled worker can still be inside the engine.
+        if (gate.idle()) throw new AssertionError("a cancelled worker that has not exited counts as gone");
         gate.finish(first);
+        if (!gate.idle()) throw new AssertionError("an exited worker still counts");
         VpnWorkerGate.Ticket next = gate.begin();
         gate.cancel(first);
         gate.finish(first);

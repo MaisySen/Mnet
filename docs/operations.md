@@ -7,6 +7,7 @@ Development only. These setup examples are not production certification. Check [
 | Need | Start here |
 | --- | --- |
 | Check what is actually shipped or verified | [Current status](STATUS.md) |
+| Add a device without typing a server, network or key | [Invite links](#invite-links) |
 | Run the control service or a node | [Control plane](#control-plane), [nodes](#nodes) |
 | Recover enrollment or inspect startup | [Saved enrollment](#incomplete-saved-enrollment), [save recovery](#enrollment-response-and-local-save-recovery), [readiness wait](#bounded-cli-readiness-wait), [private JSON status](#machine-readable-private-status) |
 | Set up read-only member sign-in | [OIDC setup](#sso-login-oidc), [account flow](#account-http-flow), [explicit grants](#operator-membership-management-verified-source) |
@@ -14,6 +15,73 @@ Development only. These setup examples are not production certification. Check [
 | Understand routes or network limits | [Subnet/exit scope](#exit-nodes-and-subnet-routes), [ingress limits](#reverse-proxies-and-admission-limits) |
 | Use Android hosting/control safely | [Current Android session limits](#android-session-operation-and-recovery), [framework coverage](../android/framework-tests/README.md) |
 | Check test methods and historical results | [Native/kernel validation](native-platform-validation.md), [release history](RELEASES.md) |
+
+## Invite links
+
+An invite link carries everything a device needs to join one network: the server, the network name and a one-time key. The operator creates it with **Add a device** on the dashboard and sends the link or shows its QR code. Nobody types a server, network or key.
+
+- The link works once and for 24 hours. A second device needs its own invite.
+- The key sits after the `#` in the link. Browsers do not send that part to the server, so it stays out of access logs and Referer headers. Treat the whole link as a secret until it is used all the same.
+- Links are `https`. Plain `http` is accepted only for a control plane on the same computer (`localhost` or a loopback address), which is what a local trial uses.
+- A link never joins by itself. The phone app shows the network and the server and waits for a tap. The command line prints `Joining NETWORK on HOST` before it asks the daemon.
+
+On a computer, with `mnetd` already running:
+
+```bash
+mnet --state /var/lib/mnet up "https://control.example.com/invite#n=home&k=mnet_..."
+```
+
+Keep the double quotes: the link contains `#` and `&`, which a shell would otherwise cut or run. Add `--name NAME` to choose the device name. The link cannot be combined with `--server`, `--network` or `--auth-key`; it already answers them. This quoting was exercised on Linux only.
+
+The command follows its request for up to eight seconds and says how it ended:
+
+- `Connected to home as laptop (100.64.0.2)`, exit status 0.
+- An approval link, when the network wants an operator to approve the device, exit status 0.
+- A reason on standard error and exit status 1 when the join was refused. A used or expired invite says so: `this invite has already been used or has expired; ask for a new invite link`.
+- ``Can't reach HOST yet. Mnet keeps trying; `mnet status` shows progress and `mnet down` stops it.`` on standard error and exit status 75 when the server could not be reached. See [staying connected](#staying-connected).
+- `Still connecting. Check mnet status in a moment.` and exit status 75 when nothing was decided in that time. `mnet wait` is the bounded way to wait longer.
+
+A script that treated any exit status 0 as "request accepted" should now read 0 as connected or waiting for approval, 75 as still under way, and 1 as failed.
+
+For an unattended first start, `mnetd -state /var/lib/mnet -up -invite "LINK"` joins with the link (`-invite` implies `-up`). Prefer `mnet up` whenever a daemon is already running: a link given to `mnetd` stays in that process's command line for as long as it runs. Service definitions never take an invite; after the first join the saved identity is enough and the unit keeps a plain `-up`.
+
+A device that already belongs to a network refuses an invite for a different one and changes nothing. The message names the network and server it belongs to and points at `mnet leave`. Reconnect with a plain `mnet up`, or [leave](#leaving-a-network) first and then open the new invite.
+
+**A link to the app.** There is still no published place to install Mnet from, so the invite page cannot name one by itself. Start `mnet-control` with `-app-url https://...` to add a "Get the app" button to step 1 of the invite page and a "Get the app" link to the dashboard's Add a device card. The address must be `https`; anything else stops startup with the reason. Without the flag both pages are exactly as before (the invite page is byte-identical). There is no environment variable for it.
+
+The older form, `mnet up --server URL --network NAME [--auth-key KEY]`, still works and is described under [nodes](#nodes).
+
+## Leaving a network
+
+A device removes itself. Nobody has to delete it on the dashboard first.
+
+On a computer:
+
+```bash
+mnet --state /var/lib/mnet leave
+```
+
+It stops the connection, tells the server to remove this device (one request, five seconds at most), and deletes the saved identity: key pair, server, network, device credential, auth key, name and routing roles. The next `mnet up` may join any network, and joins as a new device with a new key. It prints one line and ends with exit status 0:
+
+- `Left home. This device is no longer on it.`
+- `Left home on this device, but the server could not be told. Remove this device in the dashboard if it is still listed.` The device has left either way; only the server's list is stale.
+- `This device is not on a network.`
+
+On Android the same thing is **Leave this network**, at the bottom of **View connection details**. It asks once ("Leave NETWORK? This phone will stop being part of it. To come back you will need a new invite."), stops the VPN, removes the membership and returns to "Join with an invite". Consent to the VPN disclosure and the battery choice are kept. With Always-on VPN switched on for Mnet, Android owns the connection: the app says to turn that off in Android Settings first and changes nothing. iOS has no leave action yet.
+
+On the server, `POST /api/leave` is authenticated like every other device call (the device's ID and token in the request headers, no body). It removes only the caller, wakes the other devices' map polls, and records `node_leave` with the device's name and ID in the audit log. A second call with the same credential is refused as unknown. One client address may make 20 such calls at once and 60 a minute; past that the answer is 429 with `Retry-After` and the device stays.
+
+Checked on Linux with the real kernel interface in disposable network namespaces on 2026-12-12: join, leave (the server listed no device, the interface and the saved identity were gone), join a second network with the same state directory as a new device with a different key, and leave with the server stopped. The Android flow also ran once by hand on an Android 14 emulator (join by invite, Leave this network, the server no longer listed the phone, join a second network), not on a phone.
+
+## Staying connected
+
+**When the server cannot be reached.** An explicit `mnet up` used to try once. It now keeps trying, exactly like a service start with `mnetd -up`: after one second, then two, up to once a minute, for as long as the failure is "the server could not be reached". `mnet status` shows the attempt number and the wait under `start_retry`. `mnet down`, `mnet leave` or a newer `mnet up` ends it. A refused key, a denial or a local fault is not retried and fails at once, as before. Checked on Linux with the real kernel interface: with the server stopped, `mnet up` answered in 0.2 seconds with exit status 75; when the server was started again the device was connected one second later with no further command.
+
+A join whose answer is lost on the way back no longer locks the device out. The server has then created the device and spent the key, and the device holds no credential for it. Such a device takes a new key pair and asks once more. A reusable key or an approval then works; a one-time invite is reported as used and the next invite works. The half-created device stays in the server's list until an operator removes it.
+
+**When the network changes.** Moving between Wi-Fi and mobile data, or between two networks, used to be noticed only when a timeout ran out: the control connection could sit dead for about 70 seconds and the relay for about 100. The daemon now treats a change of the machine's addresses as a signal. Two seconds after the last change it abandons the waiting map request, closes the relay connection and the idle connections to the server, and all three dial again. One line is logged per change. Linux listens to the kernel and compares addresses, so a Wi-Fi scan does not count. macOS and Windows compare the address list every five seconds, which misses a move that ends with the same addresses. Android tells the engine itself (see [Android](#android)). A start that is still retrying, and the first join, are not woken by a change.
+
+Measured on Linux with the real kernel interface on 2026-12-12: a device's address was changed (so its old connection to the server was dead) and another device was removed on the server at the same moment. The new build showed the removal 2.0 seconds after the address change. The build before this change had still not shown it after 200 seconds, when the check gave up. The macOS and Windows poller was tested on Linux with a supplied address list, not on those systems.
 
 ## Android session operation and recovery
 
@@ -67,7 +135,7 @@ New source refuses every HTTP redirect from the daemon control API, including sa
 
 ## Enrolled target changes
 
-New source binds a saved node credential to its saved server and network selector. Up and mobile Prepare reject a different non-empty server or network before saving configuration or making a request. A trailing server slash is ignored; network names/IDs are compared exactly, so use the same selector used for enrollment rather than switching aliases. Omitted flags reuse the saved target. Renaming a node at that target is separate. For a different target, use a separate private state directory and enroll a new identity; do not delete the existing identity as a workaround. This is not account switching, automatic migration or remote device removal.
+New source binds a saved node credential to its saved server and network selector. Up and mobile Prepare reject a different non-empty server or network before saving configuration or making a request. The refusal names the network and server host the device is enrolled in, so a person holding only an invite link for another network can tell what happened. A trailing server slash and the letter case of the scheme and host are ignored; network names/IDs are compared exactly, so use the same selector used for enrollment rather than switching aliases. Omitted flags reuse the saved target. Renaming a node at that target is separate. For a different target, use a separate private state directory and enroll a new identity; do not delete the existing identity as a workaround. This is not account switching, automatic migration or remote device removal.
 
 ## Enrollment response and local save recovery
 
@@ -95,9 +163,9 @@ New source withdraws the previous peer map when a map/relay request returns 403 
 
 ## Bounded CLI readiness wait
 
-New source adds `mnet wait [--timeout 60s]` for scripts that need a daemon Up observation rather than the asynchronous `mnet up` acknowledgement. Timeout must be positive and at most 30 minutes. Example: `mnet up ...` followed by `mnet wait --timeout 90s` (use the same global `--state DIR` on both if set). Wait only reads authenticated local status. It succeeds with a mesh address when current status is Up; startup failure, expiry, invalid status or unreadable status exits nonzero. Approval/pending/Down without an error waits until the deadline. Timeout does not stop or roll back startup. Inspect `mnet status` for the private approval action.
+New source adds `mnet wait [--timeout 60s]` for scripts that need a daemon Up observation rather than the asynchronous `mnet up` acknowledgement. Timeout must be positive and at most 30 minutes. Example: `mnet up ...` followed by `mnet wait --timeout 90s` (use the same global `--state DIR` on both if set). Wait only reads authenticated local status. It succeeds with a mesh address when current status is Up; startup failure, expiry, invalid status or unreadable status exits nonzero. Approval/pending/Down without an error waits until the deadline. So does a failed service start that the daemon is still retrying (`start_retry` in JSON status, a `retry:` line in human status): `mnetd -up` tries again, with a wait that doubles from one second to at most one minute, while the only failure is that the control plane was not reached or answered that it cannot serve the request now (a server error or HTTP 429). When that answer carries `Retry-After`, the daemon waits that long instead, up to ten minutes. A refused join shows the control plane's one-line reason in `mnet status`, for example a network whose approval waiting list is full. A refusal, a denied approval or unusable configuration ends it at once, and `mnet down` or an explicit `mnet up` stops the retrying; an explicit `mnet up` is still a single attempt. Timeout does not stop or roll back startup. Inspect `mnet status` for the private approval action.
 
-This observes current state, not completion of a particular Up request: concurrent callers can change the daemon, and an already Up daemon satisfies it. It does not prove peer reachability, a physical boot or background service installation. Default `mnet up` behavior is unchanged.
+This observes current state, not completion of a particular Up request: concurrent callers can change the daemon, and an already Up daemon satisfies it. It does not prove peer reachability, a physical boot or background service installation. `mnet up` itself now follows its own request for up to eight seconds and reports a join that connected, needs approval or was refused (see [invite links](#invite-links)); use `mnet wait` when a script needs a longer bound.
 
 ## Machine-readable private status
 
@@ -133,7 +201,7 @@ RestartSec=5
 WantedBy=multi-user.target
 ```
 
-Join once with an auth key:
+Join once with an [invite link](#invite-links), or with an auth key:
 
 ```bash
 mnet --state /var/lib/mnet up --server https://control.example.com \
@@ -184,11 +252,22 @@ https://control.example.com/admin.
 Smoke tested end to end through a free pinggy tunnel
 (ssh -p 443 -R0:127.0.0.1:18080 a.pinggy.io): two mnetd processes joined
 over the public https URL and exchanged WireGuard traffic both ways in
-about 7 seconds. scripts/public-validation.sh reproduces this.
+about 7 seconds. scripts/public-validation.sh reproduces this as a manual
+experiment. It publishes a temporary control plane on the internet, so it
+refuses to run unless MNET_PUBLIC_VALIDATION=1 is set, uses a random admin
+password for each run, and needs the tunnel host key in known_hosts already.
+It was rewritten after that smoke test and has not been run against the real
+tunnel since; only its safety envelope is tested, with fake tools.
 
 Nodes join with:
 
     mnetd -up -server https://control.example.com -network mynet -auth-key mnet_...
+
+A device name uses lowercase letters, digits and dashes, at most 32
+characters. A device fits its own name to that before joining: `-name
+"Front Desk"` joins as `front-desk`, a machine with no `-name` joins as the
+first label of its hostname, and the Android form shows the fitted name
+(a phone model such as "Pixel 8 Pro" is offered as `pixel-8-pro`).
 
 ## SSO login (OIDC)
 
@@ -201,16 +280,42 @@ policy. Matching CLI flags are `-oidc-allowed-subjects` and
 `-oidc-allowed-email-domains`. Domain entries do not grant subdomains.
 With valid configuration, joins switch from manual approval to SSO.
 Register <public base>/oidc/callback as the redirect URL at the provider.
+Opening an approval link only shows which device is asking and for which
+network. The person must press Continue on that page; sign-in starts from
+that same-origin request and the callback is accepted only from the browser
+that confirmed, so the browser must accept a cookie for `/oidc/`. A
+signed-in person who is merely sent the link does not approve the device.
+A refused, expired or busy sign-in is answered with a page naming the next
+step, not a JSON body. SSO settings given without an issuer are named in
+the start-up log and SSO stays off.
 The verifier currently supports RS256 ID tokens only.
 The current test evidence is a local signed fake provider,
 not a live Google, Microsoft Entra, Okta or Keycloak certification. Auth keys
 still bypass SSO, so keep issuing them for servers. The identity from
 the login (email, else subject) lands in the node's User field and the
 dashboard. Set `-base-url` to the externally reachable HTTP(S) origin.
+Without it the default follows `-listen` (an empty or wildcard host becomes
+`localhost`), which suits loopback testing only.
 Approval links and OIDC callbacks always use that configured origin, never
 request Host or forwarding headers. Paths, queries, fragments and URL
 credentials are rejected in the base URL. Changing a proxy does not change
 the callback URL; update the configured origin and provider registration.
+
+**Narrowing sign-in for one network.** The server's policy above decides who
+may approve a device on any network. A network can add its own, narrower
+rule: a list of email domains and a list of subject IDs. A person must then
+pass the server's policy and that network's rule. A network without a rule
+behaves as before, and a rule can never admit someone the server's policy
+refuses. Signing in to the account pages is not affected. The rule is kept
+with the server's state, not in the network record that is sent to devices.
+Edit it under **Advanced settings** on the dashboard (shown only when SSO is
+on), or with `GET /admin/api/networks/sso?network_id=ID` and
+`PUT /admin/api/networks/sso` with
+`{"network_id": "...", "allowed_email_domains": [...], "allowed_subjects": [...]}`
+(all three fields required; at most 64 domains and 256 subjects). A person
+the rule refuses sees "This account is not allowed on the network NAME, so
+it did not approve the device." The audit log records `network_sso_set` and
+`sso_network_refused`. Tested against the local signed fake provider only.
 
 ## STUN and restrictive networks
 
@@ -227,9 +332,16 @@ Status: incomplete. Do not rely on exit-node internet routing or subnet routing 
 
 The CLI and maps carry `--advertise-exit-node`, `--advertise-routes` and `--exit-node`. WireGuard allowed-IP tests cover advertised CIDRs and selected exit defaults. Those are crypto-routing configuration tests, not complete OS routing evidence.
 
+**Offered routes need the owner's approval.** A device may offer subnets when it joins. Nothing it offers reaches another device until the owner approves it. The dashboard's device row says "Wants to share 192.168.1.0/24" with **Approve**; an approved route reads "Sharing ..." with **Stop**. The API is `POST /admin/api/nodes/routes` with `{"node_id": "...", "route": "192.168.1.0/24", "approve": true}` (404 for an unknown device, 400 for a route the device does not offer); it records `route_approve` or `route_stop`. Peers, access rules and the relay see approved routes only. An approval is kept only while the device still offers that route, and a removed device leaves none behind. A device's own view of itself still lists what it offers. A claim to be an exit node is never handed to peers.
+
+Upgrading fails closed: routes a server stored before this change start unapproved, so a subnet that was reachable through Mnet stops being reachable until the owner approves it on the dashboard. Do that right after upgrading a server that has subnet routers. Any route of length 0 and anything that overlaps the mesh range, including IPv4-mapped IPv6 forms, is refused outright.
+
+The kernel VPN fixture checks this against the real routing table: while the route is unapproved the other device has no route for the subnet and cannot reach a host in it; after approval the later stages pass as before.
+
 Current limitations from source review:
 
-- Both daemon Up and mobile Prepare reject selected or advertised exit routing, and unsupported subnet serving, before generating identity, enrolling or creating a device. Clear a saved exit selection to start in mesh-only mode. Ownership-safe full-tunnel routing remains future work. The earlier daemon Up regression passed in [fcbddd1 CI](https://github.com/MaisySen/Mnet/actions/runs/43771745649).
+- Advertised routes that overlap the mesh range `100.64.0.0/10`, including `0.0.0.0/0`, are dropped: by the control plane at join, and again by each device before a peer's routes become WireGuard allowed IPs. A device also drops an unparseable route rather than refusing the whole map. One device may self-report at most 256 routes and 64 endpoints. Routes a control plane persisted before this filter stay in its state until that device joins again; the device-side filter covers that interval. Any approved device can still advertise any other route and peers install it without operator approval of the route itself.
+- Both daemon Up and mobile Prepare reject selected or advertised exit routing, and unsupported subnet serving, before generating identity, enrolling or creating a device. A role asked for with `mnet up` or an `mnetd` flag is refused without being saved, so the next plain `mnet up` is an ordinary start; `mnetd` exits with the reason. A role saved earlier, or through the mobile setter, still blocks every start until it is cleared: the refusal names `mnet up --reset-routing`. Ownership-safe full-tunnel routing remains future work. The earlier daemon Up regression passed in [fcbddd1 CI](https://github.com/MaisySen/Mnet/actions/runs/43771745649).
 - Newer Linux source installs owned RFC1918 IPv4 subnet routes from permitted peer maps. It refuses overlap with existing non-default routes, uses add rather than replace, tags its own routes with protocol 242 and a per-instance metric, caps owned routes at 256 and input entries at 1024, bounds each command to five seconds, rolls back failed additions, and removes owned routes on map withdrawal/expiry/Down. The bounded kernel fixture passes installation, peer-loopback reachability, saved lifecycle and unrelated-route preservation; no general routing-readiness claim. Non-Linux and public/IPv6 subnet OS routes remain unsupported. An allowed IP alone is not OS routing.
 - New source removes the broad unowned MASQUERADE setup. Managed Linux subnet serving accepts at most 256 RFC1918 IPv4 routes, requires operator-enabled IPv4 forwarding, adds uniquely tagged source/destination-scoped MASQUERADE rules that exclude output back into its TUN, and removes only its own exact rules on Down or setup rollback. Shared forwarding settings and unrelated firewall/NAT policy are never changed. Setup failure now fails Up rather than silently leaving an advertised-but-unconfigured node. Local ownership/rollback tests and three fresh separate-LAN kernel fixtures passed in [6735500 CI](https://github.com/MaisySen/Mnet/actions/runs/43770289687). The disabled-forwarding failure path passed three fresh [fcbddd1 fixtures](https://github.com/MaisySen/Mnet/actions/runs/43771745649), including retry after the fixture enables forwarding. Automatic exit serving and non-managed/mobile serving are rejected; macOS/Windows serving is unsupported without modifying their forwarding settings. Existing broad rules from older binaries are not adopted or deleted automatically.
 - The old host/default-split replacement helpers have been removed. Safe rollback, control/relay reachability, endpoint changes, selected-peer removal and existing-route preservation need tests before enabling these paths as supported behavior.
@@ -242,7 +354,9 @@ The established Linux kernel result covers mesh addresses and mesh-route removal
 android/build.sh builds android/out/mnet.apk without Gradle: gomobile
 for the Go core (all four ABIs), then aapt2 + javac + d8 + zipalign +
 apksigner directly. It needs ANDROID_HOME and ANDROID_NDK_HOME set,
-JDK 17, and gomobile + gobind in PATH. Regenerate the AAR explicitly for the source revision before both APK and AAB builds; the scripts reuse an existing AAR. Set MNET_RELEASE_KEYSTORE and MNET_RELEASE_PASS_FILE for the existing upload identity. Without release configuration, a per-checkout debug key is used. Never commit signing secrets.
+JDK 17, and gomobile + gobind in PATH. Regenerate the AAR explicitly for the source revision before both APK and AAB builds; the scripts reuse an existing AAR. The app now calls two engine functions that an older AAR lacks (leave and network changed), so an AAR built before 2026-12-12 no longer compiles with it.
+
+The app declares one more permission, `ACCESS_NETWORK_STATE`. It is used for one thing: the VPN service listens for the phone's own (non-VPN) connection changing and tells the engine, which reconnects at once. A phone that refuses the listener still connects. Set MNET_RELEASE_KEYSTORE and MNET_RELEASE_PASS_FILE for the existing upload identity. Without release configuration, a per-checkout debug key is used. Never commit signing secrets.
 
 ## iOS
 
@@ -277,6 +391,49 @@ entries at most once per minute. A full table rejects new addresses until
 capacity expires; it does not evict active callers to reset their budgets.
 These in-process limits are defense in depth, not a distributed DDoS
 service. Use network edge limits for public deployments.
+
+Endpoint reports are limited per device, not per address. A device reports
+its endpoints every 45 seconds and when its network changes; a report that
+repeats the stored list is always accepted. Each real change saves the whole
+state file, so one device may make 8 changes at once and then 4 per minute.
+Further changes get HTTP 429 with `Retry-After: 60`, the last accepted
+endpoints stay in force, and the refusal counts in the `rate_limited` metric.
+
+### Pending approval requests
+
+A join without an auth key needs only a network name and waits for
+approval. Two `mnet-control` flags bound those requests:
+
+- `-max-pending-per-network` (default `100`): how many never-approved
+  requests one network keeps. While a network is at the limit a further join
+  without an auth key is refused with 429, a `Retry-After` header and a JSON
+  reason. Auth-key joins are approved at once and are never refused by it,
+  and a device that is already waiting can still refresh its own request.
+  `0` removes the limit.
+- `-pending-max-age` (default `168h`, seven days): a request nobody approved
+  is removed after this long, and its mesh address and name are released.
+  The waiting device's status poll then gets 401, which `mnetd` reports as
+  "approval request was denied or removed on the control plane; start again
+  to submit a new request". `0` keeps requests until approved or denied.
+
+A negative value stops startup. Both bounds count only requests that were
+never approved. A device that was approved before, expired and is waiting
+for renewal is neither counted nor removed. Requests found in a state file
+written by an earlier version are adopted at their creation time when they
+were provably never approved (still unapproved, no approving identity, first
+key expiry), so an existing backlog older than the age is removed at the
+first sweep after upgrading.
+
+Each refusal is written to the audit log as a failed `join` whose detail
+names the network and the reason, and each removal as `pending_expire` with
+the device name, network and node ID. `/admin/api/metrics` counts them as
+`joins_refused_pending_full` and `pending_expired`. The dashboard's Pending
+approvals section states the removal age and names every network whose
+waiting list is full. Expiry is checked every minute, and also when a join
+meets a full list. A full list is a way for someone who knows a network name
+to delay other keyless joins until an operator approves or denies requests
+or they expire; deny unwanted requests, lower the age, or enroll with auth
+keys.
 
 
 ### OIDC token validation limits
@@ -319,6 +476,14 @@ polls. WebSocket relay connections have their own deadlines after upgrade;
 TCP tests verify they continue beyond an artificially shortened HTTP
 deadline. Slow-header, slow-body and oversized-header tests also run.
 
+On SIGTERM or Ctrl-C `mnet-control` stops accepting connections, answers
+the requests already in flight, releases waiting map polls after 0.8
+seconds, and exits with status 0, at most 8 seconds after the signal.
+Requests still open then are closed, and relay connections end with the
+process; devices reconnect by themselves. A second signal ends the process
+at once. Every acknowledged change is on disk before its response, so a
+stop has nothing left to flush.
+
 
 ### Authenticated rejoin and expiration
 
@@ -345,6 +510,13 @@ key or retain a new node/address. SSO approval and identity are one save
 and one map-version update. Rollback records only changed entries, not a
 second full copy of the store.
 
+Every route answers a failed save with a generic 500 and a fixed message;
+the cause, which can name the state path, is written to the server log
+only. The admin routes used to answer 400 or 404 with the operating-system
+error text. The dashboard treats a 5xx as an unknown outcome and asks the
+operator to inspect before retrying; because of the rollback, inspection
+shows the change was not applied.
+
 State writes use a private, unpredictable temporary file in the same
 directory, sync and close it before rename, and remove temporary files on
 failure. This avoids following the old predictable `.tmp` path. It is not
@@ -361,6 +533,9 @@ rechecks both nodes' current approval/expiry and the current pair-level ACL.
 The destination index is rebuilt after identity changes; routine packet
 checks do not scan the whole fleet. Admin expiration detaches the node's
 current relay connection. Expired peers are omitted from subsequent maps.
+The relay route authorizes a device before the WebSocket upgrade and checks
+it again once the connection is registered, so a device removed or expired
+during the upgrade is disconnected instead of staying listed as connected.
 
 Updated daemons remove missing peers from both WireGuard and the path
 selection table, and clear peers before waiting for reauthorization after
@@ -378,6 +553,13 @@ clock and process being scheduled, and does not discover an unseen admin
 change while offline. Maps with no expiry retain their legacy behavior.
 This is not per-packet application-port enforcement. Existing ACLs operate at
 peer-pair and advertised-route visibility level.
+
+The relay hub pings each connection every 45 seconds. A daemon's relay
+reader now ends a connection on which nothing at all, ping or packet, has
+arrived for 100 seconds (two ping intervals plus the hub's write deadline)
+and reconnects, instead of waiting for TCP keepalive to notice a path that
+went silent. A proxy in front of the relay must pass WebSocket pings and
+must not have an idle timeout shorter than the ping interval.
 
 
 ### Local daemon API authentication
@@ -456,7 +638,7 @@ Key and device expiry display now distinguishes positive time remaining, expired
 
 ## Node-scoped relay presence (verified source)
 
-The admin state now adds `online_by_node`, keyed by node ID rather than public key. The dashboard uses this map and calls the column "Relay connection", with "connected" / "not connected" labels. A missing relay connection is not proof that a direct-connected device is offline. Identical keys in different networks can no longer make another node appear connected or collapse the current relay node count. The legacy public-key `online` map remains for compatibility; it is not a network-scoped presence source. Real WebSocket regressions connect two same-key nodes in different networks, inspect authenticated state/count, disconnect them independently and check snapshot copy safety. All five jobs passed in [a08a67c CI](https://github.com/MaisySen/Mnet/actions/runs/43789815773), including the real-Chrome fixture and three full kernel fixtures with 138/134/139 later loss-profile drops.
+The admin state now adds `online_by_node`, keyed by node ID rather than public key. The dashboard uses this map for each device's status, "Connected to server" or "Not connected to server", and repeats it as "Relay connection" under the device's Details. A missing relay connection is not proof that a direct-connected device is offline. Identical keys in different networks can no longer make another node appear connected or collapse the current relay node count. The legacy public-key `online` map remains for compatibility; it is not a network-scoped presence source. Real WebSocket regressions connect two same-key nodes in different networks, inspect authenticated state/count, disconnect them independently and check snapshot copy safety. All five jobs passed in [a08a67c CI](https://github.com/MaisySen/Mnet/actions/runs/43789815773), including the real-Chrome fixture and three full kernel fixtures with 138/134/139 later loss-profile drops.
 
 ## Bounded multi-device collision names (verified source)
 
@@ -473,6 +655,30 @@ An existing empty/non-object state file, explicit null required map or null netw
 ## Private control-state file boundary (verified source)
 
 Control startup now rejects a symlink/non-regular state file before reading it and restricts an existing regular file through the platform-private-file helper. Saves reject a linked/non-regular destination and apply that helper to the unpredictable temporary file before writing secret bytes. Unlike the daemon's dedicated-directory workflow, control does not tighten an arbitrary shared parent folder. Local tests cover existing permissive files, unchanged shared-parent modes, linked read/write refusal, untouched outside targets and failed-write state rollback. All five jobs passed in [da2ab34 CI](https://github.com/MaisySen/Mnet/actions/runs/43794111765), including native Windows/macOS private-file/shape regressions and three full kernel fixtures with 138/145/152 later loss-profile drops. This is not race-free defense against a malicious local administrator swapping path components; trusted private directory placement and OS access control remain necessary.
+
+### Audit log file
+
+The audit log is `<state file>.audit.jsonl`, one JSON event per line. It
+names devices, networks and client addresses, so it gets the state file's
+protection: a log the server creates is private from its first byte, and an
+existing log (an older build, a restore, an outside rotation tool) is
+tightened to owner-only at startup and again before each event. A link or
+anything else that is not a regular file at that path stops startup; if one
+appears while the server runs, the event is not written and the reason goes
+to standard error. To keep the log elsewhere, place the state file there or
+copy the log, rather than linking it. The Unix mode checks run locally; the
+Windows DACL test for this file compiles here and has not run on Windows.
+
+The log no longer grows without bound. When the next event would take it
+past `-audit-max-bytes` (default 10 MiB), the log is renamed to
+`<state file>.audit.jsonl.1`, replacing the previous file of that name, and
+a new private log is started. So at most about twice the limit is kept.
+`-audit-max-bytes 0` turns rotation off; a negative value stops startup. A
+single event larger than the limit is still written. The rotated file gets
+the same checks as the log: if something that is not a regular file sits at
+the `.1` path, startup is refused, and while running the rotation is skipped
+and the event is still written. Refused joins are unauthenticated and are
+logged, which is why a limit is the default.
 
 ## Direct Windows control-state DACL assertion (verified native source)
 

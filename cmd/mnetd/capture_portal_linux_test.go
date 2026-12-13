@@ -164,3 +164,20 @@ func TestPortalCapturerMismatchedBaseReturnsFullJPEG(t *testing.T) {
 		}
 	}
 }
+
+// The pump is started at the stream size divided by capScale, so the scale an
+// injector needs is that same division, whatever the stream size.
+func TestPortalCapturerReportsItsFrameScale(t *testing.T) {
+	for _, size := range [][2]int{{1280, 720}, {2560, 1440}, {3840, 2160}, {1440, 2560}} {
+		scale := capScale(size[0], size[1])
+		c := portalCapturerFromPump(portal.NewRawPump(bytes.NewReader(nil), size[0]/scale, size[1]/scale))
+		c.stream = &portal.Stream{Width: size[0], Height: size[1]}
+		w, h := c.Geometry()
+		if got := c.FrameScale(); got != scale || w*got > size[0] || h*got > size[1] || (w+1)*got <= size[0] {
+			t.Fatalf("%dx%d stream with %dx%d frames reports scale %d", size[0], size[1], w, h, got)
+		}
+	}
+	if got := portalCapturerFromPump(portal.NewRawPump(bytes.NewReader(nil), 8, 4)).FrameScale(); got != 1 {
+		t.Fatalf("capturer without a stream reports scale %d", got)
+	}
+}

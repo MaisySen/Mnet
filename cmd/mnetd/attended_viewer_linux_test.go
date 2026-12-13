@@ -143,12 +143,19 @@ func builtNativeViewerFixture(t *testing.T, pointer bool) {
 		t.Fatal(err)
 	}
 	stage("view")
+	// Same rule as the product host loop: the control stream is negotiated
+	// only for a hello that advertises it, never from this fixture's own mode.
+	negotiateControl := false
 	host, err := listenAttendedSessionWithApproval(ln, peer.Name, 15*time.Second, func(h session.Hello, from net.Addr, conn net.Conn) (bool, string) {
 		if h.NodeName != "fixture-viewer" {
 			return false, "wrong fixture peer"
 		}
 		// No host capture/input exists until the real local prompt accepts.
-		return approveAttendedConnection(ctx, ui, fixturePeer, conn, current), "local viewing decision"
+		if !approveAttendedConnection(ctx, ui, fixturePeer, conn, current) {
+			return false, "local viewing decision"
+		}
+		negotiateControl = h.ControlV1
+		return true, "local viewing decision"
 	})
 	if mode == "pending-close" || mode == "pending-terminate" || mode == "decline" || mode == "pending-root-shrink" {
 		if err == nil {
@@ -232,7 +239,10 @@ func builtNativeViewerFixture(t *testing.T, pointer bool) {
 	defer safety.Close()
 	var injected atomic.Int32
 	capture := &observedViewCapture{Capturer: rawCapture, t: t, suppress: mode == "first-screen-stall"}
-	_, sessionDone := serveAttendedSession(ctx, host, fixturePeer, pointer, ui, capture, func() (session.Injector, error) {
+	if negotiateControl != pointer {
+		t.Fatalf("built viewer advertised control_v1=%v for pointer=%v", negotiateControl, pointer)
+	}
+	_, sessionDone := serveAttendedSession(ctx, host, fixturePeer, negotiateControl, ui, capture, func() (session.Injector, error) {
 		injected.Add(1)
 		if pointer {
 			backend, err := testAttendedProcessInjector()

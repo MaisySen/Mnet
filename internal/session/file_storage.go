@@ -39,7 +39,7 @@ func beginPathReceive(dir, name string) (receiveTransaction, error) {
 	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
 		return nil, errReceiveDestination
 	}
-	f, err := privatefs.CreateTemp(dir, ".mnet-transfer-")
+	f, err := privatefs.CreateTemp(dir, receiveStagingPrefix)
 	if err != nil {
 		return nil, err
 	}

@@ -84,6 +84,17 @@ public class StateTest{
                          'viewerBounds(current)','viewer.controlStatus()']:
             self.assertIn(required,s)
         self.assertNotIn('SystemClock.sleep(1500);shot("viewer-large-font")',s)
+    def test_large_font_check_scrolls_the_control_card_into_view(self):
+        # The viewer page scrolls. At 320 by 800 with text at 1.3 the control
+        # card starts partly below the fold, so the fixture has to ask for it
+        # before it measures what is visible.
+        s=JAVA.read_text()
+        body=s[s.index('private boolean viewerBounds('):s.index('private boolean fontRecovered(')]
+        self.assertIn('requestRectangleOnScreen',body)
+        self.assertLess(body.index('requestRectangleOnScreen'),body.index('getGlobalVisibleRect'))
+        layout=(ROOT/'android/framework-tests/layout-tests/au/fintex/mnet/LayoutRenderTest.java').read_text()
+        self.assertIn('viewerControlCardReachableAtJourneySize',layout)
+        self.assertIn('w320dp-h800dp-mdpi',layout)
 
 if __name__ == '__main__':
     unittest.main()

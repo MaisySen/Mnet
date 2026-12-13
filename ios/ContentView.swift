@@ -16,6 +16,10 @@ struct ContentView: View {
     @State private var statusReads = StatusReadGate()
     @State private var showSettings = false
     @State private var setupIssue: MnetSetupInput.Field?
+    // An invite waits here, read but unused, until the person answers.
+    @State private var invite: MnetInvite?
+    @State private var inviteText = ""
+    @State private var inviteIssue: String?
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -25,7 +29,10 @@ struct ContentView: View {
                                     authKey: $authKey, nodeName: $nodeName,
                                     exitNode: $exitNode, showSettings: $showSettings,
                                     statusText: statusText, connected: connected, busy: busy,
-                                    validationIssue: setupIssue) {
+                                    validationIssue: setupIssue,
+                                    inviteText: $inviteText, inviteIssue: inviteIssue,
+                                    inviteAction: { offer(inviteText) },
+                                    action: {
                     if !connected, let missing = MnetSetupInput.missing(server: server, network: network) {
                         setupIssue = missing
                         showSettings = true
@@ -34,15 +41,23 @@ struct ContentView: View {
                     setupIssue = nil
                     save()
                     connected ? disconnect() : connect()
-                }
+                })
             }
             .background(Color(red: 242.0/255, green: 242.0/255, blue: 247.0/255))
             .preferredColorScheme(.light)
             .navigationTitle("Mnet")
             .navigationBarTitleDisplayMode(.inline)
+            .onOpenURL { url in offer(url.absoluteString) }
+            .alert("Join \(invite?.network ?? "this network")?",
+                   isPresented: Binding(get: { invite != nil }, set: { if !$0 { invite = nil } }),
+                   presenting: invite) { pending in
+                Button("Join") { join(pending) }
+                Button("Not now", role: .cancel) { }
+            } message: { pending in
+                Text(question(for: pending))
+            }
             .onAppear {
                 EnrollmentPreferences.removeLegacyKey(from: .standard)
-                if MnetSetupInput.missing(server: server, network: network) != nil { showSettings = true }
                 refresh()
             }
             .onReceive(NotificationCenter.default.publisher(for: .NEVPNStatusDidChange)) { _ in refresh() }
@@ -50,6 +65,40 @@ struct ContentView: View {
             .onChange(of: scenePhase) { phase in if phase == .active { refresh() } }
             .onDisappear { statusReads.invalidate() }
         }
+    }
+
+    // Reads a link that was opened or pasted and puts the question up.
+    // Nothing is saved and nothing connects until the person taps Join.
+    private func offer(_ text: String) {
+        guard let parsed = MnetInvite.parse(text) else {
+            inviteIssue = MnetInvite.refusal
+            return
+        }
+        if connected {
+            inviteIssue = "This device is connected. Disconnect first, then open the invite again."
+            return
+        }
+        inviteIssue = nil
+        invite = parsed
+    }
+
+    private func question(for pending: MnetInvite) -> String {
+        var text = "This adds this device to \(pending.network) on \(pending.host)."
+        if !network.isEmpty && (network != pending.network || server != pending.server) {
+            text += " It replaces the details saved for \(network)."
+        }
+        return text
+    }
+
+    private func join(_ pending: MnetInvite) {
+        server = pending.server
+        network = pending.network
+        authKey = pending.key
+        inviteText = ""
+        inviteIssue = nil
+        setupIssue = nil
+        save()
+        connect()
     }
 
     private func save() {

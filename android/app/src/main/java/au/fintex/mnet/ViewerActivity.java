@@ -49,20 +49,25 @@ public class ViewerActivity extends Activity {
         LinearLayout footer = AppUi.column(this);
         LinearLayout root = AppUi.screen(this, footer);
         AppUi.text(root, "Screen session", 26, AppUi.INK, true);
-        TextView peer = AppUi.text(root, peerIp, 14, AppUi.MUTED, false);
-        peer.setMaxLines(1);
-        peer.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        // A device chosen from the list is shown by its name. The name is
+        // checked like any other text handed to this page.
+        String named = getIntent().getStringExtra("peer_name");
+        if (named != null && named.matches("[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")) peerLabel = named;
+        else peerLabel = peerIp;
+        TextView peer = AppUi.text(root, peerLabel, 14, AppUi.MUTED, false);
+        if (peerLabel.equals(peerIp)) {
+            peer.setMaxLines(1);
+            peer.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        }
         AppUi.gap(root, 8);
         sessionStatus = AppUi.text(root, "Connecting...", 16, AppUi.ACCENT, true);
         sessionStatus.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
         AppUi.gap(root, 16);
 
-        android.widget.FrameLayout picture = new android.widget.FrameLayout(this);
+        picture = new android.widget.FrameLayout(this);
         picture.setBackground(AppUi.shape(this, android.graphics.Color.rgb(29,29,31), 0));
         picture.setClipToOutline(true);
-        int screenHeight = getResources().getConfiguration().screenHeightDp;
-        int pictureHeight = AppUi.dp(this, Math.max(200, Math.min(480, Math.round(screenHeight * .52f))));
-        root.addView(picture, new LinearLayout.LayoutParams(-1, pictureHeight));
+        root.addView(picture, new LinearLayout.LayoutParams(-1, pictureHeight(getResources().getConfiguration().screenHeightDp)));
         screen = new ImageView(this);
         screen.setScaleType(ImageView.ScaleType.FIT_CENTER);
         screen.setContentDescription("Remote screen. Input requires the host's separate approval.");
@@ -201,10 +206,30 @@ public class ViewerActivity extends Activity {
         connectWithRetry();
     }
 
+    private android.widget.FrameLayout picture;
+
+    private int pictureHeight(int screenHeightDp) {
+        return AppUi.dp(this, Math.max(200, Math.min(480, Math.round(screenHeightDp * .52f))));
+    }
+
+    // The manifest keeps this Activity across rotation, folding and window
+    // resizing. Recreating it would close the session, and the host would have
+    // to approve viewing and control again. Only the picture height depends on
+    // the window; a pending tap belongs to the old geometry.
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        if (picture == null) return;
+        ViewGroup.LayoutParams size = picture.getLayoutParams();
+        size.height = pictureHeight(config.screenHeightDp);
+        picture.setLayoutParams(size);
+        taps.cancel();
+    }
+
     // Reconnect state: a dropped session redials with capped backoff
     // until the user leaves; the host's fresh keyframe restores the
     // picture without any viewer state.
-    private String peerIp;
+    private String peerIp, peerLabel;
     private final android.os.Handler reconnects = new android.os.Handler(android.os.Looper.getMainLooper());
     private volatile boolean userClosed;
     private int retryMs = 1000;
@@ -224,7 +249,7 @@ public class ViewerActivity extends Activity {
         emptyScreen.setVisibility(android.view.View.VISIBLE);
         emptyScreen.setText("Waiting for a screen\nThe host may need to approve viewing.");
         Node node=MnetVpnService.currentNode();
-        if(node==null){failed(attempt,"connect the mesh first");return;}
+        if(node==null){failed(attempt,NOT_CONNECTED);return;}
         final mobile.SessionConnect connecting;
         try{connecting=node.newSessionConnect();pendingConnect=connecting;}
         catch(Exception unavailable){failed(attempt,"connection unavailable");return;}
@@ -248,13 +273,16 @@ public class ViewerActivity extends Activity {
                     sendChat.setEnabled(!chatSending);
                     try{applyControl(new JSONObject(connected.controlStatus()).optString("state"));}
                     catch(Exception unavailable){applyControl("unavailable");}
-                    appendChat("connected to " + peerIp);
+                    appendChat("connected to " + peerLabel);
                 });
             } catch (Exception e) {
                 reconnects.post(() -> failed(attempt, "connection failed"));
             }
         }, "session-connect").start();
     }
+
+    // Marks the one failure with its own screen text: Mnet itself is not connected.
+    private static final String NOT_CONNECTED = "not-connected";
 
     private void failed(ViewerGate.Ticket attempt, String message) {
         if (!viewers.active(attempt)) return;
@@ -267,8 +295,8 @@ public class ViewerActivity extends Activity {
         if(chatSending)chatFeedback.setText("Connection interrupted. Draft kept; send is unconfirmed.");
         chatSending=false;
         sendChat.setEnabled(false);
-        sessionStatus.setText(message.equals("connect the mesh first") ? "Network connection needed" : "Connection interrupted");
-        emptyScreen.setText(message.equals("connect the mesh first") ? "Connect Mnet to your network first.\nEnd viewing to return to setup." : "No screen to display.\nCheck that the host is ready to share.");
+        sessionStatus.setText(message.equals(NOT_CONNECTED) ? "Network connection needed" : "Connection interrupted");
+        emptyScreen.setText(message.equals(NOT_CONNECTED) ? "Connect Mnet to your network first.\nEnd viewing to return to setup." : "No screen to display.\nCheck that the host is ready to share.");
         emptyScreen.setVisibility(android.view.View.VISIBLE);
         closeViewer(viewers.end(attempt));
         appendChat(message);

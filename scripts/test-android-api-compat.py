@@ -33,6 +33,27 @@ assert access.get(A + 'isAccessibilityTool') != 'true', 'not a disability-suppor
 service = (JAVA / 'MnetAccessibilityService.java').read_text()
 assert 'getRootInActiveWindow' not in service and 'getWindows(' not in service
 
+# Wording. What a person reads must not use the engine's vocabulary. A literal
+# with a space in it is a sentence or a label. Keys, tags and thread names have
+# none. Lines that write to logcat are for developers.
+import re
+JARGON = re.compile(r'\b(mesh|nodes?|daemon|enroll\w*|peers?)\b', re.IGNORECASE)
+LITERAL = re.compile(r'"(?:[^"\\\n]|\\.)*"')
+jargon = []
+for path in sorted(JAVA.glob('*.java')):
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        code = line.strip()
+        if code.startswith('//') or code.startswith('*') or 'Log.' in code:
+            continue
+        for literal in LITERAL.findall(code.split(' // ')[0]):
+            words = literal[1:-1].replace('\\n', ' ')
+            if ' ' in words.strip() and JARGON.search(words):
+                jargon.append(f'{path.name}:{number}: {literal}')
+for string in ET.parse(APP / 'res/values/strings.xml').getroot().findall('string'):
+    if JARGON.search(string.text or ''):
+        jargon.append(f'strings.xml:{string.get("name")}: {string.text}')
+assert not jargon, 'engine vocabulary in text a person reads:\n' + '\n'.join(jargon)
+
 files = {
 'android/os/Build.java': '''package android.os; public final class Build {
  public static final class VERSION { public static int SDK_INT; }
@@ -48,6 +69,8 @@ public class Context {
  public int oldCalls, newCalls; public String permission; public int flags;
  public final NotificationManager manager = new NotificationManager();
  public String getPackageName() { return "au.fintex.mnet"; }
+ public final ContentResolver resolver = new ContentResolver();
+ public ContentResolver getContentResolver() { return resolver; }
  public <T> T getSystemService(Class<T> kind) { return kind.cast(manager); }
  public Intent registerReceiver(BroadcastReceiver r, IntentFilter f, String p, Handler h) {
   if (Build.VERSION.SDK_INT >= 33) throw new AssertionError("modern receiver missing flags");
@@ -58,31 +81,50 @@ public class Context {
   newCalls++; permission=p; flags=g; return null;
  }
 }''',
+'android/content/ContentResolver.java': 'package android.content; public class ContentResolver { public int boots; }',
+'android/provider/Settings.java': '''package android.provider; import android.content.ContentResolver;
+public final class Settings {
+ public static final class Global {
+  public static final String BOOT_COUNT = "boot_count";
+  public static int getInt(ContentResolver r, String name, int missing) {
+   if (!BOOT_COUNT.equals(name)) throw new AssertionError("unexpected setting " + name);
+   return r.boots == 0 ? missing : r.boots;
+  }
+ }
+}''',
 'android/app/NotificationChannel.java': '''package android.app; import android.os.Build;
 public class NotificationChannel {
- public NotificationChannel(String id, String name, int priority) {
+ public final String id; public final int importance; private final CharSequence name;
+ public NotificationChannel(String id, CharSequence name, int priority) {
   if (Build.VERSION.SDK_INT < 26) throw new AssertionError("channel on legacy API");
+  this.id=id; importance=priority; this.name=name;
  }
+ public CharSequence getName() { return name; }
 }''',
 'android/app/NotificationManager.java': '''package android.app; import android.os.Build;
 public class NotificationManager {
- public static final int IMPORTANCE_LOW=2; public int creates; private NotificationChannel channel;
+ public static final int IMPORTANCE_LOW=2, IMPORTANCE_HIGH=4; public int creates;
+ public final java.util.Map<String,NotificationChannel> channels = new java.util.HashMap<>();
  public NotificationChannel getNotificationChannel(String id) {
   if (Build.VERSION.SDK_INT < 26) throw new AssertionError("channel lookup on legacy API");
-  return channel;
+  return channels.get(id);
  }
- public void createNotificationChannel(NotificationChannel c) { channel=c; creates++; }
+ public void createNotificationChannel(NotificationChannel c) { channels.put(c.id,c); creates++; }
 }''',
 'android/app/Notification.java': '''package android.app; import android.content.Context; import android.os.Build;
 public class Notification {
- public static final int PRIORITY_LOW=-1;
+ public static final int PRIORITY_LOW=-1, PRIORITY_HIGH=1, DEFAULT_ALL=-1;
  public static class Builder {
-  public boolean modern; public int priority;
+  public boolean modern; public int priority, defaults;
   public Builder(Context c) { if (Build.VERSION.SDK_INT >= 26) throw new AssertionError("missing channel"); }
   public Builder(Context c, String id) {
    if (Build.VERSION.SDK_INT < 26) throw new AssertionError("channel builder on legacy API"); modern=true;
   }
   public Builder setPriority(int p) { priority=p; return this; }
+  public Builder setDefaults(int d) {
+   if (Build.VERSION.SDK_INT >= 26) throw new AssertionError("per-notification alert on a channel API");
+   defaults=d; return this;
+  }
  }
 }''',
 'au/fintex/mnet/VpnPlatformTest.java': '''package au.fintex.mnet;
@@ -94,11 +136,24 @@ public class VpnPlatformTest {
    Notification.Builder b=VpnPlatform.notification(c,"mesh","Mnet");
    VpnPlatform.notification(c,"mesh","Mnet");
    if (b.modern != (sdk>=26) || c.manager.creates != (sdk>=26 ? 1 : 0)) throw new AssertionError("channel policy");
-   if (sdk<26 && b.priority != Notification.PRIORITY_LOW) throw new AssertionError("legacy priority");
+   if (sdk<26 && (b.priority != Notification.PRIORITY_LOW || b.defaults != 0)) throw new AssertionError("legacy priority");
+   if (sdk>=26 && c.manager.channels.get("mesh").importance != NotificationManager.IMPORTANCE_LOW) throw new AssertionError("status channel must stay quiet");
+   // A viewing request must be able to appear over the app being shared.
+   Notification.Builder urgent=VpnPlatform.notification(c,"session_request","Viewing requests",true);
+   VpnPlatform.notification(c,"session_request","Viewing requests",true);
+   if (urgent.modern != (sdk>=26) || c.manager.creates != (sdk>=26 ? 2 : 0)) throw new AssertionError("urgent channel policy");
+   if (sdk>=26 && c.manager.channels.get("session_request").importance != NotificationManager.IMPORTANCE_HIGH) throw new AssertionError("request channel importance");
+   if (sdk<26 && (urgent.priority != Notification.PRIORITY_HIGH || urgent.defaults != Notification.DEFAULT_ALL)) throw new AssertionError("legacy heads-up needs priority and an alert");
    VpnPlatform.registerPrivateReceiver(c,new BroadcastReceiver(),new IntentFilter());
    if (!"au.fintex.mnet.permission.PRIVATE_STATUS".equals(c.permission)) throw new AssertionError("receiver permission");
+   // Android keeps a channel's first name. An update that words it better must say so again.
+   VpnPlatform.notification(c,"mesh","Connection status");
+   if (sdk>=26 && !"Connection status".contentEquals(c.manager.channels.get("mesh").getName())) throw new AssertionError("renamed channel kept its old name");
+   if (sdk>=26 && c.manager.channels.get("mesh").importance != NotificationManager.IMPORTANCE_LOW) throw new AssertionError("renaming changed importance");
    if (c.oldCalls!=(sdk<33?1:0) || c.newCalls!=(sdk>=33?1:0)) throw new AssertionError("receiver branch");
    if (sdk>=33 && c.flags!=Context.RECEIVER_NOT_EXPORTED) throw new AssertionError("export flag");
+   if (VpnPlatform.bootCount(c) != 0) throw new AssertionError("a phone that does not count its starts must read as unknown");
+   c.resolver.boots=7; if (VpnPlatform.bootCount(c) != 7) throw new AssertionError("boot count");
   }
   System.out.println("PASS Android API24-36 branch matrix, channel reuse, receiver signature permission/modern non-export flag; JVM fakes only");
  }

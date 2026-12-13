@@ -122,3 +122,37 @@ func TestClientTokenIsLocalOnlyAndDoesNotMutateCaller(t *testing.T) {
 		t.Fatal("caller request mutated")
 	}
 }
+
+// A token cut short on disk can never authenticate anyone, and the daemon
+// must not quietly mint a different capability over it. The refusal has to
+// say which file and what to do, not only that a length is wrong.
+func TestDamagedTokenFailsClosedWithRecovery(t *testing.T) {
+	for _, content := range []string{"", strings.Repeat("a", 63), strings.Repeat("a", 65), strings.Repeat("z", 64)} {
+		dir := t.TempDir()
+		if err := os.WriteFile(tokenPath(dir), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		token, err := EnsureToken(dir)
+		if err == nil || token != "" {
+			t.Fatalf("damaged %d-byte token accepted", len(content))
+		}
+		if !strings.Contains(err.Error(), tokenPath(dir)) || !strings.Contains(err.Error(), "remove") || !strings.Contains(err.Error(), "not changed") {
+			t.Fatalf("refusal does not name the file and the recovery: %v", err)
+		}
+		after, readErr := os.ReadFile(tokenPath(dir))
+		if readErr != nil || string(after) != content {
+			t.Fatal("damaged token was changed", readErr)
+		}
+		if _, err := ReadToken(dir); err == nil {
+			t.Fatal("client accepted a damaged token")
+		}
+		handler := RequireToken("", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
+		request := httptest.NewRequest(http.MethodGet, "http://mnetd/localapi/status", nil)
+		request.Header.Set(TokenHeader, content)
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusUnauthorized {
+			t.Fatal("an empty server capability authenticated a request")
+		}
+	}
+}

@@ -8,24 +8,26 @@ import (
 	"time"
 )
 
-func TestWatchNetworkChangesLifecycle(t *testing.T) {
+func TestNetlinkWatcherEndsWithItsContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	ch := watchNetworkChanges(ctx)
-	if ch == nil {
-		t.Skip("rtnetlink unavailable in this environment")
+	done := make(chan bool, 1)
+	go func() { done <- watchNetlink(ctx, func() {}) }()
+	select {
+	case fed := <-done:
+		cancel()
+		if !fed {
+			t.Skip("rtnetlink unavailable in this environment")
+		}
+		t.Fatal("the watcher ended before its context")
+	case <-time.After(100 * time.Millisecond):
 	}
 	cancel()
 	select {
-	case _, ok := <-ch:
-		if ok {
-			// a stray event is fine; the channel must close soon after
-			select {
-			case <-ch:
-			case <-time.After(2 * time.Second):
-				t.Fatal("channel did not close after cancel")
-			}
+	case fed := <-done:
+		if !fed {
+			t.Fatal("an ended context was reported as a broken feed")
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("channel did not close after cancel")
+		t.Fatal("the watcher did not end with its context")
 	}
 }

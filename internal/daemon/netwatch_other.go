@@ -4,6 +4,8 @@ package daemon
 
 import "context"
 
-// watchNetworkChanges has no platform feed here; endpoint discovery
-// keeps its interval.
-func watchNetworkChanges(ctx context.Context) <-chan struct{} { return nil }
+// watchNetwork has no kernel feed on this system: it compares the interface
+// addresses every few seconds.
+func watchNetwork(ctx context.Context, w *addressWatch, changed func()) {
+	pollAddresses(ctx, addressPollInterval, w, changed)
+}

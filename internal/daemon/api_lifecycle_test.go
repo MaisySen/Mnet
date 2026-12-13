@@ -199,12 +199,12 @@ func TestLocalAPICanResetSavedRouting(t *testing.T) {
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		if strings.Contains(d.Status().LastError, "need --server") {
+		if strings.Contains(d.Status().LastError, "for the first join") {
 			break
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if !strings.Contains(d.Status().LastError, "need --server") {
+	if !strings.Contains(d.Status().LastError, "for the first join") {
 		t.Fatal("reset did not reach ordinary mesh-only Up validation")
 	}
 	saved, err := LoadState(dir)

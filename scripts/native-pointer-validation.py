@@ -146,8 +146,13 @@ try:
   # click the inspected button band, then require actual viewer revoke state.
   capture(displays[0],active,'host-active-before-revoke')
   image=Image.open(out/'host-active-before-revoke.png')
-  width,height=image.size;px,py=width-75,round(height*.86)
-  if not (width>500 and height>200 and 0<px<width and height*.78<py<height*.96):raise AssertionError('unrecognized revoke fixture geometry')
+  # Centre of the Revoke button inspected for this dialog size, or for a size
+  # never inspected the point 34 pixels above the bottom edge, which is inside
+  # the button of every inspected layout. A ratio of the height is not: the
+  # 356-high dialog keeps its buttons in a row at the very bottom.
+  width,height=image.size;rect={(564,225):(419,185,557,218),(606,341):(403,268,577,312),(618,356):(410,307,613,351)}.get((width,height))
+  px,py=((rect[0]+rect[2])//2,(rect[1]+rect[3])//2) if rect else (width-75,height-34)
+  if not (width>500 and height>200 and width/2<px<width and height*.6<py<height-5):raise AssertionError('unrecognized revoke fixture geometry')
   action(displays[0],'windowraise',active,'mousemove','--sync','--window',active,str(px),str(py),'click','1')
   poll(lambda:'[pointer revoked]' in title(),'host revoke');capture(displays[1],viewer,'revoked');click();time.sleep(.1)
   action(displays[1],'key','Tab')

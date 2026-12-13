@@ -27,9 +27,9 @@ func useTestUpstream(t *testing.T, handler dns.Handler) {
 	}
 	// Package tests are sequential. Each resolver is closed before this cleanup;
 	// the production upstream choice is never changed by application requests.
-	previous := upstreamServer()
-	upstream = listener.Addr().String()
-	t.Cleanup(func() { upstream = previous })
+	previous := systemUpstream
+	systemUpstream = &upstreamSource{fixed: true, server: listener.Addr().String()}
+	t.Cleanup(func() { systemUpstream = previous })
 }
 
 func TestForwardedTruncatedUDPAnswerRetriesTCPForBothLocalTransports(t *testing.T) {

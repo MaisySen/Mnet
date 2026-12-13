@@ -56,7 +56,7 @@ file name and size, ...). DATA on screen/input/chat/file carries the
 payloads above. FIN half-closes, RST aborts. PING/PONG keep the path
 warm and measure latency.
 
-Current source caps active stream-table entries at 256, per-stream inbound queues at 16 frames, aggregate queued inbound DATA at 16 MiB, and individual OPEN metadata at 16 KiB before allocation/read. Inbound overflow closes the session. Queue credits return on consumption or stream release, including completion after FIN. These are separate retention limits, not a total session/process memory guarantee or protection from one blocked stream delaying the shared decoder. Decoded images and application-held copies have separate limits/lifetimes. The wire framing remains version 1; peers sending oversized OPEN metadata are now refused.
+Current source caps active stream-table entries at 256, per-stream inbound queues at 16 frames, aggregate queued inbound DATA at 16 MiB, and individual OPEN metadata at 16 KiB before allocation/read. Inbound overflow closes the session. Queue credits return on consumption or stream release, including completion after FIN. These are separate retention limits, not a total session/process memory guarantee or protection from one blocked stream delaying the shared decoder. Decoded images and application-held copies have separate limits/lifetimes. The wire framing remains version 1; peers sending oversized OPEN metadata are now refused. Dynamic stream ids are split by side (viewer 4, 6, 8..., host 5, 7, 9...): an OPEN for an id in the receiver's own range that the receiver has not allocated ends the session, and a late OPEN echo for a stream the receiver already released is ignored.
 
 ## Screen v1
 
@@ -110,9 +110,19 @@ passwords on top of the mesh.
   Apple account work
 
 Text injection on Linux hosts is selectable with MNET_TEXT_MODE:
-auto (default) types per rune via keysyms on X11 (remapping a spare
-keycode for characters outside the current layout, so Unicode works)
-and via ydotool type on Wayland. MNET_TEXT_MODE=clipboard instead
+auto (default) types per rune via keysyms on X11 and via ydotool type on
+Wayland. On X11 it presses the layout's own key with the Shift level a
+symbol needs, presses Return and Tab for line break and tab, and binds
+spare keycodes for characters outside the current layout. A session holds
+at most eight spare keycodes. Each distinct such character in a text event
+gets its own, and a keycode is rebound only 150 ms after the last key typed
+from it, because clients read the keyboard map some time after it changes.
+A text event may need at most 32 such rounds (about five seconds, and at
+least 256 distinct out-of-layout characters where eight keycodes are
+spare); one that needs more is refused whole, with nothing typed. A client
+that takes longer than 150 ms to read its events can still misread a
+rebound keycode. Closing the session interrupts the pacing and returns the
+keycodes. MNET_TEXT_MODE=clipboard instead
 sets the clipboard (xclip/xsel on X11, wl-copy on Wayland) and
 injects Ctrl+V, which pastes any text the tool accepts but clobbers
 the user's clipboard. Frames stream as dirty-tile deltas (64x64 JPEG
@@ -132,6 +142,16 @@ The receive filesystem must support hard links for atomic publication;
 an unsupported filesystem fails the transfer instead of falling back to
 an unsafe overwrite. This is not a resumable-transfer implementation.
 
+The headless desktop host also bounds what `<state>/received-files` may
+hold in total: 4GiB and 10000 entries by default, across every session of
+that host. `MNET_RECEIVE_QUOTA_MIB` (whole mebibytes, 1 to 1048576) sets a
+different size; a value that is not such a number is logged and the default
+stays in force. The measure is the directory as it is when an offer arrives
+plus what already admitted transfers have yet to write, so an offer that
+would cross the limit is refused before anything is staged and removing
+received files makes room again. Other receivers keep only the per-file
+limit unless they are given a quota.
+
 Outbound frames have a 16MiB queue cap, excluding one in-flight write.
 Senders wait for capacity and wake on close. Weighted round-robin drains
 input, screen, chat and file classes so a busy screen cannot indefinitely
@@ -140,6 +160,16 @@ excess incoming streams end the session and excess local opens fail.
 Completed file-transfer entries are released, and a reset is distinct
 from a successful FIN. These limits bound selected queues and tables,
 not all per-session memory or process-wide concurrent connections.
+
+The desktop host (`mnetd -session-host`) bounds admission separately. Each
+accepted connection reads its hello on its own, under its own 15 second
+deadline, so a connection that says nothing delays no other viewer. At most
+32 connections may be waiting to finish their hello, two per source
+address; one beyond that is closed unanswered. A headless host serves at
+most four sessions at once and refuses a further one with that reason,
+which a terminal viewer reports and does not retry; a place returns when a
+session's capture and input are released. The attended host serves one
+session and refuses a second request while one is being answered or served.
 
 
 ## Screen decode recovery and Android input limits

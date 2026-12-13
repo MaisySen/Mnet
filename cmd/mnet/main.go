@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -68,45 +69,45 @@ func main() {
 
 	switch args[0] {
 	case "version":
+		noArguments(args)
 		fmt.Printf("mnet %s\n", version.Version)
 	case "up":
-		upFlags := map[string]any{}
-		for i := 1; i < len(args); i++ {
-			switch args[i] {
-			case "--server", "--network", "--name", "--auth-key", "--exit-node":
-				if i+1 >= len(args) {
-					fatal(args[i] + " needs a value")
-				}
-				key := strings.TrimPrefix(args[i], "--")
-				upFlags[strings.ReplaceAll(key, "-", "_")] = args[i+1]
-				i++
-			case "--advertise-routes":
-				if i+1 >= len(args) {
-					fatal("--advertise-routes needs a value")
-				}
-				upFlags["advertise_routes"] = strings.Split(args[i+1], ",")
-				i++
-			case "--reset-routing":
-				upFlags["reset_routing"] = true
-			case "--advertise-exit-node":
-				upFlags["advertise_exit_node"] = true
-			default:
-				fatal("unknown flag " + args[i])
-			}
-		}
-		b, _ := json.Marshal(upFlags)
-		r, err := hc.Post(apiBase()+"/localapi/up", "application/json", bytes.NewReader(b))
+		request, notice, err := upRequest(args[1:])
 		must(err)
+		if notice != "" {
+			fmt.Println(notice)
+		}
+		watch := upWatch{before: *status(hc), fromInvite: notice != ""}
+		watch.network, _ = request["network"].(string)
+		watch.server, _ = request["server"].(string)
+		b, _ := json.Marshal(request)
+		r, err := hc.Post(apiBase()+"/localapi/up", "application/json", bytes.NewReader(b))
+		mustReach(err)
 		checkResponse(r)
 		r.Body.Close()
-		fmt.Println("starting up - watch `mnet status`")
-		// Give it a beat, then surface an approval link if there is one.
-		time.Sleep(1500 * time.Millisecond)
-		st := status(hc)
-		if st.Status == "waiting-approval" {
-			fmt.Println("\nlog in / approve this device here:")
-			fmt.Println(st.ApprovalURL)
+		// The daemon has only taken the request. Follow it for a short
+		// while so a join that works, waits for approval or is refused is
+		// said here, not left for a later `mnet status`.
+		acknowledged := time.Now()
+		var st *daemon.Status
+		verdict, message := upPending, ""
+		for verdict == upPending && time.Since(acknowledged) < upWatchTime {
+			time.Sleep(150 * time.Millisecond)
+			st = status(hc)
+			verdict, message = watch.observe(st, time.Since(acknowledged))
 		}
+		if verdict == upPending {
+			verdict, message = watch.giveUp(st)
+		}
+		if verdict == upFailed {
+			fatal(message)
+		}
+		if code := upExitStatus(verdict); code != 0 {
+			// Not connected and not refused: the daemon is still at it.
+			fmt.Fprintln(os.Stderr, message)
+			os.Exit(code)
+		}
+		fmt.Println(message)
 	case "wait":
 		timeout, err := waitTimeout(args[1:])
 		must(err)
@@ -121,11 +122,22 @@ func main() {
 		}
 		fmt.Printf("up: %s\n", st.IPv4)
 	case "down":
+		noArguments(args)
 		r, err := hc.Post(apiBase()+"/localapi/down", "application/json", nil)
-		must(err)
+		mustReach(err)
 		checkResponse(r)
 		r.Body.Close()
 		fmt.Println("down")
+	case "leave":
+		noArguments(args)
+		r, err := hc.Post(apiBase()+"/localapi/leave", "application/json", nil)
+		mustReach(err)
+		checkResponse(r)
+		var result daemon.LeaveResult
+		err = json.NewDecoder(r.Body).Decode(&result)
+		r.Body.Close()
+		must(err)
+		fmt.Println(leaveLine(result))
 	case "status":
 		asJSON, err := statusJSONRequested(args[1:])
 		must(err)
@@ -149,6 +161,7 @@ func main() {
 		defer cancel()
 		must(runDeviceWindow(ctx, hc, apiBase()))
 	case "ip":
+		noArguments(args)
 		st := status(hc)
 		if st.Status != "up" || st.IPv4 == "" {
 			fatal("not up")
@@ -165,19 +178,28 @@ func main() {
 		target, err := selectPingTarget(args[1], status(hc))
 		must(err)
 		ping(target)
+	case "help", "--help", "-h":
+		usage()
 	default:
+		fmt.Fprintf(os.Stderr, "mnet: unknown command %q\n\n", args[0])
 		usage()
 		os.Exit(2)
 	}
 }
 
-func usage() {
-	fmt.Print(`mnet - the Mnet command line
+func usage() { fmt.Print(usageText) }
 
+const usageText = `mnet - the Mnet command line
+
+  mnet up "INVITE-LINK" [--name NAME]  (join with the link you were sent; keep the quotes, it contains # and &)
   mnet up --server https://control.example.com --network mynet [--auth-key KEY] [--name NAME]
           [--advertise-routes CIDR,...] [--reset-routing]
           Exit routing is unsupported. --reset-routing clears saved routing roles while down.
+          mnet up ends with exit status 0 when this device is connected or waiting for approval,
+          75 when the server cannot be reached yet (mnetd keeps trying: mnet status shows progress,
+          mnet down stops it) or the join is still under way, and exit status 1 when the join failed.
   mnet down
+  mnet leave  (leave the network for good and forget it; the next mnet up may join any network)
   mnet wait [--timeout 60s]  (observe current Up state; timeout does not stop startup)
   mnet status [--json]  (private local status; may include an approval link)
   mnet open [--layout FILE] (local engineering home; no sign-in or automatic connection)
@@ -196,12 +218,11 @@ func usage() {
 
 Global flag: --state DIR (default: user config dir /mnet)
 The daemon (mnetd) must be running, as root or Administrator.
-`)
-}
+`
 
 func status(hc *http.Client) *daemon.Status {
 	r, err := hc.Get(apiBase() + "/localapi/status")
-	must(err)
+	mustReach(err)
 	defer r.Body.Close()
 	checkResponse(r)
 	var st daemon.Status
@@ -218,11 +239,28 @@ func writeHumanStatus(out io.Writer, st *daemon.Status) {
 	if st.LastError != "" {
 		fmt.Fprintf(out, "error:   %s\n", st.LastError)
 	}
+	if st.StartRetry != nil {
+		// The error above is the last attempt's; the daemon is not giving up.
+		when := "now"
+		if st.StartRetry.InSec > 0 {
+			when = fmt.Sprintf("in %ds", st.StartRetry.InSec)
+		}
+		fmt.Fprintf(out, "retry:   start attempt %d %s (mnet down stops retrying)\n", st.StartRetry.Attempt, when)
+	}
 	if st.Status == "down" {
 		return
 	}
 	fmt.Fprintf(out, "server:  %s\nnetwork: %s\n", st.Server, st.Network)
-	fmt.Fprintf(out, "this node: %s (%s)\n", st.NodeName, st.IPv4)
+	// Joining and waiting for approval come before any address is assigned.
+	address := st.IPv4
+	if address == "" {
+		address = "no mesh address yet"
+	}
+	if st.NodeName == "" {
+		fmt.Fprintf(out, "this node: (%s)\n", address)
+	} else {
+		fmt.Fprintf(out, "this node: %s (%s)\n", st.NodeName, address)
+	}
 	if st.Interface != "" {
 		fmt.Fprintf(out, "interface: %s\n", st.Interface)
 	}
@@ -278,6 +316,35 @@ func ping(target string) {
 	fmt.Print(out)
 }
 
+// noArguments refuses trailing words for a command that takes none. The
+// global --state flag is only read before the command; ignoring it afterwards
+// would act on a different daemon than the one the user named.
+func noArguments(args []string) {
+	if len(args) != 1 {
+		fatal("usage: mnet " + args[0] + " (no arguments; put --state DIR before the command)")
+	}
+}
+
+// mustReach reports a failed local API request as a next step. The raw
+// transport error names an internal URL and socket and says nothing to do.
+func mustReach(err error) {
+	if err != nil {
+		fatal(daemonRequestError(err).Error())
+	}
+}
+
+func daemonRequestError(err error) error {
+	var timeout net.Error
+	switch {
+	case errors.Is(err, localapi.ErrCredential):
+		return errors.New("cannot read the local daemon capability; start mnetd, then run mnet as the same user with the same --state DIR")
+	case errors.As(err, &timeout) && timeout.Timeout():
+		return errors.New("local daemon did not answer in time; it may still be working, check mnet status")
+	default:
+		return errors.New("local daemon not reached; start mnetd (as root or Administrator), then run mnet with the same --state DIR")
+	}
+}
+
 func must(err error) {
 	if err != nil {
 		fatal(err.Error())
@@ -290,7 +357,27 @@ func fatal(msg string) {
 }
 
 func checkResponse(r *http.Response) {
-	if r.StatusCode < 200 || r.StatusCode >= 300 {
-		fatal(fmt.Sprintf("daemon request failed: HTTP %d", r.StatusCode))
+	if err := responseError(r); err != nil {
+		fatal(err.Error())
 	}
+}
+
+// responseError keeps the daemon's one-line refusal reason. Local API errors
+// are fixed text; still print only one bounded printable line of the body.
+func responseError(r *http.Response) error {
+	if r.StatusCode >= 200 && r.StatusCode < 300 {
+		return nil
+	}
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 256))
+	line, _, _ := strings.Cut(string(body), "\n")
+	reason := strings.TrimSpace(strings.Map(func(c rune) rune {
+		if c < 0x20 || c > 0x7e {
+			return -1
+		}
+		return c
+	}, line))
+	if reason == "" {
+		return fmt.Errorf("daemon request failed: HTTP %d", r.StatusCode)
+	}
+	return fmt.Errorf("daemon request failed: HTTP %d: %s", r.StatusCode, reason)
 }

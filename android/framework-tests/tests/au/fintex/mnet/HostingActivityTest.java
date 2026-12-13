@@ -38,8 +38,8 @@ public class HostingActivityTest {
  @Test public void affirmativeConsentAloneOpensSettings(){AlertDialog dialog=disclosure();dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();Intent intent=Shadows.shadowOf(activity).getNextStartedActivity();assertNotNull(intent);assertEquals(Settings.ACTION_ACCESSIBILITY_SETTINGS,intent.getAction());assertNull(Shadows.shadowOf(activity).getNextStartedService());}
  @Test public void declineLeavesOtherFeaturesAndCanAskLater(){AlertDialog dialog=disclosure();dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();assertNull(Shadows.shadowOf(activity).getNextStartedActivity());assertTrue(activity.findViewById(R.id.start_hosting_button).isEnabled());assertNull(Shadows.shadowOf(activity).getNextStartedService());disclosure();}
  @Test public void cancelNeverOpensSettings(){disclosure().cancel();assertNull(Shadows.shadowOf(activity).getNextStartedActivity());assertNull(Shadows.shadowOf(activity).getNextStartedService());}
- @Test public void controlWithoutViewerCannotGrantOrOpenSettings(){
-  activity.showControlConsent();AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();
+ @Test public void controlWithoutViewerCannotGrantOrOpenSettings()throws Exception{
+  AlertDialog dialog=review();
   assertEquals("No control request",Shadows.shadowOf(dialog).getTitle().toString());
   assertFalse(HostSessionService.controlAllowed());assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
  }
@@ -49,17 +49,17 @@ public class HostingActivityTest {
   try{
    for(String name:new String[]{"running","autoAccept"}){java.lang.reflect.Field field=HostSessionService.class.getDeclaredField(name);field.setAccessible(true);field.set(service.get(),true);}
    assertTrue(service.get().acceptSession("viewer"));ServiceTest.requestControl(service.get());
-   activity.showControlConsent();AlertDialog stale=ShadowAlertDialog.getLatestAlertDialog();
-   activity.showControlConsent();AlertDialog current=ShadowAlertDialog.getLatestAlertDialog();
-   current.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
-   stale.getButton(AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   AlertDialog stale=review();
+   AlertDialog current=review();
+   tap(current,AlertDialog.BUTTON_NEGATIVE);
+   tap(stale,AlertDialog.BUTTON_POSITIVE);
    assertFalse("old same-viewer approval restored control",HostSessionService.controlAllowed());
-   ServiceTest.requestControl(service.get());activity.showControlConsent();ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   ServiceTest.requestControl(service.get());tap(review(),AlertDialog.BUTTON_POSITIVE);
    assertTrue(HostSessionService.controlAllowed());
-   activity.showControlConsent();AlertDialog oldKeep=ShadowAlertDialog.getLatestAlertDialog();
+   AlertDialog oldKeep=review();
    assertFalse(HostSessionService.controlAllowed());
-   activity.showControlConsent();AlertDialog newer=ShadowAlertDialog.getLatestAlertDialog();
-   newer.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();oldKeep.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   AlertDialog newer=review();
+   tap(newer,AlertDialog.BUTTON_NEGATIVE);tap(oldKeep,AlertDialog.BUTTON_NEGATIVE);
    assertFalse("old Keep restored control",HostSessionService.controlAllowed());
   }finally{service.destroy();MnetAccessibilityService.current=null;}
  }
@@ -69,17 +69,218 @@ public class HostingActivityTest {
   try{
    for(String name:new String[]{"running","autoAccept"}){java.lang.reflect.Field field=HostSessionService.class.getDeclaredField(name);field.setAccessible(true);field.set(service.get(),true);}
    assertTrue(service.get().acceptSession("viewer"));
-   activity.showControlConsent();assertEquals("No control request",Shadows.shadowOf(ShadowAlertDialog.getLatestAlertDialog()).getTitle().toString());
-   ServiceTest.requestControl(service.get());activity.showControlConsent();AlertDialog first=ShadowAlertDialog.getLatestAlertDialog();
-   assertTrue(Shadows.shadowOf(first).getMessage().toString().contains("Viewing continues"));first.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();assertFalse(HostSessionService.controlAllowed());
-   ServiceTest.requestControl(service.get());activity.showControlConsent();ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();assertTrue(HostSessionService.controlAllowed());
-   activity.showControlConsent();assertFalse(HostSessionService.controlAllowed());ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_NEGATIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();assertTrue(HostSessionService.controlAllowed());
-   activity.showControlConsent();assertFalse(HostSessionService.controlAllowed());ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();assertFalse(HostSessionService.controlAllowed());
-   ServiceTest.requestControl(service.get());activity.showControlConsent();AlertDialog stale=ShadowAlertDialog.getLatestAlertDialog();
-   service.get().onSessionEnd();assertTrue(service.get().acceptSession("next"));ServiceTest.requestControl(service.get());stale.getButton(AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();assertFalse(HostSessionService.controlAllowed());
+   assertEquals("No control request",Shadows.shadowOf(review()).getTitle().toString());
+   ServiceTest.requestControl(service.get());AlertDialog first=review();
+   assertTrue(Shadows.shadowOf(first).getMessage().toString().contains("Viewing continues"));tap(first,AlertDialog.BUTTON_NEGATIVE);assertFalse(HostSessionService.controlAllowed());
+   ServiceTest.requestControl(service.get());tap(review(),AlertDialog.BUTTON_POSITIVE);assertTrue(HostSessionService.controlAllowed());
+   {AlertDialog open=review();assertFalse(HostSessionService.controlAllowed());tap(open,AlertDialog.BUTTON_NEGATIVE);}assertTrue(HostSessionService.controlAllowed());
+   {AlertDialog open=review();assertFalse(HostSessionService.controlAllowed());tap(open,AlertDialog.BUTTON_POSITIVE);}assertFalse(HostSessionService.controlAllowed());
+   ServiceTest.requestControl(service.get());AlertDialog stale=review();
+   service.get().onSessionEnd();assertTrue(service.get().acceptSession("next"));ServiceTest.requestControl(service.get());tap(stale,AlertDialog.BUTTON_POSITIVE);assertFalse(HostSessionService.controlAllowed());
   }finally{service.destroy();MnetAccessibilityService.current=null;}
  }
 
+ // Reviewing control asks the engine on the hosting worker; the dialog follows when the engine has answered.
+ private AlertDialog review()throws Exception{activity.showControlConsent();ServiceTest.settle();return ShadowAlertDialog.getLatestAlertDialog();}
+ private static void tap(AlertDialog dialog,int which)throws Exception{dialog.getButton(which).performClick();ServiceTest.settle();}
+ private static Button button(android.view.View view,String text){if(view instanceof Button&&((Button)view).getText().toString().equals(text))return (Button)view;if(view instanceof android.view.ViewGroup){android.view.ViewGroup group=(android.view.ViewGroup)view;for(int i=0;i<group.getChildCount();i++){Button found=button(group.getChildAt(i),text);if(found!=null)return found;}}return null;}
+ @Test public void reviewingAnsweringLosingAndStoppingControlNeverCallTheEngineOnTheMainThread()throws Exception{
+  org.robolectric.android.controller.ServiceController<HostSessionService> service=Robolectric.buildService(HostSessionService.class).create();
+  MnetAccessibilityService.current=new MnetAccessibilityService();ServiceTest.Engine engine=new ServiceTest.Engine();
+  try{
+   ServiceTest.hostingWith(service,engine);
+   tap(review(),AlertDialog.BUTTON_POSITIVE);assertTrue(HostSessionService.controlAllowed());
+   // Opening the review again pauses control in the engine; Revoke then ends it there.
+   AlertDialog revoke=review();assertEquals("Revoke remote control?",Shadows.shadowOf(revoke).getTitle().toString());assertEquals("paused",engine.wireState);
+   tap(revoke,AlertDialog.BUTTON_POSITIVE);assertFalse(HostSessionService.controlAllowed());assertEquals("revoked",engine.wireState);
+   ServiceTest.requestControl(service.get(),engine);tap(review(),AlertDialog.BUTTON_NEGATIVE);assertEquals("declined",engine.wireState);
+   ServiceTest.requestControl(service.get(),engine);tap(review(),AlertDialog.BUTTON_POSITIVE);assertTrue(HostSessionService.controlAllowed());
+   // Android takes Accessibility away: the viewer must not go on believing it has control.
+   HostSessionService.controlUnavailable();ServiceTest.settle();assertFalse(HostSessionService.controlAllowed());assertEquals("revoked",engine.wireState);
+   service.get().onStartCommand(new Intent().setAction("stop"),0,2);ServiceTest.settle();assertEquals(1,engine.hostStops);
+   for(String call:new String[]{"status","allow","decline","pause","revoke","stop"})assertTrue(call+" never reached the engine",engine.calls.contains(call));
+   assertEquals("engine calls on the main thread",java.util.Collections.emptyList(),engine.onMain);
+  }finally{service.destroy();MnetAccessibilityService.current=null;}
+ }
+ @Test public void aSecondTapOnReviewWhileTheFirstIsStillOpeningAsksOnce()throws Exception{
+  org.robolectric.android.controller.ServiceController<HostSessionService> service=Robolectric.buildService(HostSessionService.class).create();
+  MnetAccessibilityService.current=new MnetAccessibilityService();ServiceTest.Engine engine=new ServiceTest.Engine();
+  try{
+   ServiceTest.hostingWith(service,engine);int shown=ShadowAlertDialog.getShownDialogs().size();
+   Button review=button(activity.findViewById(android.R.id.content),"Review remote control");assertNotNull(review);
+   engine.held="status";review.performClick();assertTrue("the page waited for the engine",engine.busy());
+   assertEquals("a dialog was shown before the engine had answered",shown,ShadowAlertDialog.getShownDialogs().size());
+   review.performClick();assertTrue("the page waited for the engine",engine.finish());ServiceTest.settle();
+   assertEquals("two taps opened two dialogs",shown+1,ShadowAlertDialog.getShownDialogs().size());
+   // The one dialog still decides: nothing older invalidated it.
+   tap(ShadowAlertDialog.getLatestAlertDialog(),AlertDialog.BUTTON_POSITIVE);assertTrue(HostSessionService.controlAllowed());
+   // And once it has been answered, the page can be asked again.
+   assertEquals("Revoke remote control?",Shadows.shadowOf(review()).getTitle().toString());
+  }finally{engine.release.countDown();service.destroy();MnetAccessibilityService.current=null;}
+ }
+ @Test public void aReviewAnsweredAfterThePageIsGoneShowsNothingAndLeavesControlOff()throws Exception{
+  org.robolectric.android.controller.ServiceController<HostSessionService> service=Robolectric.buildService(HostSessionService.class).create();
+  MnetAccessibilityService.current=new MnetAccessibilityService();ServiceTest.Engine engine=new ServiceTest.Engine();
+  ActivityController<HostingActivity> other=Robolectric.buildActivity(HostingActivity.class).create().start().resume();boolean gone=false;
+  try{
+   ServiceTest.hostingWith(service,engine);tap(review(),AlertDialog.BUTTON_POSITIVE);assertTrue(HostSessionService.controlAllowed());
+   int shown=ShadowAlertDialog.getShownDialogs().size();
+   engine.held="pause";other.get().showControlConsent();assertTrue("the page waited for the engine",engine.busy());
+   gone=true;other.pause().stop().destroy();
+   assertTrue("the page waited for the engine",engine.finish());ServiceTest.settle();
+   assertEquals("a dialog was shown on a page that is gone",shown,ShadowAlertDialog.getShownDialogs().size());
+   assertFalse(HostSessionService.controlAllowed());assertFalse(MnetAccessibilityService.hosting);
+   assertEquals("control was left paused with nobody to decide","revoked",engine.wireState);
+  }finally{engine.release.countDown();if(!gone)other.pause().stop().destroy();service.destroy();MnetAccessibilityService.current=null;}
+ }
+ // Android's capture consent is single-use. Do not ask for it when no node can host.
+ @Test public void startWithoutNetworkExplainsInsteadOfSpendingCaptureConsent()throws Exception{
+  MnetVpnService.node=null;
+  Button start=(Button)activity.findViewById(R.id.start_hosting_button);start.performClick();
+  assertNull("asked for capture consent that cannot be used",Shadows.shadowOf(activity).getNextStartedActivityForResult());
+  java.lang.reflect.Field status=HostingActivity.class.getDeclaredField("hostStatus");status.setAccessible(true);
+  assertEquals("Connect to your network first",((android.widget.TextView)status.get(activity)).getText().toString());
+  assertTrue("recovery must stay available",start.isEnabled());assertNull(Shadows.shadowOf(activity).getNextStartedService());
+  MnetVpnService.node=new mobile.Node();
+  try{start.performClick();assertNotNull("connected start must ask Android for capture consent",Shadows.shadowOf(activity).getNextStartedActivityForResult());}
+  finally{MnetVpnService.node=null;}
+ }
+ // Rotation, a fold or a font/display change while Android's dialog is open recreates the Activity.
+ @Test public void captureConsentGrantedAfterRecreationStillStartsHosting()throws Exception{
+  MnetVpnService.node=new mobile.Node();
+  try{
+   java.lang.reflect.Field auto=HostingActivity.class.getDeclaredField("autoAccept");auto.setAccessible(true);
+   ((android.widget.Switch)auto.get(activity)).setChecked(true);
+   activity.findViewById(R.id.start_hosting_button).performClick();
+   assertNotNull(Shadows.shadowOf(activity).getNextStartedActivityForResult());
+   controller.recreate();activity=controller.get();
+   assertFalse("consent prompt is still open",activity.findViewById(R.id.start_hosting_button).isEnabled());
+   activity.onActivityResult(42,android.app.Activity.RESULT_OK,new Intent());
+   Intent service=Shadows.shadowOf(activity).getNextStartedService();
+   assertNotNull("granted capture consent was dropped after recreation",service);
+   assertEquals(HostSessionService.class.getName(),service.getComponent().getClassName());
+   assertTrue("the choice made before the prompt must survive",service.getBooleanExtra(HostSessionService.EXTRA_AUTO_ACCEPT,false));
+   activity.onActivityResult(42,android.app.Activity.RESULT_OK,new Intent());
+   assertNull("duplicate result reused projection",Shadows.shadowOf(activity).getNextStartedService());
+  }finally{MnetVpnService.node=null;}
+ }
+ // A host shares the screen from another app, so requests usually arrive while this page is paused.
+ @Test public void viewingRequestThatArrivedWhileAwayIsOfferedOnReturn()throws Exception{
+  org.robolectric.android.controller.ServiceController<HostSessionService> service=Robolectric.buildService(HostSessionService.class).create();
+  java.lang.reflect.Field running=HostSessionService.class.getDeclaredField("running");running.setAccessible(true);running.set(service.get(),true);
+  java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newSingleThreadExecutor();
+  try{
+   controller.pause();
+   java.util.concurrent.Future<Boolean> answer=worker.submit(()->service.get().acceptSession("fixture-peer"));
+   long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(2);boolean asked=false;
+   while(System.nanoTime()<deadline&&!asked){
+    for(Intent intent:Shadows.shadowOf(RuntimeEnvironment.getApplication()).getBroadcastIntents())if(HostSessionService.ACTION_ASK.equals(intent.getAction()))asked=true;
+    if(!asked)Thread.sleep(1);
+   }
+   assertTrue(asked);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertNull("paused page cannot show a dialog",ShadowAlertDialog.getLatestAlertDialog());
+   controller.resume();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();
+   assertNotNull("unanswered viewing request was never shown after returning",dialog);
+   assertEquals("Session request",Shadows.shadowOf(dialog).getTitle().toString());
+   assertTrue(Shadows.shadowOf(dialog).getMessage().toString().contains("fixture-peer"));
+   controller.pause();controller.resume();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertSame("one request, one dialog",dialog,ShadowAlertDialog.getLatestAlertDialog());
+   dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertTrue("answer after returning must reach the waiting viewer",answer.get(2,java.util.concurrent.TimeUnit.SECONDS));
+   controller.pause();controller.resume();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertSame("answered request must not be offered again",dialog,ShadowAlertDialog.getLatestAlertDialog());
+  }finally{worker.shutdownNow();service.destroy();}
+ }
+
+ // A question nobody waits for any more must not stay up: answering it would do nothing.
+ @Test public void aViewingQuestionGoesAwayWhenItsRequestEnds()throws Exception{
+  org.robolectric.android.controller.ServiceController<HostSessionService> service=Robolectric.buildService(HostSessionService.class).create();
+  java.lang.reflect.Field running=HostSessionService.class.getDeclaredField("running");running.setAccessible(true);running.set(service.get(),true);
+  java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newSingleThreadExecutor();
+  HostSessionService.consentWaitMillis=1500;
+  try{
+   java.util.concurrent.Future<Boolean> answer=worker.submit(()->service.get().acceptSession("fixture-peer"));
+   long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(1);boolean asked=false;
+   while(System.nanoTime()<deadline&&!asked){
+    for(Intent intent:Shadows.shadowOf(RuntimeEnvironment.getApplication()).getBroadcastIntents())if(HostSessionService.ACTION_ASK.equals(intent.getAction()))asked=true;
+    if(!asked)Thread.sleep(1);
+   }
+   assertTrue(asked);
+   controller.pause();controller.resume();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();
+   assertNotNull("the question was never shown",dialog);
+   assertTrue(dialog.isShowing());
+   Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(500));
+   assertTrue("an open question went away",dialog.isShowing());
+   assertFalse("the wait ran out, so nobody may view",answer.get(5,java.util.concurrent.TimeUnit.SECONDS));
+   Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2));
+   assertFalse("the question stayed on screen after its request ended",dialog.isShowing());
+   controller.pause();controller.resume();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertSame("an ended request was offered again",dialog,ShadowAlertDialog.getLatestAlertDialog());
+   assertFalse(dialog.isShowing());
+  }finally{HostSessionService.consentWaitMillis=60000;worker.shutdownNow();service.destroy();}
+ }
+
+ // The service raises a notification for a viewing request only while this page cannot show its dialog.
+ @Test public void pageTellsTheServiceWhetherItCanShowARequest()throws Exception{
+  java.lang.reflect.Field front=HostSessionService.class.getDeclaredField("pageInFront");front.setAccessible(true);
+  assertTrue(front.getBoolean(null));
+  controller.pause();assertFalse(front.getBoolean(null));
+  controller.resume();assertTrue(front.getBoolean(null));
+ }
+ private String logText()throws Exception{java.lang.reflect.Field f=HostingActivity.class.getDeclaredField("log");f.setAccessible(true);return((android.widget.TextView)f.get(activity)).getText().toString();}
+ private static int count(String text,String part){int n=0;for(int at=text.indexOf(part);at>=0;at=text.indexOf(part,at+part.length()))n++;return n;}
+ // Log lines are broadcast, and a paused or recreated page is not listening.
+ @Test public void sessionActivityIsKeptWhileThePageIsAwayAndAcrossRecreation()throws Exception{
+  org.robolectric.android.controller.ServiceController<HostSessionService> service=Robolectric.buildService(HostSessionService.class).create();
+  try{
+   controller.pause();
+   service.get().onFile("away-fixture.pdf",12);
+   controller.resume();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertEquals("a line logged while the page was away is missing: "+logText(),1,count(logText(),"away-fixture.pdf"));
+   controller.recreate();activity=controller.get();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertEquals("session activity was lost when the page was recreated: "+logText(),1,count(logText(),"away-fixture.pdf"));
+   // A line that arrives while the page is in front is shown once, not once per source.
+   service.get().onFile("front-fixture.pdf",34);
+   java.lang.reflect.Field receiver=HostingActivity.class.getDeclaredField("receiver");receiver.setAccessible(true);
+   ((android.content.BroadcastReceiver)receiver.get(activity)).onReceive(activity,new Intent(HostSessionService.ACTION_LOG).putExtra(HostSessionService.EXTRA_LOG,"received file: front-fixture.pdf (34 bytes)"));
+   Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertEquals(logText(),1,count(logText(),"front-fixture.pdf"));assertEquals(1,count(logText(),"away-fixture.pdf"));
+   // The page's own lines live in the same place, so they survive too.
+   java.lang.reflect.Field pending=HostingActivity.class.getDeclaredField("capturePending");pending.setAccessible(true);pending.set(activity,true);
+   activity.onActivityResult(42,android.app.Activity.RESULT_CANCELED,null);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertEquals(1,count(logText(),"screen capture permission denied"));
+   controller.recreate();activity=controller.get();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertTrue(logText().indexOf("away-fixture.pdf")<logText().indexOf("front-fixture.pdf"));
+   assertTrue(logText().indexOf("front-fixture.pdf")<logText().lastIndexOf("screen capture permission denied"));
+   // Bounded: a long session cannot grow it without limit, and the newest lines win.
+   for(int i=0;i<500;i++)service.get().onFile("bulk-"+i+".bin",1);
+   controller.pause();controller.resume();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertTrue(logText().contains("bulk-499.bin"));assertFalse(logText().contains("bulk-0.bin"));assertFalse(logText().contains("away-fixture.pdf"));
+   assertTrue("log is not bounded: "+logText().split("\n").length+" lines",logText().split("\n").length<=100);
+  }finally{service.destroy();}
+ }
+ // A device without Android's capture prompt or Accessibility settings page must not crash the app.
+ @Test public void missingAndroidCapturePromptIsExplainedAndStartStaysAvailable()throws Exception{
+  MnetVpnService.node=new mobile.Node();Shadows.shadowOf(RuntimeEnvironment.getApplication()).checkActivities(true);
+  try{
+   Button start=(Button)activity.findViewById(R.id.start_hosting_button);start.performClick();
+   java.lang.reflect.Field pending=HostingActivity.class.getDeclaredField("capturePending");pending.setAccessible(true);
+   assertFalse("a prompt that never opened is still awaited",pending.getBoolean(activity));assertTrue(start.isEnabled());
+   java.lang.reflect.Field status=HostingActivity.class.getDeclaredField("hostStatus");status.setAccessible(true);
+   assertEquals("Screen sharing is not available",((android.widget.TextView)status.get(activity)).getText().toString());
+   assertNull(Shadows.shadowOf(activity).getNextStartedService());
+  }finally{Shadows.shadowOf(RuntimeEnvironment.getApplication()).checkActivities(false);MnetVpnService.node=null;}
+ }
+ @Test public void missingAccessibilitySettingsPageIsExplained(){
+  AlertDialog dialog=disclosure();Shadows.shadowOf(RuntimeEnvironment.getApplication()).checkActivities(true);
+  try{
+   dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
+   assertTrue(String.valueOf(org.robolectric.shadows.ShadowToast.getTextOfLatestToast()).contains("Accessibility"));
+  }finally{Shadows.shadowOf(RuntimeEnvironment.getApplication()).checkActivities(false);}
+ }
  @Test public void projectionResultRequiresAndConsumesPendingStart()throws Exception{
   activity.onActivityResult(42,android.app.Activity.RESULT_OK,new Intent());
   assertNull("unrequested result started hosting",Shadows.shadowOf(activity).getNextStartedService());

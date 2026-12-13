@@ -13,6 +13,11 @@ struct MnetConnectionPanel: View {
     let connected: Bool
     let busy: Bool
     var validationIssue: MnetSetupInput.Field? = nil
+    // The invite field. The link carries a one-time key, so it is entered
+    // hidden; the owner of this layout decides what Continue does.
+    var inviteText: Binding<String> = .constant("")
+    var inviteIssue: String? = nil
+    var inviteAction: () -> Void = {}
     let action: () -> Void
     @FocusState private var focusedField: MnetSetupInput.Field?
 
@@ -53,9 +58,34 @@ struct MnetConnectionPanel: View {
                 .disabled(busy)
             }
 
+            if !connected {
+                card {
+                    Text("Join with an invite").font(.title2.bold())
+                    Text("Open the invite link you were sent on this device, or paste it here. You will be asked before anything is joined.")
+                        .font(.subheadline).foregroundStyle(muted)
+                    field("Invite link") {
+                        SecureField("Paste the link", text: inviteText)
+                            .accessibilityLabel("Invite link")
+                            .mnetIdentifierInput()
+                    }
+                    if let issue = inviteIssue {
+                        Text(issue).font(.subheadline).foregroundStyle(ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityLabel(issue)
+                    }
+                    Button(action: inviteAction) {
+                        Text("Continue")
+                            .font(.headline).frame(maxWidth: .infinity, minHeight: 28)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.bordered).tint(accent)
+                    .disabled(busy)
+                }
+            }
+
             card {
                 Text("Set up this device").font(.title2.bold())
-                Text("This development build uses connection details from your network operator. Multies sign-in is not available here yet.")
+                Text("Most people join with an invite. The settings below are for setting up by hand with details from whoever runs your network.")
                     .font(.subheadline).foregroundStyle(muted)
                 field("Device name") {
                     TextField("This device", text: $nodeName)
@@ -95,7 +125,7 @@ struct MnetConnectionPanel: View {
                     }
                     .padding(.top, 16)
                 } label: {
-                    Text("Manual connection settings").font(.headline)
+                    Text("Advanced: set up manually").font(.headline)
                 }
                 .tint(accent)
                 Text("Connect may ask for iOS permission to add a VPN configuration. It does not start screen sharing or remote control.")

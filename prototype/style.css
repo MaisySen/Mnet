@@ -8,3 +8,4 @@ button:disabled{cursor:not-allowed;opacity:.5;filter:none}
 
 .brand{display:flex;align-items:center;gap:12px}.brand svg{width:40px;height:40px;flex:0 0 40px}.brand-name{min-width:0}.primary:hover{background:#0058b0;filter:none}
 @media(forced-colors:active){button{border:1px solid ButtonText}button:disabled{border-color:GrayText;color:GrayText}button:focus-visible,select:focus-visible{outline-color:Highlight}}
+.reason{margin:8px 0 0;color:#5a5a5f;font-size:14px;line-height:22px}.reason[hidden]{display:none}.actions>.reason{flex-basis:100%;margin:-4px 0 0}

@@ -237,6 +237,12 @@ func (s *Server) handle(w dns.ResponseWriter, r *dns.Msg) {
 		w.WriteMsg(m)
 		return
 	}
+	if name == s.suffix[1:]+"." {
+		// The zone itself exists and has no records of its own. Never ask an
+		// outside resolver about the private zone.
+		w.WriteMsg(m)
+		return
+	}
 	if strings.HasSuffix(name, s.suffix+".") {
 		// Our zone but no such node: say so plainly.
 		m.SetRcode(r, dns.RcodeNameError)

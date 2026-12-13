@@ -124,6 +124,18 @@ func (r *SubnetRoutes) Sync(prefixes []string) error {
 	if validation != nil {
 		return validation
 	}
+	ordered := make([]string, 0, len(desired))
+	for p := range desired {
+		if !r.owned[p] {
+			ordered = append(ordered, p)
+		}
+	}
+	// The listing below is read only to check new prefixes for conflicts.
+	// Most applied maps add none: do not start a process for those.
+	if len(ordered) == 0 {
+		return nil
+	}
+	sort.Strings(ordered)
 	raw, err := r.command("-N", "-4", "-j", "route", "show", "table", "main")
 	if err != nil {
 		return fmt.Errorf("inspect subnet routes: %w: %s", err, raw)
@@ -132,10 +144,8 @@ func (r *SubnetRoutes) Sync(prefixes []string) error {
 	if err = json.Unmarshal(raw, &existing); err != nil {
 		return fmt.Errorf("parse subnet routes: %w", err)
 	}
-	for prefix, p := range desired {
-		if r.owned[prefix] {
-			continue
-		}
+	for _, prefix := range ordered {
+		p := desired[prefix]
 		for _, entry := range existing {
 			if entry.Dst == "default" || entry.Dst == "" {
 				continue
@@ -153,16 +163,8 @@ func (r *SubnetRoutes) Sync(prefixes []string) error {
 			}
 		}
 	}
-	ordered := make([]string, 0, len(desired))
-	for p := range desired {
-		ordered = append(ordered, p)
-	}
-	sort.Strings(ordered)
 	var added []string
 	for _, prefix := range ordered {
-		if r.owned[prefix] {
-			continue
-		}
 		if err := r.change("add", prefix); err != nil {
 			for _, p := range added {
 				if e := r.change("del", p); e == nil {

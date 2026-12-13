@@ -5,8 +5,10 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"reflect"
 	"testing"
 
+	"fintex.au/mnet/internal/control"
 	"fintex.au/mnet/internal/netmap"
 )
 
@@ -62,11 +64,34 @@ func TestAccountRealChrome(t *testing.T) {
 		t.Fatal(err)
 	}
 	approvalURL := ts.URL + "/oidc/start?" + url.Values{"node_id": {pending.NodeID}, "token": {pending.NodeToken}}.Encode()
+	// A third network gets its own sign-in list through the dashboard, and
+	// the person the provider signs in is not on it.
+	staff, err := store.CreateNetwork("staff-only")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused, err := store.Join(netmap.JoinRequest{Network: staff.ID, Name: "refused-browser-device", PubKey: fakePubKey(0x78)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusalURL := ts.URL + "/oidc/start?" + url.Values{"node_id": {refused.NodeID}, "token": {refused.NodeToken}}.Encode()
 	cmd := exec.Command("node", "../../scripts/account-validation.mjs")
-	cmd.Env = append(os.Environ(), "MNET_ACCOUNT_BASE="+ts.URL, "MNET_ACCOUNT_NETWORK="+network.ID, "MNET_ACCOUNT_FIXTURE_PASSWORD="+pw, "MNET_ACCOUNT_FIXTURE_ISSUER="+fake.srv.URL, "MNET_DEVICE_APPROVAL_URL="+approvalURL)
+	cmd.Env = append(os.Environ(), "MNET_ACCOUNT_BASE="+ts.URL, "MNET_ACCOUNT_NETWORK="+network.ID, "MNET_ACCOUNT_FIXTURE_PASSWORD="+pw, "MNET_ACCOUNT_FIXTURE_ISSUER="+fake.srv.URL, "MNET_DEVICE_APPROVAL_URL="+approvalURL,
+		"MNET_SIGNIN_NETWORK="+staff.ID, "MNET_DEVICE_REFUSAL_URL="+refusalURL)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("real Chrome account proof failed: %v\n%s", err, output)
 	}
 	t.Log(string(output))
+	// What the page saved is what the store holds, and it kept the device out.
+	rule, err := store.NetworkSignInRule(staff.ID)
+	if err != nil || !reflect.DeepEqual(rule, control.SignInRule{AllowedEmailDomains: []string{"elsewhere.test"}, AllowedSubjects: []string{"user-2"}}) {
+		t.Fatalf("the rule saved through the dashboard is %+v (%v)", rule, err)
+	}
+	if other, err := store.NetworkSignInRule(network.ID); err != nil || len(other.AllowedEmailDomains)+len(other.AllowedSubjects) != 0 {
+		t.Fatalf("the rule reached another network: %+v (%v)", other, err)
+	}
+	if _, approved := store.NodeApprovalIdentity(refused.NodeID); approved {
+		t.Fatal("the refused sign-in approved the device")
+	}
 }

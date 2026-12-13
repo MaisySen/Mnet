@@ -54,8 +54,10 @@ func allowsPair(pol *netmap.ACLPolicy, a, b *netmap.Node) bool {
 	return false
 }
 
-// servesMatching reports whether n advertises a route the dst pattern
-// covers; such a rule must also open the mesh path to the router itself.
+// servesMatching reports whether n carries a route the dst pattern covers;
+// such a rule must also open the mesh path to the router itself. Callers
+// pass records whose Routes are the approved ones (Store.sharedNodeLocked,
+// Store.RelayAllowed): a route nobody approved opens nothing.
 func servesMatching(n *netmap.Node, dst string) bool {
 	for _, rt := range n.Routes {
 		if matchRoute(dst, rt) {
@@ -65,7 +67,7 @@ func servesMatching(n *netmap.Node, dst string) bool {
 	return false
 }
 
-// filterRoutes keeps the advertised routes of peer that viewer may use.
+// filterRoutes keeps the approved routes of peer that viewer may use.
 func filterRoutes(pol *netmap.ACLPolicy, viewer, peer *netmap.Node) []string {
 	if pol == nil || len(pol.Rules) == 0 {
 		return peer.Routes
@@ -89,18 +91,9 @@ func filterPeerInPlace(pol *netmap.ACLPolicy, viewer, peer *netmap.Node) bool {
 		return false
 	}
 	peer.Routes = filterRoutes(pol, viewer, peer)
-	if peer.ExitNode && pol != nil && len(pol.Rules) > 0 {
-		allowed := false
-		for _, rule := range pol.Rules {
-			if matchNode(rule.Src, viewer) && (rule.Dst == "*" || rule.Dst == "0.0.0.0/0" || matchNode(rule.Dst, peer)) {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			peer.ExitNode = false
-		}
-	}
+	// No client can use another device as its way to the internet, so the
+	// claim is never passed on, whatever the rules say.
+	peer.ExitNode = false
 	return true
 }
 

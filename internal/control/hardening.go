@@ -9,12 +9,16 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/time/rate"
+
+	"fintex.au/mnet/internal/privatefs"
 )
 
 // securityHeaders sets browser hardening headers on every response.
@@ -45,6 +49,8 @@ type ipLimiters struct {
 	onLimit   func() // optional, called on every 429
 	address   func(*http.Request) string
 	nextSweep time.Time
+	// maxBuckets bounds the table; 0 means maxIPBuckets.
+	maxBuckets int
 }
 
 type ipBucket struct {
@@ -78,7 +84,11 @@ func (l *ipLimiters) allow(ip string) bool {
 	if !ok {
 		// Fail closed under address churn instead of evicting active buckets
 		// (which would let a caller reset its admission budget).
-		if len(l.m) >= maxIPBuckets {
+		limit := l.maxBuckets
+		if limit == 0 {
+			limit = maxIPBuckets
+		}
+		if len(l.m) >= limit {
 			return false
 		}
 		bkt = &ipBucket{lim: rate.NewLimiter(l.r, l.b)}
@@ -95,7 +105,7 @@ func (l *ipLimiters) limit(h http.HandlerFunc) http.HandlerFunc {
 		if l.address != nil {
 			address = l.address
 		}
-		if !l.allow(address(r)) {
+		if !l.allow(limiterKey(address(r))) {
 			if l.onLimit != nil {
 				l.onLimit()
 			}
@@ -105,6 +115,22 @@ func (l *ipLimiters) limit(h http.HandlerFunc) http.HandlerFunc {
 		}
 		h(w, r)
 	}
+}
+
+// limiterKey groups an IPv6 client by its /64: one subscriber or host
+// normally holds that whole prefix, so a bucket per address would not bound
+// it and would let it fill the bucket table. IPv4 keeps one bucket per
+// address. Audit records still carry the full address.
+func limiterKey(address string) string {
+	ip, err := netip.ParseAddr(address)
+	if err != nil || ip.Unmap().Is4() {
+		return address
+	}
+	prefix, err := ip.WithZone("").Prefix(64)
+	if err != nil {
+		return address
+	}
+	return prefix.String()
 }
 
 // A bounded table and amortized expiry scan keep unique-address floods
@@ -168,10 +194,25 @@ type auditEvent struct {
 	OK     bool      `json:"ok"`
 }
 
+// maxAuditField bounds each caller-influenced audit string. Refused joins
+// record names taken from an unauthenticated request body.
+const maxAuditField = 256
+
+// auditText cuts s to at most max bytes without splitting a character.
+func auditText(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	for max > 0 && !utf8.RuneStart(s[max]) {
+		max--
+	}
+	return s[:max] + "..."
+}
+
 // audit appends one event to the audit log. Write failures go to the
 // server log only; auditing must never break the request it records.
 func (s *Server) audit(r *http.Request, event, actor, detail string, ok bool) {
-	ev := auditEvent{At: time.Now().UTC(), Event: event, Actor: actor, Detail: detail, OK: ok}
+	ev := auditEvent{At: time.Now().UTC(), Event: event, Actor: auditText(actor, maxAuditField), Detail: auditText(detail, maxAuditField), OK: ok}
 	if r != nil {
 		ev.IP = s.clientAddress(r)
 	}
@@ -184,13 +225,105 @@ func (s *Server) audit(r *http.Request, event, actor, detail string, ok bool) {
 	if s.auditPath == "" {
 		return
 	}
-	f, err := os.OpenFile(s.auditPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := s.openAuditLocked()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "mnet-control: audit: %v\n", err)
 		return
 	}
+	if s.auditMaxBytes > 0 {
+		f = s.rotateAuditLocked(f, int64(len(b))+1)
+		if f == nil {
+			return
+		}
+	}
 	defer f.Close()
 	fmt.Fprintln(f, string(b))
+}
+
+// DefaultAuditMaxBytes is the audit log size mnet-control rotates at unless
+// told otherwise.
+const DefaultAuditMaxBytes = 10 << 20
+
+// rotatedAuditSuffix names the one full audit log that is kept.
+const rotatedAuditSuffix = ".1"
+
+// rotateAuditLocked starts a new audit log when next more bytes would take
+// the open one past the limit. The full log is renamed to <log>.1, replacing
+// the one kept before, so at most two files exist. It was created or
+// tightened as a private file when it was opened and keeps that protection
+// under its new name; the new log is created private by openAuditLocked.
+//
+// An event is never dropped for the limit. An empty log is not rotated, so
+// an event larger than the limit is written alone. When rotation is refused
+// (something other than a regular file sits at <log>.1, or the rename
+// fails) the reason goes to the server log and the event is appended to the
+// log as it is. Returns the file to write to, or nil when there is none.
+// Caller holds auditMu.
+func (s *Server) rotateAuditLocked(f *os.File, next int64) *os.File {
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 || info.Size()+next <= s.auditMaxBytes {
+		return f
+	}
+	kept := s.auditPath + rotatedAuditSuffix
+	// Rename replaces a link without following it, but a link there is not
+	// something this server made: leave it and say so, as for the log itself.
+	if existing, err := os.Lstat(kept); err == nil && !existing.Mode().IsRegular() {
+		fmt.Fprintf(os.Stderr, "mnet-control: audit: %s must be a regular file; the audit log was not rotated and keeps growing\n", kept)
+		return f
+	} else if err != nil && !os.IsNotExist(err) {
+		fmt.Fprintf(os.Stderr, "mnet-control: audit: the audit log was not rotated and keeps growing: %v\n", err)
+		return f
+	}
+	// Windows does not rename an open file.
+	f.Close()
+	if err := os.Rename(s.auditPath, kept); err != nil {
+		fmt.Fprintf(os.Stderr, "mnet-control: audit: the audit log was not rotated and keeps growing: %v\n", err)
+	}
+	f, err = s.openAuditLocked()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "mnet-control: audit: %v\n", err)
+		return nil
+	}
+	return f
+}
+
+// openAuditLocked opens the audit log for appending, with the protection
+// the state file beside it has: a regular file, never a link, readable by
+// its owner only. A log this server creates is private from its first byte.
+// One that already exists (an older build, a restore, a rotation tool) is
+// tightened before it is written to. Caller holds auditMu.
+func (s *Server) openAuditLocked() (*os.File, error) {
+	info, err := os.Lstat(s.auditPath)
+	if os.IsNotExist(err) {
+		created, createErr := privatefs.CreateFile(s.auditPath)
+		if createErr != nil {
+			return nil, createErr
+		}
+		created.Close()
+		info, err = os.Lstat(s.auditPath)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("audit log must be a regular file; nothing was written")
+	}
+	f, err := os.OpenFile(s.auditPath, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		f.Close()
+		return nil, fmt.Errorf("audit log was replaced while it was opened; nothing was written")
+	}
+	// Every time, not once per file: a replacement can reuse the file
+	// identity of the log it replaced, and audit events are human-scale.
+	if err := privatefs.ProtectFile(s.auditPath); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 // Counters for the metrics endpoint. Atomic-free: all increments
@@ -203,6 +336,9 @@ type metrics struct {
 	LoginsOK     int64
 	LoginsFailed int64
 	RateLimited  int64
+
+	PendingRefused int64
+	PendingExpired int64
 }
 
 func (m *metrics) bump(field *int64) {

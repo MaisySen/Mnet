@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -31,6 +32,7 @@ var (
 	ErrUnauthorized = errors.New("unauthorized")
 	ErrBadAuthKey   = errors.New("invalid or expired auth key")
 	ErrBadName      = errors.New("invalid name")
+	ErrBadPubKey    = errors.New("invalid wireguard public key")
 )
 
 // ApprovalIdentity is provenance from a verified OIDC login, not network
@@ -41,13 +43,21 @@ type ApprovalIdentity struct {
 }
 
 type storeData struct {
+	PendingSince       map[string]time.Time        `json:"pending_since"`
 	Memberships        map[string]NetworkMember    `json:"memberships,omitempty"`
 	ApprovalIdentities map[string]ApprovalIdentity `json:"approval_identities,omitempty"`
-	Networks           map[string]*netmap.Network  `json:"networks"`
-	Nodes              map[string]*netmap.Node     `json:"nodes"`
-	AuthKeys           map[string]*netmap.AuthKey  `json:"auth_keys"`
-	NodeTokens         map[string]string           `json:"node_tokens"`
-	NextIP             map[string]int              `json:"next_ip"` // network ID -> host part offset
+	// NetworkSSO holds, per network ID, that network's own sign-in rule.
+	// It is not on netmap.Network, which is sent whole to every device.
+	NetworkSSO map[string]SignInRule `json:"network_sso,omitempty"`
+	// ApprovedRoutes holds, per device ID, the advertised routes the owner
+	// approved. It is always a subset of that device's Routes, in the same
+	// order. Only these are handed to peers or count for an access rule.
+	ApprovedRoutes map[string][]string        `json:"approved_routes,omitempty"`
+	Networks       map[string]*netmap.Network `json:"networks"`
+	Nodes          map[string]*netmap.Node    `json:"nodes"`
+	AuthKeys       map[string]*netmap.AuthKey `json:"auth_keys"`
+	NodeTokens     map[string]string          `json:"node_tokens"`
+	NextIP         map[string]int             `json:"next_ip"` // network ID -> host part offset
 }
 
 // Store is the whole control-plane state, persisted as one JSON file.
@@ -55,7 +65,9 @@ type Store struct {
 	mu         sync.Mutex
 	path       string
 	data       storeData
+	pending    PendingPolicy // bounds on never-approved requests
 	version    int64
+	changedAt  map[string]int64                  // network ID -> version of its latest change
 	relayIndex map[string]string                 // network+public key -> node ID, invalidated on identity changes
 	watchers   map[string]map[chan struct{}]bool // network ID -> waiters
 }
@@ -63,15 +75,18 @@ type Store struct {
 // Open loads or creates the store at path.
 func Open(path string) (*Store, error) {
 	s := &Store{
-		path:     path,
-		watchers: map[string]map[chan struct{}]bool{},
+		path:      path,
+		pending:   PendingPolicy{MaxPerNetwork: DefaultMaxPendingPerNetwork, MaxAge: DefaultPendingMaxAge},
+		changedAt: map[string]int64{},
+		watchers:  map[string]map[chan struct{}]bool{},
 	}
 	s.data = storeData{
-		Networks:   map[string]*netmap.Network{},
-		Nodes:      map[string]*netmap.Node{},
-		AuthKeys:   map[string]*netmap.AuthKey{},
-		NodeTokens: map[string]string{},
-		NextIP:     map[string]int{},
+		PendingSince: map[string]time.Time{},
+		Networks:     map[string]*netmap.Network{},
+		Nodes:        map[string]*netmap.Node{},
+		AuthKeys:     map[string]*netmap.AuthKey{},
+		NodeTokens:   map[string]string{},
+		NextIP:       map[string]int{},
 	}
 	if _, err := os.Lstat(path); err == nil {
 		if err = privatefs.ProtectFile(path); err != nil {
@@ -91,12 +106,17 @@ func Open(path string) (*Store, error) {
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return nil, fmt.Errorf("store: expected a state object; file was not changed")
 	}
+	s.data.PendingSince = nil
 	if err := json.Unmarshal(b, &s.data); err != nil {
 		return nil, fmt.Errorf("store: corrupt data file: %w", err)
 	}
 	if err := s.validateLoadedShape(); err != nil {
 		return nil, err
 	}
+	if s.data.PendingSince == nil {
+		s.adoptLegacyPendingLocked()
+	}
+	s.pruneRouteApprovalsLocked()
 	return s, nil
 }
 
@@ -143,10 +163,22 @@ func (s *Store) saveLocked() error {
 func (s *Store) commitLocked(rollback func()) error {
 	if err := s.saveLocked(); err != nil {
 		rollback()
-		return err
+		return saveError{err}
 	}
 	return nil
 }
+
+// ErrNotSaved marks a change that was rolled back because the state file
+// could not be written. It is the server's fault, never the request's.
+var ErrNotSaved = errors.New("state could not be saved")
+
+// saveError keeps the cause for the server log. The cause can name the
+// operator's state path, so callers answer with a fixed message instead.
+type saveError struct{ cause error }
+
+func (e saveError) Error() string        { return ErrNotSaved.Error() + ": " + e.cause.Error() }
+func (e saveError) Unwrap() error        { return e.cause }
+func (e saveError) Is(target error) bool { return target == ErrNotSaved }
 
 func newID(prefix string) string {
 	b := make([]byte, 12)
@@ -163,6 +195,7 @@ func newToken() string {
 // bump records a network change and wakes map waiters. Caller holds the lock.
 func (s *Store) bumpLocked(networkID string) {
 	s.version++
+	s.changedAt[networkID] = s.version
 	for ch := range s.watchers[networkID] {
 		close(ch)
 		delete(s.watchers[networkID], ch)
@@ -186,9 +219,12 @@ func (s *Store) WaitForChange(networkID string, since int64, timeout time.Durati
 }
 
 // WaitForChangeContext releases its watcher promptly when a client leaves.
+// Versions are global, but only a change to this network ends the wait. The
+// version is not persisted: a since above the current version is from before
+// a restart and is as stale as one that predates this network's last change.
 func (s *Store) WaitForChangeContext(ctx context.Context, networkID string, since int64, timeout time.Duration) int64 {
 	s.mu.Lock()
-	if s.version > since {
+	if s.changedAt[networkID] > since || since > s.version {
 		v := s.version
 		s.mu.Unlock()
 		return v
@@ -332,7 +368,7 @@ func validPubKey(pk string) bool {
 // approved at once; otherwise it waits for admin approval.
 func (s *Store) Join(req netmap.JoinRequest) (*netmap.JoinResponse, error) {
 	if !validPubKey(req.PubKey) {
-		return nil, fmt.Errorf("invalid wireguard public key")
+		return nil, ErrBadPubKey
 	}
 	name, err := cleanName(req.Name)
 	if err != nil {
@@ -383,6 +419,13 @@ func (s *Store) Join(req netmap.JoinRequest) (*netmap.JoinResponse, error) {
 		k.Uses++
 		approved = true
 	}
+	if node == nil && !approved && s.pending.MaxPerNetwork > 0 && s.pendingCountLocked(network.ID) >= s.pending.MaxPerNetwork {
+		return nil, ErrPendingFull
+	}
+	pendingSince, wasPending := time.Time{}, false
+	if node != nil {
+		pendingSince, wasPending = s.data.PendingSince[node.ID]
+	}
 	if node == nil {
 		ipv4, err := s.allocIPLocked(network.ID)
 		if err != nil {
@@ -403,6 +446,12 @@ func (s *Store) Join(req netmap.JoinRequest) (*netmap.JoinResponse, error) {
 		}
 		s.data.Nodes[node.ID] = node
 		s.data.NodeTokens[node.ID] = newToken()
+		if !approved {
+			s.data.PendingSince[node.ID] = node.CreatedAt
+		}
+	}
+	if approved {
+		delete(s.data.PendingSince, node.ID)
 	}
 	node.Approved = node.Approved || approved
 	node.LastSeen = time.Now().UTC()
@@ -416,12 +465,20 @@ func (s *Store) Join(req netmap.JoinRequest) (*netmap.JoinResponse, error) {
 	}
 	node.ExitNode = req.ExitNode
 	node.Routes = cleanRoutes(req.Routes)
+	// An approval is for a route the device offers. One it no longer offers
+	// is dropped, so offering it again later asks the owner again.
+	restoreApprovals := s.keepApprovedRoutesLocked(node)
 	if err := s.commitLocked(func() {
+		restoreApprovals()
 		if existed {
 			*node = previousNode
 		} else {
 			delete(s.data.Nodes, node.ID)
 			delete(s.data.NodeTokens, node.ID)
+		}
+		delete(s.data.PendingSince, node.ID)
+		if wasPending {
+			s.data.PendingSince[node.ID] = pendingSince
 		}
 		if hadOffset {
 			s.data.NextIP[network.ID] = previousOffset
@@ -450,6 +507,14 @@ func (s *Store) uniqueNodeNameLocked(networkID, want string) string {
 			taken[n.Name] = true
 		}
 	}
+	// A name that a policy rule still refers to stays reserved after its
+	// device is deleted: a later joiner choosing it would inherit the rule.
+	if network := s.data.Networks[networkID]; network != nil && network.ACL != nil {
+		for _, rule := range network.ACL.Rules {
+			taken[strings.ToLower(rule.Src)] = true
+			taken[strings.ToLower(rule.Dst)] = true
+		}
+	}
 	if !taken[want] {
 		return want
 	}
@@ -471,7 +536,7 @@ func (s *Store) uniqueNodeNameLocked(networkID, want string) string {
 
 func (s *Store) findAuthKeyLocked(key string) *netmap.AuthKey {
 	for _, k := range s.data.AuthKeys {
-		if k.Key == key {
+		if subtle.ConstantTimeCompare([]byte(k.Key), []byte(key)) == 1 {
 			return k
 		}
 	}
@@ -486,7 +551,9 @@ func (s *Store) AuthorizeNode(nodeID, token string) (*netmap.Node, error) {
 	if n == nil {
 		return nil, ErrNotFound
 	}
-	if s.data.NodeTokens[nodeID] != token || token == "" {
+	// Same rule as Join: the stored token is a bearer secret, so the
+	// comparison must not stop at the first differing byte.
+	if token == "" || subtle.ConstantTimeCompare([]byte(s.data.NodeTokens[nodeID]), []byte(token)) != 1 {
 		return nil, ErrUnauthorized
 	}
 	c := cloneNode(n)
@@ -534,19 +601,162 @@ func (s *Store) ExpireNode(nodeID string) error {
 	return nil
 }
 
-// cleanRoutes keeps only valid CIDRs.
+// Bounds on what one device may self-report. Both lists are copied into
+// every peer's map; the reference client serves at most 256 routes and
+// reports a handful of endpoints.
+const (
+	maxNodeRoutes    = 256
+	maxNodeEndpoints = 64
+	maxEndpointBytes = 128
+)
+
+// meshMapped is the mesh range written as IPv4-mapped IPv6. Every route is
+// compared in that form, so one rule covers both address families.
+var meshMapped = func() netip.Prefix {
+	mesh := netip.MustParsePrefix(netmap.VPNNetwork)
+	return netip.PrefixFrom(netip.AddrFrom16(mesh.Addr().As16()), 96+mesh.Bits())
+}()
+
+// cleanRoutes keeps the first maxNodeRoutes distinct, valid CIDRs a device
+// may offer to carry. Peers install an approved route as WireGuard allowed
+// IPs, so two kinds are never kept, whatever is approved later: a default
+// route (0.0.0.0/0, ::/0), which would take all of a peer's traffic, and a
+// prefix that overlaps the addresses this store assigns, which would let
+// one device claim another device's mesh address. The overlap is checked
+// for IPv6 prefixes too: ::/1 and ::ffff:0:0/96 both contain the mesh range
+// in its IPv4-mapped form.
 func cleanRoutes(in []string) []string {
 	var out []string
 	for _, r := range in {
-		if _, _, err := net.ParseCIDR(r); err == nil {
-			out = append(out, r)
+		if !routeAllowed(r) || slices.Contains(out, r) {
+			continue
+		}
+		out = append(out, r)
+		if len(out) == maxNodeRoutes {
+			break
 		}
 	}
 	return out
 }
 
-// SetEndpoints stores a node's candidate endpoints.
+func routeAllowed(r string) bool {
+	_, route, err := net.ParseCIDR(r)
+	if err != nil {
+		return false
+	}
+	ones, bits := route.Mask.Size()
+	address, ok := netip.AddrFromSlice(route.IP.To16())
+	if !ok || ones == 0 {
+		return false
+	}
+	return !netip.PrefixFrom(address, ones+128-bits).Overlaps(meshMapped)
+}
+
+// ErrRouteNotOffered refuses an approval for a route the device does not
+// advertise, or one no device may share.
+var ErrRouteNotOffered = errors.New("this device is not offering that route")
+
+// SetRouteApproval approves one route a device advertises, or stops sharing
+// it. Until a route is approved no peer is told about it and no access rule
+// is opened by it. Asking for what is already so changes nothing: nothing
+// is saved and nobody is woken.
+func (s *Store) SetRouteApproval(nodeID, route string, approve bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := s.data.Nodes[nodeID]
+	if n == nil {
+		return ErrNotFound
+	}
+	previous, had := s.data.ApprovedRoutes[nodeID]
+	approved := slices.Contains(previous, route)
+	if approve && (!slices.Contains(n.Routes, route) || !routeAllowed(route)) {
+		return ErrRouteNotOffered
+	}
+	if approve == approved {
+		return nil
+	}
+	// Rebuilt in the device's own order, as peers were always given it.
+	var next []string
+	for _, offered := range n.Routes {
+		if offered != route && slices.Contains(previous, offered) || offered == route && approve {
+			next = append(next, offered)
+		}
+	}
+	mapWasNil := s.data.ApprovedRoutes == nil
+	s.setApprovedRoutesLocked(nodeID, next)
+	if err := s.commitLocked(func() {
+		if had {
+			s.data.ApprovedRoutes[nodeID] = previous
+		} else {
+			delete(s.data.ApprovedRoutes, nodeID)
+		}
+		if mapWasNil {
+			s.data.ApprovedRoutes = nil
+		}
+	}); err != nil {
+		return err
+	}
+	s.bumpLocked(n.NetworkID)
+	return nil
+}
+
+func (s *Store) setApprovedRoutesLocked(nodeID string, routes []string) {
+	if len(routes) == 0 {
+		delete(s.data.ApprovedRoutes, nodeID)
+		return
+	}
+	if s.data.ApprovedRoutes == nil {
+		s.data.ApprovedRoutes = map[string][]string{}
+	}
+	s.data.ApprovedRoutes[nodeID] = routes
+}
+
+// keepApprovedRoutesLocked drops the device's approvals for routes it no
+// longer advertises and returns how to undo that.
+func (s *Store) keepApprovedRoutesLocked(n *netmap.Node) (undo func()) {
+	previous, had := s.data.ApprovedRoutes[n.ID]
+	if !had {
+		return func() {}
+	}
+	var kept []string
+	for _, offered := range n.Routes {
+		if slices.Contains(previous, offered) && routeAllowed(offered) {
+			kept = append(kept, offered)
+		}
+	}
+	s.setApprovedRoutesLocked(n.ID, kept)
+	return func() { s.data.ApprovedRoutes[n.ID] = previous }
+}
+
+// pruneRouteApprovalsLocked makes a loaded state keep the rule every change
+// keeps: an approval exists only for a route its device advertises and this
+// build accepts. State written before approvals existed has none, so every
+// route saved there starts unapproved.
+func (s *Store) pruneRouteApprovalsLocked() {
+	for id := range s.data.ApprovedRoutes {
+		if n := s.data.Nodes[id]; n != nil {
+			s.keepApprovedRoutesLocked(n)
+		} else {
+			delete(s.data.ApprovedRoutes, id)
+		}
+	}
+}
+
+// ErrEndpointChurn refuses an endpoint change from a device that has changed
+// its endpoints too often.
+var ErrEndpointChurn = errors.New("endpoints changed too often")
+
+// SetEndpoints stores a node's candidate endpoints, at most maxNodeEndpoints.
 func (s *Store) SetEndpoints(nodeID string, eps []string) error {
+	return s.SetEndpointsAdmitted(nodeID, eps, nil)
+}
+
+// SetEndpointsAdmitted is SetEndpoints with a say over changes. Every change
+// saves the whole state and wakes the device's peers, so admit is asked
+// before one is applied, and only then: reporting the stored endpoints again
+// costs nothing and is never refused. A refused change returns
+// ErrEndpointChurn and leaves the stored endpoints as they were.
+func (s *Store) SetEndpointsAdmitted(nodeID string, eps []string, admit func() bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := s.data.Nodes[nodeID]
@@ -556,12 +766,15 @@ func (s *Store) SetEndpoints(nodeID string, eps []string) error {
 
 	clean := make([]string, 0, len(eps))
 	for _, endpoint := range eps {
-		if _, _, err := net.SplitHostPort(endpoint); err == nil {
+		if _, _, err := net.SplitHostPort(endpoint); err == nil && len(endpoint) <= maxEndpointBytes {
 			clean = append(clean, endpoint)
 		}
 	}
 	sort.Strings(clean)
 	clean = slices.Compact(clean)
+	if len(clean) > maxNodeEndpoints {
+		clean = clean[:maxNodeEndpoints]
+	}
 	previous := append([]string(nil), n.Endpoints...)
 	sort.Strings(previous)
 	previous = slices.Compact(previous)
@@ -570,11 +783,17 @@ func (s *Store) SetEndpoints(nodeID string, eps []string) error {
 	if slices.Equal(previous, clean) {
 		return nil
 	}
+	if admit != nil && !admit() {
+		return ErrEndpointChurn
+	}
 	n.Endpoints = clean
 	if err := s.commitLocked(func() { n.LastSeen = oldSeen; n.Endpoints = oldEndpoints }); err != nil {
 		return err
 	}
-	s.bumpLocked(n.NetworkID)
+	// A device awaiting approval is in no peer's map; approval publishes it.
+	if n.Approved {
+		s.bumpLocked(n.NetworkID)
+	}
 	return nil
 }
 
@@ -590,6 +809,21 @@ func cloneNode(n *netmap.Node) netmap.Node {
 	}
 	return c
 }
+
+// sharedNodeLocked is the detached record other devices are given: the
+// routes the owner approved and no exit-node claim, which no client honours.
+func (s *Store) sharedNodeLocked(n *netmap.Node) netmap.Node {
+	c := *n
+	c.Endpoints = append([]string(nil), n.Endpoints...)
+	c.Routes = append([]string(nil), s.data.ApprovedRoutes[n.ID]...)
+	c.ExitNode = false
+	if n.KeyExpiry != nil {
+		expiry := *n.KeyExpiry
+		c.KeyExpiry = &expiry
+	}
+	return c
+}
+
 func cloneNetwork(n *netmap.Network) netmap.Network {
 	c := *n
 	if n.ACL != nil {
@@ -617,16 +851,19 @@ func (s *Store) Map(nodeID string) (*netmap.Map, error) {
 	m := &netmap.Map{Version: s.version, Network: cloneNetwork(network), Self: cloneNode(self), Generated: time.Now().UTC()}
 	// Snapshot only while holding the lock. ACL evaluation, sorting and
 	// subsequent HTTP encoding work on owned values outside the store lock.
+	// The device's own record keeps what it advertises. Every record used
+	// as a peer or to decide a rule carries approved routes only.
+	viewer := s.sharedNodeLocked(self)
 	peers := make([]netmap.Node, 0, len(s.data.Nodes))
 	for _, n := range s.data.Nodes {
 		if n.NetworkID == self.NetworkID && n.ID != self.ID && n.Approved && !n.KeyExpired() {
-			peers = append(peers, cloneNode(n))
+			peers = append(peers, s.sharedNodeLocked(n))
 		}
 	}
 	s.mu.Unlock()
 	visible := 0
 	for i := range peers {
-		if filterPeerInPlace(m.Network.ACL, &m.Self, &peers[i]) {
+		if filterPeerInPlace(m.Network.ACL, &viewer, &peers[i]) {
 			peers[visible] = peers[i]
 			visible++
 		}
@@ -660,6 +897,8 @@ func (s *Store) SetACL(networkID string, pol *netmap.ACLPolicy) error {
 	if n == nil {
 		return ErrNotFound
 	}
+	// The argument may be a name; devices and waiters are keyed by ID.
+	networkID = n.ID
 	if err := s.validateACL(networkID, pol); err != nil {
 		return err
 	}
@@ -681,19 +920,21 @@ func (s *Store) SetACL(networkID string, pol *netmap.ACLPolicy) error {
 // ApproveNodeAs marks a node approved and records the SSO identity
 // behind the approval.
 func (s *Store) ApproveNodeAs(nodeID, user string) error {
-	return s.approveNode(nodeID, &user, nil)
+	return s.approveNode(nodeID, &user, nil, nil)
 }
 
 // ApproveNode marks a pending node approved.
-func (s *Store) ApproveNode(nodeID string) error { return s.approveNode(nodeID, nil, nil) }
+func (s *Store) ApproveNode(nodeID string) error { return s.approveNode(nodeID, nil, nil, nil) }
 
 // ApproveNodeIdentity records an issuer-bound subject only after verified
 // authentication. Display email remains a label, never the account key.
+// It does not ask the network's own sign-in rule; the sign-in path uses
+// ApproveNodeSignIn, which does.
 func (s *Store) ApproveNodeIdentity(nodeID, user, issuer, subject string) error {
 	if issuer == "" || subject == "" {
 		return fmt.Errorf("verified issuer and subject required")
 	}
-	return s.approveNode(nodeID, &user, &ApprovalIdentity{Issuer: issuer, Subject: subject})
+	return s.approveNode(nodeID, &user, &ApprovalIdentity{Issuer: issuer, Subject: subject}, nil)
 }
 
 // NodeApprovalIdentity returns a value copy for internal account groundwork.
@@ -705,16 +946,27 @@ func (s *Store) NodeApprovalIdentity(nodeID string) (ApprovalIdentity, bool) {
 	return identity, ok
 }
 
-func (s *Store) approveNode(nodeID string, user *string, identity *ApprovalIdentity) error {
+// approveNode approves a device. signedIn is set when a person's sign-in is
+// what approves it; the network's own sign-in rule then has to admit them.
+func (s *Store) approveNode(nodeID string, user *string, identity *ApprovalIdentity, signedIn *OIDCClaims) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := s.data.Nodes[nodeID]
 	if n == nil {
 		return ErrNotFound
 	}
+	if signedIn != nil && !s.data.NetworkSSO[n.NetworkID].admits(signedIn) {
+		refusal := &NetworkRefusal{NetworkID: n.NetworkID}
+		if network := s.data.Networks[n.NetworkID]; network != nil {
+			refusal.NetworkName = network.Name
+		}
+		return refusal
+	}
 	oldApproved, oldUser := n.Approved, n.User
 	oldIdentity, hadIdentity := s.data.ApprovalIdentities[nodeID]
 	identityMapWasNil := s.data.ApprovalIdentities == nil
+	pendingSince, wasPending := s.data.PendingSince[nodeID]
+	delete(s.data.PendingSince, nodeID)
 	n.Approved = true
 	if user != nil {
 		n.User = *user
@@ -728,6 +980,9 @@ func (s *Store) approveNode(nodeID string, user *string, identity *ApprovalIdent
 	if err := s.commitLocked(func() {
 		n.Approved = oldApproved
 		n.User = oldUser
+		if wasPending {
+			s.data.PendingSince[nodeID] = pendingSince
+		}
 		if hadIdentity {
 			s.data.ApprovalIdentities[nodeID] = oldIdentity
 		} else {
@@ -753,12 +1008,22 @@ func (s *Store) DeleteNode(nodeID string) error {
 	}
 	token := s.data.NodeTokens[nodeID]
 	identity, hadIdentity := s.data.ApprovalIdentities[nodeID]
+	pendingSince, wasPending := s.data.PendingSince[nodeID]
+	routes, hadRoutes := s.data.ApprovedRoutes[nodeID]
 	delete(s.data.ApprovalIdentities, nodeID)
 	delete(s.data.Nodes, nodeID)
 	delete(s.data.NodeTokens, nodeID)
+	delete(s.data.PendingSince, nodeID)
+	delete(s.data.ApprovedRoutes, nodeID)
 	if err := s.commitLocked(func() {
 		s.data.Nodes[nodeID] = n
 		s.data.NodeTokens[nodeID] = token
+		if hadRoutes {
+			s.data.ApprovedRoutes[nodeID] = routes
+		}
+		if wasPending {
+			s.data.PendingSince[nodeID] = pendingSince
+		}
 		if hadIdentity {
 			s.data.ApprovalIdentities[nodeID] = identity
 		}
@@ -818,18 +1083,21 @@ func (s *Store) DeleteAuthKey(id string) error {
 	return s.commitLocked(func() { s.data.AuthKeys[id] = previous })
 }
 
-// Snapshot is the admin view of the world.
+// Snapshot is the admin view of the world. A node's Routes are what the
+// device advertises; ApprovedRoutes lists, per device ID, the ones the owner
+// approved. A device with none approved has no entry.
 type Snapshot struct {
-	Networks []*netmap.Network `json:"networks"`
-	Nodes    []*netmap.Node    `json:"nodes"`
-	AuthKeys []*netmap.AuthKey `json:"auth_keys"`
+	Networks       []*netmap.Network   `json:"networks"`
+	Nodes          []*netmap.Node      `json:"nodes"`
+	AuthKeys       []*netmap.AuthKey   `json:"auth_keys"`
+	ApprovedRoutes map[string][]string `json:"approved_routes"`
 }
 
 // Snapshot returns a copy of all state for the admin API.
 func (s *Store) Snapshot() *Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	snap := &Snapshot{}
+	snap := &Snapshot{ApprovedRoutes: map[string][]string{}}
 	for _, n := range s.data.Networks {
 		c := cloneNetwork(n)
 		snap.Networks = append(snap.Networks, &c)
@@ -837,6 +1105,9 @@ func (s *Store) Snapshot() *Snapshot {
 	for _, n := range s.data.Nodes {
 		c := cloneNode(n)
 		snap.Nodes = append(snap.Nodes, &c)
+	}
+	for id, routes := range s.data.ApprovedRoutes {
+		snap.ApprovedRoutes[id] = append([]string(nil), routes...)
 	}
 	for _, k := range s.data.AuthKeys {
 		c := cloneAuthKey(k)
@@ -846,6 +1117,15 @@ func (s *Store) Snapshot() *Snapshot {
 	sort.Slice(snap.Nodes, func(i, j int) bool { return snap.Nodes[i].CreatedAt.Before(snap.Nodes[j].CreatedAt) })
 	sort.Slice(snap.AuthKeys, func(i, j int) bool { return snap.AuthKeys[i].CreatedAt.Before(snap.AuthKeys[j].CreatedAt) })
 	return snap
+}
+
+// RelayAdmitted reports whether this exact identity may still hold a relay
+// connection: the same device record, approved and not expired.
+func (s *Store) RelayAdmitted(nodeID, networkID, pubKey string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := s.data.Nodes[nodeID]
+	return n != nil && n.NetworkID == networkID && n.PubKey == pubKey && n.Approved && !n.KeyExpired()
 }
 
 // RelayAllowed revalidates both identities and current ACL on each packet.
@@ -868,5 +1148,15 @@ func (s *Store) RelayAllowed(sourceID, dstKey string) bool {
 		return false
 	}
 	network := s.data.Networks[source.NetworkID]
-	return network != nil && allowsPair(network.ACL, source, dst)
+	if network == nil {
+		return false
+	}
+	if network.ACL == nil || len(network.ACL.Rules) == 0 {
+		return true
+	}
+	// A rule about a subnet opens the path to the device that carries it
+	// only for a route the owner approved.
+	from, to := *source, *dst
+	from.Routes, to.Routes = s.data.ApprovedRoutes[source.ID], s.data.ApprovedRoutes[dst.ID]
+	return allowsPair(network.ACL, &from, &to)
 }

@@ -145,6 +145,15 @@ func (c *portalCapturer) SetQuality(q int) {
 
 func (c *portalCapturer) Geometry() (int, int) { return c.pump.Width, c.pump.Height }
 
+// FrameScale is how far the pump's frames are downscaled from the stream the
+// compositor offered. An injector that works in desktop pixels needs it.
+func (c *portalCapturer) FrameScale() int {
+	if c.stream == nil {
+		return 1
+	}
+	return capScale(c.stream.Width, c.stream.Height)
+}
+
 // bgraToRGBA converts one raw BGRA pump frame (the gst caps fix the
 // size, so stride is width*4) into an RGBA image for the encoder.
 func bgraToRGBA(raw []byte, w, h int) *image.RGBA {

@@ -16,7 +16,7 @@ mkdir -p "$OUT/src/main/java/au/fintex/mnet" "$OUT/src/test/java" "$OUT/src/test
 cp -R "$ROOT/android/framework-tests/stubs/." "$OUT/src/main/java/"
 rm "$OUT/src/main/java/au/fintex/mnet/R.java"
 cp -R "$ROOT/android/framework-tests/layout-tests/." "$OUT/src/test/java/"
-for source in AppUi ContentInsets MainActivity HostingActivity HostSessionService SessionControl SessionConsent ProjectionGuard VpnPlatform CaptureEncoder ViewerActivity ViewerGate ViewerTap; do
+for source in AppUi ContentInsets DeviceName Invite LeaveNetwork MainActivity HostingActivity HostSessionService SessionControl SessionConsent ProjectionGuard VpnPlatform CaptureEncoder ViewerActivity ViewerGate ViewerTap; do
     cp "$ROOT/android/app/src/main/java/au/fintex/mnet/$source.java" "$OUT/src/main/java/au/fintex/mnet/"
 done
 BT=$SDK/build-tools/${MNET_ANDROID_BUILD_TOOLS:-36.0.0}
@@ -25,6 +25,7 @@ BT=$SDK/build-tools/${MNET_ANDROID_BUILD_TOOLS:-36.0.0}
 printf 'android_merged_manifest=%s\nandroid_resource_apk=%s\nandroid_custom_package=au.fintex.mnet\n' "$ROOT/android/app/src/main/AndroidManifest.xml" "$OUT/resources.apk" > "$OUT/src/test/resources/com/android/tools/test_config.properties"
 cd "$OUT"
 "$MVN" -B -Dmaven.repo.local="$REPO" test-compile
+MVN=$MVN MNET_MAVEN_REPO=$REPO sh "$ROOT/scripts/prefetch-robolectric-android.sh"
 python3 - "$REPO" "$OUT/libs" <<'PY'
 from pathlib import Path
 import sys,zipfile

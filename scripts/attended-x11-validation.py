@@ -1,16 +1,32 @@
 #!/usr/bin/env python3
 """Synthetic attended-host proof on an owned disposable X display only."""
 import subprocess,os,time,pathlib,tempfile,shutil,signal
+# Exact observed Pause and Revoke button rectangles, keyed by the size of the
+# native active dialog they were inspected in: retained local GTK3 pixels,
+# hosted GTK4 pixels, and a GTK4 build whose buttons fill a bottom row.
+INSPECTED={(564,225):{'pause':(276,185,413,218),'revoke':(419,185,557,218)},
+ (606,341):{'pause':(216,268,391,312),'revoke':(403,268,577,312)},
+ (618,356):{'pause':(207,307,410,351),'revoke':(410,307,613,351)}}
+def unseen_point(width,height,stage):
+ # 34 pixels above the bottom edge is inside the button of every inspected
+ # layout. No ratio of the height is: the bands sit 7-40, 29-73 and 6-48
+ # pixels above the bottom of dialogs 225, 341 and 356 pixels high.
+ return width-{'pause':225,'revoke':75}[stage],height-34
 def action_point(width,height,stage):
- return width-{'pause':225,'revoke':75}[stage],round(height*.86)
+ # The dialog measured on the display decides: the centre of its inspected
+ # button, or for a size never inspected the rule every inspected one obeys.
+ rect=INSPECTED.get((width,height),{}).get(stage)
+ return ((rect[0]+rect[2])//2,(rect[1]+rect[3])//2) if rect else unseen_point(width,height,stage)
 
-# Exact observed button rectangles from retained local GTK3 and hosted GTK4
-# pixels. The old bottom-edge point is outside the hosted Pause rectangle.
-for width,height,pause,revoke in [(564,225,(276,185,413,218),(419,185,557,218)),(606,341,(216,268,391,312),(403,268,577,312))]:
- for stage,rect in [('pause',pause),('revoke',revoke)]:
-  px,py=action_point(width,height,stage)
-  assert rect[0]<px<rect[2] and rect[1]<py<rect[3], 'fixture action misses inspected native button'
+for (width,height),rects in INSPECTED.items():
+ for stage,rect in rects.items():
+  for px,py in (action_point(width,height,stage),unseen_point(width,height,stage)):
+   assert rect[0]<px<rect[2] and rect[1]<py<rect[3], 'fixture action misses inspected native button'
+assert unseen_point(600,300,'pause')==action_point(600,300,'pause'), 'uninspected dialog size has no action point'
+# The old bottom-edge point is outside the hosted Pause rectangle, and the
+# 86% row that replaced it lands on the separator above the 356-high row.
 assert not (268<341-25<312), 'original hosted mismatch no longer represented'
+assert not (307<round(356*.86)<351), 'ratio mismatch no longer represented'
 
 os.chdir(pathlib.Path(__file__).resolve().parent.parent)
 for command in ['go','Xvfb','xdotool','import','xwininfo']:
@@ -68,8 +84,8 @@ try:
      d=dict(line.split('=',1) for line in geo.splitlines() if '=' in line);w=int(d['WIDTH']);h=int(d['HEIGHT'])
      screenshot(wid,stage)
      # Inspect retained pixels too: current native info layout is End, Pause, Revoke.
-     # The lower 86% row lies inside both inspected GTK3/GTK4 button bands;
-     # h-25 missed the taller GTK4 buttons. State assertions remain authoritative.
+     # The click point comes from this dialog's measured size, see action_point.
+     # State assertions remain authoritative.
      if stage=='global-stop-held':
       # Focus another mapped window, not any Mnet dialog, before the shortcut.
       foreign=(out/'reclaim-window').read_text().strip()

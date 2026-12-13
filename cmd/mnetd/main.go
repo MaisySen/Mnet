@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
@@ -40,6 +41,9 @@ type options struct {
 	network  string
 	name     string
 	authKey  string
+	// joinNotice is logged once when a start that came from -invite
+	// begins. It never holds the key.
+	joinNotice string
 
 	advExit   bool
 	advRoutes string
@@ -68,7 +72,8 @@ func main() {
 		deskInspect  = new(deskPathFlag)
 		deskRunFile  = new(deskPathFlag)
 		showVer      = flag.Bool("version", false, "print version and exit")
-		up           = flag.Bool("up", false, "join immediately using saved state or the flags below")
+		up           = flag.Bool("up", false, "join immediately using saved state, an invite or the flags below")
+		inviteLink   = flag.String("invite", "", "invite link to join with, in double quotes; replaces -server, -network and -auth-key, implies -up")
 		fakeTun      = flag.Bool("fake-tun", false, "validation rigs: in-memory TUN, no root needed")
 		selfTest     = flag.String("self-test", "", "validation rigs: ping this peer mesh IP and exit")
 		server       = flag.String("server", "", "control plane URL, needed on first join")
@@ -89,6 +94,7 @@ func main() {
 	)
 	flag.Var(deskInspect, "desk-inspect", "read-only Linux X11 geometry/keyboard and public certificate evidence; no approval or listener")
 	flag.Var(deskRunFile, "desk-run", "Linux X11: explicit one-shot Shared Desk engineering run JSON; no daemon/network membership implied")
+	flag.Usage = usage
 	flag.Parse()
 	if deskInspect.seen {
 		if flag.NFlag() != 1 || flag.NArg() != 0 {
@@ -109,6 +115,11 @@ func main() {
 			log.Fatal(err)
 		}
 		return
+	}
+	if flag.NArg() != 0 {
+		// Parsing stopped at this word and ignored every later flag, -state
+		// included. Never start on a state directory the user did not name.
+		log.Fatalf("mnetd: unexpected argument %q; mnetd takes flags only (see -h), and the mnet CLI drives up/down/status", flag.Arg(0))
 	}
 	if *showVer {
 		log.Printf("mnetd %s", version.Version)
@@ -137,9 +148,28 @@ func main() {
 		proofDir:      *proofDir,
 		serviceAction: *service,
 	}
+	if err := o.useInvite(*inviteLink); err != nil {
+		log.Fatalf("mnetd: %v", err)
+	}
 	if err := dispatch(o); err != nil {
 		log.Fatalf("mnetd: %v", err)
 	}
+}
+
+// usage answers -h and a flag that does not parse: how to join first, then
+// every flag.
+func usage() {
+	fmt.Fprint(flag.CommandLine.Output(), `mnetd - the Mnet node daemon (run as root or Administrator)
+
+  mnetd -up -invite "INVITE-LINK" [-name NAME]  (join with the link you were sent; keep the quotes, it contains # and &)
+  mnetd -up -server https://control.example.com -network mynet [-auth-key KEY] [-name NAME]
+  mnetd -up  (start again from the saved state of an earlier join)
+
+Without -up the daemon waits for the mnet command line: mnet up, mnet down, mnet status.
+
+Flags:
+`)
+	flag.PrintDefaults()
 }
 
 // dispatch routes the run: explicit service control, an implicit
@@ -209,16 +239,21 @@ func runDaemon(o options, stop <-chan struct{}) error {
 		if o.advRoutes != "" {
 			routes = strings.Split(o.advRoutes, ",")
 		}
-		if err := d.SetRouting(o.advExit, routes, o.useExit); err != nil {
-			log.Printf("mnetd: routing: %v", err)
+		// A routing flag that cannot be honoured stops the daemon here. Going
+		// on would start without the role that was asked for, or save a role
+		// that makes this and every later start fail.
+		if err := d.RequestRouting(o.advExit, routes, o.useExit); err != nil {
+			return fmt.Errorf("routing: %w", err)
 		}
 	}
 	if o.up {
-		go func() {
-			if err := d.Up(o.server, o.network, o.name, o.authKey); err != nil {
-				log.Printf("mnetd: up: %v", err)
-			}
-		}()
+		if o.joinNotice != "" {
+			log.Printf("mnetd: %s", o.joinNotice)
+		}
+		// A failed unattended start must be visible to `mnet status` and
+		// `mnet wait`, not only in this process's log. It is tried again
+		// while the control plane cannot be reached: nobody is here to.
+		go d.UpReported(o.server, o.network, o.name, o.authKey)
 	}
 
 	apiCtx, cancelAPI := context.WithCancel(context.Background())

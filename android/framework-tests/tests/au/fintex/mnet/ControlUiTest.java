@@ -78,12 +78,12 @@ public class ControlUiTest {
   try{
    for(String name:new String[]{"running","autoAccept"}){Field f=HostSessionService.class.getDeclaredField(name);f.setAccessible(true);f.set(service.get(),true);}
    assertTrue(service.get().acceptSession("viewer"));ServiceTest.requestControl(service.get());
-   HostingActivity activity=controller.get();activity.showControlConsent();idle();
+   HostingActivity activity=controller.get();activity.showControlConsent();ServiceTest.settle();
    android.app.AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
    assertTrue(dialog.isShowing());assertFalse(HostSessionService.controlAllowed());
    for(int width:new int[]{320,390})render(dialog.getWindow().getDecorView(),"host-allow-control",width);
-   dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();idle();assertTrue(HostSessionService.controlAllowed());
-   activity.showControlConsent();idle();dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertFalse(HostSessionService.controlAllowed());
+   dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();ServiceTest.settle();assertTrue(HostSessionService.controlAllowed());
+   activity.showControlConsent();ServiceTest.settle();dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();assertFalse(HostSessionService.controlAllowed());
    for(int width:new int[]{320,390})render(dialog.getWindow().getDecorView(),"host-revoke-control",width);
   }finally{controller.pause().stop().destroy();service.destroy();MnetAccessibilityService.current=null;}
  }

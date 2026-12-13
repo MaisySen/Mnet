@@ -1,8 +1,10 @@
 # Mnet
 
-A development companion for Multies, intended to let eligible Multies users connect their devices and start approved remote sessions. The intended setup is install, sign in through Multies, choose an eligible workspace and approve the relevant OS permissions. No separate Mnet signup or guest service, and no server, network or enrollment-key chores in the consumer journey.
+A private network for your own devices, with remote screen viewing. Mnet is a development companion for Multies.
 
-**That integrated journey is not implemented yet.** Current engineering builds still use a mesh VPN and remote-session stack with manual enrollment. Devices use WireGuard-encrypted direct UDP or an encrypted relay. Existing test enrollment/account routes are not production Multies-only enforcement. The control-plane/server instructions below are developer tooling, not the intended consumer setup.
+Setting it up takes one link. Whoever runs the network clicks **Add a device** on the dashboard and gets an invite link and a QR code. The other device opens the link, confirms once, and is connected. Nobody types a server address, a network name or a key. The manual controls still exist under **Advanced** for the people who want them.
+
+The longer-term plan is sign-in through Multies with no invite at all. **That is not implemented yet.** Today's builds are engineering builds: a mesh VPN and remote-session stack where devices use WireGuard-encrypted direct UDP or an encrypted relay. Existing test enrollment/account routes are not production Multies-only enforcement, and you still run the control server yourself.
 
 **Test builds only. Do not use Mnet for sensitive traffic or important file transfers yet.** It is not complete, independently audited, or a demonstrated replacement for Tailscale or a production remote-desktop service.
 
@@ -22,7 +24,7 @@ The current product direction separates Mnet private networking, Remote Desktop 
 
 | Component | Purpose |
 | --- | --- |
-| `mnet-control` | Node registry, approvals, enrollment keys, maps, OIDC, admin dashboard and encrypted-packet relay. |
+| `mnet-control` | Node registry, invite links, approvals, enrollment keys, maps, OIDC, admin dashboard and encrypted-packet relay. |
 | `mnetd` | WireGuard device, endpoint discovery, direct/relay selection, Magic DNS and optional session host. |
 | `mnet` | Local authenticated daemon controls and session CLI. |
 | `mobile`, `android`, `ios` | Shared Go engine, Android app and iOS source integration. Platform readiness differs. |
@@ -31,7 +33,7 @@ The control-plane operator sees device identities, addresses, endpoints and topo
 
 ## Build and try locally (engineering only)
 
-Use the Go version pinned in [go.mod](go.mod), currently Go 1.26.11. Linux needs `iproute2` and access to `/dev/net/tun`; macOS needs a supported utun interface; Windows needs `wintun.dll` beside the daemon. Interface setup requires root or the appropriate administrative capabilities. Native build/CI does not imply every platform's VPN setup has passed.
+Use the Go version pinned in [go.mod](go.mod), currently Go 1.26.12. Linux needs `iproute2` and access to `/dev/net/tun`; macOS needs a supported utun interface; Windows needs `wintun.dll` beside the daemon. Interface setup requires root or the appropriate administrative capabilities. Native build/CI does not imply every platform's VPN setup has passed.
 
 ```sh
 go build -o mnet-control ./cmd/mnet-control
@@ -42,16 +44,21 @@ go build -o mnet ./cmd/mnet
 ./mnet-control -listen 127.0.0.1:8080 -base-url http://127.0.0.1:8080
 ```
 
-Open the dashboard at `http://127.0.0.1:8080/admin`, create a test network, then start a daemon on the same machine:
+Then add this computer to a network:
+
+1. Open the dashboard at `http://127.0.0.1:8080/admin` and sign in. On first run it asks for a network name, already filled in as `home`.
+2. Click **Add a device**. The dashboard shows an invite link and a QR code. The link works once, for 24 hours.
+3. Start the daemon and hand it the link:
 
 ```sh
 sudo ./mnetd -state /var/lib/mnet-test
-# In another elevated terminal:
-sudo ./mnet --state /var/lib/mnet-test up --server http://127.0.0.1:8080 --network home
-sudo ./mnet --state /var/lib/mnet-test status
+# In another elevated terminal. Keep the double quotes around the link.
+sudo ./mnet --state /var/lib/mnet-test up "INVITE-LINK"
 ```
 
-Approve the pending device in the dashboard. For multiple machines, use a reachable control-plane URL behind HTTPS, not loopback; see [operations](docs/operations.md). Enrollment keys are secrets. Do not copy them into documentation or service commands. Use a dedicated private state directory consistently for both CLI and daemon.
+`mnet up` prints `Connected to home as NAME (ADDRESS)` when the join worked, and says why when it did not. If the server cannot be reached it keeps trying in the background and says so (exit status 75). The device then shows under **Devices** on the dashboard. For each further device, click **Add another device** and open the new link there: on a phone the invite page has an **Open in Mnet** button, on a computer it shows the same one-line command.
+
+For multiple machines, use a reachable control-plane URL behind HTTPS, not loopback; invite links are refused over plain HTTP anywhere else. See [operations](docs/operations.md#invite-links). An invite link is a secret until it has been used. Use a dedicated private state directory consistently for both CLI and daemon. The older flags (`mnet up --server URL --network NAME [--auth-key KEY]`) and dashboard approval of a device that joined without an invite still work.
 
 Addresses come from `100.64.0.0/10`. This range can conflict with an existing VPN or carrier network; check your environment. Desktop Magic DNS uses a mesh-IP listener and requires resolver configuration. Mobile source uses a routed userspace DNS endpoint instead; Android default-network reliability is still a release blocker. See [status](docs/STATUS.md).
 
@@ -72,14 +79,19 @@ The headless host requires explicit auto-accept; the optional allowlist narrows 
 
 Enrollment, approval, OIDC admission policy, network maps and pair-level ACLs are implemented. ACLs are not application-port rules. Known expiry timestamps are enforced locally in newer source; unseen offline admin revocations cannot be learned until reconnection. See [status](docs/STATUS.md) for what is actually shipped.
 
+A subnet a device offers reaches other devices only after the owner approves it on the dashboard; after an upgrade, routes stored earlier start unapproved. With SSO on, a network can narrow who may sign in to add a device. A device leaves a network by itself with `mnet leave`, or **Leave this network** in the Android app, and can then join another.
+
 The daemon rejects exit-node selection and advertisement before enrollment or interface creation. Managed Linux supports a bounded RFC1918 IPv4 subnet-routing path. Kernel fixtures exercise separate-LAN TCP, route withdrawal and preservation of unrelated routes. Other platforms and full-tunnel internet routing remain unsupported. [Operations](docs/operations.md#exit-nodes-and-subnet-routes) tracks the limits.
 
 ## Validation
 
 ```sh
-sh scripts/local-gates.sh           # uncached race tests, builds, vet, scans, fuzzing and mesh stress
+sh scripts/verify.sh                # everything this machine can run, with PASS/FAIL/SKIPPED per step
+sh scripts/local-gates.sh           # the Go core alone: race tests, builds, vet, scans, fuzzing and mesh stress
 sh scripts/session-validation.sh    # isolated X11 userspace proof, not a physical desktop
 ```
+
+`verify.sh` ends with `RESULT: PASS` only when nothing failed and nothing was skipped. The [verification workflow](docs/workflow.md) gives the whole audit, failing test, fix, local verify, hosted CI, device acceptance and release path, and what each stage does not prove.
 
 Native Windows/macOS CI covers private state, local API, expiry and loopback sessions. Windows also has a disposable SCM lifecycle check. Linux CI uses actual kernel TUN interfaces and OS TCP with controlled loss, including a direct-path check with the control/relay process stopped. [Native validation](docs/native-platform-validation.md) defines exactly what these checks prove and what remains untested. [Scale measurements](docs/scale-testing.md) are synthetic engineering measurements, not supported fleet capacity.
 

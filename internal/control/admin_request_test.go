@@ -21,7 +21,7 @@ func TestAdminWriteOriginAndMethodBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	app.sessions["valid"] = time.Now().Add(time.Hour)
-	paths := []string{"logout", "networks", "authkeys", "authkeys/delete", "nodes/approve", "nodes/deny", "nodes/delete", "nodes/expire", "memberships", "acl", "state", "metrics"}
+	paths := []string{"logout", "networks", "authkeys", "invites", "authkeys/delete", "nodes/approve", "nodes/deny", "nodes/delete", "nodes/expire", "memberships", "acl", "state", "metrics"}
 	before, _ := json.Marshal(st.data)
 	for _, path := range paths {
 		for _, method := range []string{"GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"} {
@@ -107,6 +107,45 @@ func TestAdminLoginOriginAndSecureCookie(t *testing.T) {
 				}
 			} else if rec.Header().Get("Set-Cookie") != "" || len(app.sessions) != 0 {
 				t.Fatal("rejected login created session")
+			}
+		}
+	}
+}
+
+// A browser serializes its Origin with a lowercase host and no default port.
+// An operator who writes the public base either way must still be able to
+// sign in; the configured spelling stays in the URLs the server hands out.
+func TestAdminOriginMatchesBrowserSerializationOfPublicBase(t *testing.T) {
+	for base, origin := range map[string]string{
+		"https://Control.Example.Test":     "https://control.example.test",
+		"https://control.example.test:443": "https://control.example.test",
+		"http://control.example.test:80":   "http://control.example.test",
+		"HTTP://LOCALHOST:8080":            "http://localhost:8080",
+		"http://[::1]:80":                  "http://[::1]",
+	} {
+		st, err := Open(t.TempDir() + "/state.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		app, _, err := NewServer(st, relay.NewHub(), base, "fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			origin string
+			want   int
+		}{
+			{origin, 200},
+			{strings.Replace(origin, "://", "://evil.", 1), 403},
+			{origin + ":8443", 403},
+		} {
+			req := httptest.NewRequest("POST", "/admin/api/login", strings.NewReader(`{"password":"fixture"}`))
+			req.Header.Set("Origin", tc.origin)
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			app.Handler().ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Errorf("base %q origin %q: %d want %d", base, tc.origin, rec.Code, tc.want)
 			}
 		}
 	}

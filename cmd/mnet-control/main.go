@@ -4,10 +4,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
+	"fmt"
 	"log"
+	"net"
+	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"fintex.au/mnet/internal/control"
@@ -29,6 +35,10 @@ func main() {
 		proxies      = flag.String("trusted-proxies", os.Getenv("MNET_TRUSTED_PROXIES"), "comma-separated trusted reverse-proxy CIDRs; empty ignores X-Forwarded-For (or MNET_TRUSTED_PROXIES)")
 		showVer      = flag.Bool("version", false, "print version and exit")
 		defNet       = flag.String("default-network", os.Getenv("MNET_DEFAULT_NETWORK"), "create this network when the store starts empty (or MNET_DEFAULT_NETWORK); survives hosts with ephemeral disks")
+		maxPending   = flag.Int("max-pending-per-network", control.DefaultMaxPendingPerNetwork, "never-approved join requests one network keeps before it refuses further joins without an auth key; 0 for no limit")
+		auditMax     = flag.Int64("audit-max-bytes", control.DefaultAuditMaxBytes, "size in bytes the audit log may reach before it is renamed to <log>.1 (replacing the one kept before) and started again; 0 for no limit")
+		appURL       = flag.String("app-url", "", "https address where people get the Mnet app, for example https://example.com/mnet; shown as \"Get the app\" on the invite page and the dashboard")
+		pendingAge   = flag.Duration("pending-max-age", control.DefaultPendingMaxAge, "remove a join request nobody approved after this long and release its mesh address; 0 to keep requests until approved or denied")
 	)
 	flag.Parse()
 	if *showVer {
@@ -40,16 +50,24 @@ func main() {
 	if err != nil {
 		log.Fatalf("open store: %v", err)
 	}
+	if err := store.SetPendingPolicy(control.PendingPolicy{MaxPerNetwork: *maxPending, MaxAge: *pendingAge}); err != nil {
+		log.Fatalf("-max-pending-per-network, -pending-max-age: %v", err)
+	}
+	if *auditMax < 0 {
+		log.Fatalf("-audit-max-bytes cannot be negative; use 0 for no limit")
+	}
 	hub := relay.NewHub()
 	publicBase := *base
 	if publicBase == "" {
-		publicBase = "http://localhost" + *listen
+		if publicBase, err = defaultPublicBase(*listen); err != nil {
+			log.Fatalf("server: %v", err)
+		}
 	}
 	var proxyCIDRs []string
 	if strings.TrimSpace(*proxies) != "" {
 		proxyCIDRs = strings.Split(*proxies, ",")
 	}
-	srv, generated, err := control.NewServerWithOptions(store, hub, publicBase, *password, control.ServerOptions{TrustedProxyCIDRs: proxyCIDRs})
+	srv, generated, err := control.NewServerWithOptions(store, hub, publicBase, *password, control.ServerOptions{TrustedProxyCIDRs: proxyCIDRs, AuditMaxBytes: *auditMax, AppURL: *appURL})
 	if err != nil {
 		log.Fatalf("server: %v", err)
 	}
@@ -70,13 +88,79 @@ func main() {
 		}
 		srv.SetOIDC(p)
 		log.Printf("sso: OIDC login via %s; register redirect URL <public base>/oidc/callback", *oidcIss)
+	} else {
+		var ignored []string
+		for _, setting := range []struct{ flag, value string }{
+			{"-oidc-client-id", *oidcID}, {"-oidc-client-secret", *oidcSec},
+			{"-oidc-allowed-subjects", *oidcSubjects}, {"-oidc-allowed-email-domains", *oidcDomains},
+		} {
+			if strings.TrimSpace(setting.value) != "" {
+				ignored = append(ignored, setting.flag)
+			}
+		}
+		if len(ignored) > 0 {
+			log.Printf("sso: OFF, devices need manual approval: %s set (flag or environment) without -oidc-issuer", strings.Join(ignored, ", "))
+		}
 	}
 	if generated != "" {
 		log.Printf("admin password (set MNET_ADMIN_PASSWORD to choose your own): %s", generated)
 	}
+	// SIGTERM (service managers, containers) and Ctrl-C stop the server in
+	// order. Every acknowledged change is already on disk, so nothing needs
+	// flushing; what is finished here is the requests in flight.
+	stopping, stopNotify := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopNotify()
+	if *pendingAge > 0 {
+		// Short ages are checked as often as they can pass.
+		go srv.RunPendingExpiry(stopping, max(time.Second, min(time.Minute, *pendingAge)))
+	}
+	requests, releaseRequests := context.WithCancel(context.Background())
+	defer releaseRequests()
+	httpServer := control.NewHTTPServer(*listen, srv.Handler())
+	httpServer.BaseContext = func(net.Listener) context.Context { return requests }
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		<-stopping.Done()
+		stopNotify() // a second signal ends the process at once
+		log.Printf("stopping: finishing requests in flight (at most %s)", shutdownGrace)
+		// Map long polls wait on their request context. Release them after
+		// ordinary requests have had a moment, so they do not use up the grace.
+		release := time.AfterFunc(shutdownGrace/10, releaseRequests)
+		defer release.Stop()
+		grace, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+		defer cancel()
+		if err := httpServer.Shutdown(grace); err != nil {
+			log.Printf("stopping: closing requests still open after %s", shutdownGrace)
+			httpServer.Close()
+		}
+	}()
 	log.Printf("mnet-control %s listening on %s", version.Version, *listen)
 	log.Printf("dashboard: %s/admin", publicBase)
-	log.Fatal(control.NewHTTPServer(*listen, srv.Handler()).ListenAndServe())
+	if err := httpServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
+	<-stopped
+	log.Printf("mnet-control stopped")
+}
+
+// shutdownGrace is how long requests in flight get to finish after SIGTERM.
+// It is under the 10 seconds container runtimes wait by default before they
+// kill a stopping process, and far under the 90 second default of systemd.
+const shutdownGrace = 8 * time.Second
+
+// defaultPublicBase is the local origin used when -base-url is not set.
+// A wildcard or empty listen host is reachable as localhost; a specific
+// host is the only address the listener answers on.
+func defaultPublicBase(listen string) (string, error) {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return "", fmt.Errorf("-listen %q is not host:port; fix it or set -base-url", listen)
+	}
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		host = "localhost"
+	}
+	return "http://" + net.JoinHostPort(host, port), nil
 }
 
 func splitList(raw string) []string {

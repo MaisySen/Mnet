@@ -3,6 +3,11 @@
 # LOG_DIR retains the complete output and each stage's exit status.
 set -eu
 cd "$(dirname "$0")/.."
+# go test -count=0 exits 0 without running a test. Refuse it and anything
+# else that is not a positive count before a gate can pass on it.
+case ${TEST_COUNT:-1} in
+    ''|*[!0-9]*|0*) printf 'FAIL TEST_COUNT must be a positive integer, got "%s"\n' "${TEST_COUNT:-}" >&2; exit 2 ;;
+esac
 LOG_DIR=${LOG_DIR:-$(mktemp -d /tmp/mnet-gates.XXXXXX)}
 mkdir -p "$LOG_DIR"
 run() {
@@ -18,6 +23,7 @@ run() {
     fi
 }
 printf 'Logs: %s\n' "$LOG_DIR"
+run workflow-invariants python3 scripts/test-workflows.py
 run build go build ./...
 run windows env GOOS=windows go build ./...
 run darwin env GOOS=darwin go build ./...

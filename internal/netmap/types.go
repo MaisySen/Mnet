@@ -31,8 +31,8 @@ type ACLPolicy struct {
 }
 
 // ACLRule allows traffic from src to dst. src matches node names (case
-// insensitive) or "*". dst additionally accepts CIDRs for advertised
-// subnet routes and "0.0.0.0/0" for exit-node internet access.
+// insensitive) or "*". dst additionally accepts CIDRs for subnet routes
+// the network's owner approved. No rule enables exit-node internet access.
 type ACLRule struct {
 	Src     string `json:"src"`
 	Dst     string `json:"dst"`
@@ -49,8 +49,8 @@ type Node struct {
 	Endpoints []string   `json:"endpoints"` // observed UDP endpoints, host:port
 	Approved  bool       `json:"approved"`
 	User      string     `json:"user,omitempty"`   // SSO identity that approved the node
-	ExitNode  bool       `json:"exit_node"`        // offers to carry others' internet traffic
-	Routes    []string   `json:"routes,omitempty"` // advertised subnet CIDRs
+	ExitNode  bool       `json:"exit_node"`        // offers to carry others' internet traffic; always false for a peer
+	Routes    []string   `json:"routes,omitempty"` // subnet CIDRs: for a peer the ones the owner approved, for the device itself the ones it advertises
 	CreatedAt time.Time  `json:"created_at"`
 	LastSeen  time.Time  `json:"last_seen"`
 	KeyExpiry *time.Time `json:"key_expiry,omitempty"` // node key stops working after this

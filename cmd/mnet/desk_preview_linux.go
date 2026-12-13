@@ -58,6 +58,10 @@ func showDeskLayoutPreview(ctx context.Context, p *deskLayoutPreview) error {
 	if err = xproto.CreateGCChecked(c, gc, xproto.Drawable(w), xproto.GcForeground|xproto.GcBackground|xproto.GcFont, []uint32{0xffffff, 0x17202e, uint32(font)}).Check(); err != nil {
 		return err
 	}
+	frame, err := newNativeFrame(c, screen, w, 900, 650)
+	if err != nil {
+		return err
+	}
 	atom, err := xproto.InternAtom(c, false, 16, "WM_DELETE_WINDOW").Reply()
 	if err != nil {
 		return err
@@ -117,13 +121,13 @@ func showDeskLayoutPreview(ctx context.Context, p *deskLayoutPreview) error {
 			if er := xproto.ChangeGCChecked(c, gc, xproto.GcForeground, []uint32{color}).Check(); er != nil {
 				return er
 			}
-			return xproto.PolyFillRectangleChecked(c, xproto.Drawable(w), gc, []xproto.Rectangle{r}).Check()
+			return xproto.PolyFillRectangleChecked(c, frame.drawable(), gc, []xproto.Rectangle{r}).Check()
 		}
 		text := func(x, y int16, label string, bg, fg uint32) error {
 			if er := xproto.ChangeGCChecked(c, gc, xproto.GcForeground|xproto.GcBackground, []uint32{fg, bg}).Check(); er != nil {
 				return er
 			}
-			return xproto.ImageText8Checked(c, byte(len(label)), xproto.Drawable(w), gc, x, y, label).Check()
+			return xproto.ImageText8Checked(c, byte(len(label)), frame.drawable(), gc, x, y, label).Check()
 		}
 		if er := fill(0x17202e, xproto.Rectangle{Width: 900, Height: 650}); er != nil {
 			return er
@@ -203,10 +207,14 @@ func showDeskLayoutPreview(ctx context.Context, p *deskLayoutPreview) error {
 				return er
 			}
 			if i == focus {
-				if er = xproto.PolyRectangleChecked(c, xproto.Drawable(w), gc, []xproto.Rectangle{{X: x + 3, Y: 583, Width: 85, Height: 37}}).Check(); er != nil {
+				if er = xproto.PolyRectangleChecked(c, frame.drawable(), gc, []xproto.Rectangle{{X: x + 3, Y: 583, Width: 85, Height: 37}}).Check(); er != nil {
 					return er
 				}
 			}
+		}
+		// Publish the picture before naming the state it shows.
+		if er := frame.publish(); er != nil {
+			return er
 		}
 		title := fmt.Sprintf("Mnet Shared Desk: offline layout display%d edge%s pixel%d", p.selected+1, p.edge, p.along)
 		if ok {

@@ -67,7 +67,7 @@ func TestLocalAPIRetiredWorkerCannotOverwriteFreshAttempt(t *testing.T) {
 	d.runLocalUp(localUpRequest{}, d.stopGeneration)
 	before := d.State()
 	message := d.Status().LastError
-	if before.PrivateKey == "" || !strings.Contains(message, "need --server") {
+	if before.PrivateKey == "" || !strings.Contains(message, "for the first join") {
 		t.Fatal("fresh generation did not reach ordinary startup")
 	}
 	d.runLocalUp(localUpRequest{AdvertiseRoutes: []string{"10.8.0.0/24"}}, stale)

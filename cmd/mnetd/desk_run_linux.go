@@ -15,6 +15,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -315,16 +316,103 @@ func serveDeskRun(ctx context.Context, spec desk.RunSpec, layout *desk.Compiled,
 	joinListener := closeOnDeskContext(waiting, listener)
 	defer joinListener()
 	fmt.Fprintln(status, "Shared Desk recipient approved: waiting for one exact-key connection; local stop or process exit cancels")
-	conn, err := listener.Accept()
-	listener.Close()
-	if err != nil {
+	return acceptDeskPair(waiting, listener, approval, deskRunTLS(cert, true), status)
+}
+
+// A connection that has not yet proved the pinned key costs a goroutine and a
+// socket for at most the wire deadline. Few may be in that state at once; a
+// newer one displaces the oldest, so idle sockets cannot shut out the reviewed
+// primary, which dials exactly once.
+const maxDeskPendingConnections = 8
+
+// acceptDeskPair waits on the run's listener for the reviewed primary. A
+// connection that does not prove the pinned primary key (a port scan, a
+// stranger, a silent socket) is closed without reaching the approval or any
+// input backend, and the run keeps waiting until its context ends. The first
+// connection that proves the key is the run's one attempt: the listener
+// closes at once and that attempt's result, success or failure, is final.
+func acceptDeskPair(waiting context.Context, listener net.Listener, approval *desk.Approval, config *tls.Config, status io.Writer) error {
+	var (
+		mu       sync.Mutex
+		claimed  bool
+		result   error
+		ignored  int
+		pending  []net.Conn // unproven, oldest first
+		attempts sync.WaitGroup
+	)
+	// Connections still proving a key end with the wait, or as soon as the
+	// pinned primary has taken the run's one attempt.
+	unproven, dismiss := context.WithCancel(waiting)
+	defer dismiss()
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			break // closed by the run's context or by the pinned attempt
+		}
+		mu.Lock()
+		if len(pending) == maxDeskPendingConnections {
+			pending[0].Close()
+			pending = pending[1:]
+		}
+		pending = append(pending, conn)
+		mu.Unlock()
+		attempts.Add(1)
+		go func() {
+			defer attempts.Done()
+			release := sync.OnceFunc(func() {
+				mu.Lock()
+				defer mu.Unlock()
+				for i, held := range pending {
+					if held == conn {
+						pending = append(pending[:i:i], pending[i+1:]...)
+						return
+					}
+				}
+			})
+			defer release()
+			defer conn.Close()
+			joinUnproven := sync.OnceFunc(closeOnDeskContext(unproven, conn))
+			defer joinUnproven()
+			secured := tls.Server(conn, config)
+			if err := approval.Authenticate(secured); err != nil {
+				mu.Lock()
+				ignored++
+				report := ignored <= 4 && !claimed && waiting.Err() == nil
+				mu.Unlock()
+				if report {
+					// Bounded local diagnostics; nothing is sent to the peer.
+					fmt.Fprintf(status, "Shared Desk recipient ignored a connection without the reviewed primary key (%v); still waiting\n", err)
+				}
+				return
+			}
+			mu.Lock()
+			if claimed {
+				mu.Unlock()
+				return
+			}
+			claimed = true
+			mu.Unlock()
+			// Hand this connection from the unproven group to the run before
+			// dismissing that group, so dismissal cannot close it.
+			joinUnproven()
+			joinConn := closeOnDeskContext(waiting, conn)
+			defer joinConn()
+			listener.Close()
+			dismiss()
+			release()
+			err := approval.ServePair(secured)
+			mu.Lock()
+			result = err
+			mu.Unlock()
+		}()
+	}
+	attempts.Wait()
+	if !claimed {
 		return errors.New("desk recipient canceled or accept failed")
 	}
-	defer conn.Close()
-	joinConn := closeOnDeskContext(waiting, conn)
-	defer joinConn()
-	return approval.ServePair(tls.Server(conn, deskRunTLS(cert, true)))
+	return result
 }
+
 func sendDeskRun(ctx context.Context, spec desk.RunSpec, layout *desk.Compiled, cert tls.Certificate, ui deskReviewUI, status io.Writer) (result error) {
 	live := func() bool { return ctx.Err() == nil }
 	if err := reviewDeskRun(ctx, "primary", spec.Binding, layout, live, deskEdgeReview{ui, spec.Edge}); err != nil {

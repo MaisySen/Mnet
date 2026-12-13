@@ -3,7 +3,10 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -12,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"fintex.au/mnet/internal/controlclient"
 	"fintex.au/mnet/internal/localapi"
 	"fintex.au/mnet/internal/version"
 )
@@ -32,7 +36,16 @@ type Status struct {
 	PublicKey   string          `json:"public_key,omitempty"`
 	ApprovalURL string          `json:"approval_url,omitempty"`
 	LastError   string          `json:"last_error,omitempty"`
+	StartRetry  *StartRetry     `json:"start_retry,omitempty"` // a failed start that will be tried again
 	Peers       []PeerStatus    `json:"peers,omitempty"`
+}
+
+// StartRetry describes the pending retry of a start (mnetd -up or mnet up)
+// that failed because the control plane was not reached or could not serve
+// it yet. LastError holds why.
+type StartRetry struct {
+	Attempt int   `json:"attempt"` // number of the attempt that runs next; the first retry is 2
+	InSec   int64 `json:"in_sec"`  // whole seconds until it starts, rounded up; 0 when due
 }
 
 // Status renders current state.
@@ -55,10 +68,19 @@ func (d *Daemon) Status() *Status {
 		DNSError:    d.dnsErr,
 		DNSFailure:  dnsFailureCategory(d.dnsErr),
 	}
+	if r := d.retry; r != nil && r.failures > 0 && d.status == "down" {
+		// Rounded up: "in 0s" means due, not most of a second away.
+		wait := (time.Until(r.next) + time.Second - 1) / time.Second
+		st.StartRetry = &StartRetry{Attempt: r.failures + 1, InSec: max(0, int64(wait))}
+	}
 	snapshotMap := d.lastMap
 	if snapshotMap != nil {
 		st.IPv4 = snapshotMap.Self.IPv4
-		st.Network = snapshotMap.Network.Name
+		// An authorization withdrawal applies an empty map: keep the saved
+		// join target rather than a blank name.
+		if snapshotMap.Network.Name != "" {
+			st.Network = snapshotMap.Network.Name
+		}
 	}
 	d.mu.Unlock()
 	st.DNSReady = d.dns != nil && d.dns.Ready()
@@ -188,33 +210,212 @@ func (d *Daemon) localAPIHandler(token string) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]string{"status": "down"})
 	})
+	mux.HandleFunc("/localapi/leave", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		result, err := d.Leave()
+		if err != nil {
+			// A fixed sentence: the cause can name a path in the state directory.
+			log.Printf("mnetd: leave: %v", err)
+			http.Error(w, "this device's saved identity could not be removed; check the state directory and try again", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(result)
+	})
 	return localapi.RequireToken(token, mux)
 }
 
-// runLocalUp owns routing plus startup as one lifecycle operation. Down
-// invalidates an acknowledged but unstarted worker before waiting for it.
+// startRetry is one start, from the service or from `mnet up`, and its
+// pending retry. The daemon's retry field names the current one; all fields
+// are protected by d.mu.
+type startRetry struct {
+	cancel   chan struct{} // closed when Down, Close, Leave or a later start ends it
+	failures int           // attempts that failed without a decision from the control plane
+	next     time.Time     // when the next attempt starts
+}
+
+// startRetryCap bounds the wait between two attempts of a start.
+const startRetryCap = time.Minute
+
+// startRetryBackoff doubles from one second to the cap. jitter in [0,1)
+// spreads the wait over the upper half of that step, so devices that lost
+// the same control plane at the same moment do not all return together.
+func startRetryBackoff(failures int, jitter float64) time.Duration {
+	step := time.Second
+	for i := 1; i < failures && step < startRetryCap; i++ {
+		step *= 2
+	}
+	if step > startRetryCap {
+		step = startRetryCap
+	}
+	return step/2 + time.Duration(jitter*float64(step/2))
+}
+
+// UpReported is the service start (`mnetd -up`): a startup like a local API
+// Up request, whose failure is logged and published in Status.LastError
+// rather than returned, so local status and `mnet wait` can observe it.
+// It returns when the start has succeeded, failed for good or been ended.
+func (d *Daemon) UpReported(server, network, nodeName, authKey string) {
+	d.mu.Lock()
+	generation := d.stopGeneration
+	d.mu.Unlock()
+	d.startUntilDecided(localUpRequest{Server: server, Network: network, Name: nodeName, AuthKey: authKey}, generation)
+}
+
+// runLocalUp is one local API Up request (`mnet up`), acknowledged while
+// the daemon was at generation.
 func (d *Daemon) runLocalUp(req localUpRequest, generation uint64) {
+	d.startUntilDecided(req, generation)
+}
+
+// startUntilDecided makes one start, from the service or from a person, and
+// tries it again while the only thing wrong is that the control plane was
+// not reached or asked the device to come back later. The person who ran
+// `mnet up` on a laptop that is not online yet should not have to run it
+// again, and nobody is present at a service start. A refusal, a denied
+// approval, unusable configuration and local faults end it at once.
+//
+// It replaces the start that was being retried before it: the newest
+// request decides what the daemon is trying to do. One goroutine makes the
+// attempts and waits between them on one timer, so attempts never overlap.
+// Down, Close, Leave and a later start end it.
+func (d *Daemon) startUntilDecided(req localUpRequest, generation uint64) {
+	own := &startRetry{cancel: make(chan struct{})}
+	d.mu.Lock()
+	if generation != d.stopGeneration {
+		// Down came after this start was asked for and retired it.
+		d.mu.Unlock()
+		return
+	}
+	d.endStartRetryLocked()
+	d.retry = own
+	d.mu.Unlock()
+	defer func() {
+		d.mu.Lock()
+		if d.retry == own {
+			d.retry = nil
+		}
+		d.mu.Unlock()
+	}()
+	for d.startOnce(req, generation, own) {
+		d.mu.Lock()
+		wait := time.Until(own.next)
+		d.mu.Unlock()
+		timer := time.NewTimer(wait)
+		select {
+		case <-own.cancel:
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+// endStartRetryLocked ends the current start's retrying, if any. An
+// attempt already running finishes as an ordinary start. Requires d.mu.
+func (d *Daemon) endStartRetryLocked() {
+	if d.retry != nil {
+		close(d.retry.cancel)
+		d.retry = nil
+	}
+}
+
+// startOnce owns routing plus startup as one lifecycle operation. Down
+// invalidates an acknowledged but unstarted worker before waiting for it,
+// and a later start takes own's place. It reports whether another attempt
+// has been scheduled.
+func (d *Daemon) startOnce(req localUpRequest, generation uint64, own *startRetry) (again bool) {
 	d.lifecycleMu.Lock()
 	defer d.lifecycleMu.Unlock()
 	d.mu.Lock()
-	retired := generation != d.stopGeneration
+	retired := generation != d.stopGeneration || d.retry != own
 	d.mu.Unlock()
 	if retired {
-		return
+		return false
 	}
 	if req.ResetRouting {
 		if err := d.SetRouting(false, nil, ""); err != nil {
-			d.setErr(fmt.Errorf("reset routing: %w", err))
-			return
+			return d.failStart(fmt.Errorf("reset routing: %w", err), own)
 		}
 	}
 	if req.AdvertiseExit || len(req.AdvertiseRoutes) > 0 || req.UseExitNode != "" {
-		if err := d.SetRouting(req.AdvertiseExit, req.AdvertiseRoutes, req.UseExitNode); err != nil {
-			d.setErr(fmt.Errorf("routing: %w", err))
-			return
+		if err := d.RequestRouting(req.AdvertiseExit, req.AdvertiseRoutes, req.UseExitNode); err != nil {
+			return d.failStart(fmt.Errorf("routing: %w", err), own)
 		}
 	}
 	if err := d.upLocked(req.Server, req.Network, req.Name, req.AuthKey, &generation); err != nil {
-		d.setErr(fmt.Errorf("up: %w", err))
+		d.mu.Lock()
+		retired = generation != d.stopGeneration
+		d.mu.Unlock()
+		if retired {
+			// Down canceled this admitted startup. Its cancellation result is
+			// the requested stop, not a startup failure to show in status.
+			return false
+		}
+		var started alreadyStartedError
+		if errors.As(err, &started) && d.repeatsSavedTarget(req) {
+			// Repeating Up for the target already starting or running changes
+			// nothing and is not a failure of that attempt.
+			log.Printf("mnetd: up: %v; repeated request left it unchanged", err)
+			return false
+		}
+		if errors.As(err, &started) {
+			// Asked, while running, for a server or network other than the
+			// one this device is enrolled in, as an invite for another
+			// network does. "already up" alone would read as success.
+			d.mu.Lock()
+			elsewhere := d.state.validateJoinTarget(req.Server, req.Network)
+			d.mu.Unlock()
+			if elsewhere != nil {
+				err = elsewhere
+			}
+		}
+		return d.failStart(fmt.Errorf("up: %w", err), own)
 	}
+	return false
+}
+
+// failStart publishes a failed start. For one that failed only because the
+// control plane was not reached or deferred it, the next attempt is
+// scheduled in the same step: status never shows that failure without its
+// retry. A start that a later one replaced is not tried again.
+func (d *Daemon) failStart(err error, own *startRetry) (again bool) {
+	var wait time.Duration
+	d.mu.Lock()
+	d.lastErr = err.Error()
+	if d.retry == own {
+		if controlclient.Unreachable(err) {
+			own.failures++
+			wait = startRetryBackoff(own.failures, rand.Float64())
+			if d.retryDelay != nil {
+				wait = d.retryDelay(own.failures)
+			}
+			// A control plane that answered "not now" said when to return.
+			wait = askedWait(err, wait)
+			own.next = time.Now().Add(wait)
+			again = true
+		} else {
+			d.retry = nil
+		}
+	}
+	d.mu.Unlock()
+	if again {
+		log.Printf("mnetd: %v; trying again in %s", err, wait.Round(time.Second))
+	} else {
+		log.Printf("mnetd: %v", err)
+	}
+	return again
+}
+
+// repeatsSavedTarget reports whether a local Up names nothing other than the
+// saved target. An enrollment key is not part of the target.
+func (d *Daemon) repeatsSavedTarget(req localUpRequest) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return (req.Server == "" || sameServer(req.Server, d.state.Server)) &&
+		(req.Network == "" || req.Network == d.state.Network) &&
+		(req.Name == "" || joinName(req.Name) == d.state.NodeName)
 }

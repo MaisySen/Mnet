@@ -65,7 +65,7 @@ func ParseResponse(msg []byte, txid TxID) (string, error) {
 	// A UDP datagram may contain trailing bytes. They are not part of the
 	// header-declared STUN message and must never satisfy an attribute body.
 	end := 20 + length
-	endpoint := ""
+	endpoint, plain := "", ""
 	off := 20
 	for off+4 <= end {
 		typ := binary.BigEndian.Uint16(msg[off:])
@@ -92,12 +92,17 @@ func ParseResponse(msg []byte, txid TxID) (string, error) {
 		case attrMapped:
 			if len(val) >= 8 && val[1] == 0x01 {
 				port := binary.BigEndian.Uint16(val[2:])
-				if endpoint == "" {
-					endpoint = fmt.Sprintf("%s:%d", net.IP(val[4:8]), port)
+				if plain == "" {
+					plain = fmt.Sprintf("%s:%d", net.IP(val[4:8]), port)
 				}
 			}
 		}
 		off += 4 + padded
+	}
+	// XOR-MAPPED-ADDRESS wins in either order: address-rewriting NATs alter
+	// the plain attribute. It remains the fallback for classic servers.
+	if endpoint == "" {
+		endpoint = plain
 	}
 	if endpoint != "" {
 		return endpoint, nil

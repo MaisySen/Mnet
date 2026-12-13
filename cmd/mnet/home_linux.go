@@ -58,6 +58,10 @@ func chooseHome(parent context.Context, notice string, hasLayout bool) (homeChoi
 	if err = xproto.CreateGCChecked(c, gc, xproto.Drawable(w), xproto.GcFont, []uint32{uint32(fonts["6x13"])}).Check(); err != nil {
 		return homeClose, err
 	}
+	frame, err := newNativeFrame(c, screen, w, 900, 560)
+	if err != nil {
+		return homeClose, err
+	}
 	wmDelete, err := xproto.InternAtom(c, false, 16, "WM_DELETE_WINDOW").Reply()
 	if err != nil {
 		return homeClose, err
@@ -69,10 +73,6 @@ func chooseHome(parent context.Context, notice string, hasLayout bool) (homeChoi
 	data := make([]byte, 4)
 	xgb.Put32(data, uint32(wmDelete.Atom))
 	if err = xproto.ChangePropertyChecked(c, xproto.PropModeReplace, w, protocols.Atom, xproto.AtomAtom, 32, 1, data).Check(); err != nil {
-		return homeClose, err
-	}
-	title := "Mnet: three tools [local engineering]"
-	if err = xproto.ChangePropertyChecked(c, xproto.PropModeReplace, w, xproto.AtomWmName, xproto.AtomString, 8, uint32(len(title)), []byte(title)).Check(); err != nil {
 		return homeClose, err
 	}
 	if err = xproto.MapWindowChecked(c, w).Check(); err != nil {
@@ -103,7 +103,7 @@ func chooseHome(parent context.Context, notice string, hasLayout bool) (homeChoi
 		if er := xproto.ChangeGCChecked(c, gc, xproto.GcForeground, []uint32{color}).Check(); er != nil {
 			return er
 		}
-		return xproto.PolyFillRectangleChecked(c, xproto.Drawable(w), gc, []xproto.Rectangle{{X: x, Y: y, Width: uint16(width), Height: uint16(height)}}).Check()
+		return xproto.PolyFillRectangleChecked(c, frame.drawable(), gc, []xproto.Rectangle{{X: x, Y: y, Width: uint16(width), Height: uint16(height)}}).Check()
 	}
 	text := func(x, y int16, color, background uint32, font, line string) error {
 		if len(line) > 140 {
@@ -112,7 +112,7 @@ func chooseHome(parent context.Context, notice string, hasLayout bool) (homeChoi
 		if er := xproto.ChangeGCChecked(c, gc, xproto.GcForeground|xproto.GcBackground|xproto.GcFont, []uint32{color, background, uint32(fonts[font])}).Check(); er != nil {
 			return er
 		}
-		return xproto.ImageText8Checked(c, byte(len(line)), xproto.Drawable(w), gc, x, y, line).Check()
+		return xproto.ImageText8Checked(c, byte(len(line)), frame.drawable(), gc, x, y, line).Check()
 	}
 	draw := func() error {
 		if er := fill(0, 0, 900, 560, 0x101824); er != nil {
@@ -184,7 +184,10 @@ func chooseHome(parent context.Context, notice string, hasLayout bool) (homeChoi
 		if er := text(710, 514, 0xffffff, 0x304761, "9x15", label); er != nil {
 			return er
 		}
-		return text(24, 549, 0x9bb4cd, 0x101824, "6x13", "Tab to choose. Enter to open. Escape to close. Closing a tool brings you back here.")
+		if er := text(24, 549, 0x9bb4cd, 0x101824, "6x13", "Tab to choose. Enter to open. Escape to close. Closing a tool brings you back here."); er != nil {
+			return er
+		}
+		return frame.publish()
 	}
 	hit := func(button byte, x, y int) int {
 		if button != 1 {
@@ -217,6 +220,12 @@ func chooseHome(parent context.Context, notice string, hasLayout bool) (homeChoi
 		return homeClose, false
 	}
 	if err = draw(); err != nil {
+		return homeClose, err
+	}
+	// The name is how anything else learns this window exists. It follows the
+	// first finished picture, so a named home is never blank or half drawn.
+	title := "Mnet: three tools [local engineering]"
+	if err = xproto.ChangePropertyChecked(c, xproto.PropModeReplace, w, xproto.AtomWmName, xproto.AtomString, 8, uint32(len(title)), []byte(title)).Check(); err != nil {
 		return homeClose, err
 	}
 	for {

@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
 )
@@ -44,4 +45,46 @@ func nativeControlsWatchRoot(c *xgb.Conn, screen *xproto.ScreenInfo) error {
 }
 func nativeControlsRootChanged(screen *xproto.ScreenInfo, event xproto.ConfigureNotifyEvent) bool {
 	return event.Window == screen.Root && (event.Width != screen.WidthInPixels || event.Height != screen.HeightInPixels)
+}
+
+// nativeFrame is the off-screen picture of a fixed-size native control.
+// Drawing straight into a mapped window shows every step: the cleared
+// background, then each rectangle and line of text as its own request, so a
+// person, a screenshot or an assistive tool that looks during a repaint sees
+// a blank or half-drawn control. A control draws into its frame and then
+// publishes it with one copy, and names a state only after publishing it.
+type nativeFrame struct {
+	conn          *xgb.Conn
+	window        xproto.Window
+	pixmap        xproto.Pixmap
+	gc            xproto.Gcontext
+	width, height uint16
+}
+
+func newNativeFrame(c *xgb.Conn, screen *xproto.ScreenInfo, window xproto.Window, width, height uint16) (*nativeFrame, error) {
+	pixmap, err := xproto.NewPixmapId(c)
+	if err != nil {
+		return nil, err
+	}
+	if err = xproto.CreatePixmapChecked(c, screen.RootDepth, pixmap, xproto.Drawable(window), width, height).Check(); err != nil {
+		return nil, errors.New("native controls frame unavailable")
+	}
+	gc, err := xproto.NewGcontextId(c)
+	if err != nil {
+		return nil, err
+	}
+	// Without graphics exposures: a copy must not answer with an event that
+	// the control would take as a reason to repaint and copy again.
+	if err = xproto.CreateGCChecked(c, gc, xproto.Drawable(window), xproto.GcGraphicsExposures, []uint32{0}).Check(); err != nil {
+		return nil, errors.New("native controls frame unavailable")
+	}
+	return &nativeFrame{conn: c, window: window, pixmap: pixmap, gc: gc, width: width, height: height}, nil
+}
+
+// drawable is where the control draws its next picture.
+func (f *nativeFrame) drawable() xproto.Drawable { return xproto.Drawable(f.pixmap) }
+
+// publish shows the finished picture in one request.
+func (f *nativeFrame) publish() error {
+	return xproto.CopyAreaChecked(f.conn, f.drawable(), xproto.Drawable(f.window), f.gc, 0, 0, 0, 0, f.width, f.height).Check()
 }

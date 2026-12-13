@@ -24,6 +24,7 @@ type Node struct {
 	d               *daemon.Daemon
 	diagMu          sync.Mutex
 	packetDiag      interface{ packetDiagnostics() string }
+	failure         string                       // last Prepare/Start failure code, guarded by diagMu
 	sessionClosed   bool                         // guarded by sessMu
 	sessionConnects map[*SessionConnect]struct{} // pending dial/hello handles, guarded by sessMu
 	viewers         map[net.Conn]struct{}        // pending and active, guarded by sessMu
@@ -48,7 +49,9 @@ func NewNode(stateDir string) (*Node, error) {
 // StartFlow). server, network and authKey are only needed on first join.
 // If the node needs admin approval, Prepare blocks until it arrives.
 func (n *Node) Prepare(server, network, name, authKey string) (string, error) {
-	return n.d.Prepare(server, network, name, authKey)
+	ip, err := n.d.Prepare(server, network, name, authKey)
+	n.recordFailure(err, authKey != "")
+	return ip, err
 }
 
 // SetUseExitNode updates the saved exit-node setting. Exit routing is
@@ -73,6 +76,43 @@ func (n *Node) Stop() {
 	n.stopViewers(false)
 	n.StopSessionHost()
 	n.d.Down()
+}
+
+// Leave takes this device out of its network for good: it stops the mesh
+// and closes the tunnel if this node is running, asks the control server to
+// remove the device, and removes the saved identity, so the next Prepare may
+// name any server and network. It works on a node that was never started,
+// such as one made only to leave after the VPN service has stopped, and
+// does nothing when the device is on no network.
+//
+// The server is asked with a short timeout and the device leaves whether or
+// not it answers; when it does not, the device stays listed in the dashboard
+// until its owner removes it there. The error is only for a saved identity
+// that could not be removed: the device is then still enrolled.
+func (n *Node) Leave() error {
+	n.stopViewers(false)
+	n.StopSessionHost()
+	if _, err := n.d.Leave(); err != nil {
+		return err
+	}
+	// The last failure was about the network this device has now left.
+	n.recordFailure(nil, false)
+	return nil
+}
+
+// NetworkChanged tells the node that the phone's network changed: Wi-Fi to
+// cellular, a new Wi-Fi, airplane mode ending. Call it from the platform's
+// network callback (ConnectivityManager.NetworkCallback on Android,
+// NWPathMonitor on iOS). The node then replaces its connections to the
+// server at once, where it would otherwise wait up to 100 seconds for the
+// old ones to time out.
+//
+// It returns immediately, may be called from any thread and as often as the
+// platform reports, and does nothing while the node is not running. Calls
+// within two seconds of each other, and the node's own detection of the
+// same change, cause one recovery.
+func (n *Node) NetworkChanged() {
+	n.d.NetworkChanged()
 }
 
 // MeshIPv4 returns the assigned mesh address after a successful Start,

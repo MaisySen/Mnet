@@ -101,3 +101,58 @@ func TestHumanPeerStatusMissingAndFutureEvidence(t *testing.T) {
 		})
 	}
 }
+
+// A node that is joining or waiting for approval has no mesh address yet.
+// Status printed "this node: name ()", which reads as a broken address.
+func TestHumanStatusWithoutMeshAddress(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		state daemon.Status
+		want  string
+	}{
+		{"joining", daemon.Status{Status: "joining", Server: "https://control.example", Network: "home", NodeName: "laptop"}, "this node: laptop (no mesh address yet)\n"},
+		{"waiting", daemon.Status{Status: "waiting-approval", NodeName: "laptop", ApprovalURL: "https://fixture.invalid/approve"}, "this node: laptop (no mesh address yet)\n"},
+		{"unnamed", daemon.Status{Status: "joining"}, "this node: (no mesh address yet)\n"},
+		{"addressed", daemon.Status{Status: "up", NodeName: "laptop", IPv4: "100.64.0.7"}, "this node: laptop (100.64.0.7)\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var out bytes.Buffer
+			writeHumanStatus(&out, &test.state)
+			if !strings.Contains(out.String(), test.want) || strings.Contains(out.String(), "()") {
+				t.Fatalf("human status node line:\n%s", out.String())
+			}
+		})
+	}
+}
+
+// A service start that is being retried reads as a plain failure unless
+// status says that another attempt is coming and how to stop it.
+func TestHumanStatusShowsAPendingStartRetry(t *testing.T) {
+	var out bytes.Buffer
+	writeHumanStatus(&out, &daemon.Status{Status: "down", LastError: "up: join: control: request transport failed", StartRetry: &daemon.StartRetry{Attempt: 4, InSec: 7}})
+	want := "status:  down\nerror:   up: join: control: request transport failed\nretry:   start attempt 4 in 7s (mnet down stops retrying)\n"
+	if out.String() != want {
+		t.Fatalf("pending retry:\n%s", out.String())
+	}
+	out.Reset()
+	writeHumanStatus(&out, &daemon.Status{Status: "down", LastError: "up: join: control: request transport failed", StartRetry: &daemon.StartRetry{Attempt: 2}})
+	if !strings.Contains(out.String(), "retry:   start attempt 2 now (") {
+		t.Fatalf("due retry:\n%s", out.String())
+	}
+	out.Reset()
+	writeHumanStatus(&out, &daemon.Status{Status: "down", LastError: "up: join: control: forbidden"})
+	if strings.Contains(out.String(), "retry") {
+		t.Fatalf("a terminal failure was shown as retrying:\n%s", out.String())
+	}
+	var encoded bytes.Buffer
+	if err := writeJSONStatus(&encoded, &daemon.Status{Status: "down", LastError: "x", StartRetry: &daemon.StartRetry{Attempt: 4, InSec: 7}}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(encoded.String(), `"start_retry":{"attempt":4,"in_sec":7}`) {
+		t.Fatalf("JSON status lacks the pending retry: %s", encoded.String())
+	}
+	encoded.Reset()
+	if err := writeJSONStatus(&encoded, &daemon.Status{Status: "down", LastError: "x"}); err != nil || strings.Contains(encoded.String(), "start_retry") {
+		t.Fatalf("JSON status shows a retry that is not pending: %s", encoded.String())
+	}
+}

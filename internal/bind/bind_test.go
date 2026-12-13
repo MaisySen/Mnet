@@ -207,3 +207,24 @@ func itoa(i int) string {
 	}
 	return string(b)
 }
+
+// The network map supplies IPv4 endpoint literals. Parsed into the IPv4-mapped
+// IPv6 form they surface in device state and status as [::ffff:a.b.c.d]:port
+// while the same peer's roamed endpoint prints as a.b.c.d:port.
+func TestParseEndpointKeepsIPv4Form(t *testing.T) {
+	b := New()
+	ep, err := b.ParseEndpoint("198.51.100.7:41641")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ep.DstToString(); got != "198.51.100.7:41641" {
+		t.Fatalf("IPv4 endpoint rendered as %q", got)
+	}
+	if !ep.DstIP().Is4() {
+		t.Fatalf("IPv4 endpoint address kept as %v", ep.DstIP())
+	}
+	ep, err = b.ParseEndpoint("[2001:db8::7]:41641")
+	if err != nil || ep.DstToString() != "[2001:db8::7]:41641" {
+		t.Fatalf("IPv6 endpoint changed: %v %v", ep, err)
+	}
+}

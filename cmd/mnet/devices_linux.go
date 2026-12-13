@@ -63,6 +63,10 @@ func runDeviceWindow(parent context.Context, hc *http.Client, base string) error
 	if err = xproto.CreateGCChecked(c, gc, xproto.Drawable(w), xproto.GcForeground|xproto.GcBackground|xproto.GcFont, []uint32{0x1d1d1f, 0xf5f5f7, uint32(font)}).Check(); err != nil {
 		return err
 	}
+	frame, err := newNativeFrame(c, screen, w, 900, 500)
+	if err != nil {
+		return err
+	}
 	atom, err := xproto.InternAtom(c, false, 16, "WM_DELETE_WINDOW").Reply()
 	if err != nil {
 		return err
@@ -173,7 +177,7 @@ func runDeviceWindow(parent context.Context, hc *http.Client, base string) error
 		if er := xproto.ChangeGCChecked(c, gc, xproto.GcForeground, []uint32{0xf5f5f7}).Check(); er != nil {
 			return er
 		}
-		if er := xproto.PolyFillRectangleChecked(c, xproto.Drawable(w), gc, []xproto.Rectangle{{Width: 900, Height: 500}}).Check(); er != nil {
+		if er := xproto.PolyFillRectangleChecked(c, frame.drawable(), gc, []xproto.Rectangle{{Width: 900, Height: 500}}).Check(); er != nil {
 			return er
 		}
 		if er := xproto.ChangeGCChecked(c, gc, xproto.GcForeground|xproto.GcBackground, []uint32{0x1d1d1f, 0xf5f5f7}).Check(); er != nil {
@@ -182,12 +186,12 @@ func runDeviceWindow(parent context.Context, hc *http.Client, base string) error
 		lines, p := deviceSnapshotLines(st, page, sampled)
 		page = p
 		for n, line := range lines {
-			if er := xproto.ImageText8Checked(c, byte(len(line)), xproto.Drawable(w), gc, 20, int16(28+n*24), line).Check(); er != nil {
+			if er := xproto.ImageText8Checked(c, byte(len(line)), frame.drawable(), gc, 20, int16(28+n*24), line).Check(); er != nil {
 				return er
 			}
 		}
 		for n, line := range []string{message, "Tab: focus. Enter/Space: action. PageUp/Down,Home/End: page. R: refresh. Expiry30s; no polling.", "No server URL, approval link, key, remote endpoint or raw daemon error is displayed."} {
-			if er := xproto.ImageText8Checked(c, byte(len(line)), xproto.Drawable(w), gc, 20, int16(402+n*18), line).Check(); er != nil {
+			if er := xproto.ImageText8Checked(c, byte(len(line)), frame.drawable(), gc, 20, int16(402+n*18), line).Check(); er != nil {
 				return er
 			}
 		}
@@ -205,20 +209,24 @@ func runDeviceWindow(parent context.Context, hc *http.Client, base string) error
 			if er := xproto.ChangeGCChecked(c, gc, xproto.GcForeground, []uint32{background}).Check(); er != nil {
 				return er
 			}
-			if er := xproto.PolyFillRectangleChecked(c, xproto.Drawable(w), gc, []xproto.Rectangle{{X: button.x, Y: 448, Width: 200, Height: 44}}).Check(); er != nil {
+			if er := xproto.PolyFillRectangleChecked(c, frame.drawable(), gc, []xproto.Rectangle{{X: button.x, Y: 448, Width: 200, Height: 44}}).Check(); er != nil {
 				return er
 			}
 			if er := xproto.ChangeGCChecked(c, gc, xproto.GcForeground|xproto.GcBackground, []uint32{foreground, background}).Check(); er != nil {
 				return er
 			}
 			if controls.focus == index && available {
-				if er := xproto.PolyRectangleChecked(c, xproto.Drawable(w), gc, []xproto.Rectangle{{X: button.x + 3, Y: 451, Width: 193, Height: 37}, {X: button.x + 5, Y: 453, Width: 189, Height: 33}}).Check(); er != nil {
+				if er := xproto.PolyRectangleChecked(c, frame.drawable(), gc, []xproto.Rectangle{{X: button.x + 3, Y: 451, Width: 193, Height: 37}, {X: button.x + 5, Y: 453, Width: 189, Height: 33}}).Check(); er != nil {
 					return er
 				}
 			}
-			if er := xproto.ImageText8Checked(c, byte(len(button.label)), xproto.Drawable(w), gc, button.x+16, 476, button.label).Check(); er != nil {
+			if er := xproto.ImageText8Checked(c, byte(len(button.label)), frame.drawable(), gc, button.x+16, 476, button.label).Check(); er != nil {
 				return er
 			}
+		}
+		// Publish the picture before naming the state it shows.
+		if er := frame.publish(); er != nil {
+			return er
 		}
 		title := fmt.Sprintf("Mnet devices: read-only [%s] read%d page%d", phase, generation, page+1)
 		return xproto.ChangePropertyChecked(c, xproto.PropModeReplace, w, xproto.AtomWmName, xproto.AtomString, 8, uint32(len(title)), []byte(title)).Check()
