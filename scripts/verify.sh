@@ -161,7 +161,9 @@ device_step() {
         else
             other=$((other + 1))
         fi
-    done <"$LOG_DIR/adb-devices.txt"
+    done <<EOF
+$(tr -d '\r' <"$LOG_DIR/adb-devices.txt")
+EOF
     if [ "$ready" -ne 1 ]; then
         skip "$name" "need exactly one attached device in state \"device\"; adb shows $ready, and $other in another state"
         return 0

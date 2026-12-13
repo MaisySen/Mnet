@@ -203,6 +203,20 @@ has 'PASS     device:acceptance'
 [ "$(cat "$scratch/mark/device")" = R58M000001 ] || fail 'the attached serial was not passed as ANDROID_SERIAL'
 [ "$(cat "$scratch/mark/device-arguments")" = "$scratch/app.apk" ] || fail 'the app file was not passed to the acceptance script'
 
+# adb.exe on Windows ends each line with CR LF and adds a blank line.
+cat >"$scratch/bin/adb-windows" <<'SH'
+#!/bin/sh
+[ "$1" = devices ] || exit 64
+printf 'List of devices attached\r\nR58M000001\tdevice\r\n\r\n'
+SH
+chmod +x "$scratch/bin/adb-windows"
+rm -f "$scratch/mark/device"
+verify MNET_VERIFY_ADB="$scratch/bin/adb-windows" MNET_DEVICE_ACCEPTANCE="$scratch/acceptance.sh" \
+    MNET_DEVICE_APK="$scratch/app.apk" MARK="$scratch/mark" sh scripts/verify.sh --only device --device
+exits 0
+has 'PASS     device:acceptance'
+[ "$(cat "$scratch/mark/device")" = R58M000001 ] || fail 'with CR LF line ends the serial was not passed alone as ANDROID_SERIAL'
+
 # The runner's own options go before the app file.
 printf '%s\n' "$one" >"$scratch/adb-listing"
 verify MNET_VERIFY_ADB="$scratch/bin/adb" MNET_DEVICE_ACCEPTANCE="$scratch/acceptance.sh" \
