@@ -547,6 +547,24 @@ class Pieces(unittest.TestCase):
         self.assertTrue(cells[4].endswith('\033[30;107m'))
         self.assertTrue(cells[5].endswith('\033[97;40m'))
 
+    def test_without_sighup_the_other_stop_signals_still_end_the_run_through_its_cleanup(self):
+        # Windows has no SIGHUP. The journey must still start and still end through its cleanup.
+        import types
+        installed = {}
+        stand_in = types.SimpleNamespace(SIGINT=2, SIGTERM=15,
+                                         signal=lambda number, handler: installed.__setitem__(number, handler))
+        real = journey_module.signal
+        journey_module.signal = stand_in
+        try:
+            journey_module.stop_on_signals()
+        finally:
+            journey_module.signal = real
+        self.assertEqual(sorted(installed), [2, 15])
+        for handler in installed.values():
+            with self.assertRaises(KeyboardInterrupt):
+                handler(2, None)
+
+    @unittest.skipIf(os.name == 'nt', 'on Windows os.kill ends the process instead of sending it a signal')
     def test_a_stop_signal_ends_the_run_through_its_cleanup(self):
         import signal
         before = {number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
