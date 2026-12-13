@@ -194,18 +194,27 @@ bounds_of() { # fixed text that identifies one Mnet node; prints "left top right
         | sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p'
 }
 shown() { tr '>' '\n' < "$DUMP" | grep -qF -- "$1"; }
-window_size() { tr '>' '\n' < "$DUMP" | sed -n 's/.*<node .*bounds="\[0,0\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2/p' | sed -n '1p'; }
-# Input is sent only while a Mnet window is in front.
+# The window in front: the first node with an area, as "left top right bottom". It need not
+# start at 0,0: sideways, a phone starts it beside its camera cutout, and then the only node
+# at 0,0 can be an empty navigation bar background.
+window_bounds() {
+    tr '>' '\n' < "$DUMP" | sed -n 's/.*<node .*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p' \
+        | awk '$3 > $1 && $4 > $2 { print; exit }'
+}
+# Input is sent only while a Mnet window is in front, and only inside it.
 swipe() { # up|down
     ours || return 1
-    size=$(window_size)
-    [ -n "$size" ] || return 1
+    box=$(window_bounds)
+    [ -n "$box" ] || return 1
     # shellcheck disable=SC2086
-    set -- "$1" $size
+    set -- "$1" $box
+    x=$((($2 + $4) / 2))
+    high=$(($3 + ($5 - $3) / 4))
+    low=$(($3 + ($5 - $3) * 3 / 4))
     if [ "$1" = up ]; then
-        a shell input swipe $(($2 / 2)) $(($3 * 3 / 4)) $(($2 / 2)) $(($3 / 4)) 300 >/dev/null 2>&1
+        a shell input swipe "$x" "$low" "$x" "$high" 300 >/dev/null 2>&1
     else
-        a shell input swipe $(($2 / 2)) $(($3 / 4)) $(($2 / 2)) $(($3 * 3 / 4)) 300 >/dev/null 2>&1
+        a shell input swipe "$x" "$high" "$x" "$low" 300 >/dev/null 2>&1
     fi
     pause "$SETTLE"
 }

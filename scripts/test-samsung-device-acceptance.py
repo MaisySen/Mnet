@@ -37,6 +37,8 @@ def out(text=''):
     sys.stdout.write(text + '\n')
 PKG = 'au.fintex.mnet'
 W, H = (2340, 1080) if state['settings']['system:user_rotation'] == '1' else (1080, 2340)
+# Sideways, a phone with the camera cutout on that side starts the window beside it (a Galaxy A12s: 43 px).
+LEFT = 43 if state.get('side_cutout') and state['settings']['system:user_rotation'] == '1' else 0
 def node(text='', rid='', cls='android.widget.TextView', pkg=PKG, password=False, bounds=(0, 0, 10, 10), close=True):
     return ('<node index="0" text="%s" resource-id="%s" class="%s" package="%s" content-desc="" checkable="false" '
             'checked="false" clickable="true" enabled="true" focusable="true" focused="false" scrollable="false" '
@@ -84,8 +86,14 @@ def screen_nodes():
 def dump():
     nodes, package = screen_nodes()
     return ("<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\">"
-            + node(cls='android.widget.FrameLayout', pkg=package, bounds=(0, 0, W, H), close=False)
-            + ''.join(nodes) + '</node></hierarchy>')
+            + node(cls='android.widget.FrameLayout', pkg=package, bounds=(LEFT, 0, W, H), close=False)
+            + ''.join(nodes) + ''.join(beside_cutout(package)) + '</node></hierarchy>')
+def beside_cutout(package):
+    # As that phone dumps it: the bar backgrounds follow the page, and the navigation bar's is empty at 0,0.
+    if not LEFT:
+        return []
+    return [node('', 'android:id/statusBarBackground', 'android.view.View', pkg=package, bounds=(LEFT, 0, W, 45)),
+            node('', 'android:id/navigationBarBackground', 'android.view.View', pkg=package, bounds=(0, 0, 0, 0))]
 def tapped(x, y):
     import re
     nodes, package = screen_nodes()
@@ -159,8 +167,11 @@ def shell(cmd):
     if words[:2] == ['input', 'tap']:
         tap(int(words[2]), int(words[3])); save(); return
     if words[:2] == ['input', 'swipe']:
-        # A finger moving up reveals the lower part of the page.
-        state['scroll'] = 1 if int(words[5]) < int(words[3]) else 0; save(); return
+        # A finger moving up reveals the lower part of the page. A swipe that starts outside the window moves nothing.
+        x0, y0, x1, y1 = map(int, words[2:6])
+        if LEFT <= x0 < W and 0 <= y0 < H and y1 != y0:
+            state['scroll'] = 1 if y1 < y0 else 0
+        save(); return
     if words[:2] == ['input', 'keyevent']:
         back = {'privacy': 'home', 'invite-question': 'home', 'system-vpn': 'home', 'hosting': 'home', 'system-capture': 'hosting', 'home': 'launcher'}
         state['screen'] = back.get(state['screen'], state['screen']); state['scroll'] = 0; save(); return
@@ -395,6 +406,15 @@ class SamsungAcceptanceRunner(unittest.TestCase):
             self.assertIn(expected, info)
         self.assertNotIn('R58M12345AB', info + result.stdout, 'full device serial must not be recorded')
         self.assertTrue((self.out / '01-home.png').read_bytes().startswith(b'\x89PNG'))
+
+    def test_landscape_beside_a_side_cutout_is_still_scrolled(self):
+        # Sideways on a Galaxy A12s the window starts beside the camera cutout, and the only node at 0,0
+        # is an empty navigation bar background. Both physical runs failed here on the swipe, not the app.
+        result = self.run_runner(state={'side_cutout': True})
+        self.assertRegex(result.stdout, r'(?m)^PASS\s+rotation-landscape\b', result.stdout)
+        swipes = [call.split() for call in self.flat() if call.startswith('shell input swipe')]
+        self.assertTrue(swipes)
+        self.assertFalse([swipe for swipe in swipes if int(swipe[3]) < 43], swipes)
 
     def test_only_allowlisted_commands_reach_the_phone(self):
         self.run_runner()
