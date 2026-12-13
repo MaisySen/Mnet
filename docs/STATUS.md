@@ -4,12 +4,12 @@
 
 Updated 2026-12-13, Australia/Sydney. Source on `claude/cool-mayer-55h21g`, [pull request 3](https://github.com/MaisySen/Mnet/pull/3), not merged. Commits `694e48f`, `41004f9`, `7931f3a`, `d41cd84`, `d44c618` and `3855068`. Same phone and computer as the entry below.
 
-**What complete means in this entry.** The owner asked to complete the app. [Product scope](product-scope.md) puts the consumer release behind Multies sign-in, an authorization bridge, store distribution and signed iOS delivery; those live in other repositories or need a Mac and are not attempted here. For this repository the measure was: close or explain, with evidence, each open item of the entry below that this repository can reach; and have the Android app pass both phone scripts and both Android emulator workflows at the final commit. The items and what happened:
+**What complete means in this entry.** The owner asked to complete the app. [Product scope](product-scope.md) puts the consumer release behind Multies sign-in, an authorization bridge, store distribution and signed iOS delivery; those live in other repositories or need a Mac and are not attempted here. For this repository the measure was: close or explain, with evidence, each open item of the entry below that this repository can reach; have the rebuilt app pass both phone scripts (the connected script at the final commit; the script before joining on the build of `41004f9`, because later commits change only code that runs after a join and the emulator fixture); and have both Android emulator workflows pass at the final code. This definition is this entry's, not one the owner set. The items and what happened:
 
 1. **A peer that has just joined is reached at once where direct UDP does not work.** Fixed. The journey's tunnel step failed twice before; it passed in all three connected runs since.
 2. **The phone going back to the browser after a QR join.** Explained, not a defect of the app. No change.
 3. **`android/build.sh` in Git Bash on Windows.** Fixed. It now builds without wrappers.
-4. **Hosted results for the new commits.** On `3855068` all five `ci` jobs and both emulator workflows at both API levels passed.
+4. **Hosted results for the new commits.** On `3855068` all five `ci` jobs and the emulator workflow at both API levels passed. On `5071f11`, whose code is `3855068`'s, the emulator workflow passed at both API levels and control acceptance passed on API 36 and, on its second attempt, on API 34.
 
 **1. First contact over the relay (`694e48f`).** A new peer was sent only to its direct addresses for a 30-second probe window before the relay, so where no direct address answered nothing reached it for that time (41 seconds after join on this phone). A peer on the relay was also moved onto a direct address for each later probe window. Now a new peer starts on the relay, and its direct addresses are probed beside it: each probe is one WireGuard handshake, made with the device's own `CreateMessageInitiation` and sent by the bind straight to the address, while the peer's endpoint stays on the relay. WireGuard moves a peer to the address a handshake answer comes from, so an answer moves it to the direct path and silence costs nothing. A new peer has six seconds to finish its first handshake over the relay before a probe can replace it. Tests use two real WireGuard devices joined by an in-process relay: before the change nothing reached a new peer over the relay within five seconds; now it is reached at once, an unanswered probe leaves traffic flowing, and an answered one moves the peer to the direct path.
 
@@ -33,17 +33,19 @@ On the phone the tunnel step passed in connected runs 3, 4 and 5 below. The test
 | `android-control-acceptance` 49082476891 | `d41cd84` | Both API levels passed. API 34 had stopped at the same dial on `6c3eba1`, `00bb01e`, `41004f9` and `main`'s last run. |
 | `android-emulator` 49082479455 | `d41cd84` | API 34 passed. API 36: the main app's whole journey passed, the second app's first lookup was refused. |
 | `ci` 49082429011 | `d41cd84` | `kernel-vpn` and Windows passed; the next push ended the rest. |
-| `android-emulator` 49083095427 | `3855068` | Both API levels passed. |
+| `android-emulator` 49083095427 | `3855068` | Both API levels passed. API 34's DNS check passed here and on `d41cd84` without `9ce226d`, the fixture change the other branch made for it (the fixture asked before Android had announced the VPN); these are passing runs, not a fix. |
 | `ci` 49083096562 | `3855068` | All five jobs passed: `go`, `session-validation`, `kernel-vpn`, macOS and Windows. |
+| `android-emulator` 49084970338 | `5071f11` | Both API levels passed. |
+| `android-control-acceptance` 49084968185 | `5071f11` | API 36 passed. API 34 failed at `instrumentation-result` with no check passed: the instrumentation ended without reporting a stage, before Mnet's first page was checked. The job alone was run again (attempt 2) and passed. One failure and one pass do not say how often this happens. |
 
 **Phone runs in this round.** Before joining, with the APK built at `41004f9`. Later commits change engine path code that runs only after a join, and the emulator fixture.
-- Run 4: 12 PASS, 4 FAIL, 6 NOT-RUN. Not evidence: another tool on this computer opened a DOKO development app over Mnet through adb, and during `screen-invite-link` someone tapped Join on the test question; the phone's adb log shows no tap from any adb command.
+- Run 4: 12 PASS, 4 FAIL, 6 NOT-RUN. Not evidence: another tool on this computer opened a different app over Mnet through adb, and during `screen-invite-link` Join was tapped on the test question by something other than an adb command (the phone's adb log shows none); what tapped it is not known.
 - Run 5: 11 PASS, 4 FAIL, 7 NOT-RUN. Not evidence: "555555555555" was typed into Mnet's invite field by an input no adb command sent, and the following steps found the page in that state. Its `screen-invite-link` passed ("the link only asked, and Not now started nothing"), which shows the VPN request in run 4 came from that tap.
 - Run 6: 16 PASS, 0 FAIL, 6 NOT-RUN, `PASS device:acceptance`, with `MNET_ACCEPTANCE_SETTLE_SECONDS=4` for a phone kept busy by other tools.
 
 Connected, continuing the numbering of the entry below:
 
-| Step | Run 3 (`41004f9`) | Run 4 (`d41cd84`) | Run 5 (`3855068`) |
+| Step | Run 3 (`41004f9`) | Run 4 (`d41cd84`) | Run 5 (`3855068`, engine library built at `d41cd84`; the commits between change only the emulator fixture) |
 | --- | --- | --- | --- |
 | `install` | PASS | PASS | PASS |
 | `join` | PASS | PASS | PASS |
@@ -55,11 +57,11 @@ Connected, continuing the numbering of the entry below:
 | `clean-log` | PASS | PASS | PASS |
 | `cleanup` | PASS | PASS | PASS |
 
-**Tests.** On Linux (WSL, Go 1.26.12) every Go package passed at `41004f9`, and `internal/daemon` passed with the race detector at `41004f9` and `d41cd84`. The journey, acceptance, verify, workflow, fixture and build self-tests pass on Linux. On Windows three Go tests fail, all also at `e7e12b2`, before this round: `TestInviteCannotBeWrittenIntoAServiceDefinition` (`cmd/mnetd`) and `TestEndpointChangesFromOneDeviceAreRateLimited` (`internal/control`) every time, and `TestLocalAPIQueuedUpCannotRunAfterCompletedDown` (`internal/daemon`) now and then, in 2 of 400 runs before and 4 of 400 after.
+**Tests.** On Linux (WSL, Go 1.26.12) every Go package passed at `41004f9`, and `internal/daemon` passed with the race detector at `41004f9` and `d41cd84`. The journey, acceptance, verify, workflow, fixture and build self-tests pass on Linux. On Windows three Go tests fail, all also at `e7e12b2`, before this round: `TestInviteCannotBeWrittenIntoAServiceDefinition` (`cmd/mnetd`) and `TestEndpointChangesFromOneDeviceAreRateLimited` (`internal/control`) every time, and `TestLocalAPIQueuedUpCannotRunAfterCompletedDown` (`internal/daemon`) now and then: 2 of 550 repeated runs at `e7e12b2`, 7 of 550 with the change and once in a run of the whole package. That test does not reach the changed code.
 
-**Seen on this computer.** The phone was shared with other tools during this round: two Expo development servers, one for a DOKO app; a DeskPilot panel app that checks in over adb; and a second adb server on another port. The phone also dropped off adb once and came back when its cable was replugged. This computer's adb server listens on all network interfaces.
+**Seen on this computer.** Other tools on this computer used the same phone over adb during this round, and the phone dropped off adb once and came back when its cable was replugged.
 
-**Not established.** TLS, Wi-Fi or mobile data as the way to a server, a deployed server, a change of network and hours on battery, as in the entry below. No direct path between the phone and the test device was seen, so nothing here shows Mnet traffic crossing Wi-Fi.
+**Not established.** TLS, Wi-Fi or mobile data as the way to a server, a deployed server, a change of network and hours on battery, as in the entry below. No direct path between the phone and the test device was seen, so nothing here shows Mnet traffic crossing Wi-Fi. A probe made while WireGuard's own handshake for that peer is in flight replaces that handshake's state, so the handshake's answer is refused and WireGuard tries again five seconds later; nothing here tests that case.
 
 **Open.**
 - Outside this repository, per product scope: Multies sign-in and the authorization bridge, store distribution, signed iOS delivery. iOS has no leave action, and nothing here could build iOS.
@@ -82,7 +84,7 @@ Updated 2026-12-13, Australia/Sydney. Source on `claude/cool-mayer-55h21g`, [pul
 
 The tests of the two phone scripts cannot run on Windows, because their stand-in adb is a script Windows will not execute. They were run on Linux (WSL): 39 journey tests and 44 acceptance tests pass, as do `test-verify.sh` and `test-workflows.py`.
 
-**Before joining.** `MNET_DEVICE_OPTIONS="--replace-existing --vpn-wait 0 --hosting-wait 0" sh scripts/verify.sh --only device --device`, three times. Run 1 at `31d0dce`: 15 PASS, 1 FAIL (`rotation-landscape`), 6 NOT-RUN. During run 1 this computer's adb server was also reachable from the internet through an SSH tunnel started before this session, and an offline network device appeared in adb's list. The owner stopped the tunnel before run 2. Run 2 at `31d0dce`: the same 15, 1 and 6, the same failure. Run 3 at `8953253`: 16 PASS, no FAIL, 6 NOT-RUN, and `verify.sh` reported `PASS device:acceptance (283s)`. Each run restored the rotation and font scale and removed Mnet. Run 3, step by step:
+**Before joining.** `MNET_DEVICE_OPTIONS="--replace-existing --vpn-wait 0 --hosting-wait 0" sh scripts/verify.sh --only device --device`, three times. Run 1 at `31d0dce`: 15 PASS, 1 FAIL (`rotation-landscape`), 6 NOT-RUN. During run 1 another program on this computer was also connected to its adb, and an offline network device appeared in adb's list. The owner stopped that program before run 2. Run 2 at `31d0dce`: the same 15, 1 and 6, the same failure. Run 3 at `8953253`: 16 PASS, no FAIL, 6 NOT-RUN, and `verify.sh` reported `PASS device:acceptance (283s)`. Each run restored the rotation and font scale and removed Mnet. Run 3, step by step:
 
 | Step | Run 3 | Detail |
 | --- | --- | --- |
