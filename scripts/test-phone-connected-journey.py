@@ -56,9 +56,14 @@ if args[0] == 'uninstall':
     state['installed'] = False; state['foreground'] = []; state['addresses'] = []; save(); out('Success'); sys.exit(0)
 if args[0] == 'reverse':
     state['reverse'] = args[1] != '--remove'; save(); sys.exit(0)
-if args[0] != 'shell' or len(args) != 2:
+if args[0] != 'shell' or len(args) > 2:
     sys.exit('fake adb: unexpected ' + json.dumps(args))
-command = args[1]
+if len(args) == 2:
+    command = args[1]
+else:
+    # A command on standard input. Unlike an argument, a phone's adbd does not log it.
+    command = sys.stdin.read().strip()
+    state.setdefault('stdin', []).append(command); save()
 if command.startswith('getprop '):
     out(state['props'].get(command.split()[1], ''))
 elif command == 'pm list packages':
@@ -331,12 +336,14 @@ class Passing(Case):
         self.go()
         allowed = ('getprop ', 'pm list packages', 'date ', 'am start -W ', 'dumpsys ', 'ip -4 -o addr show', 'ifconfig',
                    'ping -c 3 ', 'toybox nc ', 'logcat -d')
+        typed = iter(self.state().get('stdin', []))
         for command in self.commands():
             command = command[2:]
             if command[0] == 'shell':
-                self.assertTrue(command[1].startswith(allowed), command)
+                text = command[1] if len(command) > 1 else next(typed)
+                self.assertTrue(text.startswith(allowed), command)
                 for forbidden in ('input ', 'settings put', 'pm clear', 'pm grant', 'screencap', 'uiautomator', 'su ', 'logcat -c'):
-                    self.assertNotIn(forbidden, command[1])
+                    self.assertNotIn(forbidden, text)
             else:
                 self.assertIn(command[0], ('install', 'uninstall', 'reverse'), command)
 
@@ -351,6 +358,15 @@ class Passing(Case):
         # The link that went to the phone carried the first key, in the form the invite page builds.
         self.assertEqual(self.state()['opened'],
                          ['mnet://invite?s=http%3A%2F%2F127.0.0.1%3A8080&n=home&k=' + KEY_ONE])
+
+    def test_no_key_is_put_on_adbs_command_line(self):
+        # A Galaxy A12s's adbd writes each command line it is given to the phone's log, so an invite link
+        # sent as an argument put this run's key in that log and failed clean-log. Both links go over adb here.
+        self.go(phone={'log_main': 'nothing of note'}, camera=False)
+        self.assertEqual(len(self.state()['opened']), 2)
+        arguments = self.log_path.read_text()
+        for key in (KEY_ONE, KEY_TWO):
+            self.assertNotIn(key, arguments)
 
     def test_without_the_camera_the_second_invite_is_opened_over_adb(self):
         results = self.go(camera=False)
@@ -492,7 +508,8 @@ class Failing(Case):
     def test_log_is_not_read_when_the_phones_time_is_unknown(self):
         results = self.go(phone={'time': 'Sat Dec 12 10:00:00 AEDT 2026'})
         self.assertEqual(results['clean-log'][0], 'NOT-RUN')
-        self.assertFalse([c for c in self.commands() if c[2] == 'shell' and c[3].startswith('logcat')])
+        shell = [c[3] for c in self.commands() if c[2] == 'shell' and len(c) > 3] + self.state().get('stdin', [])
+        self.assertFalse([text for text in shell if text.startswith('logcat')])
 
     def test_interrupted_run_still_cleans_up(self):
         results = self.go(person=('join', 'interrupt'))

@@ -66,10 +66,12 @@ class Phone:
     def __init__(self, adb, serial):
         self.adb, self.serial = str(adb), serial
 
-    def run(self, *args, timeout=30):
+    def run(self, *args, timeout=30, stdin=None):
+        """stdin, when given, is the command's standard input: unlike its arguments, a phone's adbd does not log it."""
+        feed = {'stdin': subprocess.DEVNULL} if stdin is None else {'input': stdin}
         try:
             value = subprocess.run([self.adb, '-s', self.serial, *map(str, args)], text=True, errors='replace',
-                                   stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+                                   capture_output=True, timeout=timeout, **feed)
         except (OSError, subprocess.TimeoutExpired):
             return 1, ''
         return value.returncode, (value.stdout + value.stderr).replace('\r', '')
@@ -413,7 +415,9 @@ class Journey:
     def open_link(self, link):
         if not re.fullmatch(r"mnet://invite\?[A-Za-z0-9%&=._~-]+", link):
             raise RuntimeError('refusing to send an invite link with unexpected characters to the phone')
-        code, text = self.phone.shell("am start -W -a android.intent.action.VIEW -d '%s' %s" % (link, PACKAGE))
+        # The link holds an invite key. Some phones' adbd log every command line they are given (a Galaxy
+        # A12s does), so the command goes to the phone's shell on standard input, never as an argument.
+        code, text = self.phone.run('shell', stdin="am start -W -a android.intent.action.VIEW -d '%s' %s\n" % (link, PACKAGE))
         return code == 0 and 'Error' not in text
 
     def joined(self, network):
