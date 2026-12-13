@@ -1,5 +1,73 @@
 # Mnet project status
 
+## Closing the Android app's open items, with the phone and both emulator workflows passing, pull request 3
+
+Updated 2026-12-13, Australia/Sydney. Source on `claude/cool-mayer-55h21g`, [pull request 3](https://github.com/MaisySen/Mnet/pull/3), not merged. Commits `694e48f`, `41004f9`, `7931f3a`, `d41cd84`, `d44c618` and `3855068`. Same phone and computer as the entry below.
+
+**What complete means in this entry.** The owner asked to complete the app. [Product scope](product-scope.md) puts the consumer release behind Multies sign-in, an authorization bridge, store distribution and signed iOS delivery; those live in other repositories or need a Mac and are not attempted here. For this repository the measure was: close or explain, with evidence, each open item of the entry below that this repository can reach; and have the Android app pass both phone scripts and both Android emulator workflows at the final commit. The items and what happened:
+
+1. **A peer that has just joined is reached at once where direct UDP does not work.** Fixed. The journey's tunnel step failed twice before; it passed in all three connected runs since.
+2. **The phone going back to the browser after a QR join.** Explained, not a defect of the app. No change.
+3. **`android/build.sh` in Git Bash on Windows.** Fixed. It now builds without wrappers.
+4. **Hosted results for the new commits.** On `3855068` all five `ci` jobs and both emulator workflows at both API levels passed.
+
+**1. First contact over the relay (`694e48f`).** A new peer was sent only to its direct addresses for a 30-second probe window before the relay, so where no direct address answered nothing reached it for that time (41 seconds after join on this phone). A peer on the relay was also moved onto a direct address for each later probe window. Now a new peer starts on the relay, and its direct addresses are probed beside it: each probe is one WireGuard handshake, made with the device's own `CreateMessageInitiation` and sent by the bind straight to the address, while the peer's endpoint stays on the relay. WireGuard moves a peer to the address a handshake answer comes from, so an answer moves it to the direct path and silence costs nothing. A new peer has six seconds to finish its first handshake over the relay before a probe can replace it. Tests use two real WireGuard devices joined by an in-process relay: before the change nothing reached a new peer over the relay within five seconds; now it is reached at once, an unanswered probe leaves traffic flowing, and an answered one moves the peer to the direct path.
+
+The hosted control acceptance run on `41004f9` then failed at both API levels at `prerequisite-admission-tcp-dial-failed`, where API 36 had passed before. When a relay peer's probe was answered through a NAT, the answering side learned the other's real address, an address no map carries; path selection then rewrote the endpoint with an advertised address that does not reach a device behind a NAT, and the fixture's 8-second dial ran out. `7931f3a` is `d888ff3` from `claude/vigilant-cannon-kih6qb`, brought here with `cherry-pick -x` after reading it: a write of the endpoints keeps a learned direct path with a recent handshake. `d41cd84` adds a test of this case, which failed on `41004f9`, and gives one of the brought tests the path tick a daemon takes within five seconds, because a new peer now starts on the relay.
+
+On the phone the tunnel step passed in connected runs 3, 4 and 5 below. The test device recorded the phone's connection 5.7 and 5.8 seconds after join in runs 3 and 4. The phone advertised one address, a public one; the test device advertised five (private, public and carrier-grade NAT). Whether any direct path between them was ever used was not observed.
+
+**2. The browser after a QR join.** In connected run 3 the phone's task list was read every two seconds through the QR step. Open in Mnet brought Mnet's own task to the front, not a page stacked in the browser's task. Seconds after the join, Mnet's task was gone and the browser was in front: the journey's cleanup uninstalls the test build right after `qr-join` passes, and an uninstalled app's task disappears. That is what the owner saw in runs 2 and 4.
+
+**3. `android/build.sh` in Git Bash (`41004f9`).** Where only the SDK's `d8.bat` and `apksigner.bat` exist, the build runs the jars they wrap with java. Python, already required, adds the dex and native libraries to the APK, since Git Bash has no zip. The javac source list holds relative paths, and a Windows-form `ANDROID_HOME` is converted when `cygpath` exists. `scripts/test-android-build.sh` runs the build against fake tools laid out that way; it failed on the old script and runs in the `ci` self-test step. On this computer the app was built at `41004f9` and `d41cd84` with `ANDROID_HOME` in Windows form, no zip and no wrappers, and the journey's own test builds were made the same way.
+
+**4. Also brought from `claude/vigilant-cannon-kih6qb`.** `d44c618` and `3855068` are `ca9332c` and `842a076`, read first. They change only the emulator fixture's second app: it records when Android blocks and unblocks its network, then waits up to ten seconds for Android's own report that it is not blocked before its one lookup. A refusal still fails the run. That branch traced the API 36 failure to Android 16 holding back a process it has just started. Its other commits were not brought.
+
+**Hosted runs.**
+
+| Run | Commit | Result |
+| --- | --- | --- |
+| `ci` 49080919003 | `41004f9` | `go`, `kernel-vpn`, macOS and Windows passed. `session-validation` failed in `native-viewer-validation.py`, "actual changed desktop did not reach native viewer", a check of the native viewer over a loopback address that does not use the mesh. A later push ended the run. |
+| `android-control-acceptance` 49081435584 | `41004f9` | Both API levels blocked at `prerequisite-admission-tcp-dial-failed`: item 1's regression. |
+| `android-emulator` 49081433142 | `41004f9` | API 34 `dns-validation-failed`, API 36 the second app's first lookup refused; both as in the entries below. |
+| `android-control-acceptance` 49082476891 | `d41cd84` | Both API levels passed. API 34 had stopped at the same dial on `6c3eba1`, `00bb01e`, `41004f9` and `main`'s last run. |
+| `android-emulator` 49082479455 | `d41cd84` | API 34 passed. API 36: the main app's whole journey passed, the second app's first lookup was refused. |
+| `ci` 49082429011 | `d41cd84` | `kernel-vpn` and Windows passed; the next push ended the rest. |
+| `android-emulator` 49083095427 | `3855068` | Both API levels passed. |
+| `ci` 49083096562 | `3855068` | All five jobs passed: `go`, `session-validation`, `kernel-vpn`, macOS and Windows. |
+
+**Phone runs in this round.** Before joining, with the APK built at `41004f9`. Later commits change engine path code that runs only after a join, and the emulator fixture.
+- Run 4: 12 PASS, 4 FAIL, 6 NOT-RUN. Not evidence: another tool on this computer opened a DOKO development app over Mnet through adb, and during `screen-invite-link` someone tapped Join on the test question; the phone's adb log shows no tap from any adb command.
+- Run 5: 11 PASS, 4 FAIL, 7 NOT-RUN. Not evidence: "555555555555" was typed into Mnet's invite field by an input no adb command sent, and the following steps found the page in that state. Its `screen-invite-link` passed ("the link only asked, and Not now started nothing"), which shows the VPN request in run 4 came from that tap.
+- Run 6: 16 PASS, 0 FAIL, 6 NOT-RUN, `PASS device:acceptance`, with `MNET_ACCEPTANCE_SETTLE_SECONDS=4` for a phone kept busy by other tools.
+
+Connected, continuing the numbering of the entry below:
+
+| Step | Run 3 (`41004f9`) | Run 4 (`d41cd84`) | Run 5 (`3855068`) |
+| --- | --- | --- | --- |
+| `install` | PASS | PASS | PASS |
+| `join` | PASS | PASS | PASS |
+| `tunnel` | PASS, 3 of 3 pings | PASS, 3 of 3 | PASS, 3 of 3 |
+| `share` | PASS | FAIL, "no screen sharing start was seen within 300 seconds": the owner opened View screen for the test device, Mnet's viewer, instead of Share this screen | PASS, a picture decoded, Stop sharing offered |
+| `leave` | PASS | PASS | PASS |
+| `qr-join` | PASS | PASS | PASS, camera, browser, Open in Mnet, Join |
+| `second-network` | NOT-RUN, the QR code had joined | NOT-RUN, same | NOT-RUN, same |
+| `clean-log` | PASS | PASS | PASS |
+| `cleanup` | PASS | PASS | PASS |
+
+**Tests.** On Linux (WSL, Go 1.26.12) every Go package passed at `41004f9`, and `internal/daemon` passed with the race detector at `41004f9` and `d41cd84`. The journey, acceptance, verify, workflow, fixture and build self-tests pass on Linux. On Windows three Go tests fail, all also at `e7e12b2`, before this round: `TestInviteCannotBeWrittenIntoAServiceDefinition` (`cmd/mnetd`) and `TestEndpointChangesFromOneDeviceAreRateLimited` (`internal/control`) every time, and `TestLocalAPIQueuedUpCannotRunAfterCompletedDown` (`internal/daemon`) now and then, in 2 of 400 runs before and 4 of 400 after.
+
+**Seen on this computer.** The phone was shared with other tools during this round: two Expo development servers, one for a DOKO app; a DeskPilot panel app that checks in over adb; and a second adb server on another port. The phone also dropped off adb once and came back when its cable was replugged. This computer's adb server listens on all network interfaces.
+
+**Not established.** TLS, Wi-Fi or mobile data as the way to a server, a deployed server, a change of network and hours on battery, as in the entry below. No direct path between the phone and the test device was seen, so nothing here shows Mnet traffic crossing Wi-Fi.
+
+**Open.**
+- Outside this repository, per product scope: Multies sign-in and the authorization bridge, store distribution, signed iOS delivery. iOS has no leave action, and nothing here could build iOS.
+- The pictures in `docs/ui/android` still predate the invite flow.
+- "View screen" in the device list and "Share this screen" on the same page were mistaken for each other once in a run.
+- `session-validation` failed once on `41004f9` in a check that does not use the mesh, and passed on `3855068`. One failure and one pass do not say whether that check is flaky.
+- The note below that the Advanced copy still mentions an ACL policy and exit nodes is out of date: the app source no longer has that copy.
+
 ## Both phone checks on a Samsung Galaxy A12s, pull request 3
 
 Updated 2026-12-13, Australia/Sydney. Source on `claude/cool-mayer-55h21g`, [pull request 3](https://github.com/MaisySen/Mnet/pull/3), not merged. This is the first physical phone for this pull request: a Samsung Galaxy A12s, model SM-A127F, Android 13 (SDK 33), One UI code 50100 (One UI 5.1), build TP1A.220624.014.A127FXXSDDXJ5, on USB to the owner's Windows 11 computer. The owner did the taps. A session on that computer ran everything else from Git Bash with the Windows `adb.exe`. The evidence directories stay on that computer and are not committed.
