@@ -270,6 +270,9 @@ func TestMapThatWithdrawsTheLearnedAddressReplacesIt(t *testing.T) {
 	if got := r.endpoint(t); got != r.real {
 		t.Fatalf("endpoint = %q, want %q", got, r.real)
 	}
+	// A new peer starts on the relay. Within one path tick a daemon sees the
+	// healthy direct path it was reached on and takes the peer off the relay.
+	r.d.selectPaths(r.d.stats(), time.Now())
 	moved := first
 	moved.Version++
 	moved.Peers = []netmap.Node{{PubKey: r.peer.pub, IPv4: r.peer.ip, Endpoints: []string{r.mapped}}}

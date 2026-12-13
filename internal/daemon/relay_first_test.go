@@ -194,6 +194,42 @@ func TestAnUnansweredProbeLeavesTheDataOnTheRelay(t *testing.T) {
 	}
 }
 
+func TestAPathLearnedFromAProbeIsNotReplacedByAnAdvertisedAddress(t *testing.T) {
+	// b reaches a only at the address a's packets come from, which b's map does
+	// not carry: a behind a NAT, such as an Android emulator. a's probe teaches b
+	// that address. The move off the relay must not replace it with the address
+	// a advertises, which may not reach a; the android-control-acceptance run on
+	// 41004f9 failed its TCP dial to the emulator at both API levels.
+	a, b := newRelayNode(t, "100.64.0.1"), newRelayNode(t, "100.64.0.2")
+	joinByRelay(a, b)
+	meet(a, b, listenAddress(b), deadAddress(t))
+	if !delivered(a, b, 5*time.Second) {
+		t.Fatal("relay setup failed")
+	}
+	afterTheHandshake()
+	later := time.Now().Add(firstContactWait + time.Second)
+	if !a.d.selectPaths(a.d.stats(), later) {
+		t.Fatal("no direct probe")
+	}
+	a.d.refreshPaths()
+	learned := listenAddress(a)
+	deadline := time.Now().Add(3 * time.Second)
+	for endpointOf(t, b, a.pub) != learned {
+		if time.Now().After(deadline) {
+			t.Fatalf("b did not learn a's address from the probe; it sends to %q", endpointOf(t, b, a.pub))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	b.d.selectPaths(b.d.stats(), later.Add(5*time.Second))
+	b.d.refreshPaths()
+	if got := endpointOf(t, b, a.pub); got != learned {
+		t.Fatalf("b's learned path to a was replaced by %q", got)
+	}
+	if !delivered(b, a, 3*time.Second) {
+		t.Fatal("b cannot reach a after moving off the relay")
+	}
+}
+
 func TestAProbeThatIsAnsweredMovesThePeerToTheDirectPath(t *testing.T) {
 	a, b := newRelayNode(t, "100.64.0.1"), newRelayNode(t, "100.64.0.2")
 	joinByRelay(a, b)
