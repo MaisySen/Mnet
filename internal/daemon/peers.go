@@ -44,7 +44,8 @@ type peerTrack struct {
 	onRelay       bool
 	lastSwitch    time.Time
 	lastDirectTry time.Time
-	probe         bool // one authenticated direct handshake after endpoint application
+	probe         bool      // one authenticated direct handshake after endpoint application
+	seen          time.Time // when this device first had the peer in a map
 }
 
 // applyMap writes the map into the WireGuard device.
@@ -95,6 +96,7 @@ func (d *Daemon) applyMapLocked(m *netmap.Map) {
 	}
 	d.peersMu.Unlock()
 	var probes []device.NoisePublicKey
+	var alongside []directProbe
 	endpointFilter := newEndpointRouteFilter(m.Peers)
 	for _, p := range m.Peers {
 		p.Endpoints = endpointFilter.safe(p.Endpoints)
@@ -105,7 +107,10 @@ func (d *Daemon) applyMapLocked(m *netmap.Map) {
 		d.peersMu.Lock()
 		st := d.peers[p.PubKey]
 		if st == nil {
-			st = &peerTrack{node: p}
+			// A new peer is reached over the relay at once. Its direct
+			// addresses are probed alongside (selectPaths), and it moves to
+			// one only when that address has answered.
+			st = &peerTrack{node: p, onRelay: true, seen: time.Now()}
 			d.peers[p.PubKey] = st
 		} else {
 			st.node = p
@@ -115,6 +120,11 @@ func (d *Daemon) applyMapLocked(m *netmap.Map) {
 			var key device.NoisePublicKey
 			copy(key[:], pub)
 			probes = append(probes, key)
+			st.probe = false
+		} else if st.probe && st.onRelay && len(st.node.Endpoints) > 0 {
+			var key device.NoisePublicKey
+			copy(key[:], pub)
+			alongside = append(alongside, directProbe{key: key, to: st.node.Endpoints[st.cycle%len(st.node.Endpoints)]})
 			st.probe = false
 		}
 		d.peersMu.Unlock()
@@ -141,6 +151,9 @@ func (d *Daemon) applyMapLocked(m *netmap.Map) {
 		if peer := d.dev.LookupPeer(key); peer != nil {
 			_ = peer.SendHandshakeInitiation(false)
 		}
+	}
+	for _, probe := range alongside {
+		d.probeDirect(probe)
 	}
 	d.peersMu.Lock()
 	for _, key := range removed {
@@ -736,9 +749,19 @@ func renderPeerStatuses(m *netmap.Map, stats map[string]*peerStats, now time.Tim
 	return out
 }
 
+// firstContactWait is how long a new peer is left to complete its first
+// handshake over the relay before a direct probe can replace it.
+const firstContactWait = 6 * time.Second
+
 // selectPaths opens a bounded 30-second direct-probe window, then backs
 // off for 90 seconds. Authenticated relay traffic can roam the WG endpoint
 // back while a probe is pending, so a healthy relay is not direct success.
+//
+// A peer on the relay keeps its data there during a window: each probe is
+// one handshake sent to a direct address (probeDirect), and WireGuard moves
+// the peer to that address only if it answers. A peer on a direct path that
+// has gone quiet is probed on that path, as before, and falls back to the
+// relay when the window ends.
 func (d *Daemon) selectPaths(stats map[string]*peerStats, now time.Time) bool {
 	changed := false
 	d.peersMu.Lock()
@@ -757,6 +780,26 @@ func (d *Daemon) selectPaths(stats map[string]*peerStats, now time.Time) bool {
 		if len(st.node.Endpoints) == 0 {
 			if !st.onRelay {
 				st.onRelay = true
+				st.lastSwitch = now
+				changed = true
+			}
+			continue
+		}
+		if st.onRelay {
+			// A new peer is first left to finish its first handshake over the
+			// relay, which a probe's handshake would replace.
+			if !st.seen.IsZero() && (s == nil || s.handshake <= 0) && now.Sub(st.seen) < firstContactWait {
+				continue
+			}
+			elapsed := now.Sub(st.lastDirectTry)
+			if st.lastDirectTry.IsZero() || elapsed > 90*time.Second {
+				st.probe = true
+				st.lastDirectTry = now
+				st.lastSwitch = now
+				changed = true
+			} else if elapsed <= 30*time.Second && now.Sub(st.lastSwitch) >= 5*time.Second {
+				st.cycle++
+				st.probe = true
 				st.lastSwitch = now
 				changed = true
 			}

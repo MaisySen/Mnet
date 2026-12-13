@@ -15,17 +15,27 @@ func TestHealthyRelayStillRetriesDirectCandidate(t *testing.T) {
 	st := &peerTrack{node: netmap.Node{PubKey: key, Endpoints: []string{"198.18.10.3:12345"}}, onRelay: true, lastSwitch: now.Add(-time.Minute)}
 	d := &Daemon{peers: map[string]*peerTrack{key: st}}
 	stats := map[string]*peerStats{key: {endpoint: bind.RelayPrefix + key, handshake: now.Unix()}}
-	if !d.selectPaths(stats, now) || st.onRelay {
+	if !d.selectPaths(stats, now) || !st.probe {
 		t.Fatal("healthy relay pinned peer forever despite available direct candidate")
+	}
+	if !st.onRelay {
+		t.Fatal("probing a direct candidate took the data off the relay")
 	}
 	if st.lastDirectTry != now || st.lastSwitch != now {
 		t.Fatal("direct retry did not record timing")
 	}
-	st.onRelay = true
-	if d.selectPaths(stats, now.Add(5*time.Second)) || !st.onRelay {
+	st.probe = false
+	if d.selectPaths(stats, now.Add(time.Second)) || st.probe {
 		t.Fatal("relay retry is not rate limited")
 	}
-	if !d.selectPaths(stats, now.Add(91*time.Second)) || st.onRelay {
+	if !d.selectPaths(stats, now.Add(5*time.Second)) || !st.probe || !st.onRelay {
+		t.Fatal("the window did not probe again five seconds later, from the relay")
+	}
+	st.probe = false
+	if d.selectPaths(stats, now.Add(36*time.Second)) || st.probe {
+		t.Fatal("probes continued after the 30-second window")
+	}
+	if !d.selectPaths(stats, now.Add(91*time.Second)) || !st.probe || !st.onRelay {
 		t.Fatal("relay did not retry after cooldown")
 	}
 }
@@ -90,7 +100,8 @@ func TestRelayRoamingDoesNotCountAsDirectProbeSuccess(t *testing.T) {
 	if d.selectPaths(stats, now.Add(60*time.Second)) {
 		t.Fatal("no cooldown after failed window")
 	}
-	if !d.selectPaths(stats, now.Add(91*time.Second)) || st.onRelay {
+	// Fallen back to the relay, the peer keeps its data there while the next window probes.
+	if !d.selectPaths(stats, now.Add(91*time.Second)) || !st.probe || !st.onRelay {
 		t.Fatal("next bounded probe window did not open")
 	}
 }
