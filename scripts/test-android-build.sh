@@ -1,10 +1,12 @@
 #!/bin/sh
-# Self-test of android/build.sh with fake Android tools laid out as Git Bash
-# on Windows has them: d8 and apksigner only as .bat files beside the jars
-# they run, no zip, and a javac that cannot open an absolute POSIX path named
-# in its @file. It checks that the build runs those jars with java, packs the
-# dex and native libraries into the APK without zip, and names its sources so
-# javac can open them. It compiles nothing and makes no real APK.
+# Self-test of android/build.sh and android/build-aab.sh with fake Android
+# tools laid out as Git Bash on Windows has them: d8 and apksigner only as
+# .bat files beside the jars they run, no zip, a javac that cannot open an
+# absolute POSIX path named in its @file, and a jarsigner that ends its lines
+# with CR LF. It checks that the builds run those jars with java, pack the dex
+# and native libraries without zip, name their sources so javac can open
+# them, and accept a signed bundle. It compiles nothing and makes no real
+# APK or bundle.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
@@ -22,6 +24,8 @@ fail() {
 repo=$scratch/repo
 mkdir -p "$repo/android" "$repo/scripts" "$scratch/bin"
 cp "$ROOT/android/build.sh" "$repo/android/build.sh"
+cp "$ROOT/android/build-aab.sh" "$repo/android/build-aab.sh"
+cp "$ROOT/scripts/verify-android-aab.sh" "$repo/scripts/verify-android-aab.sh"
 cp -R "$ROOT/android/app" "$repo/android/app"
 printf 'import sys\nsys.exit(0)\n' >"$repo/scripts/check-android-native-pages.py"
 
@@ -31,6 +35,7 @@ mkdir -p "$bt/lib" "$sdk/platforms/android-36"
 : >"$sdk/platforms/android-36/android.jar"
 : >"$bt/lib/d8.jar"
 : >"$bt/lib/apksigner.jar"
+: >"$sdk/bundletool.jar"
 printf '@echo off\r\n' >"$bt/d8.bat"
 printf '@echo off\r\n' >"$bt/apksigner.bat"
 
@@ -56,6 +61,7 @@ import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], 'w') as z:
     z.writestr('AndroidManifest.xml', 'manifest')
     z.writestr('resources.arsc', 'table')
+    z.writestr('resources.pb', 'proto table')
 PY
 fi
 SH
@@ -89,6 +95,15 @@ case "$*" in
     *"apksigner.jar verify"*)
         printf 'Signer #1 certificate DN: CN=test\n'
         ;;
+    *"bundletool.jar build-bundle"*)
+        for arg in "$@"; do
+            case $arg in
+                --modules=*) modules=${arg#--modules=} ;;
+                --output=*) out=${arg#--output=} ;;
+            esac
+        done
+        cp "$modules" "$out"
+        ;;
     *)
         exit 64
         ;;
@@ -121,6 +136,14 @@ mkdir -p "$out/au/fintex/mnet"
 printf 'class' >"$out/au/fintex/mnet/MainActivity.class"
 SH
 
+cat >"$scratch/bin/jarsigner" <<'SH'
+#!/bin/sh
+printf 'jarsigner %s\n' "$*" >>"$CALLS"
+case $1 in
+    -verify) printf 'jar verified.\r\n\r\nWarning: test signer\r\n' ;;
+esac
+SH
+
 cat >"$scratch/bin/keytool" <<'SH'
 #!/bin/sh
 while [ "$#" -gt 0 ]; do
@@ -136,7 +159,7 @@ printf 'zip: command not found\n' >&2
 exit 127
 SH
 
-chmod +x "$bt/aapt2" "$bt/zipalign" "$scratch/bin/java" "$scratch/bin/javac" "$scratch/bin/keytool" "$scratch/bin/zip"
+chmod +x "$bt/aapt2" "$bt/zipalign" "$scratch/bin/java" "$scratch/bin/javac" "$scratch/bin/jarsigner" "$scratch/bin/keytool" "$scratch/bin/zip"
 
 # The engine library: classes and one native library.
 python3 - "$scratch/mnet.aar" <<'PY'
@@ -166,4 +189,22 @@ missing = {'AndroidManifest.xml', 'resources.arsc', 'classes.dex', 'lib/arm64-v8
 sys.exit(1 if missing else 0)
 PY
 
-printf 'Android build with .bat-only d8 and apksigner, no zip and a Windows javac passed.\n'
+# The App Bundle, the same way.
+: >"$scratch/calls"
+status=0
+env PATH="$scratch/bin:$PATH" ANDROID_HOME="$sdk" CALLS="$scratch/calls" \
+    sh "$repo/android/build-aab.sh" "$scratch/mnet.aar" >"$scratch/out" 2>"$scratch/err" || status=$?
+[ "$status" -eq 0 ] || fail "the bundle build stopped with status $status"
+grep -q "^OK: .*/android/out-aab/mnet.aab$" "$scratch/out" || fail 'the bundle build did not report its bundle'
+grep -q "^java .*-cp $bt/lib/d8.jar com.android.tools.r8.D8 " "$scratch/calls" \
+    || fail 'the bundle build did not run d8 from its jar where only d8.bat exists'
+if grep -q '^zip ' "$scratch/calls"; then fail 'the bundle build needs zip'; fi
+grep -q '^jarsigner -keystore ' "$scratch/calls" || fail 'the bundle was not signed'
+python3 - "$repo/android/out-aab/mnet.aab" <<'PY' || fail 'the bundle module is not laid out as bundletool expects'
+import sys, zipfile
+names = set(zipfile.ZipFile(sys.argv[1]).namelist())
+want = {'manifest/AndroidManifest.xml', 'resources.pb', 'dex/classes.dex', 'lib/arm64-v8a/libgojni.so'}
+sys.exit(1 if (want - names) or 'AndroidManifest.xml' in names else 0)
+PY
+
+printf 'Android APK and App Bundle builds with .bat-only d8 and apksigner, no zip, a Windows javac and CR LF jarsigner passed.\n'
