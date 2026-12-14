@@ -5,8 +5,9 @@
 #
 # Usage: android/build-aab.sh [path/to/mnet.aar]
 #
-# Needs: go, gomobile + gobind in PATH, JDK 17, ANDROID_HOME set, and
-# bundletool.jar at $ANDROID_HOME/bundletool.jar.
+# Needs: go, gomobile + gobind in PATH, JDK 17, python3, ANDROID_HOME set,
+# and bundletool.jar at $ANDROID_HOME/bundletool.jar. Runs in Git Bash on
+# Windows too.
 # Release signing: set MNET_RELEASE_KEYSTORE and MNET_RELEASE_PASS_FILE
 # (defaults: ~/keystores/mnet-upload.keystore). Without them the bundle is
 # signed with the per-checkout debug key so the pipeline can be tested.
@@ -17,9 +18,18 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=$ROOT/android/app
 OUT=$ROOT/android/out-aab
 SDK=${ANDROID_HOME:?"set ANDROID_HOME"}
+# Git Bash on Windows turns a classpath into Windows form only when its parts
+# are POSIX paths, so a Windows-form ANDROID_HOME (C:\...) is converted first.
+if command -v cygpath >/dev/null 2>&1; then SDK=$(cygpath -u "$SDK"); fi
 BT=$SDK/build-tools/${MNET_ANDROID_BUILD_TOOLS:-36.0.0}
 AJAR=$SDK/platforms/android-${MNET_ANDROID_COMPILE_API:-36}/android.jar
 BUNDLETOOL=${BUNDLETOOL_JAR:-$SDK/bundletool.jar}
+
+# The SDK ships d8 as a shell script, and on Windows as a .bat file that sh
+# cannot run; there the jar it wraps is run as the .bat file does.
+d8() {
+    if [ -f "$BT/d8" ]; then "$BT/d8" "$@"; else java -Xmx1024M -Xss1m -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 "$@"; fi
+}
 
 AAR=${1:-$ROOT/mobile/mnet.aar}
 if [ ! -f "$AAR" ]; then
@@ -43,28 +53,39 @@ unzip -q -o "$AAR" -d "$OUT/aar"
     --java "$OUT/gen" \
     "$OUT/res.zip"
 
-# App Java plus the gomobile bindings.
-find "$APP/src/main/java" "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
-javac -source 11 -target 11 \
+# App Java plus the gomobile bindings. javac reads the source list itself, so
+# its paths are relative to where it runs: on Windows it cannot open /c/... paths.
+(cd "$ROOT" && find android/app/src/main/java android/out-aab/gen -name '*.java') > "$OUT/sources.txt"
+(cd "$ROOT" && javac -source 11 -target 11 \
     -cp "$AJAR:$OUT/aar/classes.jar" \
     -d "$OUT/classes" \
-    @"$OUT/sources.txt"
+    @android/out-aab/sources.txt)
 
-"$BT/d8" --min-api 24 --lib "$AJAR" --output "$OUT/dex" \
+d8 --min-api 24 --lib "$AJAR" --output "$OUT/dex" \
     $(find "$OUT/classes" -name '*.class') \
     "$OUT/aar/classes.jar"
 
 # Add dex and native libs into the base module zip, and move the proto
-# manifest under manifest/ where bundletool expects it.
-cd "$OUT"
-mkdir -p lib manifest
-cp -r aar/jni/* lib/
-unzip -q -o base.zip AndroidManifest.xml -d manifest-extract
-mv manifest-extract/AndroidManifest.xml manifest/AndroidManifest.xml
-zip -q -d base.zip AndroidManifest.xml
-zip -q base.zip manifest/AndroidManifest.xml dex/classes.dex
-zip -q -r base.zip lib
-cd "$ROOT"
+# manifest under manifest/ where bundletool expects it. Python rewrites the
+# module, as zip did: Git Bash on Windows has no zip.
+mkdir -p "$OUT/module/lib" "$OUT/module/dex"
+cp -r "$OUT/aar/jni/"* "$OUT/module/lib/"
+cp "$OUT/dex/classes.dex" "$OUT/module/dex/"
+python3 - "$OUT/base.zip" "$OUT/module" <<'PY'
+import os, sys, zipfile
+module, extra = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(module) as old:
+    entries = [(info, old.read(info)) for info in old.infolist()]
+with zipfile.ZipFile(module, 'w', zipfile.ZIP_DEFLATED) as new:
+    for info, data in entries:
+        name = 'manifest/AndroidManifest.xml' if info.filename == 'AndroidManifest.xml' else info.filename
+        new.writestr(name, data, compress_type=info.compress_type)
+    for top, dirs, files in os.walk(extra):
+        dirs.sort()
+        for name in sorted(files):
+            path = os.path.join(top, name)
+            new.write(path, os.path.relpath(path, extra).replace(os.sep, '/'))
+PY
 
 # Build the bundle. modules are module zips; base is the base module.
 java -jar "$BUNDLETOOL" build-bundle \
