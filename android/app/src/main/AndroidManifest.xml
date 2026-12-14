@@ -2,8 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
     package="au.fintex.mnet"
-    android:versionCode="15"
-    android:versionName="0.8.3-dev">
+    android:versionCode="16"
+    android:versionName="0.9.0-dev">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36" />
 
