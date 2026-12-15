@@ -46,6 +46,9 @@ type Status struct {
 	// Removed: this Multies-enrolled device is no longer known to the
 	// control plane. It will not rejoin by itself (ErrRemoved).
 	Removed bool `json:"removed,omitempty"`
+	// Paused: the control plane refuses this device for now (403), as it
+	// does while it cannot check Multies. The device keeps its place.
+	Paused bool `json:"paused,omitempty"`
 }
 
 // SelfStatus is this device as the network map names it.
@@ -107,6 +110,7 @@ func (d *Daemon) Status() *Status {
 		}
 	}
 	st.Removed = d.removed
+	st.Paused = d.paused && d.status != "down"
 	d.mu.Unlock()
 	st.DNSReady = d.dns != nil && d.dns.Ready()
 	if d.localDNS != nil {

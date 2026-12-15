@@ -212,3 +212,67 @@ func TestStatusNamesOwnersDevicesAndTheWorkspace(t *testing.T) {
 		t.Fatal("self reported for a map without owner fields")
 	}
 }
+
+// A 403 on the map is a pause while Multies cannot be checked (contract L.7):
+// the device keeps its credential and its place, and is never marked removed.
+func TestMultiesDeviceRefusedWith403IsPausedNotRemoved(t *testing.T) {
+	f := newMultiesFixture(t)
+	noPublicStun(t)
+	var refuse atomic.Bool
+	inner := f.ts.Config.Handler
+	f.ts.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if refuse.Load() && (r.URL.Path == "/api/map" || r.URL.Path == "/api/relay/ws") {
+			http.Error(w, `{"error":"Paused while Multies cannot be checked."}`, http.StatusForbidden)
+			return
+		}
+		inner.ServeHTTP(w, r)
+	})
+	d, err := New(Config{StateDir: f.dir, TUN: tuntest.NewChannelTUN().TUN()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if err := d.Up("", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	refuse.Store(true)
+	d.NetworkChanged()
+	waitStatus(t, d, "paused", func(st *Status) bool { return st.Paused })
+	if st := d.Status(); st.Removed || st.Status == "down" {
+		t.Fatalf("a paused device was marked removed or stopped: %+v", st)
+	}
+	refuse.Store(false)
+	d.NetworkChanged()
+	waitStatus(t, d, "resumed", func(st *Status) bool { return !st.Paused })
+	if d.State().NodeID != f.node || f.joins.Load() != 0 {
+		t.Fatal("the pause changed the identity or posted a join")
+	}
+}
+
+// A sleeping control server answers 503 while it starts. A Multies device
+// waits for it instead of failing or being marked removed.
+func TestMultiesDeviceStartWaitsForASleepingServer(t *testing.T) {
+	f := newMultiesFixture(t)
+	var asleep atomic.Int32
+	asleep.Store(2)
+	inner := f.ts.Config.Handler
+	f.ts.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/join/status" && asleep.Add(-1) >= 0 {
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, `{"error":"Mnet is starting. Try again in a moment."}`, http.StatusServiceUnavailable)
+			return
+		}
+		inner.ServeHTTP(w, r)
+	})
+	d, err := New(Config{StateDir: f.dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if _, err := d.Prepare("", "", "", ""); err != nil {
+		t.Fatalf("prepare against a waking server: %v", err)
+	}
+	if d.Status().Removed {
+		t.Fatal("a waking server made the device removed")
+	}
+}

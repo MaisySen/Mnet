@@ -401,6 +401,7 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 				continue
 			}
 			if errors.Is(err, controlclient.ErrForbidden) {
+				d.setPaused(true)
 				d.denyMap(&netmap.Map{})
 				waitContext(ctx, 2*time.Second)
 				continue
@@ -413,6 +414,7 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 			pause(ctx, changes, 2*time.Second)
 			continue
 		}
+		d.setPaused(false)
 		if m.Self.Approved {
 			d.clearErr(rejoinError) // authorized again, with or without a re-join
 			d.applyMap(m)
@@ -746,6 +748,7 @@ func (d *Daemon) relayLoop(ctx context.Context) {
 		}
 		if err != nil {
 			if errors.Is(err, controlclient.ErrForbidden) {
+				d.setPaused(true)
 				d.denyMap(&netmap.Map{})
 				waitContext(ctx, 3*time.Second)
 				continue

@@ -100,6 +100,10 @@ type Daemon struct {
 	// removed: the control plane no longer knows this Multies-enrolled
 	// device. Protected by mu; a new start clears it.
 	removed bool
+	// paused: the control plane answered 403 to the map or relay, as it does
+	// while it cannot check Multies (contract L.7). Not a removal: the device
+	// keeps its credential and asks again. Protected by mu.
+	paused bool
 
 	mapChanged  chan struct{} // wake local authorization-expiry guard
 	lastMap     *netmap.Map
@@ -515,6 +519,7 @@ func (d *Daemon) join(ctx context.Context, authKey string) error {
 	d.rejoinDenied = false // a new start may ask for approval again
 	d.mu.Lock()
 	d.removed = false
+	d.paused = false
 	multies := d.state.Enrollment == EnrollmentMulties
 	d.mu.Unlock()
 	if multies {
@@ -532,6 +537,15 @@ func (d *Daemon) checkMultiesLocked(ctx context.Context) error {
 	server, nodeID, token := d.state.Server, d.state.NodeID, d.state.NodeToken
 	d.mu.Unlock()
 	st, err := (&controlclient.Client{Base: server}).JoinStatus(ctx, nodeID, token)
+	// A control server that is asleep answers 503 or not at all for about a
+	// minute while it starts. Only an answer about this device decides.
+	for controlclient.Unreachable(err) && ctx.Err() == nil {
+		waitContext(ctx, askedWait(err, 3*time.Second))
+		if ctx.Err() != nil {
+			break
+		}
+		st, err = (&controlclient.Client{Base: server}).JoinStatus(ctx, nodeID, token)
+	}
 	if errors.Is(err, controlclient.ErrUnauthorized) || (err == nil && !st.Approved) {
 		d.markRemoved()
 		return fmt.Errorf("join: %w", ErrRemoved)
@@ -543,6 +557,14 @@ func (d *Daemon) checkMultiesLocked(ctx context.Context) error {
 	d.cc = &controlclient.Client{Base: server, NodeID: nodeID, Token: token}
 	d.mu.Unlock()
 	return nil
+}
+
+// setPaused records whether the control plane is refusing this device for
+// now, for Status.
+func (d *Daemon) setPaused(on bool) {
+	d.mu.Lock()
+	d.paused = on
+	d.mu.Unlock()
 }
 
 // markRemoved records that the control plane no longer knows this
