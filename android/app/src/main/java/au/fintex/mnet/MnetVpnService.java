@@ -28,6 +28,9 @@ public class MnetVpnService extends VpnService {
     public static final String ACTION_STATUS = "au.fintex.mnet.STATUS";
     public static final String EXTRA_STATUS = "status_json";
     public static final String EXTRA_ALWAYS_ON = "always_on";
+    // Pull to refresh: the engine replaces its connections to the server now,
+    // which fetches a fresh list of devices.
+    static final String ACTION_REFRESH = "refresh";
     static final String VPN_DISCLOSURE_KEY = "vpn_disclosure_v1";
     // Set once the engine has reported a state that only a device with an
     // identity on its network can reach. A first join the server refused
@@ -118,6 +121,13 @@ public class MnetVpnService extends VpnService {
             }
             stopMesh();
             return START_NOT_STICKY;
+        }
+        if (intent != null && ACTION_REFRESH.equals(intent.getAction())) {
+            Node current = node;
+            if (current != null) {
+                try { current.networkChanged(); } catch (RuntimeException ignored) { }
+            }
+            return running ? START_STICKY : START_NOT_STICKY;
         }
         if (running) {
             return START_STICKY;
@@ -493,9 +503,19 @@ public class MnetVpnService extends VpnService {
         return json;
     }
 
+    // A phone that joined through Multies and is no longer known to the server
+    // does not ask to join again by itself (internal/daemon ErrRemoved). The
+    // connection stops and the home page offers Join again.
+    static final String REMOVED_TEXT = "This phone was removed from its workspace. Open Mnet and tap Join again.";
+
+    private static String stillMember(String json) throws Exception {
+        if (new JSONObject(json).optBoolean("removed", false)) throw new Refusal("device-removed", REMOVED_TEXT);
+        return json;
+    }
+
     private void broadcastLoop(VpnWorkerGate.Ticket run, Node localNode) throws Exception {
         while (WORKERS.active(run)) {
-            if (!publishActive(run, null, checkedConnectionStatus(localNode.status()))) return;
+            if (!publishActive(run, null, stillMember(checkedConnectionStatus(localNode.status())))) return;
             try {
                 Thread.sleep(statusPollMillis);
             } catch (InterruptedException ignored) {
@@ -517,6 +537,11 @@ public class MnetVpnService extends VpnService {
         } catch (Exception unreadable) {
         }
         String state = st == null ? "" : st.optString("status");
+        if (st != null && ("device-removed".equals(st.optString("failure")) || st.optBoolean("removed", false))) {
+            // Kept, so a restarted app shows Join again instead of trying once more.
+            SharedPreferences prefs = getSharedPreferences("mnet", MODE_PRIVATE);
+            if (prefs.getBoolean("multies", false) && !prefs.getBoolean("removed", false)) prefs.edit().putBoolean("removed", true).apply();
+        }
         // Recorded before anyone hears the status: the home page reads it when "up" arrives.
         if ("up".equals(state) || "waiting-approval".equals(state) || "key-expired".equals(state)) {
             SharedPreferences prefs = getSharedPreferences("mnet", MODE_PRIVATE);

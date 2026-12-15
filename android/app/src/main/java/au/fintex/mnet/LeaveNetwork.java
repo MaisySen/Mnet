@@ -26,7 +26,8 @@ final class LeaveNetwork {
     // the notification question and the battery notes are about this phone and
     // Mnet. They are kept.
     private static final String[] FORGOTTEN = {"server", "network", "authkey", "name", "exitnode",
-            MnetVpnService.JOINED_KEY, "needs_invite"};
+            MnetVpnService.JOINED_KEY, "needs_invite", MultiesClient.MULTIES_KEY, MultiesClient.WORKSPACE_KEY,
+            MultiesClient.OWNER_KEY, MultiesClient.LABEL_KEY, MultiesClient.REMOVED_KEY, MultiesClient.OFF_KEY};
 
     // How long a stopping connection is waited for. Tests shorten it.
     static volatile long stopWaitMillis = 15_000;
