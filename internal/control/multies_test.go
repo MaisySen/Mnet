@@ -882,3 +882,15 @@ func sameKeys(m map[string]any, keys ...string) bool {
 	}
 	return true
 }
+
+func TestMultiesCodeUsedTwiceIsRefused(t *testing.T) {
+	fake := newFakeMulties(t)
+	s, st, _ := multiesServer(t, fake)
+	newFixtureDevice(t).enrollVia(t, s, fake, "fixture-code-0000000001", teamA)
+	thief := newFixtureDevice(t)
+	nonce, proof := thief.begin(t, s)
+	rec := serve(s, http.MethodPost, "/api/multies/enroll", thief.handoffBody(nonce, proof, "fixture-code-0000000001", teamA.workspaceID), nil)
+	if rec.Code != http.StatusForbidden || len(st.Snapshot().Nodes) != 1 {
+		t.Fatalf("second use of a code: %d %s", rec.Code, rec.Body)
+	}
+}

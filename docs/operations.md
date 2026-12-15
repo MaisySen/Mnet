@@ -8,6 +8,7 @@ Development only. These setup examples are not production certification. Check [
 | --- | --- |
 | Check what is actually shipped or verified | [Current status](STATUS.md) |
 | Add a device without typing a server, network or key | [Invite links](#invite-links) |
+| Let people in a Multies workspace add their devices | [Joining through Multies](#joining-through-multies) |
 | Run the control service or a node | [Control plane](#control-plane), [nodes](#nodes) |
 | Recover enrollment or inspect startup | [Saved enrollment](#incomplete-saved-enrollment), [save recovery](#enrollment-response-and-local-save-recovery), [readiness wait](#bounded-cli-readiness-wait), [private JSON status](#machine-readable-private-status) |
 | Set up read-only member sign-in | [OIDC setup](#sso-login-oidc), [account flow](#account-http-flow), [explicit grants](#operator-membership-management-verified-source) |
@@ -72,6 +73,33 @@ On Android the same thing is **Leave this network**, at the bottom of **View con
 On the server, `POST /api/leave` is authenticated like every other device call (the device's ID and token in the request headers, no body). It removes only the caller, wakes the other devices' map polls, and records `node_leave` with the device's name and ID in the audit log. A second call with the same credential is refused as unknown. One client address may make 20 such calls at once and 60 a minute; past that the answer is 429 with `Retry-After` and the device stays.
 
 Checked on Linux with the real kernel interface in disposable network namespaces on 2026-12-12: join, leave (the server listed no device, the interface and the saved identity were gone), join a second network with the same state directory as a new device with a different key, and leave with the server stopped. The Android flow also ran once by hand on an Android 14 emulator (join by invite, Leave this network, the server no longer listed the phone, join a second network), not on a phone.
+
+## Joining through Multies
+
+A person in a Multies workspace can add a device without an invite. On the phone they choose **Continue with Multies** and allow it on the Multies page, or they scan the QR code that **Add a device** shows in Multies. Multies tells this server who approved the device and for which workspace. The device joins that workspace's network and sees the other devices of the same workspace, with their owners' names. Devices of different workspaces never see each other.
+
+**Turning it on.** Start `mnet-control` with both of these:
+
+- `-multies-url https://multies.example`, or `MNET_MULTIES_URL`. It must be `https`. Plain `http` is accepted only for a Multies running on the same computer, for development.
+- The service secret in `MNET_MULTIES_SECRET`, or `-multies-secret`. Prefer the environment variable: a flag value can be read in the process list.
+
+With only one of them the feature stays off and startup says which one is missing. With an address that is not `https`, or a secret shorter than 16 characters or containing spaces, startup stops with the reason. Startup logs `multies: ON` and the Multies address; it never prints the secret, and neither does `-h`.
+
+**The service secret** is one random value that this server and Multies share. Multies keeps it as `MNET_SERVICE_SECRET`. This server sends it when it asks Multies about a device, and Multies sends it when it asks this server which devices are online or tells it that a device was removed. Use at least 32 random characters, keep it out of tickets and chat, and change it on both sides together. While the two sides disagree, new devices are told "Can't reach Multies right now" and the checks below fail.
+
+**What a device sends.** The app first asks `POST /api/multies/enroll/begin` with its public key and gets a one-use challenge that lasts two minutes. It then sends `POST /api/multies/enroll` with an answer only the holder of the private key can compute, plus what Multies gave it. This server checks the answer, asks Multies, and requires that Multies approved this exact device key. `GET /api/multies/config` tells the app whether the feature is on and where Multies is. Both enroll routes are limited per client address like `/api/join`.
+
+**The workspace network.** The first device of a workspace creates its network, named `ws-` and the workspace ID. Later devices of that workspace join the same network, found by the workspace ID. These networks take devices only through Multies: invites, auth keys and approval requests are refused for them. A device enrolled again with the same key keeps its name and address and gets a new device credential; the old one stops working.
+
+**Checks.** Every 60 seconds this server asks Multies about every device that joined through Multies, 200 at a time. A device Multies no longer allows (removed in Multies, member removed or disabled, workspace suspended) is removed at once: it gets no map, its relay connection is closed, and the other devices forget it on their next map. Multies can also tell this server directly (`POST /api/multies/revoked`), which removes the device without waiting for the next check.
+
+**When Multies is down.** A check that gets no usable answer (no connection, a timeout, HTTP 429 or any 5xx, a refused secret, a route that is not there) removes nothing. Devices keep working. If no check has succeeded for 15 minutes, every device that joined through Multies is paused: it gets no map, it cannot use the relay, and other devices stop listing it. They resume by themselves after the next successful check. After a restart the 15 minutes count from startup. Devices that joined with an invite are not affected. New devices cannot join through Multies while it is down; they are told "Can't reach Multies right now" and nothing is saved.
+
+**When a device leaves from the Mnet side.** When such a device leaves, an operator removes it on the dashboard, or its key expires, this server tells Multies in the background, up to three times over about a minute, so the device disappears from the Multies device list. If that fails, Multies notices the device is gone the next time it lists the workspace's devices. Removals that Multies asked for are not reported back. An operator's **Expire key** removes a Multies device at once, since it can come back only by joining through Multies again. A device's key lasts 180 days from its last enrollment; joining through Multies again renews it.
+
+**Dashboard and records.** The dashboard shows the owner of each such device and "joined with Multies", and the workspace name under its network. The audit log records `multies_enroll` (also refusals), `multies_revoked`, `multies_recheck_remove`, `multies_expired_remove`, `multies_hold`, `multies_resume`, failed `multies_left_notify` and failed `multies_service_auth`. `/admin/api/metrics` adds `multies_enabled`, `multies_paused` and counters for enrollments, removals, failed checks and left notices. Everything about these devices is kept in the same state file as other devices.
+
+**Removing an empty network.** An operator can remove a network that has no devices with **Remove network** in the Networks table under Advanced settings, or `POST /admin/api/networks/delete` with `{"network_id": "..."}`. Its auth keys, sign-in rule and membership grants go with it. A network that still has a device, approved or waiting, is refused with 409 and nothing changes.
 
 ## Staying connected
 
