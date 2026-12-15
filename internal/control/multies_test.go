@@ -565,14 +565,21 @@ func TestMultiesRecheckRemovesDevicesMultiesNoLongerAllows(t *testing.T) {
 	fake.denied[ids[deny.NodeID]] = true
 	fake.ownerSwap[ids[moved.NodeID]] = "user_fixture_9"
 	fake.mu.Unlock()
+	before := s.multies.lastOK
 	s.multiesRecheck(context.Background())
 	if code, _ := mapFor(t, s, keep.JoinResponse); code != 200 {
 		t.Fatalf("allowed device: %d", code)
 	}
-	for _, gone := range []enrolled{deny, moved} {
-		if code, _ := mapFor(t, s, gone.JoinResponse); code != http.StatusUnauthorized {
-			t.Fatalf("device Multies no longer allows: %d", code)
-		}
+	if code, _ := mapFor(t, s, deny.JoinResponse); code != http.StatusUnauthorized {
+		t.Fatalf("device Multies no longer allows: %d", code)
+	}
+	// Allowed under another owner is not a decision: nothing is removed and
+	// the round does not count as answered.
+	if code, _ := mapFor(t, s, moved.JoinResponse); code != 200 {
+		t.Fatalf("device allowed under another owner was removed: %d", code)
+	}
+	if s.metrics.MultiesChecksFailed != 1 || s.multies.lastOK != before {
+		t.Fatalf("disagreeing answer counted as a successful check (%d failures)", s.metrics.MultiesChecksFailed)
 	}
 	waitLeft(s)
 	if len(fake.leftCalls()) != 0 {

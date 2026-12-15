@@ -263,3 +263,30 @@ func TestStoreRefusesTwoNetworksForOneWorkspace(t *testing.T) {
 }
 
 var _ = time.Second
+
+// An expired Multies device cannot renew itself through /api/join, which
+// would hide it from the removal of expired devices and from Multies.
+func TestExpiredMultiesDeviceCannotRefreshThroughJoin(t *testing.T) {
+	fake := newFakeMulties(t)
+	s, st, _ := multiesServer(t, fake)
+	phone := newFixtureDevice(t)
+	got := phone.enrollVia(t, s, fake, "fixture-code-0000000001", teamA)
+	id := enrollmentIDs(st)[got.NodeID]
+	if err := st.ExpireNode(got.NodeID); err != nil {
+		t.Fatal(err)
+	}
+	network := st.Networks()[0]
+	if _, err := st.Join(netmap.JoinRequest{Network: network.Name, Name: "fixture-phone", PubKey: phone.pubKey, NodeID: got.NodeID, NodeToken: got.NodeToken}); err != ErrNotFound {
+		t.Fatalf("expired device refreshed itself: %v", err)
+	}
+	rec := serve(s, http.MethodPost, "/api/join", map[string]string{"network": network.Name, "name": "fixture-phone", "pubkey": phone.pubKey}, nodeHeadersFor(got.JoinResponse))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("join route: %d %s", rec.Code, rec.Body)
+	}
+	s.multiesRecheck(context.Background())
+	if _, err := st.AuthorizeNode(got.NodeID, got.NodeToken); err != ErrNotFound {
+		t.Fatalf("expired device kept: %v", err)
+	}
+	waitLeft(s)
+	onlyLeft(t, fake, id)
+}

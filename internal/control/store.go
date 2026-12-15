@@ -401,8 +401,10 @@ func (s *Store) Join(req netmap.JoinRequest) (*netmap.JoinResponse, error) {
 	// A Multies workspace network admits devices only through Multies,
 	// which keeps checking them. A device already there may refresh itself
 	// with its own credential; a new device, or any enrollment key, would
-	// put a device there that nothing re-checks.
-	if network.WorkspaceID != "" && (node == nil || req.AuthKey != "") {
+	// put a device there that nothing re-checks. An expired device comes
+	// back only by enrolling again: a refresh would renew its expiry
+	// without approval and hide it from the removal of expired devices.
+	if network.WorkspaceID != "" && (node == nil || req.AuthKey != "" || node.KeyExpired()) {
 		return nil, ErrNotFound
 	}
 	var previousNode netmap.Node

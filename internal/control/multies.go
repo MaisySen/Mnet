@@ -495,10 +495,11 @@ func (s *Server) RunMultiesRecheck(ctx context.Context, every time.Duration) {
 // multiesRecheck is one round. Devices whose key expired are removed and
 // Multies is told they left. Every other Multies-enrolled device is asked
 // about in batches of MaxCheckBatch; one is removed only when a 2xx answer
-// says it is not allowed, or names another owner or workspace than the one
-// it enrolled with. A batch that gets no usable answer removes nothing. When
-// no round has reached Multies for every device for MultiesOutageLimit,
-// these devices are paused until one does.
+// explicitly says it is not allowed. A batch that gets no usable answer, or
+// says allowed for another owner or workspace than the device enrolled
+// with, removes nothing and counts as unanswered. When no round has had
+// every batch answered for MultiesOutageLimit, these devices are paused
+// until one does.
 func (s *Server) multiesRecheck(ctx context.Context) {
 	b := s.multies
 	b.checking.Lock()
@@ -526,14 +527,26 @@ func (s *Server) multiesRecheck(ctx context.Context) {
 			log.Printf("multies check: %v", err)
 			continue
 		}
+		unexpected := false
 		for _, id := range batch {
 			result := results[id]
+			if !result.Allowed {
+				deny = append(deny, id)
+				continue
+			}
 			for _, t := range byEnrollment[id] {
-				if !result.Allowed || result.UserID != t.OwnerID || result.WorkspaceID != t.WorkspaceID || result.Role == "guest" {
-					deny = append(deny, id)
-					break
+				if result.UserID != t.OwnerID || result.WorkspaceID != t.WorkspaceID {
+					unexpected = true
 				}
 			}
+		}
+		if unexpected {
+			// Allowed, but for another owner or workspace than the device
+			// enrolled with. Not a decision to act on: the batch counts as
+			// unanswered, so a lasting disagreement ends in the pause.
+			reached = false
+			s.metrics.bump(&s.metrics.MultiesChecksFailed)
+			log.Printf("multies check: an allowed enrollment names another owner or workspace than it enrolled with")
 		}
 	}
 	if len(deny) > 0 {
