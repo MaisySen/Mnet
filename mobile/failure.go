@@ -8,6 +8,7 @@ import (
 	"regexp"
 
 	"fintex.au/mnet/internal/controlclient"
+	"fintex.au/mnet/internal/daemon"
 )
 
 // Failure codes say why Prepare, Start or StartFlow last failed. The phone
@@ -25,7 +26,11 @@ const (
 	FailureServerError       = "server-error"
 	FailureRequestRejected   = "request-rejected"
 	FailureCanceled          = "canceled"
-	FailureOther             = "other"
+	// FailureDeviceRemoved: a phone that joined through Multies is no longer
+	// known to the control server (removed, or the server lost its state).
+	// It does not rejoin by itself; the app offers Join again.
+	FailureDeviceRemoved = "device-removed"
+	FailureOther         = "other"
 )
 
 // The engine returns these two without a typed value. failure_test.go runs
@@ -43,6 +48,8 @@ func failureCode(err error, keyed bool) string {
 	var address *url.Error
 	var network net.Error
 	switch {
+	case errors.Is(err, daemon.ErrRemoved):
+		return FailureDeviceRemoved
 	case errors.Is(err, context.Canceled):
 		return FailureCanceled
 	case errors.Is(err, context.DeadlineExceeded):
