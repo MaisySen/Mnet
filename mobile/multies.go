@@ -50,8 +50,10 @@ const (
 	// cannot be reached.
 	MultiesUnreachable = "unreachable"
 	// MultiesDown: the control server could not reach Multies (503), or was
-	// busy or failing. Trying again later can work.
+	// failing. Trying again later can work.
 	MultiesDown = "multies-unreachable"
+	// MultiesBusy: the control server asked the phone to slow down (429).
+	MultiesBusy = "busy"
 	// MultiesOff: this control server does not offer Multies sign-in.
 	MultiesOff = "not-enabled"
 	// MultiesDeclined: the person did not allow it on the Multies page.
@@ -90,8 +92,46 @@ const (
 // arriving twice cannot be used twice.
 var multiesMu sync.Mutex
 
-// multiesHTTP is replaced by tests.
-var multiesHTTP *http.Client
+// multiesHTTP is replaced by tests. Its limit is above the 90 seconds a
+// sleeping control server may take to wake (wake).
+var multiesHTTP = &http.Client{Timeout: 100 * time.Second}
+
+// The first call of an enrollment wakes the control server, whose host
+// sleeps when idle and takes about a minute to start (contract section H).
+// One retry, after the wait the server asked for, bounded.
+var (
+	wakeLimit    = 90 * time.Second
+	wakePauseMax = 10 * time.Second
+)
+
+// wake asks the control server for its Multies configuration, waiting for
+// it to start if it was asleep, and says whether sign-in is offered.
+func wake(control string) (*controlclient.MultiesConfig, error) {
+	var cfg *controlclient.MultiesConfig
+	var err error
+	for try := 0; try < 2; try++ {
+		if try > 0 {
+			pause := controlclient.RetryAfter(err)
+			if pause <= 0 {
+				pause = 2 * time.Second
+			}
+			if pause > wakePauseMax {
+				pause = wakePauseMax
+			}
+			time.Sleep(pause)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), wakeLimit)
+		cfg, err = client(control).MultiesConfig(ctx)
+		cancel()
+		if err == nil || !controlclient.Unreachable(err) {
+			break
+		}
+	}
+	if err != nil {
+		return nil, classify(err)
+	}
+	return cfg, nil
+}
 
 type multiesError struct{ kind, sentence string }
 
@@ -134,7 +174,9 @@ func classify(err error) error {
 		return &multiesError{kind: MultiesRefused, sentence: controlclient.Reason(err)}
 	case status == http.StatusNotFound:
 		return failKind(MultiesOff)
-	case status == http.StatusTooManyRequests || status >= 500:
+	case status == http.StatusTooManyRequests:
+		return failKind(MultiesBusy)
+	case status >= 500:
 		return failKind(MultiesDown)
 	case status >= 400:
 		return &multiesError{kind: MultiesRefused, sentence: controlclient.Reason(err)}
@@ -157,11 +199,9 @@ func MultiesConfig(controlURL string) (string, error) {
 	if _, err := baseURL(controlURL, true); err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	cfg, err := client(controlURL).MultiesConfig(ctx)
+	cfg, err := wake(controlURL)
 	if err != nil {
-		return "", classify(err)
+		return "", err
 	}
 	if cfg.Enabled {
 		if _, err := baseURL(cfg.MultiesURL, false); err != nil {
@@ -486,7 +526,8 @@ func MultiesCompleteSignIn(stateDir, callbackURL string) (string, error) {
 		}
 		return "", failKind(MultiesDown)
 	}
-	if !token(code, 1, 512) || !token(workspace, 1, 128) {
+	// The control server takes codes of 16 to 512 such characters.
+	if !token(code, 16, 512) || !token(workspace, 1, 128) {
 		return "", failKind(MultiesBadLink)
 	}
 	a.Code, a.WorkspaceID = code, workspace
@@ -544,8 +585,8 @@ func MultiesAddCode(link string) string {
 	if q == nil || len(q) != 1 {
 		return ""
 	}
-	code, ok := single(q, "c", 256)
-	if !ok || !token(code, 8, 256) {
+	code, ok := single(q, "c", 512)
+	if !ok || !token(code, 16, 512) {
 		return ""
 	}
 	return code
@@ -606,9 +647,19 @@ func decodeURLBytes(s string) ([]byte, error) {
 // first map and saves the credential. stateDir must not be in use by a
 // running node.
 func enroll(stateDir string, st *daemon.State, control, name, shown string, handoff *controlclient.MultiesHandoff, addCode string) (string, error) {
+	// First, the call that wakes a sleeping control server.
+	cfg, err := wake(control)
+	if err != nil {
+		return "", err
+	}
+	if !cfg.Enabled {
+		return "", failKind(MultiesOff)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	cc := client(control)
+	// A new challenge every time: the server uses a nonce up once a proof
+	// passes, so a retry after a 503 cannot reuse the last one.
 	begin, err := cc.MultiesEnrollBegin(ctx, st.PublicKey)
 	if err != nil {
 		return "", classify(err)

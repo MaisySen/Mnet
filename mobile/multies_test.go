@@ -37,6 +37,8 @@ type fakeControl struct {
 	enrollStatus int    // non-zero: answer enroll with this status
 	enrollReason string // and this sentence
 	mapFails     int    // answer this many map requests with 500 first
+	asleep       int    // answer this many config requests with 503 first
+	configCalls  int
 
 	begun     map[string][2][]byte // pubkey -> server private key, nonce
 	codes     map[string]bool      // handoff codes Multies would still accept
@@ -48,10 +50,11 @@ type fakeControl struct {
 
 func newFakeControl(t *testing.T) *fakeControl {
 	f := &fakeControl{t: t, enabled: true, multiesURL: "https://multies.example", begun: map[string][2][]byte{},
-		codes: map[string]bool{"code-1": true}, addCodes: map[string]bool{"ADDCODE-12345": true}}
+		codes: map[string]bool{"code-1-0123456789": true}, addCodes: map[string]bool{"ADDCODE-1234567890": true}}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.srv.Close)
-	t.Cleanup(func() { multiesHTTP = nil })
+	saved := multiesHTTP
+	t.Cleanup(func() { multiesHTTP = saved })
 	return f
 }
 
@@ -66,8 +69,16 @@ func (f *fakeControl) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case "/api/multies/config":
+		f.configCalls++
 		if f.configStatus != 0 {
 			fail(f.configStatus, "nope")
+			return
+		}
+		if f.asleep > 0 {
+			// A host that is still starting answers 503 with a wait.
+			f.asleep--
+			w.Header().Set("Retry-After", "1")
+			fail(503, "Mnet is starting. Try again in a moment.")
 			return
 		}
 		fmt.Fprintf(w, `{"enabled":%v,"multies_url":%q}`, f.enabled, f.multiesURL)
@@ -85,10 +96,6 @@ func (f *fakeControl) serve(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		json.NewDecoder(r.Body).Decode(&body)
 		f.enrolled = append(f.enrolled, body)
-		if f.enrollStatus != 0 {
-			fail(f.enrollStatus, f.enrollReason)
-			return
-		}
 		pubKey, _ := body["pubkey"].(string)
 		begun, ok := f.begun[pubKey]
 		delete(f.begun, pubKey)
@@ -103,6 +110,12 @@ func (f *fakeControl) serve(w http.ResponseWriter, r *http.Request) {
 		f.lastProof, _ = body["proof"].(string)
 		if !hmac.Equal([]byte(b64url(mac.Sum(nil))), []byte(f.lastProof)) {
 			fail(403, "This device could not prove its key.")
+			return
+		}
+		// The nonce is used up once the proof passes (contract L.6), so
+		// anything after this, a 503 included, needs a new begin.
+		if f.enrollStatus != 0 {
+			fail(f.enrollStatus, f.enrollReason)
 			return
 		}
 		handoff, _ := body["handoff"].(map[string]any)
@@ -196,6 +209,10 @@ func TestMultiesConfigOffersSignInOnlyForAUsableMulties(t *testing.T) {
 	if _, err = MultiesConfig(f.srv.URL); kind(err) != MultiesDown {
 		t.Fatalf("503 config err = %v", err)
 	}
+	f.configStatus = 429
+	if _, err = MultiesConfig(f.srv.URL); kind(err) != MultiesBusy {
+		t.Fatalf("429 config err = %v", err)
+	}
 	f.srv.Close()
 	if _, err = MultiesConfig(f.srv.URL); kind(err) != MultiesUnreachable {
 		t.Fatalf("closed server err = %v; want unreachable", err)
@@ -255,7 +272,7 @@ func TestSignInCompletesAndSavesTheCredentialWhereAnInviteJoinWould(t *testing.T
 	f := newFakeControl(t)
 	dir := t.TempDir()
 	q := signIn(t, f, dir)
-	out, err := MultiesCompleteSignIn(dir, callback(q.Get("state"), "code-1"))
+	out, err := MultiesCompleteSignIn(dir, callback(q.Get("state"), "code-1-0123456789"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +305,7 @@ func TestSignInCompletesAndSavesTheCredentialWhereAnInviteJoinWould(t *testing.T
 	}
 
 	// The same answer again changes nothing.
-	if _, err := MultiesCompleteSignIn(dir, callback(q.Get("state"), "code-1")); kind(err) != MultiesNoAttempt {
+	if _, err := MultiesCompleteSignIn(dir, callback(q.Get("state"), "code-1-0123456789")); kind(err) != MultiesNoAttempt {
 		t.Fatalf("replayed callback err = %v; want no-attempt", err)
 	}
 	if again, _ := daemon.LoadState(dir); again.NodeID != "node-1" || len(f.enrolled) != 1 {
@@ -316,7 +333,7 @@ func TestSignInSurvivesTheAppBeingEndedWhileTheBrowserIsOpen(t *testing.T) {
 	if err := os.WriteFile(attemptPath(dir), saved, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := MultiesCompleteSignIn(dir, callback(q.Get("state"), "code-1")); err != nil {
+	if _, err := MultiesCompleteSignIn(dir, callback(q.Get("state"), "code-1-0123456789")); err != nil {
 		t.Fatalf("resumed sign-in: %v", err)
 	}
 }
@@ -326,14 +343,14 @@ func TestAnswerForAnotherSignInIsRefusedAndTheWaitingOneStays(t *testing.T) {
 	dir := t.TempDir()
 	q := signIn(t, f, dir)
 	for _, state := range []string{"wrong-state", q.Get("state") + "x", strings.ToUpper(q.Get("state"))} {
-		if _, err := MultiesCompleteSignIn(dir, callback(state, "code-1")); kind(err) != MultiesWrongState {
+		if _, err := MultiesCompleteSignIn(dir, callback(state, "code-1-0123456789")); kind(err) != MultiesWrongState {
 			t.Fatalf("state %q err = %v", state, err)
 		}
 	}
 	if len(f.enrolled) != 0 || !MultiesPendingSignIn(dir) {
 		t.Fatal("a wrong state enrolled or cancelled the sign-in")
 	}
-	if _, err := MultiesCompleteSignIn(dir, callback(q.Get("state"), "code-1")); err != nil {
+	if _, err := MultiesCompleteSignIn(dir, callback(q.Get("state"), "code-1-0123456789")); err != nil {
 		t.Fatalf("the right answer after a wrong one: %v", err)
 	}
 }
@@ -396,7 +413,7 @@ func TestMultiesUnreachableKeepsTheAnswerForTryAgain(t *testing.T) {
 	dir := t.TempDir()
 	q := signIn(t, f, dir)
 	f.enrollStatus, f.enrollReason = 503, "Multies cannot be reached"
-	_, err := MultiesCompleteSignIn(dir, callback(q.Get("state"), "code-1"))
+	_, err := MultiesCompleteSignIn(dir, callback(q.Get("state"), "code-1-0123456789"))
 	if kind(err) != MultiesDown {
 		t.Fatalf("503 err = %v; want multies-unreachable", err)
 	}
@@ -404,7 +421,7 @@ func TestMultiesUnreachableKeepsTheAnswerForTryAgain(t *testing.T) {
 		t.Fatal("the answer was lost on a 503")
 	}
 	// The browser firing the same answer again is a replay, not a retry.
-	if _, err := MultiesCompleteSignIn(dir, callback(q.Get("state"), "code-1")); kind(err) != MultiesReplayed {
+	if _, err := MultiesCompleteSignIn(dir, callback(q.Get("state"), "code-1-0123456789")); kind(err) != MultiesReplayed {
 		t.Fatalf("second callback err = %v; want replayed", err)
 	}
 	f.enrollStatus = 0
@@ -424,7 +441,7 @@ func TestRefusedEnrollmentKeepsOnlyTheServersSentence(t *testing.T) {
 	dir := t.TempDir()
 	q := signIn(t, f, dir)
 	f.enrollStatus, f.enrollReason = 403, "You no longer have access to this workspace."
-	_, err := MultiesCompleteSignIn(dir, callback(q.Get("state"), "code-1"))
+	_, err := MultiesCompleteSignIn(dir, callback(q.Get("state"), "code-1-0123456789"))
 	if kind(err) != MultiesRefused || err.Error() != "refused: You no longer have access to this workspace." {
 		t.Fatalf("refused err = %v", err)
 	}
@@ -433,16 +450,16 @@ func TestRefusedEnrollmentKeepsOnlyTheServersSentence(t *testing.T) {
 	}
 	// A sentence that repeats the code is not kept.
 	q = signIn(t, f, dir)
-	f.codes["code-2"] = true
-	f.enrollReason = "code code-2 is bad"
-	_, err = MultiesCompleteSignIn(dir, callback(q.Get("state"), "code-2"))
+	f.codes["code-2-0123456789"] = true
+	f.enrollReason = "code code-2-0123456789 is bad"
+	_, err = MultiesCompleteSignIn(dir, callback(q.Get("state"), "code-2-0123456789"))
 	if err.Error() != "refused" {
 		t.Fatalf("err repeating the code = %q", err)
 	}
 	// Unreachable control: no reply at all.
 	q = signIn(t, f, dir)
 	f.srv.Close()
-	_, err = MultiesCompleteSignIn(dir, callback(q.Get("state"), "code-3"))
+	_, err = MultiesCompleteSignIn(dir, callback(q.Get("state"), "code-3-0123456789"))
 	if kind(err) != MultiesUnreachable {
 		t.Fatalf("closed control err = %v", err)
 	}
@@ -460,7 +477,7 @@ func TestExpiredSignInCannotFinish(t *testing.T) {
 	if MultiesPendingSignIn(dir) {
 		t.Fatal("an expired sign-in is pending")
 	}
-	if _, err := MultiesCompleteSignIn(dir, callback(q.Get("state"), "code-1")); kind(err) != MultiesExpired {
+	if _, err := MultiesCompleteSignIn(dir, callback(q.Get("state"), "code-1-0123456789")); kind(err) != MultiesExpired {
 		t.Fatalf("expired err = %v", err)
 	}
 	if len(f.enrolled) != 0 {
@@ -473,7 +490,7 @@ func TestSignInForAKeyThePhoneNoLongerHoldsIsDropped(t *testing.T) {
 	dir := t.TempDir()
 	q := signIn(t, f, dir)
 	os.Remove(dir + "/state.json") // the identity was reset meanwhile
-	if _, err := MultiesCompleteSignIn(dir, callback(q.Get("state"), "code-1")); kind(err) != MultiesExpired {
+	if _, err := MultiesCompleteSignIn(dir, callback(q.Get("state"), "code-1-0123456789")); kind(err) != MultiesExpired {
 		t.Fatalf("changed key err = %v", err)
 	}
 	if len(f.enrolled) != 0 {
@@ -483,9 +500,9 @@ func TestSignInForAKeyThePhoneNoLongerHoldsIsDropped(t *testing.T) {
 
 func TestAddLinkEnrollsOnceWithItsCode(t *testing.T) {
 	f := newFakeControl(t)
-	for _, bad := range []string{"", "mnet://multies/add", "mnet://multies/add?c=short", "mnet://multies/add?c=ADDCODE-12345&c=ADDCODE-12345",
-		"mnet://multies/add?c=ADDCODE-12345&x=1", "mnet://multies/callback?c=ADDCODE-12345", "https://multies.example/mnet/add?c=ADDCODE-12345",
-		"mnet://multies/add?c=ADD%20CODE-12345", "mnet://multies/add?c=ADDCODE-12345#f"} {
+	for _, bad := range []string{"", "mnet://multies/add", "mnet://multies/add?c=short", "mnet://multies/add?c=ADDCODE-123456789067890&c=ADDCODE-1234567890",
+		"mnet://multies/add?c=ADDCODE-123456789067890&x=1", "mnet://multies/callback?c=ADDCODE-1234567890", "https://multies.example/mnet/add?c=ADDCODE-1234567890",
+		"mnet://multies/add?c=ADD%20CODE-12345", "mnet://multies/add?c=ADDCODE-1234567890#f"} {
 		if MultiesAddCode(bad) != "" {
 			t.Errorf("add link %q was accepted", bad)
 		}
@@ -496,8 +513,8 @@ func TestAddLinkEnrollsOnceWithItsCode(t *testing.T) {
 	if len(f.enrolled) != 0 {
 		t.Fatal("a bad add link reached the server")
 	}
-	link := "mnet://multies/add?c=ADDCODE-12345"
-	if MultiesAddCode(link) != "ADDCODE-12345" {
+	link := "mnet://multies/add?c=ADDCODE-1234567890"
+	if MultiesAddCode(link) != "ADDCODE-1234567890" {
 		t.Fatal("a good add link was refused")
 	}
 	dir := t.TempDir()
@@ -510,7 +527,7 @@ func TestAddLinkEnrollsOnceWithItsCode(t *testing.T) {
 		t.Fatalf("add result = %s", out)
 	}
 	sent := f.enrolled[0]
-	if sent["add_code"] != "ADDCODE-12345" || sent["handoff"] != nil || sent["device_name"] != "Sam's Pixel" || sent["name"] != "sam-s-pixel" {
+	if sent["add_code"] != "ADDCODE-1234567890" || sent["handoff"] != nil || sent["device_name"] != "Sam's Pixel" || sent["name"] != "sam-s-pixel" {
 		t.Fatalf("add body = %v", sent)
 	}
 	st, _ := daemon.LoadState(dir)
@@ -526,8 +543,8 @@ func TestAddLinkEnrollsOnceWithItsCode(t *testing.T) {
 		t.Fatal("the code is in the error")
 	}
 	// And a phone already on a network does not use one.
-	f.addCodes["ADDCODE-67890"] = true
-	if _, err = MultiesAddDevice(dir, f.srv.URL, "mnet://multies/add?c=ADDCODE-67890", "x"); kind(err) != MultiesAlreadyJoined {
+	f.addCodes["ADDCODE-6789012345"] = true
+	if _, err = MultiesAddDevice(dir, f.srv.URL, "mnet://multies/add?c=ADDCODE-6789012345", "x"); kind(err) != MultiesAlreadyJoined {
 		t.Fatalf("add on a joined phone err = %v", err)
 	}
 }
@@ -595,12 +612,12 @@ func TestNoSecretReachesAnErrorText(t *testing.T) {
 		q = signIn(t, f, dir)
 		a = savedAttempt(t, dir)
 		f.enrollStatus, f.enrollReason = status, "refused "+a.Verifier+" "+q.Get("state")
-		f.codes["c-"+fmt.Sprint(status)] = true
-		_, err := MultiesCompleteSignIn(dir, callback(q.Get("state"), "c-"+fmt.Sprint(status)))
+		f.codes["c-0123456789-"+fmt.Sprint(status)] = true
+		_, err := MultiesCompleteSignIn(dir, callback(q.Get("state"), "c-0123456789-"+fmt.Sprint(status)))
 		if err == nil {
 			t.Fatalf("status %d enrolled", status)
 		}
-		for _, secret := range []string{a.Verifier, a.State, "c-" + fmt.Sprint(status), f.lastProof} {
+		for _, secret := range []string{a.Verifier, a.State, "c-0123456789-" + fmt.Sprint(status), f.lastProof} {
 			if secret != "" && strings.Contains(err.Error(), secret) {
 				t.Fatalf("status %d error %q carries a secret", status, err)
 			}
@@ -618,5 +635,73 @@ func assertPrivate(t *testing.T, path string) {
 	}
 	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
 		t.Fatalf("%s has mode %v; want owner only", path, info.Mode().Perm())
+	}
+}
+
+// Contract L.6: the fixed vector both sides check themselves against.
+func TestProofMatchesTheContractTestVector(t *testing.T) {
+	const (
+		devicePrivate = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA="
+		devicePublic  = "B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw="
+		wantDeviceKey = "qqj_9wO1CyKX9PbhNQj3JCDZb9Aeu4TLB0RJyq72QEE"
+		serverKey     = "WGmv9FBUlzLLqu1eXfmzCm2jHLDldCutWtShp2jxpns"
+		nonce         = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2A"
+		wantProof     = "JD-Hr-klV13gQDno_qqoTHEEsVYtZPkATDAS4Kv5j4U"
+	)
+	priv, _ := base64.StdEncoding.DecodeString(devicePrivate)
+	pub, err := curve25519.X25519(priv, curve25519.Basepoint)
+	if err != nil || base64.StdEncoding.EncodeToString(pub) != devicePublic {
+		t.Fatalf("device public key = %s, %v", base64.StdEncoding.EncodeToString(pub), err)
+	}
+	if got, _ := deviceKey(devicePublic); got != wantDeviceKey {
+		t.Fatalf("deviceKey = %s, want %s", got, wantDeviceKey)
+	}
+	if got, err := proof(devicePrivate, serverKey, nonce); err != nil || got != wantProof {
+		t.Fatalf("proof = %s, %v; want %s", got, err, wantProof)
+	}
+}
+
+// A sleeping control server answers 503 while it starts. The first call of
+// an enrollment waits for it, once, before asking for a challenge.
+func TestTheFirstCallWaitsOnceForASleepingServer(t *testing.T) {
+	f := newFakeControl(t)
+	f.asleep = 1
+	if got, err := MultiesConfig(f.srv.URL); err != nil || !strings.Contains(got, `"enabled":true`) {
+		t.Fatalf("config after waking = %s, %v", got, err)
+	}
+	if f.configCalls != 2 {
+		t.Fatalf("config calls = %d, want 2", f.configCalls)
+	}
+	f.asleep, f.configCalls = 2, 0
+	if _, err := MultiesConfig(f.srv.URL); kind(err) != MultiesDown || f.configCalls != 2 {
+		t.Fatalf("still asleep after one retry: %v, %d calls", err, f.configCalls)
+	}
+	// An enrollment starts with the same call, then the challenge.
+	dir := t.TempDir()
+	q := signIn(t, f, dir)
+	f.asleep, f.configCalls = 1, 0
+	if _, err := MultiesCompleteSignIn(dir, callback(q.Get("state"), "code-1-0123456789")); err != nil {
+		t.Fatalf("enroll after waking: %v", err)
+	}
+	if f.configCalls != 2 {
+		t.Fatalf("enrollment did not wake the server first: %d config calls", f.configCalls)
+	}
+	// Sign-in switched off meanwhile: the enrollment stops before the challenge.
+	f.enabled = false
+	if _, err := MultiesAddDevice(t.TempDir(), f.srv.URL, "mnet://multies/add?c=ADDCODE-1234567890", "x"); kind(err) != MultiesOff {
+		t.Fatalf("enroll with sign-in off err = %v", err)
+	}
+}
+
+// Codes and states shorter than the server takes are refused here first.
+func TestShortCodesAreRefusedBeforeTheServer(t *testing.T) {
+	f := newFakeControl(t)
+	dir := t.TempDir()
+	q := signIn(t, f, dir)
+	if _, err := MultiesCompleteSignIn(dir, callback(q.Get("state"), "short-code")); kind(err) != MultiesBadLink {
+		t.Fatalf("short code err = %v", err)
+	}
+	if MultiesAddCode("mnet://multies/add?c=ADDCODE-12345") != "" {
+		t.Fatal("a 13 character add code was accepted")
 	}
 }
