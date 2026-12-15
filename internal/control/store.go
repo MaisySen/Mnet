@@ -70,6 +70,10 @@ type Store struct {
 	changedAt  map[string]int64                  // network ID -> version of its latest change
 	relayIndex map[string]string                 // network+public key -> node ID, invalidated on identity changes
 	watchers   map[string]map[chan struct{}]bool // network ID -> waiters
+	// multiesHold pauses every Multies-enrolled device: no map, no relay,
+	// not a peer of anyone. The server sets it while Multies has not
+	// confirmed those devices for too long. It is not saved.
+	multiesHold bool
 }
 
 // Open loads or creates the store at path.
@@ -394,6 +398,13 @@ func (s *Store) Join(req netmap.JoinRequest) (*netmap.JoinResponse, error) {
 	if node != nil && (req.NodeID != node.ID || req.NodeToken == "" || subtle.ConstantTimeCompare([]byte(s.data.NodeTokens[node.ID]), []byte(req.NodeToken)) != 1) {
 		return nil, ErrUnauthorized
 	}
+	// A Multies workspace network admits devices only through Multies,
+	// which keeps checking them. A device already there may refresh itself
+	// with its own credential; a new device, or any enrollment key, would
+	// put a device there that nothing re-checks.
+	if network.WorkspaceID != "" && (node == nil || req.AuthKey != "") {
+		return nil, ErrNotFound
+	}
 	var previousNode netmap.Node
 	existed := node != nil
 	if existed {
@@ -427,25 +438,13 @@ func (s *Store) Join(req netmap.JoinRequest) (*netmap.JoinResponse, error) {
 		pendingSince, wasPending = s.data.PendingSince[node.ID]
 	}
 	if node == nil {
-		ipv4, err := s.allocIPLocked(network.ID)
+		node, err = s.newNodeLocked(network.ID, name, req.PubKey)
 		if err != nil {
 			if usedKey != nil {
 				usedKey.Uses = previousUses
 			}
 			return nil, err
 		}
-		expiry := time.Now().UTC().Add(DefaultKeyExpiry)
-		node = &netmap.Node{
-			ID:        newID("node"),
-			NetworkID: network.ID,
-			Name:      s.uniqueNodeNameLocked(network.ID, name),
-			PubKey:    req.PubKey,
-			IPv4:      ipv4,
-			CreatedAt: time.Now().UTC(),
-			KeyExpiry: &expiry,
-		}
-		s.data.Nodes[node.ID] = node
-		s.data.NodeTokens[node.ID] = newToken()
 		if !approved {
 			s.data.PendingSince[node.ID] = node.CreatedAt
 		}
@@ -498,6 +497,30 @@ func (s *Store) Join(req netmap.JoinRequest) (*netmap.JoinResponse, error) {
 		NodeToken: s.data.NodeTokens[node.ID],
 		Approved:  node.Approved,
 	}, nil
+}
+
+// newNodeLocked adds a device to a network with a fresh mesh address, ID,
+// control credential and key expiry, unapproved. Every way in (a join and
+// a Multies enrollment) creates devices through it. The caller saves, and
+// on failure deletes the node and its token and restores NextIP.
+func (s *Store) newNodeLocked(networkID, name, pubKey string) (*netmap.Node, error) {
+	ipv4, err := s.allocIPLocked(networkID)
+	if err != nil {
+		return nil, err
+	}
+	expiry := time.Now().UTC().Add(DefaultKeyExpiry)
+	node := &netmap.Node{
+		ID:        newID("node"),
+		NetworkID: networkID,
+		Name:      s.uniqueNodeNameLocked(networkID, name),
+		PubKey:    pubKey,
+		IPv4:      ipv4,
+		CreatedAt: time.Now().UTC(),
+		KeyExpiry: &expiry,
+	}
+	s.data.Nodes[node.ID] = node
+	s.data.NodeTokens[node.ID] = newToken()
+	return node, nil
 }
 
 func (s *Store) uniqueNodeNameLocked(networkID, want string) string {
@@ -817,6 +840,7 @@ func (s *Store) sharedNodeLocked(n *netmap.Node) netmap.Node {
 	c.Endpoints = append([]string(nil), n.Endpoints...)
 	c.Routes = append([]string(nil), s.data.ApprovedRoutes[n.ID]...)
 	c.ExitNode = false
+	c.EnrollmentID = ""
 	if n.KeyExpiry != nil {
 		expiry := *n.KeyExpiry
 		c.KeyExpiry = &expiry
@@ -843,12 +867,16 @@ func (s *Store) Map(nodeID string) (*netmap.Map, error) {
 		s.mu.Unlock()
 		return nil, ErrUnauthorized
 	}
+	if self.EnrollmentID != "" && s.multiesHold {
+		s.mu.Unlock()
+		return nil, ErrMultiesHold
+	}
 	network := s.data.Networks[self.NetworkID]
 	if network == nil {
 		s.mu.Unlock()
 		return nil, ErrNotFound
 	}
-	m := &netmap.Map{Version: s.version, Network: cloneNetwork(network), Self: cloneNode(self), Generated: time.Now().UTC()}
+	m := &netmap.Map{Version: s.version, Network: cloneNetwork(network), Self: cloneNode(self), Generated: time.Now().UTC(), WorkspaceName: network.WorkspaceName}
 	// Snapshot only while holding the lock. ACL evaluation, sorting and
 	// subsequent HTTP encoding work on owned values outside the store lock.
 	// The device's own record keeps what it advertises. Every record used
@@ -856,7 +884,7 @@ func (s *Store) Map(nodeID string) (*netmap.Map, error) {
 	viewer := s.sharedNodeLocked(self)
 	peers := make([]netmap.Node, 0, len(s.data.Nodes))
 	for _, n := range s.data.Nodes {
-		if n.NetworkID == self.NetworkID && n.ID != self.ID && n.Approved && !n.KeyExpired() {
+		if n.NetworkID == self.NetworkID && n.ID != self.ID && n.Approved && !n.KeyExpired() && !s.heldLocked(n) {
 			peers = append(peers, s.sharedNodeLocked(n))
 		}
 	}
@@ -1000,11 +1028,17 @@ func (s *Store) approveNode(nodeID string, user *string, identity *ApprovalIdent
 
 // DeleteNode removes a node entirely.
 func (s *Store) DeleteNode(nodeID string) error {
+	_, err := s.RemoveNode(nodeID)
+	return err
+}
+
+// RemoveNode removes a node entirely and returns the record it removed.
+func (s *Store) RemoveNode(nodeID string) (netmap.Node, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := s.data.Nodes[nodeID]
 	if n == nil {
-		return ErrNotFound
+		return netmap.Node{}, ErrNotFound
 	}
 	token := s.data.NodeTokens[nodeID]
 	identity, hadIdentity := s.data.ApprovalIdentities[nodeID]
@@ -1028,11 +1062,11 @@ func (s *Store) DeleteNode(nodeID string) error {
 			s.data.ApprovalIdentities[nodeID] = identity
 		}
 	}); err != nil {
-		return err
+		return netmap.Node{}, err
 	}
 	s.relayIndex = nil
 	s.bumpLocked(n.NetworkID)
-	return nil
+	return cloneNode(n), nil
 }
 
 // CreateAuthKey mints a join key for a network.
@@ -1041,6 +1075,9 @@ func (s *Store) CreateAuthKey(networkID, note string, reusable bool, ttl time.Du
 	defer s.mu.Unlock()
 	if s.data.Networks[networkID] == nil {
 		return nil, ErrNotFound
+	}
+	if s.data.Networks[networkID].WorkspaceID != "" {
+		return nil, ErrWorkspaceNetwork
 	}
 	k := &netmap.AuthKey{
 		ID:        newID("key"),
@@ -1125,7 +1162,7 @@ func (s *Store) RelayAdmitted(nodeID, networkID, pubKey string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := s.data.Nodes[nodeID]
-	return n != nil && n.NetworkID == networkID && n.PubKey == pubKey && n.Approved && !n.KeyExpired()
+	return n != nil && n.NetworkID == networkID && n.PubKey == pubKey && n.Approved && !n.KeyExpired() && !s.heldLocked(n)
 }
 
 // RelayAllowed revalidates both identities and current ACL on each packet.
@@ -1134,7 +1171,7 @@ func (s *Store) RelayAllowed(sourceID, dstKey string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	source := s.data.Nodes[sourceID]
-	if source == nil || !source.Approved || source.KeyExpired() {
+	if source == nil || !source.Approved || source.KeyExpired() || s.heldLocked(source) {
 		return false
 	}
 	if s.relayIndex == nil {
@@ -1144,7 +1181,7 @@ func (s *Store) RelayAllowed(sourceID, dstKey string) bool {
 		}
 	}
 	dst := s.data.Nodes[s.relayIndex[source.NetworkID+"\x00"+dstKey]]
-	if dst == nil || !dst.Approved || dst.KeyExpired() || dst.NetworkID != source.NetworkID {
+	if dst == nil || !dst.Approved || dst.KeyExpired() || dst.NetworkID != source.NetworkID || s.heldLocked(dst) {
 		return false
 	}
 	network := s.data.Networks[source.NetworkID]

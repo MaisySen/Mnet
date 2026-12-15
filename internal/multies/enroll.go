@@ -180,6 +180,11 @@ func CleanLabel(s string, max int) string {
 	return b.String()
 }
 
+// Valid reports whether the request is well formed: what
+// AuthorizeEnrollment checks before anything is sent to Multies. A caller
+// can ask first, before spending anything of its own on the attempt.
+func (req EnrollmentRequest) Valid() bool { return validRequest(req) }
+
 // validRequest checks the shape of an enrollment before anything is sent.
 func validRequest(req EnrollmentRequest) bool {
 	if !validDeviceKey(req.DeviceKey) || !ValidPlatform(req.Platform) {

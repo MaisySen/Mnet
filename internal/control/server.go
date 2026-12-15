@@ -19,6 +19,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"fintex.au/mnet/internal/multies"
 	"fintex.au/mnet/internal/netmap"
 	"fintex.au/mnet/internal/privatefs"
 	"fintex.au/mnet/internal/relay"
@@ -60,6 +61,10 @@ type Server struct {
 	inviteHTML string // the invite page, with the app link when appURL is set
 
 	relayAttaching func() // tests only: runs between relay authorization and attach
+
+	multies        *multiesBridge // nil: enrollment through Multies is off
+	multiesLim     *ipLimiters    // enrollment begin and finish, per address
+	serviceAuthLim *ipLimiters    // failed Multies service authentication, per address
 }
 
 // ServerOptions configures control-plane request trust.
@@ -75,6 +80,12 @@ type ServerOptions struct {
 	// must be an absolute https address with a host and no user name or
 	// password. When set, the invite page and the dashboard link to it.
 	AppURL string
+	// MultiesURL and MultiesSecret turn on enrollment through Multies when
+	// both are set. MultiesSecret is shared with Multies: Multies presents it
+	// to this server and this server presents it to Multies. It is never
+	// logged or shown.
+	MultiesURL    string
+	MultiesSecret string
 }
 
 // NewServer builds a server with no trusted forwarding proxies.
@@ -143,6 +154,16 @@ func NewServerWithOptions(store *Store, hub *relay.Hub, publicBase, adminPasswor
 		appURL:        appURL,
 		inviteHTML:    invitePageFor(appURL),
 		metrics:       &metrics{StartedAt: time.Now().UTC()},
+
+		multiesLim:     newIPLimiters(60, 20),
+		serviceAuthLim: newIPLimiters(10, 5),
+	}
+	if opts.MultiesURL != "" && opts.MultiesSecret != "" {
+		client, err := multies.NewClient(opts.MultiesURL, opts.MultiesSecret)
+		if err != nil {
+			return nil, "", fmt.Errorf("multies: %w", err)
+		}
+		s.multies = newMultiesBridge(client.URL(), opts.MultiesSecret, client, nil)
 	}
 	// Events are dropped, not fatal, when the log cannot be written. Find a
 	// log this server will refuse (a link, a directory) before serving.
@@ -161,7 +182,7 @@ func NewServerWithOptions(store *Store, hub *relay.Hub, publicBase, adminPasswor
 	}
 	s.clientAddress = func(r *http.Request) string { return proxyAddress(r, trusted) }
 	onLimited := func() { s.metrics.bump(&s.metrics.RateLimited) }
-	for _, lim := range []*ipLimiters{s.loginLim, s.joinLim, s.startLim} {
+	for _, lim := range []*ipLimiters{s.loginLim, s.joinLim, s.startLim, s.multiesLim, s.serviceAuthLim} {
 		lim.address = s.clientAddress
 		lim.onLimit = onLimited
 	}
@@ -195,10 +216,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/endpoints", s.handleEndpoints)
 	mux.HandleFunc("/api/leave", s.handleLeave)
 	mux.HandleFunc("/api/relay/ws", s.handleRelayWS)
+	mux.HandleFunc("/api/multies/config", s.handleMultiesConfig)
+	mux.HandleFunc("/api/multies/enroll/begin", s.multiesLim.limit(s.handleMultiesBegin))
+	mux.HandleFunc("/api/multies/enroll", s.multiesLim.limit(s.handleMultiesEnroll))
+	mux.HandleFunc("/api/multies/presence", s.handleMultiesPresence)
+	mux.HandleFunc("/api/multies/revoked", s.handleMultiesRevoked)
 	mux.HandleFunc("/admin/api/login", s.loginLim.limit(s.handleAdminLogin))
 	mux.HandleFunc("/admin/api/logout", s.adminOnly(s.handleAdminLogout))
 	mux.HandleFunc("/admin/api/state", s.adminOnly(s.handleAdminState))
 	mux.HandleFunc("/admin/api/networks", s.adminOnly(s.handleAdminNetworks))
+	mux.HandleFunc("/admin/api/networks/delete", s.adminOnly(s.handleAdminNetworkDelete))
 	mux.HandleFunc("/admin/api/authkeys", s.adminOnly(s.handleAdminAuthKeys))
 	mux.HandleFunc("/admin/api/authkeys/delete", s.adminOnly(s.handleAdminAuthKeyDelete))
 	mux.HandleFunc("/admin/api/invites", s.adminOnly(s.handleAdminInvite))
@@ -357,6 +384,12 @@ func (s *Server) handleMap(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusUnauthorized, "node no longer authorized")
 			return
 		}
+		if err == ErrMultiesHold {
+			// Forbidden, not unauthorized: the device keeps its enrollment,
+			// drops its peers and asks again until Multies confirms it.
+			writeErr(w, http.StatusForbidden, "Mnet cannot confirm this device with Multies right now. It reconnects by itself when it can.")
+			return
+		}
 		writeErr(w, http.StatusNotFound, "node gone")
 		return
 	}
@@ -442,7 +475,8 @@ func (s *Server) handleLeave(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusTooManyRequests, "too many devices left from this address; this device is still in the network, retry later")
 		return
 	}
-	if err := s.store.DeleteNode(node.ID); err != nil {
+	removed, err := s.store.RemoveNode(node.ID)
+	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			// Removed by someone else since it was authorized: no longer a device.
 			writeErr(w, http.StatusUnauthorized, "unknown node or token")
@@ -454,6 +488,9 @@ func (s *Server) handleLeave(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, "node_leave", node.Name, node.ID, true)
 	s.hub.Detach(node.ID)
+	if removed.EnrollmentID != "" {
+		s.multiesLeft([]string{removed.EnrollmentID})
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -465,6 +502,10 @@ func (s *Server) handleRelayWS(w http.ResponseWriter, r *http.Request) {
 	}
 	if !node.Approved {
 		writeErr(w, http.StatusForbidden, "node not approved yet")
+		return
+	}
+	if node.EnrollmentID != "" && s.store.MultiesHold() {
+		writeErr(w, http.StatusForbidden, "Mnet cannot confirm this device with Multies right now.")
 		return
 	}
 	ws, err := s.upgrader.Upgrade(w, r, nil)
@@ -711,6 +752,11 @@ func (s *Server) handleAdminNodeExpire(w http.ResponseWriter, r *http.Request) {
 	}
 	s.hub.Detach(body.NodeID)
 	s.audit(r, "node_expire", "admin", body.NodeID, true)
+	// A Multies-enrolled device comes back only by enrolling again, so an
+	// expired one is removed now and Multies is told it left.
+	if s.multies != nil {
+		s.sweepExpiredMulties(r)
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -721,12 +767,38 @@ func (s *Server) handleAdminNodeDelete(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
-	if err := s.store.DeleteNode(body.NodeID); err != nil {
+	removed, err := s.store.RemoveNode(body.NodeID)
+	if err != nil {
 		writeStoreErr(w, "remove device", err, http.StatusNotFound)
 		return
 	}
 	s.audit(r, "node_delete", "admin", body.NodeID, true)
 	s.hub.Detach(body.NodeID)
+	if removed.EnrollmentID != "" {
+		s.multiesLeft([]string{removed.EnrollmentID})
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleAdminNetworkDelete removes a network that has no devices, with its
+// auth keys, sign-in rule and membership grants.
+func (s *Server) handleAdminNetworkDelete(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		NetworkID string `json:"network_id"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	network, err := s.store.DeleteNetwork(body.NetworkID)
+	if errors.Is(err, ErrNetworkNotEmpty) {
+		writeErr(w, http.StatusConflict, "This network still has devices. Remove its devices first, then remove the network.")
+		return
+	}
+	if err != nil {
+		writeStoreErr(w, "remove network", err, http.StatusNotFound)
+		return
+	}
+	s.audit(r, "network_delete", "admin", network.ID+" "+network.Name, true)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -752,6 +824,15 @@ func (s *Server) handleAdminMetrics(w http.ResponseWriter, r *http.Request) {
 
 		PendingRefused: s.metrics.PendingRefused,
 		PendingExpired: s.metrics.PendingExpired,
+
+		MultiesEnrollOK:       s.metrics.MultiesEnrollOK,
+		MultiesEnrollFailed:   s.metrics.MultiesEnrollFailed,
+		MultiesRevoked:        s.metrics.MultiesRevoked,
+		MultiesRecheckRemoved: s.metrics.MultiesRecheckRemoved,
+		MultiesExpiredRemoved: s.metrics.MultiesExpiredRemoved,
+		MultiesChecksFailed:   s.metrics.MultiesChecksFailed,
+		MultiesLeftSent:       s.metrics.MultiesLeftSent,
+		MultiesLeftFailed:     s.metrics.MultiesLeftFailed,
 	}
 	s.metrics.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -770,5 +851,17 @@ func (s *Server) handleAdminMetrics(w http.ResponseWriter, r *http.Request) {
 		"nodes_approved":             approved,
 		"nodes_pending":              pending,
 		"nodes_online_now":           len(s.hub.OnlineNodes()),
+		// Enrollment through Multies. A check failure is a batch Multies
+		// did not answer usably; paused means those devices are on hold.
+		"multies_enabled":             s.multies != nil,
+		"multies_paused":              s.store.MultiesHold(),
+		"multies_enrolls_ok":          m.MultiesEnrollOK,
+		"multies_enrolls_failed":      m.MultiesEnrollFailed,
+		"multies_revoked":             m.MultiesRevoked,
+		"multies_recheck_removed":     m.MultiesRecheckRemoved,
+		"multies_expired_removed":     m.MultiesExpiredRemoved,
+		"multies_check_failures":      m.MultiesChecksFailed,
+		"multies_left_notices_sent":   m.MultiesLeftSent,
+		"multies_left_notices_failed": m.MultiesLeftFailed,
 	})
 }

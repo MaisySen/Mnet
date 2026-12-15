@@ -339,6 +339,15 @@ type metrics struct {
 
 	PendingRefused int64
 	PendingExpired int64
+
+	MultiesEnrollOK       int64
+	MultiesEnrollFailed   int64
+	MultiesRevoked        int64 // removed because Multies said so
+	MultiesRecheckRemoved int64 // removed because a check said not allowed
+	MultiesExpiredRemoved int64
+	MultiesChecksFailed   int64 // check batches Multies did not answer usably
+	MultiesLeftSent       int64
+	MultiesLeftFailed     int64
 }
 
 func (m *metrics) bump(field *int64) {
