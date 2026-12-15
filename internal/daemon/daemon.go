@@ -97,6 +97,9 @@ type Daemon struct {
 	// rejoinDenied: this running node's own approval request was denied.
 	// Protected by joinMu.
 	rejoinDenied bool
+	// removed: the control plane no longer knows this Multies-enrolled
+	// device. Protected by mu; a new start clears it.
+	removed bool
 
 	mapChanged  chan struct{} // wake local authorization-expiry guard
 	lastMap     *netmap.Map
@@ -487,6 +490,11 @@ const rejoinError = "rejoin: "
 // errApprovalDenied ends an approval wait whose pending request no longer exists.
 var errApprovalDenied = errors.New("approval request was denied or removed on the control plane; start again to submit a new request")
 
+// ErrRemoved is a Multies-enrolled device whose credential the control plane
+// no longer knows: it was removed, or the server lost its state. The device
+// does not ask to join again by itself; a new Multies enrollment is needed.
+var ErrRemoved = errors.New("this device was removed from its workspace network; join again through Multies")
+
 // join registers and waits for approval when needed.
 // postJoin sends one join request.
 func (d *Daemon) postJoin(ctx context.Context, authKey string) (*netmap.JoinResponse, error) {
@@ -505,7 +513,44 @@ func (d *Daemon) join(ctx context.Context, authKey string) error {
 	d.joinMu.Lock()
 	defer d.joinMu.Unlock()
 	d.rejoinDenied = false // a new start may ask for approval again
+	d.mu.Lock()
+	d.removed = false
+	multies := d.state.Enrollment == EnrollmentMulties
+	d.mu.Unlock()
+	if multies {
+		return d.checkMultiesLocked(ctx)
+	}
 	return d.joinLocked(ctx, authKey)
+}
+
+// checkMultiesLocked starts a Multies-enrolled device with joinMu held. Its
+// credential came approved from the enrollment, so it is checked, never
+// posted as a new join: a keyless join for a removed device would only file
+// an approval request nobody asked for.
+func (d *Daemon) checkMultiesLocked(ctx context.Context) error {
+	d.mu.Lock()
+	server, nodeID, token := d.state.Server, d.state.NodeID, d.state.NodeToken
+	d.mu.Unlock()
+	st, err := (&controlclient.Client{Base: server}).JoinStatus(ctx, nodeID, token)
+	if errors.Is(err, controlclient.ErrUnauthorized) || (err == nil && !st.Approved) {
+		d.markRemoved()
+		return fmt.Errorf("join: %w", ErrRemoved)
+	}
+	if err != nil {
+		return fmt.Errorf("join: %w", err)
+	}
+	d.mu.Lock()
+	d.cc = &controlclient.Client{Base: server, NodeID: nodeID, Token: token}
+	d.mu.Unlock()
+	return nil
+}
+
+// markRemoved records that the control plane no longer knows this
+// Multies-enrolled device, for Status.
+func (d *Daemon) markRemoved() {
+	d.mu.Lock()
+	d.removed = true
+	d.mu.Unlock()
 }
 
 // joinLocked joins with joinMu already held (rejoin's path).
@@ -628,6 +673,17 @@ func (d *Daemon) rejoin(ctx context.Context, refused *controlclient.Client) {
 	// Revocation must stop existing dataplane authorization before waiting
 	// for a fresh join/approval.
 	d.denyMap(&netmap.Map{})
+	d.mu.Lock()
+	multies := d.state.Enrollment == EnrollmentMulties
+	d.mu.Unlock()
+	if multies {
+		// Only Multies can bring this device back. Say so once and wait;
+		// the app stops the connection when it reads it.
+		d.markRemoved()
+		d.setErr(fmt.Errorf(rejoinError+"%w", ErrRemoved))
+		waitContext(ctx, 30*time.Second)
+		return
+	}
 	if d.rejoinDenied {
 		// The request this running node submitted was denied. Do not submit
 		// another on every unauthorized poll; the next Up starts over.

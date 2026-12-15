@@ -35,6 +35,15 @@ type PeerStatus struct {
 	Rx             int64  `json:"rx_bytes"`
 	Tx             int64  `json:"tx_bytes"`
 	Online         bool   `json:"online"`
+	// Who the device belongs to and what it is, for a network that came from
+	// a Multies workspace. Empty for a device joined with an invite.
+	OwnerID    string `json:"owner_id,omitempty"`
+	OwnerName  string `json:"owner_name,omitempty"`
+	DeviceName string `json:"device_name,omitempty"`
+	Platform   string `json:"platform,omitempty"`
+	// LastSeenMS is when the control plane last heard from the device, in
+	// Unix milliseconds, or 0 when it never has.
+	LastSeenMS int64 `json:"last_seen_ms,omitempty"`
 }
 
 // peerTrack is the path-selection state for one peer.
@@ -790,7 +799,11 @@ func renderPeerStatuses(m *netmap.Map, stats map[string]*peerStats, now time.Tim
 		if err != nil || len(raw) != 32 || base64.StdEncoding.EncodeToString(raw) != p.PubKey {
 			continue
 		}
-		ps := PeerStatus{Name: p.Name, IPv4: p.IPv4, FQDN: p.FQDN(m.Network.Name), PubKeyShort: p.PubKey[:12] + "...", LastHandshake: -1, HandshakeState: "unavailable"}
+		ps := PeerStatus{Name: p.Name, IPv4: p.IPv4, FQDN: p.FQDN(m.Network.Name), PubKeyShort: p.PubKey[:12] + "...", LastHandshake: -1, HandshakeState: "unavailable",
+			OwnerID: p.OwnerID, OwnerName: p.OwnerName, DeviceName: p.DeviceName, Platform: p.Platform}
+		if !p.LastSeen.IsZero() {
+			ps.LastSeenMS = p.LastSeen.UnixMilli()
+		}
 		if s := stats[p.PubKey]; s != nil {
 			ps.Endpoint = s.endpoint
 			ps.Relay = strings.HasPrefix(s.endpoint, bind.RelayPrefix)
