@@ -316,7 +316,7 @@ button.row:hover { background: var(--hover); }
 .notice-warn { background: var(--warning-soft); box-shadow: none; }
 .notice-warn > .ico { color: var(--warning); }
 .notice-body { flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
-.notice-body .btn { margin: 0; padding: 0 16px; background: var(--surface); }
+.notice-body .btn { margin: 0; padding: 0 14px; background: var(--surface); font-size: 15px; white-space: nowrap; }
 .notice .icon-btn { margin: -12px -6px -12px 0; color: var(--app-label-2); }
 .search { display: flex; align-items: center; gap: 8px; min-height: 48px; margin: 8px 0 2px; padding: 0 12px; border-radius: var(--r-control); background: var(--fill); }
 .search .ico { width: 20px; height: 20px; color: var(--app-label-2); }
@@ -491,7 +491,7 @@ button.row:hover { background: var(--hover); }
 .takeover-body { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 0 28px; text-align: center; }
 .takeover-body h2 { margin: 26px 0 0; font: 600 24px/1.25 var(--font); text-wrap: balance; }
 .takeover-body .lead { margin-top: 8px; }
-.takeover-note { margin: 22px 0 0; padding: 10px 14px; border-radius: 12px; background: var(--surface); font-size: 14px; line-height: 1.4; color: var(--app-label-2); }
+.takeover-note { text-wrap: pretty; margin: 22px 0 0; padding: 10px 14px; border-radius: 12px; background: var(--surface); font-size: 14px; line-height: 1.4; color: var(--app-label-2); }
 .takeover .avatar-xxl { box-shadow: 0 0 0 8px var(--accent-soft); }
 
 .layer.system { justify-content: flex-end; padding: 0 12px calc(14px + env(safe-area-inset-bottom)); z-index: 30; font-family: Roboto, "Segoe UI", system-ui, sans-serif; }
@@ -581,6 +581,7 @@ button.row:hover { background: var(--hover); }
   .mx-side { display: none; }
   .mx-top { display: flex; align-items: center; gap: 10px; min-height: 52px; margin: -4px 0 14px; font: 600 15px/1.2 var(--font); }
   .mx-top-ws { flex: 1; }
+  .mx-main { scrollbar-width: none; }
   .mx-main { padding: 14px 16px 32px; }
   .mx-head { flex-direction: column; align-items: stretch; gap: 16px; }
   .mx-head .btn { width: 100%; }
@@ -592,6 +593,8 @@ button.row:hover { background: var(--hover); }
   .mx-name span { display: none; }
   .mx-qr-row { flex-direction: column; align-items: center; gap: 18px; }
   .mx-qr { flex: none; width: 208px; }
+  .mx-steps { width: 100%; }
+  .mx-steps.is-expired { text-align: center; }
   .mx-layer { padding: 12px; align-items: end; }
   .mx-dialog { padding: 16px 16px 20px 20px; }
   .mx-actions .btn { flex: 1; }

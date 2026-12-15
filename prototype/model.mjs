@@ -286,6 +286,9 @@ function canView(w, viewer, host) {
   return !!(connected(w, viewer) && d && d.ws === v.ws && host !== viewer && online(w, host) && !activeSession(w, viewer) && !activeSession(w, host));
 }
 
+// Your own computer opens without asking, and you take control of it yourself.
+export const ownComputer = (w, s) => { const d = device(w, s.host); return !!(d && d.kind !== 'phone' && d.owner === (device(w, s.viewer) || {}).owner); };
+
 function ask(w, viewer, host) {
   if (!canView(w, viewer, host)) return undefined;
   const d = device(w, host);
@@ -317,6 +320,12 @@ function controlAnswer(w, s, allow) {
   if (!s || s.status !== 'live' || s.control !== 'asking') return undefined;
   const next = setSession(w, s.id, { control: allow ? 'on' : 'off' });
   return allow || !next.phones[s.viewer] ? next : setPhone(next, s.viewer, { toast: 'controlDeclined' });
+}
+
+// Notifications are asked for only when first needed: the first Share my
+// screen, or once the first incoming request has been answered.
+function askNotifications(w, id) {
+  return w.phones[id].notif === 'unasked' ? setPhone(w, id, { system: 'notif', after: null }) : w;
 }
 
 function createCode(w, ws, by) {
@@ -428,17 +437,17 @@ function phoneAction(w, id, a) {
   // Host side of a session.
   if (s && s.host === id) {
     if (v.overlay === 'capture') {
-      if (t === 'CAPTURE_START') return setSession(w, s.id, { status: s.by === 'viewer' ? 'live' : 'asking' });
+      if (t === 'CAPTURE_START') return s.by === 'viewer' ? askNotifications(setSession(w, s.id, { status: 'live' }), id) : setSession(w, s.id, { status: 'asking' });
       if (t === 'CAPTURE_CANCEL') {
         if (s.by === 'host') return setSession(w, s.id, { status: 'cancelled' });
         const next = setSession(w, s.id, { status: 'declined' });
-        return next.phones[s.viewer] ? setPhone(next, s.viewer, { result: s.id }) : next;
+        return askNotifications(next.phones[s.viewer] ? setPhone(next, s.viewer, { result: s.id }) : next, id);
       }
       return undefined;
     }
     if (v.overlay === 'incoming') {
       if (t === 'ALLOW_VIEW') return hostAnswer(w, s, true);
-      if (t === 'DECLINE_VIEW') return hostAnswer(w, s, false);
+      if (t === 'DECLINE_VIEW') return askNotifications(hostAnswer(w, s, false), id);
       return undefined;
     }
     if (v.overlay === 'control') {
@@ -465,7 +474,7 @@ function phoneAction(w, id, a) {
         const next = setSession(w, s.id, { status: 'ended', control: 'off', reason: 'viewer' });
         return next.phones[s.host] ? setPhone(next, s.host, { toast: 'viewerLeft' }) : next;
       }
-      if (t === 'ASK_CONTROL' && s.status === 'live' && s.control === 'off') return setSession(w, s.id, { control: 'asking' });
+      if (t === 'ASK_CONTROL' && s.status === 'live' && s.control === 'off') return setSession(w, s.id, { control: ownComputer(w, s) ? 'on' : 'asking' });
       if (t === 'RELEASE_CONTROL' && s.status === 'live' && s.control !== 'off') return setSession(w, s.id, { control: 'off' });
       return undefined;
     }
@@ -706,8 +715,9 @@ export const CATALOG = Object.freeze([
 
   { id: 'being-asked', group: 'Being viewed', label: 'Sam asks', show: B, view: 'incoming', actions: SAM_ASKS },
   { id: 'being-capture', group: 'Being viewed', label: "Android's capture prompt", show: B, view: 'capture', actions: [...SAM_ASKS, b('ALLOW_VIEW')] },
-  { id: 'being-viewed', group: 'Being viewed', label: 'Sam is viewing', show: B, view: 'home', banner: 'live', actions: [...SAM_ASKS, b('ALLOW_VIEW'), b('CAPTURE_START')] },
-  { id: 'being-controlled', group: 'Being viewed', label: 'Sam asks for control', show: B, view: 'control', actions: [...SAM_ASKS, b('ALLOW_VIEW'), b('CAPTURE_START'), s('ASK_CONTROL')] },
+  { id: 'being-notif', group: 'Being viewed', label: 'Notifications prompt', show: B, view: 'system-notif', actions: [...SAM_ASKS, b('ALLOW_VIEW'), b('CAPTURE_START')] },
+  { id: 'being-viewed', group: 'Being viewed', label: 'Sam is viewing', show: B, view: 'home', banner: 'live', actions: [...SAM_ASKS, b('ALLOW_VIEW'), b('CAPTURE_START'), b('NOTIF_ALLOW')] },
+  { id: 'being-controlled', group: 'Being viewed', label: 'Sam asks for control', show: B, view: 'control', actions: [...SAM_ASKS, b('ALLOW_VIEW'), b('CAPTURE_START'), b('NOTIF_ALLOW'), s('ASK_CONTROL')] },
 
   { id: 'settings', group: 'Settings', label: 'Settings', show: B, view: 'settings', actions: [...JOINED, b('SETTINGS')] },
   { id: 'rename', group: 'Settings', label: 'Device name', show: B, view: 'sheet-rename', actions: [...JOINED, b('SETTINGS'), b('RENAME_OPEN')] },

@@ -2,7 +2,7 @@
 // Draws Bidur's phone, Sam's phone and Multies on a computer from the model,
 // and turns taps into model actions. Sample data only: nothing here signs in,
 // joins a network, captures or controls a screen, or stores anything.
-import { B, S, PHONES, COPY, CATALOG, DEFAULTS, FIXTURES, ANSWER_SECONDS, CODE_SECONDS, initial, step, phoneView, viewKey, homeGroups, multiesGroups, device, person, workspace, online, connected, canRemove, allowChoices, isMember, workspacesOf, codeState, activeSession } from './model.mjs';
+import { B, S, PHONES, COPY, CATALOG, DEFAULTS, FIXTURES, ANSWER_SECONDS, CODE_SECONDS, initial, step, ownComputer, phoneView, viewKey, homeGroups, multiesGroups, device, person, workspace, online, connected, canRemove, allowChoices, isMember, workspacesOf, codeState, activeSession } from './model.mjs';
 import { qrSvg } from './qr.mjs';
 
 const PARAMS = new URLSearchParams(location.search);
@@ -103,7 +103,7 @@ function btn(label, action, o = {}) {
   return `<button type="button" class="btn btn-${kind}${o.block === false ? '' : ' block'}${o.cls ? ' ' + o.cls : ''}" data-action="${action}"${argAttr(o.arg)}${o.on ? ` data-on="${o.on}"` : ''}${o.collect ? ' data-collect' : ''}${o.disabled ? ' disabled' : ''}${o.focus ? ` data-focus-id="${o.focus}"` : ''}${o.label ? ` aria-label="${esc(o.label)}"` : ''}>${o.icon ? ico(o.icon) : ''}<span>${esc(label)}</span></button>`;
 }
 const iconBtn = (icon, action, label, o = {}) => `<button type="button" class="icon-btn${o.cls ? ' ' + o.cls : ''}" data-action="${action}"${argAttr(o.arg)} aria-label="${esc(label)}"${o.disabled ? ' disabled' : ''}${o.focus ? ` data-focus-id="${o.focus}"` : ''}>${ico(icon)}</button>`;
-const heading = (text, cls = '') => `<h2 class="${cls}" tabindex="-1" data-heading>${esc(text)}</h2>`;
+const heading = (text, cls = '') => `<h2${cls ? ` class="${cls}"` : ''} tabindex="-1" data-heading>${esc(text)}</h2>`;
 const layerHeading = (text, id, cls = '') => `<h2 id="${id}" class="${cls}" tabindex="-1" data-autofocus>${esc(text)}</h2>`;
 
 function appBar(id, title, back = 'BACK', extra = '') {
@@ -306,7 +306,7 @@ function viewingScreen(w, id, s) {
       + `<footer class="dock">${btn(COPY.viewer.cancel, 'CANCEL_ASK', { kind: 'secondary' })}</footer></div>`;
   }
   const slow = ui.opts.quality === 'slow';
-  const control = s.control === 'off' ? `<button type="button" class="vbtn" data-action="ASK_CONTROL">${esc(COPY.viewer.control)}</button>`
+  const control = s.control === 'off' ? `<button type="button" class="vbtn" data-action="ASK_CONTROL">${esc(ownComputer(w, s) ? 'Take control' : COPY.viewer.control)}</button>`
     : s.control === 'asking' ? '<button type="button" class="vbtn" disabled>Asking…</button>'
     : `<button type="button" class="vbtn vbtn-on" data-action="RELEASE_CONTROL">Stop control</button>`;
   return `<div class="screen viewer" data-key="live-${s.id}">`
@@ -552,7 +552,8 @@ function renderStatusbar(id) {
   const w = ui.world;
   const p = w.phones[id];
   const vpnOn = connected(w, id);
-  const dark = phoneView(w, id).screen === 'viewing';
+  const v = phoneView(w, id);
+  const dark = v.screen === 'viewing' && v.session && v.session.status === 'live';
   return `<span class="sb-time">9:41</span><span class="sb-cam"></span><span class="sb-icons${dark ? ' on-dark' : ''}">${vpnOn ? ico('key', 'sb-key') : ''}${p.offline ? '' : ico('wifi')}<span class="sb-battery"><i></i></span></span>`;
 }
 
@@ -572,7 +573,7 @@ function multiesDialog(w) {
   if (d.type === 'add') {
     const state = codeState(w, d.code);
     if (state === 'expired') {
-      return shell('mx-add', COPY.pathB.add, `<div class="mx-qr-row"><div class="mx-qr is-expired">${qrSvg(d.code, 'Expired QR code')}</div><div class="mx-steps"><p class="mx-strong">This code expired.</p><p>Codes work once, for 5 minutes.</p>${btn('Make a new code', 'NEW_CODE', { cls: 'wbtn', block: false })}</div></div>`);
+      return shell('mx-add', COPY.pathB.add, `<div class="mx-qr-row"><div class="mx-qr is-expired">${qrSvg(d.code, 'Expired QR code')}</div><div class="mx-steps is-expired"><p class="mx-strong">This code expired.</p><p>Codes work once, for 5 minutes.</p>${btn('Make a new code', 'NEW_CODE', { cls: 'wbtn', block: false })}</div></div>`);
     }
     const qr = `<button type="button" class="qr-btn" data-on="${B}" data-action="SCAN"${argAttr({ code: d.code })} aria-label="QR code. Select to scan it with Bidur's phone">${qrSvg(d.code, 'QR code for adding a device')}</button>`;
     return shell('mx-add', COPY.pathB.add, `<div class="mx-qr-row"><div class="mx-qr">${qr}<p class="review-hint">Prototype: click the code to scan it with Bidur's phone.</p></div>`

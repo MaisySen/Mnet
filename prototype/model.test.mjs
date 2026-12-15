@@ -337,10 +337,23 @@ test('Share my screen asks for notifications the first time only, then Android c
   assert.equal(activeSession(w, B), null);
 });
 
+test('the first incoming request is followed by the notifications prompt, once', () => {
+  let w = walk(joined(), ev('ASK', { viewer: S, host: B }));
+  assert.equal(viewKey(w, B), 'incoming', 'the request itself is never blocked by the prompt');
+  w = walk(w, b('ALLOW_VIEW'), b('CAPTURE_START'));
+  assert.equal(viewKey(w, B), 'system-notif');
+  assert.equal(phoneView(w, B).banner, 'live', 'the banner is already up behind the prompt');
+  w = walk(w, b('NOTIF_ALLOW'), b('STOP'), ev('ASK', { viewer: S, host: B }), b('DECLINE_VIEW'));
+  assert.equal(viewKey(w, B), 'home', 'asked only once');
+  const declined = walk(joined(), ev('ASK', { viewer: S, host: B }), b('DECLINE_VIEW'));
+  assert.equal(viewKey(declined, B), 'system-notif');
+});
+
 test('your own computer opens without asking; phones always ask', () => {
   const w = walk(joined(), b('OPEN_DEVICE', { id: 'bidur-pc' }), b('VIEW'));
   assert.equal(activeSession(w, B).status, 'live');
-  assert.equal(activeSession(w, B).control, 'off');
+  assert.equal(activeSession(w, B).control, 'off', 'still view only until you take control');
+  assert.equal(activeSession(step(w, b('ASK_CONTROL')), B).control, 'on', 'nobody to ask on your own computer');
   const other = walk(joined(), b('OPEN_DEVICE', { id: 'office-laptop' }), b('VIEW'));
   assert.equal(activeSession(other, B).status, 'asking');
 });
