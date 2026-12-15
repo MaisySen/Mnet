@@ -818,3 +818,67 @@ func TestMultiesConcurrentEnrollmentsMakeOneNetwork(t *testing.T) {
 		t.Fatalf("%d devices saved", len(seen))
 	}
 }
+
+// The exact JSON the app reads, with its keys pinned. Run with -v to see a
+// sample of each.
+func TestMultiesResponseShapes(t *testing.T) {
+	fake := newFakeMulties(t)
+	s, _, _ := multiesServer(t, fake)
+	phone := newFixtureDevice(t)
+	fake.approve("fixture-code-0000000001", withChallenge(teamA))
+	nonce, proof := phone.begin(t, s)
+	rec := serve(s, http.MethodPost, "/api/multies/enroll", phone.handoffBody(nonce, proof, "fixture-code-0000000001", teamA.workspaceID), nil)
+	var response map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || rec.Code != 200 {
+		t.Fatalf("enroll: %d %s", rec.Code, rec.Body)
+	}
+	if !sameKeys(response, "node_id", "node_token", "approved", "workspace_name", "owner_name") {
+		t.Fatalf("enroll response keys: %s", rec.Body)
+	}
+	t.Logf("enroll response: %s", rec.Body)
+	var first netmap.JoinResponse
+	json.Unmarshal(rec.Body.Bytes(), &first)
+	newFixtureDevice(t).enrollVia(t, s, fake, "fixture-code-0000000002", teamA)
+	mapRec := serve(s, http.MethodGet, "/api/map", nil, nodeHeadersFor(first))
+	var m struct {
+		Self          map[string]any   `json:"self"`
+		Peers         []map[string]any `json:"peers"`
+		Network       map[string]any   `json:"network"`
+		WorkspaceName string           `json:"workspace_name"`
+	}
+	if err := json.Unmarshal(mapRec.Body.Bytes(), &m); err != nil || len(m.Peers) != 1 {
+		t.Fatalf("map: %d %s", mapRec.Code, mapRec.Body)
+	}
+	for _, key := range []string{"owner_id", "owner_name", "device_name", "platform"} {
+		if _, ok := m.Peers[0][key]; !ok {
+			t.Errorf("peer lacks %s", key)
+		}
+		if _, ok := m.Self[key]; !ok {
+			t.Errorf("self lacks %s", key)
+		}
+	}
+	if _, ok := m.Peers[0]["enrollment_id"]; ok {
+		t.Error("peer carries enrollment_id")
+	}
+	if m.WorkspaceName != "Fixture Team A" || m.Network["workspace_id"] != "ws_fixture_a" {
+		t.Fatalf("map workspace: %s", mapRec.Body)
+	}
+	peer, _ := json.Marshal(m.Peers[0])
+	t.Logf("map peer entry: %s", peer)
+	self, _ := json.Marshal(m.Self)
+	t.Logf("map self entry: %s", self)
+	network, _ := json.Marshal(m.Network)
+	t.Logf("map network: %s workspace_name=%q", network, m.WorkspaceName)
+}
+
+func sameKeys(m map[string]any, keys ...string) bool {
+	if len(m) != len(keys) {
+		return false
+	}
+	for _, k := range keys {
+		if _, ok := m[k]; !ok {
+			return false
+		}
+	}
+	return true
+}
