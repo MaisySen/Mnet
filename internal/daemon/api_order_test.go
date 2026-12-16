@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -23,12 +22,59 @@ func (w *downBeforeAcknowledgement) Write(p []byte) (int, error) {
 	return w.ResponseRecorder.Write(p)
 }
 
-// Single-P execution places a completed Down between scheduling the Up worker
-// and letting it execute. The response-write boundary is still the actual
-// authenticated HTTP handler, not a replacement startup implementation.
+// whatAStartDid lists what a start left behind: a private key, saved
+// routes, a last error, a status other than down.
+func whatAStartDid(d *Daemon) []string {
+	state := d.State()
+	status := d.Status()
+	var acted []string
+	if state.PrivateKey != "" {
+		acted = append(acted, "a private key exists")
+	}
+	if len(state.AdvertiseRoutes) != 0 {
+		acted = append(acted, fmt.Sprintf("routes are saved %v", state.AdvertiseRoutes))
+	}
+	if status.LastError != "" {
+		acted = append(acted, fmt.Sprintf("LastError is %q", status.LastError))
+	}
+	if status.Status != "down" {
+		acted = append(acted, fmt.Sprintf("Status is %q", status.Status))
+	}
+	return acted
+}
+
+// upWithDownAtAcknowledgement sends a local Up through the authenticated
+// handler and runs stop while the handler writes its acknowledgement.
+func upWithDownAtAcknowledgement(t *testing.T, d *Daemon, body string, stop func()) {
+	t.Helper()
+	handler := d.localAPIHandler("fixture-capability")
+	req := httptest.NewRequest(http.MethodPost, "http://mnetd/localapi/up", strings.NewReader(body))
+	req.Header.Set(localapi.TokenHeader, "fixture-capability")
+	var stopped bool
+	writer := &downBeforeAcknowledgement{ResponseRecorder: httptest.NewRecorder(), stop: func() { stop(); stopped = true }}
+	handler.ServeHTTP(writer, req)
+	if writer.Code != http.StatusOK || !stopped {
+		t.Fatal("did not complete Down at Up acknowledgement")
+	}
+}
+
+func waitFor(t *testing.T, done <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s did not happen", what)
+	}
+}
+
+// An Up is acknowledged and its worker scheduled, and a Down completes
+// before the worker runs: the worker must do nothing. The order is forced,
+// not hoped for: the worker is held until Down has completed, and the
+// checks run once the worker has finished. (An earlier version ran on one
+// processor and slept 50 ms. On a loaded machine the scheduler could still
+// run the worker first, which is the order of the next test, and it failed
+// now and then for that reason only.)
 func TestLocalAPIQueuedUpCannotRunAfterCompletedDown(t *testing.T) {
-	previous := runtime.GOMAXPROCS(1)
-	defer runtime.GOMAXPROCS(previous)
 	for _, body := range []string{`{}`, `{"reset_routing":true}`, `{"advertise_routes":["10.8.0.0/24"]}`} {
 		t.Run(body, func(t *testing.T) {
 			d, err := New(Config{StateDir: t.TempDir()})
@@ -36,20 +82,50 @@ func TestLocalAPIQueuedUpCannotRunAfterCompletedDown(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer d.Close()
-			handler := d.localAPIHandler("fixture-capability")
-			req := httptest.NewRequest(http.MethodPost, "http://mnetd/localapi/up", strings.NewReader(body))
-			req.Header.Set(localapi.TokenHeader, "fixture-capability")
-			var stopped bool
-			writer := &downBeforeAcknowledgement{ResponseRecorder: httptest.NewRecorder(), stop: func() { d.Down(); stopped = true }}
-			handler.ServeHTTP(writer, req)
-			if writer.Code != http.StatusOK || !stopped {
-				t.Fatal("did not complete Down at Up acknowledgement")
+			held, finished := make(chan struct{}), make(chan struct{})
+			d.testLocalUpScheduled = func() { <-held }
+			d.testLocalUpFinished = func() { close(finished) }
+			upWithDownAtAcknowledgement(t, d, body, d.Down)
+			close(held) // Down has completed; now let the queued worker run
+			waitFor(t, finished, "the queued worker finishing")
+			if acted := whatAStartDid(d); len(acted) > 0 {
+				t.Fatalf("queued startup acted after completed Down: %s", strings.Join(acted, "; "))
 			}
-			time.Sleep(50 * time.Millisecond)
-			state := d.State()
-			if state.PrivateKey != "" || len(state.AdvertiseRoutes) != 0 || d.Status().LastError != "" || d.Status().Status != "down" {
-				t.Fatal("queued startup acted after completed Down")
+		})
+	}
+}
+
+// The other order: the worker runs before Down. That start was admitted,
+// not queued, and Down ends it. Mnet ends and stays down; what the start
+// did before Down stays, as for any start a Down ends (see
+// TestLocalAPIDownCancelsAlreadyAdmittedStartup), such as a key and the
+// start's own error. These are the effects the earlier, unforced version
+// of the test above sometimes saw.
+func TestLocalAPIStartBeforeDownEndsDown(t *testing.T) {
+	for _, body := range []string{`{}`, `{"reset_routing":true}`, `{"advertise_routes":["10.8.0.0/24"]}`} {
+		t.Run(body, func(t *testing.T) {
+			d, err := New(Config{StateDir: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
 			}
+			defer d.Close()
+			finished := make(chan struct{})
+			d.testLocalUpFinished = func() { close(finished) }
+			upWithDownAtAcknowledgement(t, d, body, func() {
+				waitFor(t, finished, "the worker finishing before Down")
+				d.Down()
+			})
+			if status := d.Status().Status; status != "down" {
+				t.Fatalf("Mnet is %q after Down", status)
+			}
+			// What it left depends on the platform: a key and the error of a
+			// start with no target, or only the refusal of routes this
+			// platform cannot serve.
+			acted := whatAStartDid(d)
+			if len(acted) == 0 {
+				t.Fatal("the start did not run before Down")
+			}
+			t.Logf("left behind by the start that ran before Down: %s", strings.Join(acted, "; "))
 		})
 	}
 }
