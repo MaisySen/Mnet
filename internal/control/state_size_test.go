@@ -57,7 +57,9 @@ func TestRemoteBlobSizeForAFleet(t *testing.T) {
 	key := mustStateKey(t, newStateKeyText(t))
 	for _, count := range []int{100, 1000, 3000} {
 		data := realisticRegistry(t, count)
-		raw, err := json.Marshal(&data)
+		// Exactly what Multies stores: endpoints left out.
+		view := (&Store{data: data}).storedViewLocked(true)
+		raw, err := json.Marshal(&view)
 		if err != nil {
 			t.Fatal(err)
 		}
