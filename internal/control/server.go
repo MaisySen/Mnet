@@ -432,7 +432,9 @@ func (s *Server) handleMap(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusServiceUnavailable, startingMessage)
 			return
 		}
-		writeErr(w, http.StatusNotFound, "node gone")
+		// The node was removed while its long poll waited. Say what any
+		// later request would say, so the device learns it now.
+		writeErr(w, http.StatusUnauthorized, "unknown node or token")
 		return
 	}
 	m.RelayURL = s.relayURL + "?node_id=" + node.ID + "&token=" + r.URL.Query().Get("token")
