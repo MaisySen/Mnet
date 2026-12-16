@@ -1,6 +1,6 @@
 # Android store text, version 17
 
-Updated 16 December 2026. Text for the Play Console store listing and the version 17 release (0.10.0-dev, version code 17). Mnet is still a test release on the internal track; this text does not widen the audience. The answers the forms need are in [Google Play readiness](google-play-readiness.md#version-17-play-console-answers).
+Updated 16 December 2026. Text for the Play Console store listing and the version 17 release (0.10.0, version code 17). Mnet is still a test release on the internal track; this text does not widen the audience. The answers the forms need are in [Google Play readiness](google-play-readiness.md#version-17-play-console-answers).
 
 Play's limits: app name 30 characters, short description 80, full description 4000, release notes 500 per language. The counts below were checked against the text as written here.
 
@@ -50,5 +50,5 @@ This is a test release.
 ## Before using this text
 
 - Screenshots must come from version 17: Welcome, Home with a team, the device sheet, the request to see a screen, and Settings. The layout pictures come from `sh scripts/render-android-layouts.sh`, and the [layouts guide](android-ui-layouts.md) describes the emulator screenshots. Do not show real names, addresses or keys.
-- Every claim above is true of version 17 as built, tested on emulators and covered by the code's tests, including a one-computer test with the real Multies and control servers. The live Multies and hosted control server have not run it yet; do not publish this text beyond the internal track until they have.
+- Every claim above is true of version 17 as built, tested on emulators and covered by the code's tests, including a one-computer test with the real Multies and control servers that passed on 16 December 2026. The live Multies and hosted control server have not run it yet; do not publish this text beyond the internal track until they have.
 - The older text (Android 0.8.2 and 0.8.3-dev, an operator-managed mesh VPN) is in the history of this file.

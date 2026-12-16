@@ -265,7 +265,7 @@ public class HostingActivity extends Activity {
         Button control = AppUi.button(controlCard, "Review remote control", AppUi.SECONDARY);
         control.setOnClickListener(v -> reviewControl());
         AppUi.gap(controlCard, 14);
-        AppUi.text(controlCard, "To allow taps and scrolling, Android also needs Mnet Accessibility turned on. Opening settings is a separate choice.", 14, AppUi.MUTED, false);
+        AppUi.text(controlCard, "To let a viewer tap and scroll on this phone, Android also needs Mnet Accessibility turned on. Opening settings is a separate choice.", 14, AppUi.MUTED, false);
         Button accessibility = AppUi.button(controlCard, "Open accessibility settings", AppUi.SECONDARY);
         accessibility.setOnClickListener(v -> showAccessibilityDisclosure());
 
@@ -302,7 +302,7 @@ public class HostingActivity extends Activity {
         boolean control = HostSessionService.controlAllowed();
         hostStatus.setText(active && viewer != null ? (control ? viewer + " has control" : viewer + " is viewing")
                 : active ? "Sharing is on" : capturePending ? "Waiting for screen permission" : starting ? "Starting to share\u2026" : "Not sharing");
-        sharingHint.setText(active && viewer != null ? (control ? viewer + " can see your screen and tap and type on it. Stop when you are done."
+        sharingHint.setText(active && viewer != null ? (control ? viewer + " can see your screen and tap and scroll on it. Stop when you are done."
                         : viewer + " can see your screen but can't control it.")
                 : active ? "Only people you allow can see your screen. Stop before you open anything private."
                 : "Android will ask which screen to share. You choose who can see it. Don't open anything private while sharing.");
@@ -367,7 +367,7 @@ public class HostingActivity extends Activity {
         // or operate the dialog that manages their own authority.
         AlertDialog dialog=new AlertDialog.Builder(this)
             .setTitle(allowed?"Revoke remote control?":who+" wants to control your screen")
-            .setMessage(allowed?"Remote control is paused while this dialog is open. Revoke it or choose Keep control to resume. Screen viewing continues.":who+" will be able to tap and type on this phone for this session. You can stop at any time. Viewing continues if you decline.")
+            .setMessage(allowed?"Remote control is paused while this dialog is open. Revoke it or choose Keep control to resume. Screen viewing continues.":who+" will be able to tap and scroll on this phone for this session. You can stop at any time. Viewing continues if you decline.")
             .setPositiveButton(allowed?"Revoke control":"Allow control",(d,w)->{
                 boolean on=HostSessionService.answerControl(session,!allowed);
                 // Android's Accessibility setting is asked about only now, when control is allowed and it is off.
@@ -403,7 +403,7 @@ public class HostingActivity extends Activity {
                         "accessibility events, or type text. Screen sharing is a separate permission " +
                         "and shows your screen to the viewer. Do not share sensitive screens. " +
                         "You can stop hosting at any time and disable Mnet in Accessibility Settings. " +
-                        "If you decline, remote taps and scrolling will not work; VPN and viewing " +
+                        "If you decline, a viewer cannot tap and scroll on this phone; VPN and viewing " +
                         "remain available. Agree to open Android Settings? You must still choose " +
                         "whether to enable Mnet there.")
                 .setPositiveButton("Agree", (d, w) -> {

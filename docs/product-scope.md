@@ -19,7 +19,7 @@ The consumer journey is:
 5. Request a session, get host view approval, and request control separately. View approval must not silently grant control, file transfer or recording.
 6. Keep a visible stop action. End, revocation or permission loss must stop the affected real resources, not merely change a UI label.
 
-Steps 1 to 6 now describe the Android app, version 17 (0.10.0-dev), as built, tested on emulators, and covered by a one-computer test that runs the real Multies and Mnet control servers with the app's engine (see [status](STATUS.md)). It has not yet run on the live Multies and the hosted control server. Other platforms still join with an invite: there is no Multies sign-in for Windows, macOS, Linux or iOS, no Windows or iOS screen app, and no viewing in a browser. Store download visibility is a separate distribution decision; Multies-only eligibility does not by itself change who can see a store listing or authorize a wider beta.
+Steps 1 to 6 now describe the Android app, version 17 (0.10.0), as built and tested on emulators, and it passed a one-computer test that runs the real Multies and Mnet control servers with the app's engine (see [status](STATUS.md)). It has not yet run on the live Multies and the hosted control server. Other platforms still join with an invite: there is no Multies sign-in for Windows, macOS, Linux or iOS, no Windows or iOS screen app, and no viewing in a browser. Store download visibility is a separate distribution decision; Multies-only eligibility does not by itself change who can see a store listing or authorize a wider beta.
 
 ## Current capability and release gates
 

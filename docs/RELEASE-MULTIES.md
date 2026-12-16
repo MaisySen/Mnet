@@ -1,6 +1,6 @@
 # Releasing Mnet for Multies
 
-Written 16 December 2026 for the first release of Mnet for Multies: the control server with joining through Multies and its registry kept in Multies, and the Android app version 17 (0.10.0-dev). This page names settings, never their values. Keep values in the owner's secret store and in the hosts' secret settings only, never in a ticket, a chat or this repository.
+Written 16 December 2026 for the first release of Mnet for Multies: the control server with joining through Multies and its registry kept in Multies, and the Android app version 17 (0.10.0). This page names settings, never their values. Keep values in the owner's secret store and in the hosts' secret settings only, never in a ticket, a chat or this repository.
 
 Do the steps in this order. Each leaves a working service on its own, so the release can stop after any step.
 
@@ -78,7 +78,7 @@ Behind the host's proxy every request seems to come from the proxy unless `-trus
 
 ## 5. The Android app
 
-1. On the release commit, check that `server_default` in `android/app/src/main/res/values/strings.xml` is the hosted control server's address from step 3, and that `AndroidManifest.xml` says version code 17 and version name 0.10.0-dev. Dropping `-dev` from the name is a code change to make, and test, before this step, not during it.
+1. On the release commit, check that `server_default` in `android/app/src/main/res/values/strings.xml` is the hosted control server's address from step 3, and that `AndroidManifest.xml` says version code 17 and version name 0.10.0.
 2. Build the signed bundle with `android/build-aab.sh`, with `MNET_RELEASE_KEYSTORE` and `MNET_RELEASE_PASS_FILE` naming the upload key and its password file outside the repository. Without them the script signs with the debug key, which is not the upload key Play expects.
 3. Publish the updated privacy policy (`docs/index.html`, dated 16 December 2026) before the release reaches testers.
 4. In Play Console, upload the bundle to the internal track, enter the release notes from [the store text](PLAY-LISTING.md), and change the forms listed in [Google Play readiness](google-play-readiness.md#version-17-play-console-answers): store listing, data safety, app access (with a review invite and a review Multies account created for it, entered only in Play Console), the VPN and Accessibility declarations.

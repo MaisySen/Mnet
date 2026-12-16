@@ -4,7 +4,7 @@ Updated 2026-12-16 (version 17 section); the rest as of 2026-11-17. This is an e
 
 ## Version 17: Play Console answers
 
-Added 16 December 2026 for version 17 (0.10.0-dev, version code 17), the first release with sign-in through Multies. Each form below says what changes from the version 15 and 16 internal releases and gives the answer to enter. Internal-only testing is exempt from the Data safety section today, and no Data safety form was completed for the earlier internal releases. The answers are given in full so that they are ready when the audience widens; enter them now if Play Console asks. Where Play's definitions leave a choice, the answer discloses more rather than less. Answers this repository has no record of are marked "confirm in Play Console".
+Added 16 December 2026 for version 17 (0.10.0, version code 17), the first release with sign-in through Multies. Each form below says what changes from the version 15 and 16 internal releases and gives the answer to enter. Internal-only testing is exempt from the Data safety section today, and no Data safety form was completed for the earlier internal releases. The answers are given in full so that they are ready when the audience widens; enter them now if Play Console asks. Where Play's definitions leave a choice, the answer discloses more rather than less. Answers this repository has no record of are marked "confirm in Play Console".
 
 **What version 17 does with data that earlier versions did not**, read from the code:
 
