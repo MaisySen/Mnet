@@ -29,6 +29,7 @@
 // Optional settings:
 //
 //	MNET_RIG_NODE      the node executable (default: node on PATH)
+//	MNET_RIG_HOLD=1    also run the 15 minute pause while Multies is down
 //	MNET_RIG_EVIDENCE  a file to write the evidence summary to (no secrets)
 //	MNET_RIG_KEEP=1    keep the temporary folder (it holds tokens; delete it)
 package multiesrig
@@ -363,6 +364,32 @@ func (r *rig) webBuilt() bool {
 	return err == nil
 }
 
+// sql runs one statement on Multies' database while Multies runs, with the
+// SQLite driver of the Multies checkout (nothing in the checkout changes),
+// and returns the rows of a query as JSON.
+func (r *rig) sql(query string, args ...any) string {
+	r.t.Helper()
+	if args == nil {
+		args = []any{}
+	}
+	params, _ := json.Marshal(args)
+	const script = `const D = require("better-sqlite3");
+const db = new D(process.argv[1]);
+db.pragma("busy_timeout = 10000");
+const st = db.prepare(process.argv[2]);
+const p = JSON.parse(process.argv[3]);
+const out = st.reader ? st.all(...p) : st.run(...p);
+process.stdout.write(JSON.stringify(out));
+db.close();`
+	cmd := exec.Command(r.nodeBin, "-e", script, filepath.Join(r.dir, "multies", "multies.db"), query, string(params))
+	cmd.Dir = r.multiesDir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		r.t.Fatalf("sql %q: %v\n%s", query, err, out)
+	}
+	return string(out)
+}
+
 func (r *rig) countLogs(prefix string) int {
 	m, _ := filepath.Glob(filepath.Join(r.dir, prefix+"-*.log"))
 	return len(m)
@@ -388,6 +415,9 @@ func (r *rig) startControl(wait bool) *proc {
 		"-state-store", "multies",
 		"-state-scope", stateScope,
 		"-multies-url", r.svc.url(),
+		// The phones' tap is the front proxy; a flood test sends its own
+		// X-Forwarded-For through it to come from other addresses.
+		"-trusted-proxies", "127.0.0.1/32",
 	)
 	r.mu.Lock()
 	r.controls = append(r.controls, p)

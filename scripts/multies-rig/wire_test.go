@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -27,7 +28,8 @@ type exchange struct {
 	Query      url.Values
 	ReqHeader  http.Header
 	ReqBody    []byte
-	Status     int // 0 while waiting; -1 when no answer was given (target down)
+	Rewritten  bool // the rig changed the answer on its way (see tap.rewriteMap)
+	Status     int  // 0 while waiting; -1 when no answer was given (target down)
 	RespHeader http.Header
 	RespBody   []byte
 	RespSize   int
@@ -54,6 +56,8 @@ type tap struct {
 	log    []*exchange
 	gates  []*gate
 	drops  []func(*http.Request) bool
+	// mapValidity, when set, replaces valid_for_s in every map answer.
+	mapValidity int
 }
 
 const keepBody = 256 << 10
@@ -97,6 +101,14 @@ func (tp *tap) setDown(down bool) {
 func (tp *tap) drop(match func(*http.Request) bool) {
 	tp.mu.Lock()
 	tp.drops = append(tp.drops, match)
+	tp.mu.Unlock()
+}
+
+// rewriteMap makes every map answered from now on say valid_for_s = seconds
+// (0: leave maps alone), as a control build with a short map lifetime would.
+func (tp *tap) rewriteMap(seconds int) {
+	tp.mu.Lock()
+	tp.mapValidity = seconds
 	tp.mu.Unlock()
 }
 
@@ -156,7 +168,41 @@ func (tp *tap) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.ContentLength = int64(len(body))
 	rw := &recWriter{ResponseWriter: w, tp: tp, ex: ex}
 	proxy := &httputil.ReverseProxy{
-		Rewrite:       func(pr *httputil.ProxyRequest) { pr.SetURL(target) },
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(target)
+			// The caller's own forwarded address goes on, as a front proxy's
+			// would; control trusts it only from 127.0.0.1.
+			if v := pr.In.Header["X-Forwarded-For"]; v != nil {
+				pr.Out.Header["X-Forwarded-For"] = v
+			}
+		},
+		ModifyResponse: func(res *http.Response) error {
+			tp.mu.Lock()
+			seconds := tp.mapValidity
+			tp.mu.Unlock()
+			if seconds == 0 || res.StatusCode != 200 || res.Request.URL.Path != "/api/map" {
+				return nil
+			}
+			raw, err := io.ReadAll(res.Body)
+			res.Body.Close()
+			if err != nil {
+				return err
+			}
+			var m map[string]any
+			dec := json.NewDecoder(bytes.NewReader(raw))
+			dec.UseNumber()
+			if dec.Decode(&m) == nil && m["valid_for_s"] != nil {
+				m["valid_for_s"] = seconds
+				raw, _ = json.Marshal(m)
+				tp.mu.Lock()
+				ex.Rewritten = true
+				tp.mu.Unlock()
+			}
+			res.Body = io.NopCloser(bytes.NewReader(raw))
+			res.ContentLength = int64(len(raw))
+			res.Header.Set("Content-Length", fmt.Sprint(len(raw)))
+			return nil
+		},
 		Transport:     tp.tr,
 		FlushInterval: -1,
 		ErrorHandler: func(http.ResponseWriter, *http.Request, error) {

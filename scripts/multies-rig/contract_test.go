@@ -44,10 +44,21 @@ func sentence(s string) bool {
 type tally struct {
 	seen   map[string]int
 	bad    map[string][]string
+	notes  map[string]map[string]int
 	orders []string
 }
 
-func newTally() *tally { return &tally{seen: map[string]int{}, bad: map[string][]string{}} }
+func newTally() *tally {
+	return &tally{seen: map[string]int{}, bad: map[string][]string{}, notes: map[string]map[string]int{}}
+}
+
+// remark counts something worth reporting that the contract allows.
+func (t *tally) remark(route, what string) {
+	if t.notes[route] == nil {
+		t.notes[route] = map[string]int{}
+	}
+	t.notes[route][what]++
+}
 
 func (t *tally) saw(route string) {
 	if _, ok := t.seen[route]; !ok {
@@ -65,10 +76,19 @@ func (t *tally) fail(route, format string, args ...any) {
 func (t *tally) lines() []string {
 	var out []string
 	for _, r := range t.orders {
+		var remarks []string
+		for what, n := range t.notes[r] {
+			remarks = append(remarks, fmt.Sprintf("%s x%d", what, n))
+		}
+		sortStrings(remarks)
+		note := ""
+		if len(remarks) > 0 {
+			note = " (noted: " + strings.Join(remarks, "; ") + ")"
+		}
 		if len(t.bad[r]) == 0 {
-			out = append(out, fmt.Sprintf("%s: %d exchanges, all as agreed", r, t.seen[r]))
+			out = append(out, fmt.Sprintf("%s: %d exchanges, all as agreed%s", r, t.seen[r], note))
 		} else {
-			out = append(out, fmt.Sprintf("%s: %d exchanges, DIFFERS: %s", r, t.seen[r], strings.Join(t.bad[r], "; ")))
+			out = append(out, fmt.Sprintf("%s: %d exchanges, DIFFERS: %s%s", r, t.seen[r], strings.Join(t.bad[r], "; "), note))
 		}
 	}
 	return out
@@ -134,11 +154,18 @@ func (r *rig) checkContract() []string {
 				if !same(keys(resp), "node_id", "node_token", "approved", "workspace_name", "owner_name") || resp["approved"] != true {
 					tl.fail(route, "answer keys %v approved %v", keys(resp), resp["approved"])
 				}
-			case 403, 503, 500, 429:
+			case 403, 503, 500:
 				msg, _ := resp["error"].(string)
 				if !same(keys(resp), "error") || !sentence(msg) {
 					tl.fail(route, "%d answer %v", ex.Status, keys(resp))
 				}
+			case 429:
+				// Over a limit (per address, or control's cap on joins,
+				// Addendum 3 H3 and L1). The app shows its own "busy" words.
+				if !same(keys(resp), "error") || ex.RespHeader.Get("Retry-After") == "" {
+					tl.fail(route, "429 answer %v without Retry-After", keys(resp))
+				}
+				tl.remark(route, fmt.Sprintf("429 %q", resp["error"]))
 			default:
 				tl.fail(route, "status %d", ex.Status)
 			}
@@ -147,12 +174,21 @@ func (r *rig) checkContract() []string {
 			tl.saw(route)
 			if ex.Status == 401 || ex.Status == 403 {
 				msg, _ := resp["error"].(string)
-				if ex.Status == 401 && msg != "unknown node or token" {
+				switch {
+				case ex.Status != 401:
+				case msg == "node no longer authorized":
+					// The phone reads only the status; the contract's words
+					// for a removed device are "unknown node or token".
+					tl.remark(route, `401 "node no longer authorized" (denied device)`)
+				case msg != "unknown node or token":
 					tl.fail(route, "401 says %q", msg)
 				}
 			}
 			if ex.Status == 503 && ex.RespHeader.Get("Retry-After") == "" {
 				tl.fail(route, "503 without Retry-After")
+			}
+			if ex.Path == "/api/join/status" && (ex.Query.Get("token") != "" || ex.ReqHeader.Get("X-Node-Token") == "" || ex.ReqHeader.Get("X-Node-ID") == "") {
+				tl.fail(route, "the node credential is not in the headers (Addendum 3, 14)")
 			}
 			if ex.Path == "/api/map" && ex.Status == 200 && ex.RespSize <= keepBody {
 				// A workspace network's map names every device's owner and
@@ -164,6 +200,9 @@ func (r *rig) checkContract() []string {
 				}
 				if resp["workspace_name"] == nil || self["owner_id"] == nil || self["device_name"] == nil || self["platform"] == nil {
 					tl.fail(route, "workspace map without workspace or self labels")
+				}
+				if !ex.Rewritten && fmt.Sprint(resp["valid_for_s"]) != "86400" {
+					tl.fail(route, "workspace map valid_for_s %v, want 86400 (Addendum 3, 8)", resp["valid_for_s"])
 				}
 				peers, _ := resp["peers"].([]any)
 				for _, p := range peers {
@@ -224,6 +263,10 @@ func (r *rig) checkContract() []string {
 					tl.fail(route, "answer for another device key")
 				}
 			case 400, 403, 409:
+			case 503:
+				// A database failure: try again, the code is not used up
+				// (Addendum 3, L3).
+				tl.remark(route, "503 database failure")
 			default:
 				tl.fail(route, "refused with %d (control reads it as unreachable)", ex.Status)
 			}
@@ -309,11 +352,12 @@ func (r *rig) checkContract() []string {
 				if !same(keys(resp), "generation", "epoch") {
 					tl.fail(route, "answer %v", keys(resp))
 				}
-			case 409, 412:
+			case 409, 412, 503:
 				e, _ := resp["error"].(map[string]any)
 				if e == nil || !same(keys(e), "code", "message") {
 					tl.fail(route, "%d error shape %v", ex.Status, keys(resp))
 				}
+				tl.remark(route, fmt.Sprintf("%d %v", ex.Status, e["code"]))
 			default:
 				tl.fail(route, "PUT status %d", ex.Status)
 			}

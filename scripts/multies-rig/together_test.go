@@ -744,6 +744,210 @@ func TestMultiesAndMnetTogether(t *testing.T) {
 		}
 	})
 
+	r.step(t, "10a Multies refuses state writes but answers checks", func(t *testing.T) {
+		h := track(r.newPhone("H"))
+		_, hl, _ := olive.addCode(w1)
+		if err := h.addWithCode(hl, "Olive's spare tablet"); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.start(); err != nil {
+			t.Fatal(err)
+		}
+		eventually(10*time.Second, func() bool { return a.hasPeer("Olive's spare tablet") })
+		hID := r.enrollmentOf(olive, w1, "Olive's spare tablet")
+		hNode, _ := h.creds()
+		r.sql(`CREATE TRIGGER rig_refuse_state BEFORE INSERT ON mnet_control_state BEGIN SELECT RAISE(ABORT, 'refused by the rig'); END`)
+		from := time.Now()
+		olive.must("DELETE", "/api/mnet/enrollments/"+hID, nil, 200)
+		var peersGone, removedAt time.Duration
+		_, ok1 := eventually(10*time.Second, func() bool {
+			if a.hasPeer("Olive's spare tablet") {
+				return false
+			}
+			peersGone = time.Since(from)
+			return true
+		})
+		_, ok2 := eventually(10*time.Second, func() bool {
+			if !h.status().Removed {
+				return false
+			}
+			removedAt = time.Since(from)
+			return true
+		})
+		code, _ := h.mapNow()
+		revoked := r.back.since(from, pathIs("POST", "/api/multies/revoked"))
+		relay := r.app.since(from, both(byNode(hNode), pathIs("GET", "/api/relay/ws")))
+		r.note("10a: state writes refused by a trigger; H removed in Multies: notice %s, gone from A's map %s after, app says removed %s after, its map answers %d, its relay %s",
+			statuses(revoked), peersGone.Round(time.Millisecond), removedAt.Round(time.Millisecond), code, statuses(relay))
+		r.noStatus("10a H relay after removal", relay, 101)
+		if !ok1 || !ok2 || code != 401 {
+			t.Errorf("a denied device kept access while its removal could not be stored")
+		}
+		// A check round comes and goes while writes are still refused.
+		checked, ok3 := eventually(75*time.Second, func() bool {
+			for _, ex := range r.svc.since(from, pathIs("POST", "/api/mnet/service/check")) {
+				if ex.Status == 200 {
+					return true
+				}
+			}
+			return false
+		})
+		time.Sleep(2 * time.Second)
+		puts := r.svc.since(from, pathIs("PUT", "/api/mnet/service/state"))
+		r.note("10a: a check answered %s after the removal (%v); state writes meanwhile %s %s; H still refused: map %d",
+			checked.Round(time.Second), ok3, statuses(puts), errorCodes(puts), func() int { c, _ := h.mapNow(); return c }())
+		r.sql(`DROP TRIGGER rig_refuse_state`)
+		recovered := time.Now()
+		stored, ok4 := eventually(80*time.Second, func() bool {
+			for _, ex := range r.svc.since(recovered, pathIs("PUT", "/api/mnet/service/state")) {
+				if ex.Status == 200 {
+					return true
+				}
+			}
+			return false
+		})
+		// The removal is in the stored state: a new control from an empty
+		// disk does not know the device.
+		r.current().kill()
+		ctl := r.startControl(true)
+		r.useControl(ctl)
+		code, _ = h.mapNow()
+		_, pres := r.servicePresence(r.controlURL(ctl), w1, r.secret)
+		listed := strings.Contains(fmt.Sprint(pres), hID)
+		r.note("10a: writes allowed again; a write stored %s later (%v); after a restart from the stored state H's map answers %d and presence lists it: %v",
+			stored.Round(time.Second), ok4, code, listed)
+		if !ok4 || code != 401 || listed {
+			t.Errorf("the removal was not stored once writes recovered")
+		}
+	})
+
+	r.step(t, "10b enroll flood with made-up add codes", func(t *testing.T) {
+		idA, _ := a.creds()
+		join := func(label, name string) (error, time.Duration) {
+			ph := track(r.newPhone(label))
+			_, l, _ := olive.addCode(w1)
+			start := time.Now()
+			err := ph.addWithCode(l, name)
+			return err, time.Since(start)
+		}
+		for _, round := range []struct {
+			name string
+			addr func(int) string
+		}{
+			{"one address", func(int) string { return "203.0.113.9" }},
+			{"many addresses", func(n int) string { return fmt.Sprintf("198.18.%d.%d", n/250, n%250+1) }},
+		} {
+			from := time.Now()
+			stop := make(chan struct{})
+			result := r.flood(6, round.addr, stop)
+			time.Sleep(10 * time.Second)
+			err, took := join("F-"+strings.ReplaceAll(round.name, " ", "-"), "Olive's "+round.name+" phone")
+			k, _ := kind(err)
+			// Keep flooding across one check round.
+			eventually(70*time.Second, func() bool {
+				for _, ex := range r.svc.since(from, pathIs("POST", "/api/mnet/service/check")) {
+					if ex.Status != 0 {
+						return true
+					}
+				}
+				return false
+			})
+			close(stop)
+			summary := result()
+			redeems := r.svc.since(from, pathIs("POST", "/api/mnet/service/redeem"))
+			checks := r.svc.since(from, pathIs("POST", "/api/mnet/service/check"))
+			maps := r.app.since(from, both(byNode(idA), pathIs("GET", "/api/map")))
+			r.note("10b (%s): flood %s; Multies got %d redeems (%s) and answered checks %s; A's maps %s; a real person at 127.0.0.1 joining during it: %v (kind %q) in %s",
+				round.name, summary, len(redeems), statuses(redeems), statuses(checks), statuses(maps), err == nil, k, took.Round(time.Millisecond))
+			r.noStatus("10b A during the flood", maps, 401, 403, 429)
+			r.noStatus("10b checks during the flood", checks, 429, 503)
+			if round.name == "one address" && err != nil {
+				t.Errorf("a real person could not join during a flood from one address: %v", err)
+			}
+			// Let the per-minute budgets refill before the next round.
+			time.Sleep(65 * time.Second)
+		}
+	})
+
+	r.step(t, "10c an old blob stored again as a newer generation", func(t *testing.T) {
+		idA, _ := a.creds()
+		r.current().kill()
+		rows := r.stateRows()
+		if len(rows) < 2 {
+			t.Fatalf("need two stored generations, have %v", rows)
+		}
+		head, old := rows[0], rows[len(rows)-1]
+		injected := head.Generation + 1
+		r.sql(`INSERT INTO mnet_control_state (scope, generation, epoch, write_id, writer, sha256, size, created_at, data)
+			SELECT scope, ?, ?, 'rigReplayWrite00000001', 'rigReplayWriter0000001', sha256, size, ?, data FROM mnet_control_state WHERE scope = ? AND generation = ?`,
+			injected, head.Epoch+1, time.Now().UnixMilli(), stateScope, old.Generation)
+		from := time.Now()
+		ctl := r.startControl(false)
+		r.useControl(ctl)
+		time.Sleep(25 * time.Second)
+		state := r.controlState(ctl)
+		puts := r.svc.since(from, pathIs("PUT", "/api/mnet/service/state"))
+		gets := r.svc.since(from, pathIs("GET", "/api/mnet/service/state"))
+		answers := r.app.since(from, byNode(idA))
+		r.note("10c: generation %d (sealed as %d) stored again as %d: control %q after 25 s; it read %s and wrote %d times; A got %s",
+			old.Generation, old.Generation, injected, state, statuses(gets), len(puts), statuses(answers))
+		for _, line := range ctl.linesSince(from, "state:") {
+			r.note("10c: control said: %s", line)
+		}
+		r.noStatus("10c A while the replayed state is offered", answers, 200, 401, 403)
+		if state != "loading" || len(puts) != 0 {
+			t.Errorf("control served or wrote over a replayed state")
+		}
+		r.sql(`DELETE FROM mnet_control_state WHERE scope = ? AND generation = ?`, stateScope, injected)
+		recovered := time.Now()
+		ready := r.waitState(ctl, "ready", 60*time.Second)
+		took, ok := r.firstGood(idA, recovered, 60*time.Second)
+		r.note("10c: replayed row taken away: control ready %s later by itself, A's map good %s later (%v), A removed %v", ready.Round(time.Millisecond), took.Round(time.Millisecond), ok, a.status().Removed)
+		if !ok || a.status().Removed {
+			t.Errorf("control did not recover after the replayed row went")
+		}
+	})
+
+	r.step(t, "10d a short map lifetime", func(t *testing.T) {
+		r.app.rewriteMap(10)
+		a.stop()
+		if err := a.start(); err != nil {
+			t.Fatal(err)
+		}
+		before := a.peerNames()
+		from := time.Now()
+		r.current().kill()
+		took, dropped := eventually(40*time.Second, func() bool { s := a.status(); return len(s.Peers) == 0 && s.Paused })
+		r.note("10d: maps said valid_for_s 10; control stopped; A had peers %v and dropped them %s later (%v), paused %v, removed %v",
+			before, took.Round(time.Millisecond), dropped, a.status().Paused, a.status().Removed)
+		r.app.rewriteMap(0)
+		ctl := r.startControl(true)
+		r.useControl(ctl)
+		back, ok := eventually(40*time.Second, func() bool { s := a.status(); return len(s.Peers) > 0 && !s.Paused && s.Status == "up" })
+		r.note("10d: control back: A has peers %v again %s after (%v), removed %v", a.peerNames(), back.Round(time.Millisecond), ok, a.status().Removed)
+		if len(before) == 0 || !dropped || a.status().Removed || !ok || time.Since(from) < 0 {
+			t.Errorf("map lifetime: dropped %v, back %v", dropped, ok)
+		}
+	})
+
+	r.step(t, "10e a database failure during a join", func(t *testing.T) {
+		j := track(r.newPhone("J"))
+		_, link, _ := olive.addCode(w1)
+		r.sql(`CREATE TRIGGER rig_refuse_enroll BEFORE INSERT ON mnet_enrollments BEGIN SELECT RAISE(ABORT, 'refused by the rig'); END`)
+		from := time.Now()
+		err := j.addWithCode(link, "Olive's retry phone")
+		k, sentence := kind(err)
+		redeems := r.svc.since(from, pathIs("POST", "/api/mnet/service/redeem"))
+		enrolls := r.app.since(from, pathIs("POST", "/api/multies/enroll"))
+		r.sql(`DROP TRIGGER rig_refuse_enroll`)
+		err2 := j.addWithCode(link, "Olive's retry phone")
+		r.note("10e: Multies' database refused the enrollment: Multies answered %s, control %s %s, app kind %q %q; the same code afterwards: %v",
+			statuses(redeems), statuses(enrolls), bodies(enrolls), k, sentence, err2)
+		if len(redeems) != 1 || redeems[0].Status != 503 || k != mobile.MultiesDown || err2 != nil {
+			t.Errorf("a database failure was not a try-again that left the code usable")
+		}
+	})
+
 	r.step(t, "8c paused after 15 minutes without Multies", func(t *testing.T) {
 		if os.Getenv("MNET_RIG_HOLD") != "1" {
 			r.note("8c: NOT RUN: the 15 minute pause (set MNET_RIG_HOLD=1; it adds about 17 minutes)")
@@ -826,9 +1030,15 @@ func TestMultiesAndMnetTogether(t *testing.T) {
 		r.note("9: Multies service/check, 150 calls 15 at a time with the secret: %s", burst(150, 15, func() int {
 			return post(r.appURL+"/api/mnet/service/check", r.secret, `{"enrollmentIds":["enr_rig_unknown"]}`)
 		}))
+		rowsBefore := r.sql(`SELECT COUNT(*) AS n FROM api_rate_limits`)
 		r.note("9: Multies service/check, 40 calls with a wrong secret: %s", burst(40, 1, func() int {
 			return post(r.appURL+"/api/mnet/service/check", randomText(), `{"enrollmentIds":[]}`)
 		}))
+		rowsAfter := r.sql(`SELECT COUNT(*) AS n FROM api_rate_limits`)
+		r.note("9: rows in Multies' rate limit table before and after the wrong-secret calls: %s %s", rowsBefore, rowsAfter)
+		if rowsBefore != rowsAfter {
+			t.Errorf("calls without the secret wrote to the database")
+		}
 		ctlURL := r.controlURL(r.current())
 		r.note("9: control presence, 150 calls 15 at a time with the secret: %s", burst(150, 15, func() int {
 			st, _ := r.servicePresence(ctlURL, w1, r.secret)
