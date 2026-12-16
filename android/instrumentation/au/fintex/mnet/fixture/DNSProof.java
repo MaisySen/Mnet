@@ -36,6 +36,8 @@ final class DNSProof {
         return diagnostics()+" dnsEINVAL="+invalidArgument+" dnsUnreachable="+networkUnreachable+" dnsDenied="+permissionDenied+" dnsNoAddress="+addressUnavailable+" dnsNetworkDown="+networkDown;
     }
     static String diagnostics(){return " dnsCreate="+(step==1)+" dnsNetworkBind="+(step==6)+" dnsSourceBind="+(step==7)+" dnsConnect="+(step==2)+" dnsSend="+(step==3)+" dnsReceive="+(step==4)+" dnsParse="+(step==5)+" dnsUDP="+"udp".equals(phase)+" dnsTCP="+"tcp".equals(phase)+" dnsOS="+"os".equals(phase)+" dnsSourceMesh="+sourceMesh+" dnsSourceResolver="+sourceResolver+" dnsSourceUnderlay="+sourceUnderlay+" dnsSourceAny="+sourceAny+" dnsQuestionMismatch="+questionMismatch+" dnsBadName="+badName+" dnsBadBounds="+badBounds+" dnsShort="+shortResponse+" dnsWrongID="+wrongID+" dnsNotResponse="+notResponse+" dnsRcode="+rcodeError+" dnsNoAnswers="+noAnswers+" dnsAddressMismatch="+addressMismatch;}
+    // The original UDP proof: three sends three seconds apart, nine seconds at most.
+    private static final int UDP_SENDS = 3, UDP_WAIT_MS = 3000;
     static void verify(String expected)throws Exception{verify(expected,null,null);}
     // The VPN-owning process can retain underlay socket selection. Explicit
     // network and assigned-source selection is only for its isolated transport check. The separate
@@ -55,13 +57,26 @@ final class DNSProof {
             step=2;
             socket.connect(new InetSocketAddress(InetAddress.getByAddress(new byte[]{(byte)198,18,0,53}),53));
             String source=socket.getLocalAddress().getHostAddress();sourceMesh=source.startsWith("100.");sourceResolver="198.18.0.54".equals(source);sourceUnderlay=source.startsWith("10.");sourceAny=socket.getLocalAddress().isAnyLocalAddress();
-            socket.setSoTimeout(5000);
-            step=3;
-            observeSocket("original-before-send",socket);
-            socket.send(new DatagramPacket(query,query.length,InetAddress.getByAddress(new byte[]{(byte)198,18,0,53}),53));
+            socket.setSoTimeout(UDP_WAIT_MS);
             byte[] data = new byte[4096]; DatagramPacket packet = new DatagramPacket(data,data.length);
-            step=4;
-            socket.receive(packet);observeSocket("original-received",socket);udp=Arrays.copyOf(data,packet.getLength());
+            // A stub resolver asks again when a datagram goes missing. The first
+            // query goes out milliseconds after Android publishes the VPN network,
+            // and on API 34 its one reply has twice not arrived while every later
+            // query on the same network was answered. Up to UDP_SENDS sends on this
+            // one connected socket, the same proof each time; no other path counts.
+            for (int send = 1; ; send++) {
+                step=3;
+                observeSocket("original-before-send",socket);
+                socket.send(new DatagramPacket(query,query.length,InetAddress.getByAddress(new byte[]{(byte)198,18,0,53}),53));
+                step=4;
+                try {
+                    socket.receive(packet);
+                    break;
+                } catch (java.net.SocketTimeoutException missing) {
+                    if (send >= UDP_SENDS) throw missing;
+                }
+            }
+            observeSocket("original-received",socket);udp=Arrays.copyOf(data,packet.getLength());
         }
         step=5;
         check(udp,expected);
