@@ -3,9 +3,13 @@ package control
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
+
+	"fintex.au/mnet/internal/multies"
+	"fintex.au/mnet/internal/netmap"
 )
 
 // peerIDs lists the device IDs in a map's peers.
@@ -175,5 +179,57 @@ func TestMultiesDenialEndsWhenACheckAllowsTheEnrollment(t *testing.T) {
 	f.s.multiesRecheck(context.Background())
 	if code, _ := mapFor(t, f.s, phone.JoinResponse); code != http.StatusOK {
 		t.Fatalf("device a later check allowed: %d", code)
+	}
+}
+
+// A check round confirms exactly the restored devices it checked and that
+// Multies allowed: a batch that disagrees confirms none of its devices,
+// the other batches confirm theirs, and a device the round did not ask
+// about stays waiting.
+func TestMultiesConfirmationCoversOnlyCheckedDevices(t *testing.T) {
+	fake := newFakeMulties(t)
+	key := newStateKeyText(t)
+	a := newRemote(t, fake, key)
+	if !a.boot(t) {
+		t.Fatal("not ready")
+	}
+	const devices = multies.MaxCheckBatch + 1
+	tokens := map[string]netmap.JoinResponse{}
+	for i := 0; i < devices; i++ {
+		enr := multies.Enrollment{EnrollmentID: fmt.Sprintf("enr_%05d", i), UserID: teamA.userID, UserName: teamA.userName, WorkspaceID: teamA.workspaceID, WorkspaceName: teamA.workspaceName, Role: "member"}
+		done, err := a.st.EnrollMulties(MultiesEnrollment{WorkspaceID: enr.WorkspaceID, WorkspaceName: enr.WorkspaceName, EnrollmentID: enr.EnrollmentID, OwnerID: enr.UserID, OwnerName: enr.UserName, DeviceName: "Fixture", Platform: "android", Name: fmt.Sprintf("d%d", i), PubKey: fixturePubKey(i + 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fake.mu.Lock()
+		fake.enrollments[enr.EnrollmentID] = enr
+		fake.mu.Unlock()
+		tokens[done.Node.ID] = done.Response
+	}
+	targets := a.st.MultiesTargets()
+	first, last := targets[0], targets[devices-1]
+	fake.mu.Lock()
+	fake.ownerSwap[last.EnrollmentID] = "user_fixture_9" // the second batch disagrees
+	fake.mu.Unlock()
+
+	b := newRemote(t, fake, key)
+	if !b.boot(t) {
+		t.Fatal("not ready")
+	}
+	if code, _ := mapFor(t, b.s, tokens[first.NodeID]); code != http.StatusOK {
+		t.Fatalf("device in the batch Multies answered: %d", code)
+	}
+	if code, _ := mapFor(t, b.s, tokens[last.NodeID]); code != http.StatusServiceUnavailable {
+		t.Fatalf("device in the batch that disagreed: %d", code)
+	}
+
+	// Store level: only the targets named are confirmed.
+	b.st.mu.Lock()
+	b.st.unconfirmed[first.NodeID] = true
+	b.st.unconfirmed[last.NodeID] = true
+	b.st.mu.Unlock()
+	b.st.ConfirmMulties([]MultiesTarget{first, {NodeID: last.NodeID, EnrollmentID: "enr_previous"}})
+	if b.st.MultiesUnconfirmed(first.NodeID) || !b.st.MultiesUnconfirmed(last.NodeID) {
+		t.Fatal("confirmed a device the round did not allow under its current enrollment")
 	}
 }

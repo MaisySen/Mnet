@@ -567,20 +567,26 @@ func (s *Store) hasUnconfirmed() bool {
 	return len(s.unconfirmed) > 0
 }
 
-// ConfirmMulties ends the wait of every restored device after a check
-// round that Multies answered in full, and wakes their networks so they
-// appear in their peers' maps.
-func (s *Store) ConfirmMulties() {
+// ConfirmMulties ends the wait of the restored devices a check round asked
+// about and Multies allowed, each still under the enrollment it was asked
+// about, and wakes their networks so they appear in their peers' maps. A
+// device the round did not ask about (one restored while it ran) keeps
+// waiting. A denial is not touched.
+func (s *Store) ConfirmMulties(allowed []MultiesTarget) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	woken := map[string]bool{}
-	for id := range s.unconfirmed {
-		if n := s.data.Nodes[id]; n != nil && !woken[n.NetworkID] {
+	for _, t := range allowed {
+		n := s.data.Nodes[t.NodeID]
+		if n == nil || !s.unconfirmed[n.ID] || n.EnrollmentID != t.EnrollmentID {
+			continue
+		}
+		delete(s.unconfirmed, n.ID)
+		if !woken[n.NetworkID] {
 			woken[n.NetworkID] = true
 			s.bumpLocked(n.NetworkID)
 		}
 	}
-	s.unconfirmed = map[string]bool{}
 }
 
 // SetMultiesHold pauses (or resumes) every Multies-enrolled device. When the

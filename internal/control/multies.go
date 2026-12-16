@@ -645,12 +645,12 @@ func (s *Server) multiesRecheck(ctx context.Context) {
 			log.Printf("multies check: key renewal not saved: %v", err)
 		}
 	}
+	// Restored devices are confirmed only by an answer about them: the
+	// allowed devices of the batches Multies answered usably, also when the
+	// round ran out of time after them.
+	s.store.ConfirmMulties(renew)
 	if ctx.Err() != nil {
 		return
-	}
-	if reached {
-		// Every device restored from the stored state is confirmed.
-		s.store.ConfirmMulties()
 	}
 	b.mu.Lock()
 	if reached {
