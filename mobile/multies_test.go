@@ -20,6 +20,7 @@ import (
 
 	"golang.org/x/crypto/curve25519"
 
+	"fintex.au/mnet/internal/controlclient"
 	"fintex.au/mnet/internal/daemon"
 )
 
@@ -703,5 +704,27 @@ func TestShortCodesAreRefusedBeforeTheServer(t *testing.T) {
 	}
 	if MultiesAddCode("mnet://multies/add?c=ADDCODE-12345") != "" {
 		t.Fatal("a 13 character add code was accepted")
+	}
+}
+
+// The add code is spent once the server answers. A map that cannot be read
+// afterwards must not lose the credential it paid for.
+func TestAnIssuedCredentialIsKeptWhenTheFirstMapFails(t *testing.T) {
+	f := newFakeControl(t)
+	f.mapFails = 10
+	dir := t.TempDir()
+	out, err := MultiesAddDevice(dir, f.srv.URL, "mnet://multies/add?c=ADDCODE-1234567890", "Phone")
+	if err != nil {
+		t.Fatalf("add with no map: %v", err)
+	}
+	st, _ := daemon.LoadState(dir)
+	if st.NodeID != "node-1" || st.Network == "" || !strings.Contains(out, `"network":"`+st.Network+`"`) {
+		t.Fatalf("saved state = %+v, result %s", st, out)
+	}
+}
+
+func TestAPausedMultiesStartHasItsOwnFailureCode(t *testing.T) {
+	if got := failureCode(fmt.Errorf("first map: %w: %w", daemon.ErrPaused, controlclient.ErrForbidden), false); got != FailurePaused {
+		t.Fatalf("failure code = %q, want %q", got, FailurePaused)
 	}
 }

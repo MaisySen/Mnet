@@ -342,7 +342,7 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 		d.stopDevice()
 		d.setDown()
 		cancel()
-		return fmt.Errorf("first map: %w", err)
+		return d.pausedOr(err)
 	}
 	d.mu.Lock()
 	d.lastMap = m
@@ -493,6 +493,23 @@ const rejoinError = "rejoin: "
 
 // errApprovalDenied ends an approval wait whose pending request no longer exists.
 var errApprovalDenied = errors.New("approval request was denied or removed on the control plane; start again to submit a new request")
+
+// ErrPaused is a Multies-enrolled device the control plane refuses for now
+// (403), as it does while it cannot check Multies (contract L.7). The device
+// is not removed: it keeps its credential and starts again later.
+var ErrPaused = errors.New("this device is paused while its workspace cannot be checked; it starts again by itself")
+
+// pausedOr wraps a refused first map of a Multies device as ErrPaused.
+func (d *Daemon) pausedOr(err error) error {
+	d.mu.Lock()
+	multies := d.state.Enrollment == EnrollmentMulties
+	d.mu.Unlock()
+	if multies && errors.Is(err, controlclient.ErrForbidden) {
+		d.setPaused(true)
+		return fmt.Errorf("first map: %w: %w", ErrPaused, err)
+	}
+	return fmt.Errorf("first map: %w", err)
+}
 
 // ErrRemoved is a Multies-enrolled device whose credential the control plane
 // no longer knows: it was removed, or the server lost its state. The device

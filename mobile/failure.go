@@ -30,7 +30,11 @@ const (
 	// known to the control server (removed, or the server lost its state).
 	// It does not rejoin by itself; the app offers Join again.
 	FailureDeviceRemoved = "device-removed"
-	FailureOther         = "other"
+	// FailurePaused: a phone that joined through Multies is refused for now
+	// while its workspace cannot be checked. Not removed: the app waits and
+	// starts again.
+	FailurePaused = "paused"
+	FailureOther  = "other"
 )
 
 // The engine returns these two without a typed value. failure_test.go runs
@@ -50,6 +54,8 @@ func failureCode(err error, keyed bool) string {
 	switch {
 	case errors.Is(err, daemon.ErrRemoved):
 		return FailureDeviceRemoved
+	case errors.Is(err, daemon.ErrPaused):
+		return FailurePaused
 	case errors.Is(err, context.Canceled):
 		return FailureCanceled
 	case errors.Is(err, context.DeadlineExceeded):

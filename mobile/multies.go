@@ -696,7 +696,10 @@ func enroll(stateDir string, st *daemon.State, control, name, shown string, hand
 		network = workspaceNetwork(handoff.WorkspaceID)
 	}
 	if network == "" {
-		return "", failKind(MultiesUnreachable)
+		// The code is spent and the credential issued: keep it. A Multies
+		// device never posts a join, so its saved network only has to be
+		// stable; status names the real one once a map arrives.
+		network = "multies"
 	}
 	st.Server, st.Network, st.NodeName = control, network, name
 	st.NodeID, st.NodeToken, st.AuthKey, st.Enrollment = enrolled.NodeID, enrolled.NodeToken, "", daemon.EnrollmentMulties

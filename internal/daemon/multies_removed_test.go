@@ -276,3 +276,28 @@ func TestMultiesDeviceStartWaitsForASleepingServer(t *testing.T) {
 		t.Fatal("a waking server made the device removed")
 	}
 }
+
+// A 403 on the very first map of a Multies device is a pause, not a refusal.
+func TestMultiesDeviceRefusedAtStartIsPaused(t *testing.T) {
+	f := newMultiesFixture(t)
+	inner := f.ts.Config.Handler
+	f.ts.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/map" {
+			http.Error(w, `{"error":"Paused while Multies cannot be checked."}`, http.StatusForbidden)
+			return
+		}
+		inner.ServeHTTP(w, r)
+	})
+	d, err := New(Config{StateDir: f.dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	_, err = d.Prepare("", "", "", "")
+	if !errors.Is(err, ErrPaused) || errors.Is(err, ErrRemoved) {
+		t.Fatalf("prepare err = %v; want ErrPaused", err)
+	}
+	if d.State().NodeID != f.node {
+		t.Fatal("a pause changed the identity")
+	}
+}
