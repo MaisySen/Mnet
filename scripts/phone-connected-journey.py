@@ -492,7 +492,7 @@ class Journey:
                     % (answered, 'saw a connection from the phone' if seen else 'saw no connection from the phone (not required)'))
 
     def share(self):
-        self.ask('go to Mnet\'s first page, tap Share this screen, tap Start hosting and allow Android\'s screen '
+        self.ask('go to Mnet\'s first page, tap Share my screen, tap Start hosting and allow Android\'s screen '
                  'sharing request. You have %d seconds.' % self.step_wait)
         if not self.until(lambda: self.foreground('HostSessionService'), self.step_wait):
             return self.record('FAIL', 'share', 'no screen sharing start was seen within %d seconds' % self.step_wait)
@@ -509,7 +509,7 @@ class Journey:
             else:
                 notes.append('this Android build does not list notification actions over adb')
         self.peer.view(self.node['ipv4'])
-        self.ask('Mnet asks whether %s may view this phone. Tap Allow viewing. If the question goes away, it comes '
+        self.ask('Mnet asks whether %s may view this phone. Tap Allow. If the question goes away, it comes '
                  'back within a few seconds. You have %d seconds.' % (PEER_NAME, self.screen_wait))
         if not self.until(self.peer.saw_frame, self.screen_wait + 15):
             attempts = self.peer.view_attempts()
@@ -526,7 +526,7 @@ class Journey:
                     'screen; ' + '; '.join(notes))
 
     def leave(self):
-        self.ask('go back to Mnet\'s first page, tap View connection details, tap Leave this network, then Leave. '
+        self.ask('go back to Mnet\'s first page, tap Settings, tap Sign out, then Leave. '
                  'You have %d seconds.' % self.step_wait)
         gone = self.until(lambda: self.node['id'] not in [node['id'] for node in self.control.nodes(self.networks[FIRST])],
                           self.step_wait)

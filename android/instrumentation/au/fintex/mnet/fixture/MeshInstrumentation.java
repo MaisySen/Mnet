@@ -357,7 +357,7 @@ public class MeshInstrumentation extends Instrumentation {
             AccessibilityNodeInfo root = getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getRootInActiveWindow();
             if (root == null || !"au.fintex.mnet".contentEquals(root.getPackageName() == null ? "" : root.getPackageName())) return false;
             SystemClock.sleep(1500);
-            return clickText(root, "Allow viewing");
+            return clickText(root, "Allow");
         }, "screen-viewer-consent");
         await(() -> new File(getTargetContext().getFilesDir(), "fixture-screen-received").exists(), "screen-decoded-by-peer");
         pulseStopped.set(true);SystemClock.sleep(700);

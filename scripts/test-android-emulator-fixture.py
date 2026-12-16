@@ -208,7 +208,7 @@ class Guards(unittest.TestCase):
     def test_actual_control_is_separately_declined_approved_and_revoked(self):
         test=(ROOT / 'android/instrumentation/au/fintex/mnet/fixture/MeshInstrumentation.java').read_text()
         host=(ROOT / 'android/app/src/main/java/au/fintex/mnet/HostSessionService.java').read_text()
-        self.assertIn('clickText(root, "Allow viewing")',test)
+        self.assertIn('clickText(root, "Allow")',test)
         self.assertIn('screen-control-decline',test)
         self.assertIn('screen-control-approval',test)
         self.assertIn('screen-control-revoke',test)
