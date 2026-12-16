@@ -487,6 +487,21 @@ public class MultiesFlowTest {
   sheet().findViewById(R.id.sheet_details_button).performClick();idle();
   String said=message(latestDialog());assertTrue(said,said.contains("Mnet address: 100.64.0.7"));assertTrue(said.contains("Owner: Ali"));
  }
+ // Details tells the route the engine reports now, not the one the list was first drawn with: on the
+ // 16 December release test the path to a PC turned direct while Details kept saying "relayed".
+ @Test public void detailsFollowTheRouteWhenOnlyTheRouteChanged()throws Exception{
+  multiesHome();
+  String relayed=peer("office-laptop","Office laptop","u-oli","Olivia",true,0,"100.64.0.5").replace("}",",\"relay\":true}");
+  up(relayed);
+  rowOf("Office laptop").performClick();idle();
+  sheet().findViewById(R.id.sheet_details_button).performClick();idle();
+  String said=message(latestDialog());assertTrue(said,said.contains("Connection: relayed through the Mnet server"));
+  latestDialog().dismiss();idle();
+  up(relayed.replace("\"relay\":true","\"relay\":false"));
+  rowOf("Office laptop").performClick();idle();
+  sheet().findViewById(R.id.sheet_details_button).performClick();idle();
+  said=message(latestDialog());assertTrue(said,said.contains("Connection: direct"));
+ }
  // Mnet starts by itself once it may, and not after a stop with a reason the person has to see.
  @Test public void homeStartsTheConnectionByItselfAndTryAgainFollowsAFailure()throws Exception{
   multiesHome();
