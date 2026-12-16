@@ -100,6 +100,12 @@ func (d *Daemon) Status() *Status {
 		if snapshotMap.Network.Name != "" {
 			st.Network = snapshotMap.Network.Name
 		}
+		// The control plane makes names unique in a network: a second "phone"
+		// becomes "phone-2". Peers, and a session host checking who a viewer
+		// is, know this device by the map's name, not the one it asked for.
+		if snapshotMap.Self.Name != "" {
+			st.NodeName = snapshotMap.Self.Name
+		}
 		st.WorkspaceName = snapshotMap.WorkspaceName
 		if st.WorkspaceName == "" {
 			st.WorkspaceName = snapshotMap.Network.WorkspaceName
