@@ -261,7 +261,7 @@ public class HostingActivity extends Activity {
 
         AppUi.section(root, "Remote control");
         LinearLayout controlCard = AppUi.card(root);
-        AppUi.text(controlCard, "A viewer asks for control after connecting. Review that request here. You can pause or revoke control without stopping viewing.", 14, AppUi.MUTED, false);
+        AppUi.text(controlCard, "When a viewer asks for control, the question opens by itself. Here you can pause or take back control without stopping viewing.", 14, AppUi.MUTED, false);
         Button control = AppUi.button(controlCard, "Review remote control", AppUi.SECONDARY);
         control.setOnClickListener(v -> reviewControl());
         AppUi.gap(controlCard, 14);
