@@ -200,6 +200,14 @@ func (p *person) confirmEmail() {
 	}
 }
 
+// setMnet turns Mnet on or off for one workspace as an operator does in the
+// console: Multies' workspace flag mnetEnroll is off unless an operator
+// turns it on. p must be a signed-in operator.
+func (p *person) setMnet(orgID string, on bool) {
+	p.r.t.Helper()
+	p.must("PUT", "/api/console/flags/mnetEnroll/workspaces/"+orgID, map[string]any{"value": on, "reason": "integration rig: Mnet for this test workspace"}, 200)
+}
+
 // invite makes other a member of p's workspace with role.
 func (p *person) invite(name, email, role string) *person {
 	t := p.r.t
@@ -219,4 +227,23 @@ func (p *person) invite(name, email, role string) *person {
 	other := p.r.signUp(name, email)
 	other.must("POST", "/api/invites/"+token+"/accept", nil, 200)
 	return other
+}
+
+// inviteExisting makes other, who already has a workspace of their own, a
+// member of p's workspace with role too.
+func (p *person) inviteExisting(other *person, role string) {
+	t := p.r.t
+	t.Helper()
+	inv := p.must("POST", "/api/team/invites", map[string]string{"email": other.Email, "role": role}, 201)
+	link, _ := inv["link"].(string)
+	if link == "" {
+		if i, ok := inv["invite"].(map[string]any); ok {
+			link, _ = i["link"].(string)
+		}
+	}
+	_, token, ok := strings.Cut(link, "/invite/")
+	if !ok {
+		t.Fatalf("invite answer without a link: %v", inv)
+	}
+	other.must("POST", "/api/invites/"+token+"/accept", nil, 200)
 }

@@ -92,10 +92,34 @@ func (c *Client) GoString() string { return c.String() }
 type Refused struct {
 	Op     string
 	Status int
+	Code   string // Multies' error code, read only for the refusals it names
 }
 
 func (e *Refused) Error() string {
 	return fmt.Sprintf("Multies %s refused with HTTP %d", e.Op, e.Status)
+}
+
+// Is reports Multies' 403 for a workspace without Mnet as ErrWorkspaceOff.
+func (e *Refused) Is(target error) bool {
+	return target == ErrWorkspaceOff && e.Status == http.StatusForbidden && e.Code == codeWorkspaceOff
+}
+
+// codeWorkspaceOff is Multies' error code for a workspace whose operator has
+// not turned Mnet on (the workspace flag mnetEnroll).
+const codeWorkspaceOff = "mnet_workspace_off"
+
+// refusalCode reads only error.code from a Multies error body; anything
+// else in it, including the message, is left out of the error.
+func refusalCode(body []byte) string {
+	var e struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &e) != nil || len(e.Error.Code) > 64 {
+		return ""
+	}
+	return e.Error.Code
 }
 
 // Unreachable is a service call that got no usable answer. Status is the
@@ -154,8 +178,8 @@ func (c *Client) call(ctx context.Context, op, path string, body, out any, limit
 		io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
 		return &Unreachable{Op: op, Status: res.StatusCode}
 	default:
-		io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
-		return &Refused{Op: op, Status: res.StatusCode}
+		body, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
+		return &Refused{Op: op, Status: res.StatusCode, Code: refusalCode(body)}
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil || int64(len(data)) > limit {

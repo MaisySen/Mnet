@@ -137,6 +137,34 @@ func TestServiceStatusesAreClassifiedNeverLeakingTheBody(t *testing.T) {
 	}
 }
 
+// Multies' 403 for a workspace that does not have Mnet turned on is the one
+// refusal with its own meaning. Only its error code is read; the rest of the
+// body never reaches the error.
+func TestWorkspaceOffIsItsOwnRefusal(t *testing.T) {
+	off := `{"error":{"code":"mnet_workspace_off","message":"private upstream detail"}}`
+	for _, tc := range []struct {
+		status int
+		body   string
+		off    bool
+	}{
+		{403, off, true},
+		{403, `{"error":{"code":"forbidden","message":"private upstream detail"}}`, false},
+		{403, `{"error":"private upstream detail"}`, false},
+		{403, `not json, private upstream detail`, false},
+		{410, off, false},
+		{503, off, false},
+	} {
+		c, _ := fakeService(t, tc.status, tc.body)
+		_, err := c.Enroll(context.Background(), handoffRequest())
+		if errors.Is(err, ErrWorkspaceOff) != tc.off {
+			t.Errorf("HTTP %d %s: workspace off %v, want %v (%v)", tc.status, tc.body, errors.Is(err, ErrWorkspaceOff), tc.off, err)
+		}
+		if err == nil || strings.Contains(err.Error(), "private") {
+			t.Errorf("HTTP %d: error %v", tc.status, err)
+		}
+	}
+}
+
 func TestBrokenAnswersAreUnreachableNotDecisions(t *testing.T) {
 	valid, _ := json.Marshal(answerFor(handoffRequest()))
 	for name, body := range map[string]string{

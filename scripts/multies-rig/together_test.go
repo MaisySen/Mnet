@@ -137,12 +137,14 @@ func TestMultiesAndMnetTogether(t *testing.T) {
 	// Business plan, as support would for a test team.
 	ops.signIn()
 	ops.must("POST", "/api/console/billing/workspaces/"+w1+"/comp", map[string]any{"on": true, "reason": "integration rig: room for the test team"}, 200)
+	ops.setMnet(w1, true)
 	maxm := olive.invite("Max Member", mail("max"), "member")
 	ada := olive.invite("Ada Admin", mail("ada"), "admin")
 	gus := olive.invite("Gus Guest", mail("gus"), "member")
 	rex := olive.invite("Rex Removed", mail("rex"), "member")
 	bea := olive.invite("Bea Banned", mail("bea"), "member")
 	zed := r.signUp("Zed Other", mail("zed"))
+	ops.setMnet(zed.OrgID, true)
 	r.note("people: workspace %s %q (Olive owner, Ada admin, Max, Gus, Rex, Bea members); Zed's workspace %s %q", w1, w1Name, zed.OrgID, zed.OrgName)
 
 	// Started now, used after five minutes: an add code that has expired.

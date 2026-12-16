@@ -25,6 +25,10 @@ import (
 // the device. It carries no upstream detail.
 var ErrUnavailable = errors.New("Multies cannot be reached right now")
 
+// ErrWorkspaceOff means Multies refused the join because Mnet is not turned
+// on for the workspace (an operator turns it on per workspace).
+var ErrWorkspaceOff = errors.New("Mnet is not turned on for this workspace")
+
 // Platforms that may enroll. Android returns through its app link; the
 // desktop platforms return through a loopback listener.
 const (
@@ -243,6 +247,9 @@ func (p Policy) AuthorizeEnrollment(ctx context.Context, req EnrollmentRequest) 
 	if err != nil {
 		if errors.Is(err, ErrUnavailable) {
 			return Enrollment{}, ErrUnavailable
+		}
+		if errors.Is(err, ErrWorkspaceOff) {
+			return Enrollment{}, ErrWorkspaceOff
 		}
 		return deny()
 	}

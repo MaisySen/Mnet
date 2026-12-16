@@ -29,11 +29,17 @@ func TestServeForPhones(t *testing.T) {
 	owner := r.signUp("Olivia Park", mail("olivia"))
 	ops.signIn()
 	ops.must("POST", "/api/console/billing/workspaces/"+owner.OrgID+"/comp", map[string]any{"on": true, "reason": "phone test: room for the team"}, 200)
+	ops.setMnet(owner.OrgID, true)
 	owner.must("PATCH", "/api/org", map[string]string{"name": "Northwind Studio"}, 200)
 	sam := owner.invite("Sam Carter", mail("sam"), "member")
 	priya := owner.invite("Priya Shah", mail("priya"), "member")
 	leo := owner.invite("Leo Grant", mail("leo"), "member")
-	ada := owner.invite("Ada Lim", mail("ada"), "admin")
+	// Ada also runs a workspace of her own with Mnet on, so her Allow page
+	// offers two workspaces.
+	ada := r.signUp("Ada Lim", mail("ada"))
+	ada.must("PATCH", "/api/org", map[string]string{"name": "Lim Design"}, 200)
+	ops.setMnet(ada.OrgID, true)
+	owner.inviteExisting(ada, "admin")
 
 	// Devices the rig runs, so the phones see a team.
 	var phones []*phone
@@ -77,11 +83,29 @@ func TestServeForPhones(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.note("READY: Multies %s, control for phones %s; people in %s", r.appURL, r.app.url(), out)
+	// While it runs: "<file>.norelay" takes the relay away from every device
+	// (so traffic between devices can only be direct) until it is deleted,
+	// and every endpoint report and relay connection is logged, so the log
+	// says which route each device offered and used.
 	deadline := time.Now().Add(6 * time.Hour)
+	seen, relayOn := time.Now(), true
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(out + ".stop"); err == nil {
 			break
 		}
+		_, err := os.Stat(out + ".norelay")
+		if on := err != nil; on != relayOn {
+			relayOn = on
+			r.app.setRelay(on)
+			r.note("relay for devices: on %v", on)
+		}
+		now := time.Now()
+		for _, ex := range r.app.since(seen, func(ex *exchange) bool {
+			return (ex.Method == "POST" && ex.Path == "/api/endpoints") || ex.Path == "/api/relay/ws"
+		}) {
+			r.note("%s %s node %s: %d %s", ex.Method, ex.Path, ex.ReqHeader.Get("X-Node-ID")+ex.Query.Get("node_id"), ex.Status, trimBody(ex.ReqBody))
+		}
+		seen = now
 		time.Sleep(2 * time.Second)
 	}
 	os.Remove(out)

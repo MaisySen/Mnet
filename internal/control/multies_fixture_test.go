@@ -40,7 +40,8 @@ type fakeMultiesService struct {
 	srv *httptest.Server
 
 	mu          sync.Mutex
-	status      map[string]int // route name -> forced HTTP status
+	status      map[string]int    // route name -> forced HTTP status
+	statusBody  map[string]string // route name -> body with the forced status
 	codes       map[string]fakeApproval
 	enrollments map[string]multies.Enrollment
 	denied      map[string]bool   // enrollment ID -> answer allowed:false
@@ -67,6 +68,17 @@ func (f *fakeMultiesService) set(route string, status int) {
 	} else {
 		f.status[route] = status
 	}
+}
+
+// setAnswer forces one route's status and body, as Multies writes its errors.
+func (f *fakeMultiesService) setAnswer(route string, status int, body string) {
+	f.set(route, status)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.statusBody == nil {
+		f.statusBody = map[string]string{}
+	}
+	f.statusBody[route] = body
 }
 
 func (f *fakeMultiesService) approve(code string, a fakeApproval) {
@@ -106,8 +118,12 @@ func (f *fakeMultiesService) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if status := f.status[route]; status != 0 {
+		body := `{"error":"fixture upstream detail"}`
+		if b, ok := f.statusBody[route]; ok {
+			body = b
+		}
 		w.WriteHeader(status)
-		io.WriteString(w, `{"error":"fixture upstream detail"}`)
+		io.WriteString(w, body)
 		return
 	}
 	var body map[string]any

@@ -1462,6 +1462,10 @@ public class MainActivity extends Activity {
             for (TeamList.Device d : g.devices) signature.append(d.key()).append('|').append(d.label).append('|').append(TeamList.seen(d, now)).append('\n');
         }
         show(emptyCard, all.isEmpty() && up);
+        // The rows stay as they are when they would read the same, but what a
+        // row opens (its sheet and Details, such as the route) is the latest report.
+        listed.clear();
+        for (TeamList.Group g : groups) for (TeamList.Device d : g.devices) listed.put(d.key(), d);
         if (signature.toString().equals(devicesShown)) return;
         devicesShown = signature.toString();
         listed.clear();

@@ -58,6 +58,10 @@ type tap struct {
 	drops  []func(*http.Request) bool
 	// mapValidity, when set, replaces valid_for_s in every map answer.
 	mapValidity int
+	// relayOff refuses new relay connections; relayCut ends the open ones.
+	relayOff bool
+	relayCut context.Context
+	cutRelay context.CancelFunc
 }
 
 const keepBody = 256 << 10
@@ -72,6 +76,7 @@ func newTapOn(t *testing.T, name string, port int) *tap {
 		t.Fatal(err)
 	}
 	tp := &tap{name: name, ln: ln, tr: &http.Transport{MaxIdleConnsPerHost: 64, IdleConnTimeout: 30 * time.Second}}
+	tp.relayCut, tp.cutRelay = context.WithCancel(context.Background())
 	tp.srv = &http.Server{Handler: tp, ReadHeaderTimeout: 10 * time.Second}
 	go tp.srv.Serve(ln)
 	return tp
@@ -113,6 +118,20 @@ func (tp *tap) rewriteMap(seconds int) {
 	tp.mu.Lock()
 	tp.mapValidity = seconds
 	tp.mu.Unlock()
+}
+
+// setRelay takes the relay away from every device (off: new relay
+// connections get no answer and open ones end) or gives it back, so that
+// traffic that still flows between devices can only be direct.
+func (tp *tap) setRelay(on bool) {
+	tp.mu.Lock()
+	defer tp.mu.Unlock()
+	tp.relayOff = !on
+	if on {
+		tp.relayCut, tp.cutRelay = context.WithCancel(context.Background())
+	} else {
+		tp.cutRelay()
+	}
 }
 
 func (tp *tap) clearDrops() {
@@ -162,7 +181,18 @@ func (tp *tap) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			down = true
 		}
 	}
+	relayCut := tp.relayCut
+	if r.URL.Path == "/api/relay/ws" {
+		down = down || tp.relayOff
+	}
 	tp.mu.Unlock()
+	if r.URL.Path == "/api/relay/ws" {
+		ctx, cancel := context.WithCancel(r.Context())
+		stop := context.AfterFunc(relayCut, cancel)
+		defer stop()
+		defer cancel()
+		r = r.WithContext(ctx)
+	}
 	if target == nil || down {
 		tp.finish(ex, -1, nil, nil, 0)
 		panic(http.ErrAbortHandler)
