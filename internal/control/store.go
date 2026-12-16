@@ -92,6 +92,14 @@ type Store struct {
 	// could be saved. An entry goes when the removal is stored or a later
 	// check allows the enrollment. Not saved.
 	denied map[string]bool
+	// departed holds the enrollment IDs of devices enrolled through Multies
+	// that left, or that an operator removed, while that removal was not
+	// stored yet. Like a denied device such a device is refused everything
+	// at once. Unlike a denial, a check that still allows the enrollment
+	// does not bring it back: Multies lists it until it is told the device
+	// left. An entry goes when the removal is stored or the device enrolls
+	// again. Not saved.
+	departed map[string]bool
 	// pendingRoutes holds, in memory only, the full route offer of a
 	// device waiting for approval when it offered more than the
 	// maxPendingRoutes it may keep while waiting. Approval gives it the
@@ -468,7 +476,7 @@ func (s *Store) Join(req netmap.JoinRequest, from ...changeOrigin) (*netmap.Join
 	// put a device there that nothing re-checks. An expired device comes
 	// back only by enrolling again: a refresh would renew its expiry
 	// without approval and hide it from the removal of expired devices.
-	if network.WorkspaceID != "" && (node == nil || req.AuthKey != "" || node.KeyExpired() || s.deniedLocked(node)) {
+	if network.WorkspaceID != "" && (node == nil || req.AuthKey != "" || node.KeyExpired() || s.goneLocked(node)) {
 		return nil, ErrNotFound
 	}
 	var previousNode netmap.Node
@@ -657,9 +665,9 @@ func (s *Store) AuthorizeNode(nodeID, token string) (*netmap.Node, error) {
 	if token == "" || subtle.ConstantTimeCompare([]byte(s.data.NodeTokens[nodeID]), []byte(token)) != 1 {
 		return nil, ErrUnauthorized
 	}
-	// Multies no longer allows it: to the device it is gone, as it will be
-	// once its removal is saved.
-	if s.deniedLocked(n) {
+	// Multies no longer allows it, or it left: to the device it is gone, as
+	// it will be once its removal is saved.
+	if s.goneLocked(n) {
 		return nil, ErrNotFound
 	}
 	c := cloneNode(n)
@@ -977,7 +985,12 @@ func (s *Store) Map(nodeID string) (*netmap.Map, error) {
 		s.mu.Unlock()
 		return nil, ErrNotFound
 	}
-	if !self.Approved || self.KeyExpired() || s.deniedLocked(self) {
+	if s.goneLocked(self) {
+		// Answered like a removed device: "unknown node or token".
+		s.mu.Unlock()
+		return nil, ErrNotFound
+	}
+	if !self.Approved || self.KeyExpired() {
 		s.mu.Unlock()
 		return nil, ErrUnauthorized
 	}
@@ -1216,6 +1229,11 @@ func (s *Store) removeNode(nodeID string, budgeted bool) (netmap.Node, error) {
 		return netmap.Node{}, err
 	}
 	delete(s.pendingRoutes, nodeID)
+	if n.EnrollmentID != "" {
+		// The removal is stored: a departure or denial has done its work.
+		delete(s.departed, n.EnrollmentID)
+		delete(s.denied, n.EnrollmentID)
+	}
 	s.relayIndex = nil
 	s.bumpLocked(n.NetworkID)
 	return cloneNode(n), nil
@@ -1302,6 +1320,9 @@ func (s *Store) Snapshot() *Snapshot {
 		snap.Networks = append(snap.Networks, &c)
 	}
 	for _, n := range s.data.Nodes {
+		if n.EnrollmentID != "" && s.departed[n.EnrollmentID] {
+			continue // the operator or the device removed it; only the save waits
+		}
 		c := cloneNode(n)
 		snap.Nodes = append(snap.Nodes, &c)
 	}

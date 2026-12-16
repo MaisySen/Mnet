@@ -987,7 +987,7 @@ public class MainActivity extends Activity {
                 prefs().edit().remove(LAST_WORKSPACE_KEY).apply();
                 if (!last.isEmpty()) setNote("You no longer have access to " + last + ".", RETRY_SIGN_IN);
                 else if (!sentence.isEmpty()) setNote(sentence, RETRY_SIGN_IN);
-                else setNote(adding ? "This code can no longer be used. Ask for a new one in Multies." : "Multies did not let this phone join.", RETRY_SIGN_IN);
+                else setNote(adding ? "This code no longer works. Make a new one in Multies." : "Multies did not let this phone join.", RETRY_SIGN_IN);
                 break;
             }
             case "expired":
