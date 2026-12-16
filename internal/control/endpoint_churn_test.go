@@ -23,9 +23,10 @@ func postEndpoints(s *Server, node *netmap.JoinResponse, endpoints ...string) *h
 }
 
 // Every endpoint change rewrites and syncs the whole state file under the
-// store lock and wakes every peer of the device. Any device holding a token,
-// including one that was never approved, could therefore stall the control
-// plane by posting a different endpoint list as fast as it can.
+// store lock and wakes every peer of the device. Any approved device could
+// therefore stall the control plane by posting a different endpoint list
+// as fast as it can. (A device waiting for approval may not report
+// endpoints at all; see endpoint_rules_test.go.)
 func TestEndpointChangesFromOneDeviceAreRateLimited(t *testing.T) {
 	s, st := pendingServer(t, PendingPolicy{})
 	clock := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
@@ -34,8 +35,14 @@ func TestEndpointChangesFromOneDeviceAreRateLimited(t *testing.T) {
 	if err != nil || noisy.Approved {
 		t.Fatalf("pending join: %+v %v", noisy, err)
 	}
+	if err := st.ApproveNode(noisy.NodeID); err != nil {
+		t.Fatal(err)
+	}
 	quiet, err := st.Join(netmap.JoinRequest{Network: "home", Name: "quiet", PubKey: pendingKey(2)})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ApproveNode(quiet.NodeID); err != nil {
 		t.Fatal(err)
 	}
 

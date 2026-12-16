@@ -29,6 +29,11 @@ func (s *Store) SetNetworkMember(networkID, issuer, subject string, allow bool) 
 	if networkID == "" || issuer == "" || subject == "" {
 		return fmt.Errorf("network and verified issuer/subject required")
 	}
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.data.Networks[networkID] == nil {

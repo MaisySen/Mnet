@@ -34,10 +34,15 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
 
     public static final String ACTION_STATE = "au.fintex.mnet.HOST_STATE";
     public static boolean isHosting() { HostSessionService host = currentHost; return host != null && host.running; }
+    // Who is viewing now, by the name the person knows them by, or null.
+    private volatile String viewing;
+    static String viewing() { HostSessionService host = currentHost; return host == null || !host.running ? null : host.viewing; }
 
     public static final String ACTION_LOG = "au.fintex.mnet.SESSION_LOG";
     public static final String EXTRA_LOG = "log";
     public static final String ACTION_ASK = "au.fintex.mnet.SESSION_ASK";
+    // A viewer asks for control: the hosting page opens its question by itself.
+    public static final String ACTION_CONTROL_ASK = "au.fintex.mnet.CONTROL_ASK";
     public static final String EXTRA_PEER = "peer";
     public static final String EXTRA_REQUEST = "consent_request";
 
@@ -115,6 +120,11 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         }
     }
     public static boolean controlAllowed(){HostSessionService host=currentHost;return host!=null&&host.control.allowed();}
+    // A viewer has asked for control and nobody has answered yet.
+    private volatile boolean controlAsked;
+    static boolean controlAsked(){HostSessionService host=currentHost;return host!=null&&host.running&&host.controlAsked;}
+    // The question with this decision is still the one to answer.
+    static boolean decisionOpen(String id){HostSessionService host=currentHost;return id!=null&&host!=null&&host.running&&id.equals(host.control.current());}
     // True when this was the open decision. Input is off from here on; the
     // engine is told on its worker, for the request the person saw. An allow
     // turns input on only after the engine has taken it.
@@ -124,6 +134,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         Node engine;String session,request,next;boolean unavailable;
         synchronized(host.hostLifecycle){
             if(!host.running||!host.control.decide(id,false))return false;
+            host.controlAsked=false;host.clearControlNotification();
             MnetAccessibilityService.setHosting(false);
             engine=host.node;session=host.wireSession;request=host.wireRequest;next=host.control.current();
             unavailable=allowed&&(host.inputGeometryInvalid||MnetAccessibilityService.instance()==null);
@@ -135,7 +146,11 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     // On the engine worker.
     private void decide(Node engine,String session,String request,String next,boolean allow,boolean unavailable){
         if(unavailable){
-            try{engine.decideSessionControl(session,request,false);}catch(Exception ignored){}
+            // The viewer is told that a setting on this phone must be turned on first.
+            try{
+                if(inputGeometryInvalid)engine.decideSessionControl(session,request,false);
+                else engine.refuseSessionControlForSetting(session,request);
+            }catch(Exception ignored){}
             log("Control unavailable. Enable Accessibility, then ask the viewer to request again.");return;
         }
         // An allow is for what the person saw. Once anything newer has taken its place the engine is not asked.
@@ -154,7 +169,10 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             }
             if(!on){
                 // The viewer must not go on believing in an approval this phone no longer honors.
-                try{engine.revokeSessionControl(session,request);}catch(Exception ignored){}
+                try{
+                    if(!inputGeometryInvalid&&MnetAccessibilityService.instance()==null)engine.refuseSessionControlForSetting(session,request);
+                    else engine.revokeSessionControl(session,request);
+                }catch(Exception ignored){}
                 log("control request ended; viewing continues");return;
             }
         }
@@ -163,7 +181,11 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
 
     // OS permission/geometry loss never leaves a remote allowed status live.
     // Input stops here at once; the engine hears of it on its worker.
-    static void controlUnavailable(){
+    static void controlUnavailable(){endControl(false);}
+    // Mnet's Accessibility service is off or gone: the same, and the viewer is
+    // told that a setting on this phone must be turned on first.
+    static void accessibilityLost(){endControl(true);}
+    private static void endControl(boolean setting){
         HostSessionService host=currentHost;if(host==null)return;
         Node engine;String session,request;
         synchronized(host.hostLifecycle){
@@ -171,7 +193,12 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             engine=host.node;session=host.wireSession;request=host.wireRequest;
         }
         if(engine==null||session==null||request==null)return;
-        engine(()->{try{engine.revokeSessionControl(session,request);}catch(Exception ignored){}});
+        engine(()->{
+            try{
+                if(setting)engine.refuseSessionControlForSetting(session,request);
+                else engine.revokeSessionControl(session,request);
+            }catch(Exception ignored){}
+        });
     }
 
     public static void answerSession(String requestId, boolean accept) {
@@ -188,8 +215,13 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         return ask != null && CONSENT.pending(ask[1]) ? ask : null;
     }
 
-    // How long a viewer waits for this phone's answer. Tests shorten it.
-    static volatile long consentWaitMillis = 60_000;
+    // How long a viewing request waits for this phone's answer: the same 30
+    // seconds the viewer waits before it says "No answer from Sam." and stops
+    // asking (ViewerActivity.answerWaitMillis). The viewer's clock starts first,
+    // so it gives up first and the question here closes right after; a longer
+    // wait here would leave a question up that nobody is waiting for. Tests
+    // shorten it.
+    static volatile long consentWaitMillis = 30_000;
     // Set by the hosting page: only a page in front can show its request dialog.
     private static volatile boolean pageInFront;
     static void pageInFront(boolean inFront) {
@@ -340,20 +372,39 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                 android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
+    // While someone is viewing, the notification says who, with Stop always there.
+    private Notification sharingNotification(android.app.PendingIntent stop) {
+        String who = viewing;
+        return VpnPlatform.notification(this, CHANNEL, "Mnet sessions")
+                .setContentTitle(who == null ? "Mnet is sharing this screen" : who + " is viewing")
+                .setContentText(who == null ? "Tap to manage sharing. Remote control needs separate approval."
+                        : "Tap Stop to end it now. Remote control needs separate approval.")
+                .setSmallIcon(R.drawable.multies_notification)
+                .setOngoing(true)
+                .setContentIntent(openHostingPage())
+                .addAction(new Notification.Action.Builder(null, "Stop", stop).build())
+                .build();
+    }
+
+    private void setViewing(String who) {
+        viewing = who;
+        if (!running) return;
+        try {
+            android.app.PendingIntent stop = android.app.PendingIntent.getService(this, 0,
+                    new Intent(this, HostSessionService.class).setAction("stop"), android.app.PendingIntent.FLAG_IMMUTABLE);
+            getSystemService(android.app.NotificationManager.class).notify(NOTIF_ID, sharingNotification(stop));
+        } catch (RuntimeException unavailable) {
+        }
+        publishHostingState();
+    }
+
     private void startFg() {
         // Whoever's screen is shared can end it from the notification shade,
         // without finding the app first. Stop takes the same path as the page's button.
         android.app.PendingIntent stop = android.app.PendingIntent.getService(this, 0,
                 new Intent(this, HostSessionService.class).setAction("stop"),
                 android.app.PendingIntent.FLAG_IMMUTABLE);
-        Notification n = VpnPlatform.notification(this, CHANNEL, "Mnet sessions")
-                .setContentTitle("Mnet is sharing this screen")
-                .setContentText("Tap to manage sharing. Remote control needs separate approval.")
-                .setSmallIcon(R.drawable.multies_notification)
-                .setOngoing(true)
-                .setContentIntent(openHostingPage())
-                .addAction(new Notification.Action.Builder(null, "Stop sharing", stop).build())
-                .build();
+        Notification n = sharingNotification(stop);
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(NOTIF_ID, n,
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
@@ -390,10 +441,10 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             stopSelf();
         });
         reader = ImageReader.newInstance(frameW, frameH, PixelFormat.RGBA_8888, 2);
-        display = projection.createVirtualDisplay("mnet-session", frameW, frameH,
-                dm.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                reader.getSurface(), null, captureHandler);
-        if (display == null) throw new IllegalStateException("Screen capture display unavailable");
+        // The reader is listened to before the display exists. A display made
+        // first can fill both of the reader's buffers before a listener is
+        // set; nobody then takes an image, the display has no buffer left to
+        // draw into, and no image ever arrives (a viewer waits with no picture).
         reader.setOnImageAvailableListener(r -> {
             Image img = null;
             try {
@@ -416,6 +467,10 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                 if (img != null) img.close();
             }
         }, captureHandler);
+        display = projection.createVirtualDisplay("mnet-session", frameW, frameH,
+                dm.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.getSurface(), null, captureHandler);
+        if (display == null) throw new IllegalStateException("Screen capture display unavailable");
     }
 
     // HostCallbacks
@@ -483,7 +538,9 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                 }
                 float scale = (float) dm.widthPixels / frameW;
                 svc.inject(evJson, scale);
-            }else{controlUnavailable();}
+            }else if(!MnetAccessibilityService.switchedOn(this)){accessibilityLost();}
+            // Otherwise Android has the service stopped for a moment while it stays
+            // switched on (MnetAccessibilityService.onUnbind): this tap is dropped.
         }
     }
 
@@ -493,6 +550,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         if (autoAccept) {
             synchronized(hostLifecycle){if(!running)return false;control.begin();clearWireControl();MnetAccessibilityService.setHosting(false);}
             log("accepted viewing from " + peerNodeName + " (view-only auto-accept)");
+            setViewing(People.name(peerNodeName));
             return true;
         }
         SessionConsent.Request request;
@@ -514,6 +572,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                 if(!accepted||!running)return false;
                 control.begin();clearWireControl();MnetAccessibilityService.setHosting(false);
                 log("viewing approved; remote control is off");
+                setViewing(People.name(peerNodeName));
                 return true;
             }
         } catch (InterruptedException ignored) {
@@ -540,8 +599,38 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                 if(!"pending".equals(mode)&&!(session.equals(wireSession)&&request.equals(wireRequest)))return;
                 control.begin();MnetAccessibilityService.setHosting(false);
                 wireSession=session;wireRequest=request;wireRevision=revision;
-                log("pending".equals(mode)?"Viewer requested control. Open Remote control to review; input remains off.":"Control request canceled; viewing continues.");
-            }catch(Exception invalid){control.end();MnetAccessibilityService.setHosting(false);}
+                controlAsked="pending".equals(mode);
+                log(controlAsked?"Viewer requested control; input remains off until you allow it.":"Control request canceled; viewing continues.");
+            }catch(Exception invalid){control.end();MnetAccessibilityService.setHosting(false);controlAsked=false;}
+        }
+        // The question opens by itself on the hosting page; elsewhere, the notification leads there.
+        // A cancelled request closes an open question (publishHostingState).
+        if(controlAsked){
+            sendBroadcast(new Intent(ACTION_CONTROL_ASK).setPackage(getPackageName()));
+            if(!pageInFront)notifyControlRequest();
+        }else clearControlNotification();
+        publishHostingState();
+    }
+
+    private static final int CONTROL_NOTIF_ID = 4;
+    // Like a viewing request: the notification only opens the hosting page,
+    // where the person answers. Nothing here can allow control.
+    private void notifyControlRequest(){
+        synchronized(requestNotice){
+            String who=viewing();if(who==null||who.isEmpty())who="A viewer";
+            Notification.Builder builder=VpnPlatform.notification(this,REQUEST_CHANNEL,"Viewing requests",true)
+                    .setContentTitle("Control request")
+                    .setContentText(who+" wants to control your screen. Open Mnet to allow or decline.")
+                    .setSmallIcon(R.drawable.multies_notification)
+                    .setAutoCancel(true)
+                    .setContentIntent(openHostingPage());
+            getSystemService(android.app.NotificationManager.class).notify(CONTROL_NOTIF_ID,builder.build());
+        }
+    }
+    private void clearControlNotification(){
+        synchronized(requestNotice){
+            android.app.NotificationManager nm=getSystemService(android.app.NotificationManager.class);
+            if(nm!=null)nm.cancel(CONTROL_NOTIF_ID);
         }
     }
 
@@ -563,7 +652,9 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
 
     @Override
     public void onSessionEnd() {
-        synchronized(hostLifecycle){control.end();clearWireControl();MnetAccessibilityService.setHosting(false);}
+        synchronized(hostLifecycle){control.end();clearWireControl();MnetAccessibilityService.setHosting(false);controlAsked=false;}
+        clearControlNotification();
+        setViewing(null);
         log("session ended");
     }
 
@@ -645,11 +736,21 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             engine(() -> { try { engine.stopSessionHost(); } catch (Exception ignored) { } });
         }
         if (display != null) { display.release(); display = null; }
-        if (reader != null) { reader.close(); reader = null; }
+        // The reader is closed on the capture thread, after any image that
+        // thread is still encoding: closed from here, it could free that
+        // image's memory while the capture thread reads it.
+        ImageReader closing = reader;
+        reader = null;
+        if (closing != null) {
+            Handler capture = captureHandler;
+            if (capture == null || !capture.post(() -> { closing.setOnImageAvailableListener(null, null); closing.close(); })) closing.close();
+        }
         if (projectionGuard != null) { projectionGuard.close(); projectionGuard = null; }
         else if (projection != null) { projection.stop(); }
         projection = null;
+        // quitSafely runs the close posted above before the thread ends.
         if (captureThread != null) { captureThread.quitSafely(); captureThread = null; }
+        captureHandler = null;
         stopForeground(true);
     }
 

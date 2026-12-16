@@ -21,11 +21,13 @@ public final class VpnStartupConfigTest {
             }
         }
         // The form no longer has a field for it, so the sentence cannot point at one.
+        // It names the button the person has in that state: Try again on Home,
+        // which lets the old value go (MainActivityTest checks that).
         try {
             new VpnStartupConfig("https://fixture.invalid", "home", "", "phone", "legacy-private-exit");
             throw new AssertionError("unsupported exit accepted");
         } catch (IllegalArgumentException expected) {
-            if (expected.getMessage().contains("field") || expected.getMessage().contains("Connection settings") || !expected.getMessage().contains("tap Connect")) {
+            if (expected.getMessage().contains("field") || expected.getMessage().contains("Connection settings") || !expected.getMessage().contains("tap Try again")) {
                 throw new AssertionError("refusal points at a field that no longer exists: " + expected.getMessage());
             }
         }

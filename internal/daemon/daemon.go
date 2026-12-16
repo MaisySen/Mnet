@@ -63,6 +63,12 @@ type Daemon struct {
 	interfaceName  string // actual kernel TUN name; protected by mu
 	closed         bool   // permanent disposal boundary; protected by mu
 	stopGeneration uint64 // Down retires queued local Up workers; protected by mu
+
+	// Test hooks that force the order of a local Up worker against Down;
+	// nil outside tests. Scheduled runs in the worker before it does
+	// anything, finished when it is done.
+	testLocalUpScheduled func()
+	testLocalUpFinished  func()
 	// joinMu serializes join and rejoin: the control-plane identity
 	// (node id, token, auth key, control client) swaps as one step,
 	// never concurrently from two loops.
@@ -97,6 +103,21 @@ type Daemon struct {
 	// rejoinDenied: this running node's own approval request was denied.
 	// Protected by joinMu.
 	rejoinDenied bool
+	// removed: the control plane no longer knows this Multies-enrolled
+	// device. Protected by mu; a new start clears it.
+	removed bool
+	// paused: the control plane answered 403 to the map or relay, as it does
+	// while it cannot check Multies (contract L.7). Not a removal: the device
+	// keeps its credential and asks again. Protected by mu.
+	paused bool
+	// stale: a workspace map ran out (valid_for_s) with no newer one, and
+	// its peers were dropped until the next map. Protected by mu.
+	stale bool
+	// mapReceived and mapValid: when this run last had a map from control,
+	// and how long that map may be used without a newer one (zero: for
+	// ever). Protected by applyMu.
+	mapReceived mapReceipt
+	mapValid    time.Duration
 
 	mapChanged  chan struct{} // wake local authorization-expiry guard
 	lastMap     *netmap.Map
@@ -106,6 +127,13 @@ type Daemon struct {
 
 	peersMu sync.Mutex
 	peers   map[string]*peerTrack
+
+	// localAddrs is this device's own list of its addresses, given by the
+	// phone app (SetLocalAddresses). Nil until the app gives one; the
+	// operating system's interface list is read instead. interfaceAddrs
+	// replaces that list in tests.
+	localAddrs     atomic.Pointer[[]string]
+	interfaceAddrs func() ([]string, error)
 
 	// STUN bookkeeping.
 	stunMu     sync.Mutex
@@ -335,11 +363,12 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 		d.stopDevice()
 		d.setDown()
 		cancel()
-		return fmt.Errorf("first map: %w", err)
+		return d.pausedOr(err)
 	}
 	d.mu.Lock()
 	d.lastMap = m
 	d.mu.Unlock()
+	d.noteMap(m)
 	if d.cfg.ManagedIface {
 		if err := ifacectl.Configure(d.actualInterfaceName(), m.Self.IPv4, MTU); err != nil {
 			d.stopDevice()
@@ -487,6 +516,28 @@ const rejoinError = "rejoin: "
 // errApprovalDenied ends an approval wait whose pending request no longer exists.
 var errApprovalDenied = errors.New("approval request was denied or removed on the control plane; start again to submit a new request")
 
+// ErrPaused is a Multies-enrolled device the control plane refuses for now
+// (403), as it does while it cannot check Multies (contract L.7). The device
+// is not removed: it keeps its credential and starts again later.
+var ErrPaused = errors.New("this device is paused while its workspace cannot be checked; it starts again by itself")
+
+// pausedOr wraps a refused first map of a Multies device as ErrPaused.
+func (d *Daemon) pausedOr(err error) error {
+	d.mu.Lock()
+	multies := d.state.Enrollment == EnrollmentMulties
+	d.mu.Unlock()
+	if multies && errors.Is(err, controlclient.ErrForbidden) {
+		d.setPaused(true)
+		return fmt.Errorf("first map: %w: %w", ErrPaused, err)
+	}
+	return fmt.Errorf("first map: %w", err)
+}
+
+// ErrRemoved is a Multies-enrolled device whose credential the control plane
+// no longer knows: it was removed, or the server lost its state. The device
+// does not ask to join again by itself; a new Multies enrollment is needed.
+var ErrRemoved = errors.New("this device was removed from its workspace network; join again through Multies")
+
 // join registers and waits for approval when needed.
 // postJoin sends one join request.
 func (d *Daemon) postJoin(ctx context.Context, authKey string) (*netmap.JoinResponse, error) {
@@ -505,7 +556,62 @@ func (d *Daemon) join(ctx context.Context, authKey string) error {
 	d.joinMu.Lock()
 	defer d.joinMu.Unlock()
 	d.rejoinDenied = false // a new start may ask for approval again
+	d.mu.Lock()
+	d.removed = false
+	d.paused = false
+	multies := d.state.Enrollment == EnrollmentMulties
+	d.mu.Unlock()
+	if multies {
+		return d.checkMultiesLocked(ctx)
+	}
 	return d.joinLocked(ctx, authKey)
+}
+
+// checkMultiesLocked starts a Multies-enrolled device with joinMu held. Its
+// credential came approved from the enrollment, so it is checked, never
+// posted as a new join: a keyless join for a removed device would only file
+// an approval request nobody asked for.
+func (d *Daemon) checkMultiesLocked(ctx context.Context) error {
+	d.mu.Lock()
+	server, nodeID, token := d.state.Server, d.state.NodeID, d.state.NodeToken
+	d.mu.Unlock()
+	st, err := (&controlclient.Client{Base: server}).JoinStatus(ctx, nodeID, token)
+	// A control server that is asleep answers 503 or not at all for about a
+	// minute while it starts. Only an answer about this device decides.
+	for controlclient.Unreachable(err) && ctx.Err() == nil {
+		waitContext(ctx, askedWait(err, 3*time.Second))
+		if ctx.Err() != nil {
+			break
+		}
+		st, err = (&controlclient.Client{Base: server}).JoinStatus(ctx, nodeID, token)
+	}
+	if errors.Is(err, controlclient.ErrUnauthorized) || (err == nil && !st.Approved) {
+		d.markRemoved()
+		return fmt.Errorf("join: %w", ErrRemoved)
+	}
+	if err != nil {
+		return fmt.Errorf("join: %w", err)
+	}
+	d.mu.Lock()
+	d.cc = &controlclient.Client{Base: server, NodeID: nodeID, Token: token}
+	d.mu.Unlock()
+	return nil
+}
+
+// setPaused records whether the control plane is refusing this device for
+// now, for Status.
+func (d *Daemon) setPaused(on bool) {
+	d.mu.Lock()
+	d.paused = on
+	d.mu.Unlock()
+}
+
+// markRemoved records that the control plane no longer knows this
+// Multies-enrolled device, for Status.
+func (d *Daemon) markRemoved() {
+	d.mu.Lock()
+	d.removed = true
+	d.mu.Unlock()
 }
 
 // joinLocked joins with joinMu already held (rejoin's path).
@@ -562,7 +668,9 @@ func (d *Daemon) joinLocked(ctx context.Context, authKey string) error {
 			return ctx.Err()
 		}
 		pause = approvalPoll
-		st, err := (&controlclient.Client{Base: d.state.Server}).JoinStatus(ctx, resp.NodeID, resp.NodeToken)
+		// An invite-joined device may meet a control server from before the
+		// header form; that one is asked once more the old way.
+		st, err := (&controlclient.Client{Base: d.state.Server}).InviteJoinStatus(ctx, resp.NodeID, resp.NodeToken)
 		if errors.Is(err, controlclient.ErrUnauthorized) {
 			// Deny deletes the pending request: its link is dead and no later
 			// poll can succeed. Transient failures below keep waiting.
@@ -628,6 +736,17 @@ func (d *Daemon) rejoin(ctx context.Context, refused *controlclient.Client) {
 	// Revocation must stop existing dataplane authorization before waiting
 	// for a fresh join/approval.
 	d.denyMap(&netmap.Map{})
+	d.mu.Lock()
+	multies := d.state.Enrollment == EnrollmentMulties
+	d.mu.Unlock()
+	if multies {
+		// Only Multies can bring this device back. Say so once and wait;
+		// the app stops the connection when it reads it.
+		d.markRemoved()
+		d.setErr(fmt.Errorf(rejoinError+"%w", ErrRemoved))
+		waitContext(ctx, 30*time.Second)
+		return
+	}
 	if d.rejoinDenied {
 		// The request this running node submitted was denied. Do not submit
 		// another on every unauthorized poll; the next Up starts over.

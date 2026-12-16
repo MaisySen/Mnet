@@ -1,8 +1,11 @@
-// Package multies defines Mnet's fail-closed authorization boundary.
-// It has no network transport, HTTP route, production verifier or credentials.
-// A future Multies-owned bridge must authenticate the person, resolve current
-// membership and bind the exact device/capability before returning an Evidence.
-// An identity-provider subject or caller-supplied Evidence is never sufficient.
+// Package multies defines Mnet's fail-closed authorization boundary with
+// Multies. Policy.Authorize checks one person-scoped operation against fresh
+// Evidence from a Verifier; no Verifier implementation exists yet, so it
+// still denies everything. Policy.AuthorizeEnrollment checks one device
+// enrollment against what Multies itself answered, through an Enroller;
+// Client is the HTTPS implementation used by mnet-control when the operator
+// configures Multies. An identity-provider subject, an email address or
+// caller-supplied Evidence is never sufficient.
 package multies
 
 import (
@@ -67,9 +70,12 @@ type Verifier interface {
 }
 
 // Policy checks one operation. Its zero value is deliberately unusable.
-// No cached authority, enrollment endpoint or legacy-key fallback is installed.
+// No cached authority or legacy-key fallback is installed. Verifier serves
+// Authorize; Enroller serves AuthorizeEnrollment. Either one missing denies
+// its operation.
 type Policy struct {
 	Verifier Verifier
+	Enroller Enroller
 	Now      func() time.Time
 }
 

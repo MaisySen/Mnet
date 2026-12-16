@@ -11,6 +11,9 @@ import (
 // handleHealthz is the unauthenticated liveness probe for hosting platforms.
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Mnet-Revision", version.Revision)
+	if s.store != nil && s.store.remote != nil {
+		w.Header().Set("X-Mnet-State", s.store.remote.currentMode().String())
+	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	fmt.Fprintln(w, "ok")
 }
@@ -218,7 +221,8 @@ ul.shares button{margin:0;flex:0 0 auto;width:auto}
 <p class="muted">Networks, auth keys, account access and access rules. Most networks never need these.</p>
 <section id="networkSection">
 <h2>Networks</h2>
-<table id="nets" tabindex="0" aria-label="Networks, scroll horizontally for all columns"><thead><tr><th>Name</th><th>ID</th><th>Created</th></tr></thead><tbody></tbody></table>
+<table id="nets" tabindex="0" aria-label="Networks, scroll horizontally for all columns"><thead><tr><th>Name</th><th>ID</th><th>Created</th><th>Actions</th></tr></thead><tbody></tbody></table>
+<p class="muted">A network can be removed once it has no devices. Its auth keys and access settings go with it.</p>
 <form class="inline" id="newNet" style="margin-top:.7rem">
 <label for="netName">Network name<input aria-describedby="newNetMsg" id="netName" placeholder="new network name" required></label>
 <button>Create network</button>
@@ -388,7 +392,7 @@ function showAppLink(){
   if(address)$('#appLink').setAttribute('href',address);else $('#appLink').removeAttribute('href');
   $('#appLinkRow').classList.toggle('hidden',!address);
 }
-function netName(id){ const n=(state.networks||[]).find(n=>n.id===id); return n?n.name:id; }
+function netName(id){ const n=(state.networks||[]).find(n=>n.id===id); return n?(n.workspace_name?n.workspace_name+' (Multies)':n.name):id; }
 // What a device offers to carry for the others, each with the owner's
 // choice. Nothing is shared until it is approved here. The text comes from
 // the device, so it is escaped; the buttons carry a marker because their
@@ -404,7 +408,10 @@ function render(){
   const focusedAction=document.activeElement?.dataset?.mnetAction;
   const focusedTable=focusedAction?document.activeElement.closest('table'):null;
   const nets = state.networks||[], nodes=state.nodes||[], keys=state.auth_keys||[], online=state.online_by_node||{};
-  $('#nets tbody').innerHTML = nets.map(n=>'<tr><td>'+esc(n.name)+'</td><td><code>'+esc(n.id)+'</code></td><td>'+ago(n.created_at)+'</td></tr>').join('') || '<tr><td colspan="3" class="muted">No networks yet.</td></tr>';
+  // A network made for a Multies workspace shows the workspace's name. Only
+  // a network with no devices offers removal; the server refuses others too.
+  const inUse=new Set(nodes.map(n=>n.network_id));
+  $('#nets tbody').innerHTML = nets.map(n=>'<tr><td>'+esc(n.name)+(n.workspace_name?'<div class="muted">Multies workspace '+esc(n.workspace_name)+'</div>':'')+'</td><td><code>'+esc(n.id)+'</code></td><td>'+ago(n.created_at)+'</td><td class="row-actions">'+(inUse.has(n.id)?'<span class="muted">Has devices</span>':'<button class="danger">Remove network</button>')+'</td></tr>').join('') || '<tr><td colspan="4" class="muted">No networks yet.</td></tr>';
   const pending = nodes.filter(n=>!n.approved);
   // The rows are rebuilt on every refresh. Remember which devices have their
   // details open so a refresh does not fold them under the reader.
@@ -425,7 +432,7 @@ function render(){
   // server's relay socket and says so: it is not a test of the device or of
   // its links to other devices. The address, the relay state by name and
   // the key sit in each device's own details.
-  $('#nodes tbody').innerHTML = approved.map(n=>'<tr><td>'+esc(n.name)+routeLines(n)+'</td><td>'+(online[n.id]===true?'<span class="badge on">Connected to server</span>':'<span class="badge off">Not connected to server</span>')+'</td><td>'+ago(n.last_seen)+'</td><td class="row-more"><details class="row-details"><summary>Details</summary><dl>'+fact('Network',esc(netName(n.network_id)))+fact('Address','<code>'+esc(n.ipv4)+'</code>')+fact('Signed in as',esc(n.user||'Not recorded'))+fact('Relay connection',online[n.id]===true?'connected':'not connected')+fact('Reported addresses',esc((n.endpoints||[]).join(', ')||'None reported'))+fact('Key expiry',expires(n.key_expiry))+'</dl><button class="ghost">Expire key</button></details></td><td class="row-actions"><button class="danger">Remove</button></td></tr>').join('');
+  $('#nodes tbody').innerHTML = approved.map(n=>'<tr><td>'+esc(n.name)+(n.enrollment_id?'<div class="muted">'+esc(n.owner_name||'Owner not given')+', joined with Multies</div>':'')+routeLines(n)+'</td><td>'+(online[n.id]===true?'<span class="badge on">Connected to server</span>':'<span class="badge off">Not connected to server</span>')+'</td><td>'+ago(n.last_seen)+'</td><td class="row-more"><details class="row-details"><summary>Details</summary><dl>'+fact('Network',esc(netName(n.network_id)))+fact('Address','<code>'+esc(n.ipv4)+'</code>')+(n.enrollment_id?fact('Joined with','Multies')+fact('Owner',esc(n.owner_name||'Not given'))+fact('Device name',esc(n.device_name||'Not given')):fact('Signed in as',esc(n.user||'Not recorded')))+fact('Relay connection',online[n.id]===true?'connected':'not connected')+fact('Reported addresses',esc((n.endpoints||[]).join(', ')||'None reported'))+fact('Key expiry',expires(n.key_expiry))+'</dl><button class="ghost">Expire key</button></details></td><td class="row-actions"><button class="danger">Remove</button></td></tr>').join('');
   $('#approvalSection').classList.toggle('hidden',!pending.length && !fullText);
   $('#approvedHeading').classList.toggle('hidden',!pending.length);
   $('#nodes').classList.toggle('hidden',!approved.length);
@@ -433,11 +440,12 @@ function render(){
   $('#deviceSection').classList.toggle('hidden',!nets.length);
   $('#keys tbody').innerHTML = keys.map(k=>'<tr><td class="key"><code>'+esc(k.key)+'</code></td><td>'+esc(netName(k.network_id))+'</td><td>'+esc(k.note)+'</td><td>'+(k.reusable?'yes':'no')+'</td><td>'+k.uses+'</td><td>'+expires(k.expires_at)+'</td><td class="row-actions"><button class="danger">Delete</button></td></tr>').join('') || '<tr><td colspan="7" class="muted">No keys.</td></tr>';
   // Set contextual names through DOM attributes, never interpolate names into HTML.
-  const rowActions={Approve:'approve',Deny:'deny','Expire key':'expire',Remove:'remove',Delete:'deleteKey'};
+  const rowActions={Approve:'approve',Deny:'deny','Expire key':'expire',Remove:'remove',Delete:'deleteKey','Remove network':'deleteNet'};
   for(const [selector,items,label] of [
     ['#pending tbody tr',pending,n=>n.name+', '+n.ipv4],
     ['#nodes tbody tr',approved,n=>n.name+', '+n.ipv4],
-    ['#keys tbody tr',keys,k=>(k.note||'auth key')+', network '+netName(k.network_id)]
+    ['#keys tbody tr',keys,k=>(k.note||'auth key')+', network '+netName(k.network_id)],
+    ['#nets tbody tr',nets,n=>netName(n.id)]
   ]) document.querySelectorAll(selector).forEach((row,index)=>{
     if(items[index]){
       if(selector==='#pending tbody tr')row.id='pending-'+items[index].id;
@@ -473,11 +481,13 @@ function render(){
   }
   const none=!nets.length;
   $('#noNetworks').classList.toggle('hidden',!none);
-  $('#addDeviceSection').classList.toggle('hidden',none);
+  // Devices join a Multies workspace's network through Multies, not invites.
+  const invitable=nets.filter(n=>!n.workspace_id);
+  $('#addDeviceSection').classList.toggle('hidden',!invitable.length);
   const selectedInvite=$('#inviteNet').value;
-  $('#inviteNet').replaceChildren(...nets.map(n=>new Option(n.name,n.id)));
-  if(nets.some(n=>n.id===selectedInvite)) $('#inviteNet').value=selectedInvite;
-  $('#inviteNetRow').classList.toggle('hidden',nets.length<2);
+  $('#inviteNet').replaceChildren(...invitable.map(n=>new Option(n.name,n.id)));
+  if(invitable.some(n=>n.id===selectedInvite)) $('#inviteNet').value=selectedInvite;
+  $('#inviteNetRow').classList.toggle('hidden',invitable.length<2);
   showAppLink();
   if(inviteFor && !nets.some(n=>n.id===inviteFor)) clearInvite();
   const selectedKey=$('#keyNet').value;
@@ -765,27 +775,27 @@ $('#signInSave').onclick=async ()=>{
 };
 let rowAction=null;
 function clearRowAction(){rowAction=null;$('#rowActionPanel').classList.add('hidden');$('#rowActionMsg').textContent='';$('#rowActionInspect').classList.add('hidden');$('#rowActionInspect').disabled=false;}
-function lockRowActions(){document.querySelectorAll('#pending button,#nodes button,#keys button').forEach(button=>button.disabled=!!rowAction);}
+function lockRowActions(){document.querySelectorAll('#pending button,#nodes button,#keys button,#nets button').forEach(button=>button.disabled=!!rowAction);}
 function rowActionStatus(message,inspect=false){$('#rowActionMsg').textContent=message;$('#rowActionInspect').classList.toggle('hidden',!inspect);$('#rowActionMsg').focus();}
 async function runRowAction(kind,id,route){
   if(rowAction || signingOut || !state || !stateFresh)return;
-  const key=kind==='deleteKey', routed=kind==='shareRoute'||kind==='stopRoute', list=()=>key?state?.auth_keys:state?.nodes;
+  const key=kind==='deleteKey', net=kind==='deleteNet', routed=kind==='shareRoute'||kind==='stopRoute', list=()=>net?state?.networks:key?state?.auth_keys:state?.nodes;
   const item=list()?.find(item=>item.id===id);if(!item)return;
   // A route choice is only sent for the offer and the approvals the owner saw.
   const seen=()=>JSON.stringify([list()?.find(item=>item.id===id),routed?state?.approved_routes?.[id]||[]:0]);
   const generation=viewGeneration, identity=seen();
-  const table=key?'keys':item.approved?'nodes':'pending';
-  const label=key?(item.note||'Auth key')+', network '+netName(item.network_id)+', key ID '+item.id:item.name+', '+item.ipv4+', network '+netName(item.network_id);
-  const verb={approve:'Approve device',deny:'Deny device',remove:'Remove device',expire:'Expire device key',deleteKey:'Delete auth key',shareRoute:'Share '+route,stopRoute:'Stop sharing '+route}[kind];
-  const consequence={approve:'This approves this VPN device, not account membership.',deny:'This removes the pending request without approving the device. The device can ask to join again.',remove:'This removes this device from the network.',expire:'The device must rejoin.',deleteKey:'This prevents future joins with this auth key. Existing device credentials are separate.',shareRoute:'Other devices in this network will be able to reach these addresses through this device.',stopRoute:'Other devices in this network will no longer reach these addresses through this device.'}[kind];
+  const table=net?'nets':key?'keys':item.approved?'nodes':'pending';
+  const label=net?'Network '+netName(item.id)+', ID '+item.id:key?(item.note||'Auth key')+', network '+netName(item.network_id)+', key ID '+item.id:item.name+', '+item.ipv4+', network '+netName(item.network_id);
+  const verb={approve:'Approve device',deny:'Deny device',remove:'Remove device',expire:'Expire device key',deleteKey:'Delete auth key',deleteNet:'Remove network',shareRoute:'Share '+route,stopRoute:'Stop sharing '+route}[kind];
+  const consequence={deleteNet:'This removes the network, which has no devices, with its auth keys and access settings.',approve:'This approves this VPN device, not account membership.',deny:'This removes the pending request without approving the device. The device can ask to join again.',remove:'This removes this device from the network.',expire:'The device must rejoin.',deleteKey:'This prevents future joins with this auth key. Existing device credentials are separate.',shareRoute:'Other devices in this network will be able to reach these addresses through this device.',stopRoute:'Other devices in this network will no longer reach these addresses through this device.'}[kind];
   if(!confirm(verb+'?\n'+label+'\n'+consequence))return;
   if(generation!==viewGeneration || signingOut || !stateFresh || rowAction || seen()!==identity)return;
   const operation={kind,id,label};rowAction=operation;lockRowActions();
   const target=$('#'+table);target.parentNode.insertBefore($('#rowActionPanel'),target);$('#rowActionPanel').classList.remove('hidden');$('#rowActionInspect').classList.add('hidden');$('#rowActionMsg').textContent=verb+' pending: '+label+'.';
   const current=()=>rowAction===operation && generation===viewGeneration && !signingOut;
   try{
-    const path={approve:'/admin/api/nodes/approve',deny:'/admin/api/nodes/deny',remove:'/admin/api/nodes/delete',expire:'/admin/api/nodes/expire',deleteKey:'/admin/api/authkeys/delete',shareRoute:'/admin/api/nodes/routes',stopRoute:'/admin/api/nodes/routes'}[kind];
-    await api(path,key?{id}:routed?{node_id:id,route,approve:kind==='shareRoute'}:{node_id:id});if(!current())return;
+    const path={approve:'/admin/api/nodes/approve',deny:'/admin/api/nodes/deny',remove:'/admin/api/nodes/delete',expire:'/admin/api/nodes/expire',deleteKey:'/admin/api/authkeys/delete',deleteNet:'/admin/api/networks/delete',shareRoute:'/admin/api/nodes/routes',stopRoute:'/admin/api/nodes/routes'}[kind];
+    await api(path,net?{network_id:id}:key?{id}:routed?{node_id:id,route,approve:kind==='shareRoute'}:{node_id:id});if(!current())return;
     const refreshed=await load();if(!current())return;
     if(!refreshed){rowActionStatus(verb+' request accepted, but the list could not be refreshed. Inspect the result before another action. '+label+'.',true);return;}
     rowAction=null;lockRowActions();rowActionStatus(verb+' request completed. List refreshed. '+label+'.');

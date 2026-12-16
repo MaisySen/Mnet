@@ -28,6 +28,10 @@ public class MnetVpnService extends VpnService {
     public static final String ACTION_STATUS = "au.fintex.mnet.STATUS";
     public static final String EXTRA_STATUS = "status_json";
     public static final String EXTRA_ALWAYS_ON = "always_on";
+    // Pull to refresh: the engine replaces its connections to the server now,
+    // which fetches a fresh list of devices.
+    static final String ACTION_REFRESH = "refresh";
+    static final String ACTION_SWITCH_OFF = "switch_off";
     static final String VPN_DISCLOSURE_KEY = "vpn_disclosure_v1";
     // Set once the engine has reported a state that only a device with an
     // identity on its network can reach. A first join the server refused
@@ -106,6 +110,11 @@ public class MnetVpnService extends VpnService {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_SWITCH_OFF.equals(intent.getAction())) {
+            // The notification's Disconnect: Mnet stays off until it is turned on in Mnet.
+            if (!VpnAlwaysOn.managed(this)) getSharedPreferences("mnet", MODE_PRIVATE).edit().putBoolean("switched_off", true).apply();
+            intent.setAction("disconnect");
+        }
         if (intent != null && "disconnect".equals(intent.getAction())) {
             if (VpnAlwaysOn.managed(this)) {
                 // The system/Settings owns always-on stop, including stale actions.
@@ -118,6 +127,13 @@ public class MnetVpnService extends VpnService {
             }
             stopMesh();
             return START_NOT_STICKY;
+        }
+        if (intent != null && ACTION_REFRESH.equals(intent.getAction())) {
+            Node current = node;
+            if (current != null) {
+                try { current.networkChanged(); } catch (RuntimeException ignored) { }
+            }
+            return running ? START_STICKY : START_NOT_STICKY;
         }
         if (running) {
             return START_STICKY;
@@ -202,7 +218,7 @@ public class MnetVpnService extends VpnService {
                     .addDnsServer("198.18.0.53");
             ParcelFileDescriptor pfd = b.establish();
             if (pfd == null) {
-                throw new Refusal("vpn-refused", "Android did not let Mnet start the VPN. Open Mnet and tap Connect to allow it again. "
+                throw new Refusal("vpn-refused", "Android did not let Mnet start the VPN. Open Mnet and tap Try again to allow it again. "
                         + "If another VPN is set to always-on in Android Settings, turn that off first.");
             }
             if (!WORKERS.active(run)) {
@@ -211,9 +227,11 @@ public class MnetVpnService extends VpnService {
             }
             int fd = pfd.detachFd(); // the Go side owns it now
             Log.i(TAG, "interface established, starting node");
+            // Listening starts first: the engine is given the phone's own
+            // addresses before it starts, so its first report offers them.
+            watchNetwork(run, localNode);
             localNode.start(fd, server, network, name, authKey);
             Log.i(TAG, "mesh node started; details stay in private app status");
-            watchNetwork(run, localNode);
             if (WORKERS.active(run)) broadcastLoop(run, localNode);
         } catch (Exception e) {
             String msg = e.getMessage() == null ? e.toString() : e.getMessage();
@@ -249,7 +267,14 @@ public class MnetVpnService extends VpnService {
     // While connected, Android says when the phone's own connection changes:
     // Wi-Fi to mobile data, a new address, a network lost. The engine is told
     // at once, so it finds its peers again instead of waiting to notice.
-    // Only the fact of a change is passed on, never a network name or address.
+    //
+    // The engine is also given the phone's own IPv4 addresses on those
+    // connections, such as its Wi-Fi address. Android refuses an app the
+    // system's list of interfaces, so without them the engine offered only its
+    // public address, and a computer on the same Wi-Fi reached the phone only
+    // through the relay. They go to the control server, which passes them only
+    // to the devices of this phone's own network. Network names and Mnet's own
+    // tunnel, or any other VPN, are never passed on.
     private final class NetworkWatch extends ConnectivityManager.NetworkCallback {
         private final Node engine;
         private final ConnectivityManager connectivity;
@@ -262,11 +287,21 @@ public class MnetVpnService extends VpnService {
         // repeats one when something Mnet does not use changes. Neither is a
         // change: only a difference here, or a connection lost, is passed on.
         private final java.util.Map<Network, String> known = new java.util.HashMap<>();
+        // Each connection's addresses the engine may offer, in the order the
+        // connections appeared. Guarded by known.
+        private final java.util.Map<Network, java.util.List<String>> own = new java.util.LinkedHashMap<>();
+        // Wi-Fi and Ethernet connections, whose addresses are offered first.
+        private final java.util.Set<Network> local = new java.util.HashSet<>();
         private boolean registered;
         private volatile boolean stopped;
         // Several reports about one change become one word to the engine, never on the main thread.
+        // The addresses first: the engine reports them when it hears of the change.
         private final Runnable tell = new Runnable() {
-            @Override public void run() { if (!stopped) engine.networkChanged(); }
+            @Override public void run() {
+                if (stopped) return;
+                engine.setLocalAddresses(addresses());
+                engine.networkChanged();
+            }
         };
 
         NetworkWatch(Node engine) {
@@ -283,13 +318,19 @@ public class MnetVpnService extends VpnService {
                 if (present != null) {
                     for (Network network : present) {
                         if (network == null || tunnel(network)) continue;
-                        String details = details(read(network));
-                        synchronized (known) { known.put(network, details); }
+                        LinkProperties properties = read(network);
+                        String details = details(properties);
+                        synchronized (known) {
+                            known.put(network, details);
+                            remember(network, properties);
+                        }
                     }
                 }
             } catch (RuntimeException unreadable) {
                 // Without the list, the first report about each connection counts as a change.
             }
+            // Before the engine starts (runMesh): its first report already offers them.
+            try { engine.setLocalAddresses(addresses()); } catch (RuntimeException ignored) { }
             try {
                 // The phone's own networks, not a VPN: under Mnet's VPN the app's
                 // default network is the tunnel itself, which says nothing here.
@@ -333,7 +374,8 @@ public class MnetVpnService extends VpnService {
             }
         }
 
-        // Compared, never logged or sent anywhere.
+        // Compared, never logged or sent anywhere. The addresses the engine
+        // is given are read separately (localAddresses).
         private String details(LinkProperties properties) {
             if (properties == null) return null;
             java.util.List<String> addresses = new java.util.ArrayList<>();
@@ -344,20 +386,53 @@ public class MnetVpnService extends VpnService {
 
         private void changed(Network network, boolean lost, LinkProperties properties) {
             if (stopped) return;
-            boolean own = tunnel(network);
+            boolean vpn = tunnel(network);
             if (lost) tunnels.remove(network);
-            if (own) return;
+            if (vpn) return;
             synchronized (known) {
                 if (lost) {
                     known.remove(network);
+                    own.remove(network);
+                    local.remove(network);
                 } else {
                     String details = details(properties);
                     if (known.containsKey(network) && java.util.Objects.equals(known.get(network), details)) return;
                     known.put(network, details);
+                    remember(network, properties);
                 }
             }
             handler.removeCallbacks(tell);
             handler.post(tell);
+        }
+
+        // Holds known. A connection whose kind Android does not say is not offered:
+        // it could be a VPN.
+        private void remember(Network network, LinkProperties properties) {
+            NetworkCapabilities capabilities;
+            try {
+                capabilities = connectivity.getNetworkCapabilities(network);
+            } catch (RuntimeException unreadable) {
+                capabilities = null;
+            }
+            if (capabilities == null || capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                own.remove(network);
+                local.remove(network);
+                return;
+            }
+            own.put(network, localAddresses(properties));
+            if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    || capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) local.add(network);
+            else local.remove(network);
+        }
+
+        // One address per line, Wi-Fi and Ethernet first, each once.
+        private String addresses() {
+            java.util.LinkedHashSet<String> all = new java.util.LinkedHashSet<>();
+            synchronized (known) {
+                for (java.util.Map.Entry<Network, java.util.List<String>> e : own.entrySet()) if (local.contains(e.getKey())) all.addAll(e.getValue());
+                for (java.util.Map.Entry<Network, java.util.List<String>> e : own.entrySet()) if (!local.contains(e.getKey())) all.addAll(e.getValue());
+            }
+            return String.join("\n", all);
         }
 
         @Override public void onAvailable(Network network) { changed(network, false, read(network)); }
@@ -366,6 +441,21 @@ public class MnetVpnService extends VpnService {
     }
 
     private NetworkWatch watch;
+
+    // The addresses on one connection that a peer could send to: IPv4, since
+    // the engine listens on IPv4 only, and not loopback, link-local, multicast
+    // or the wildcard. The engine checks them again.
+    static java.util.List<String> localAddresses(LinkProperties properties) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (properties == null) return out;
+        for (android.net.LinkAddress link : properties.getLinkAddresses()) {
+            java.net.InetAddress address = link.getAddress();
+            if (!(address instanceof java.net.Inet4Address) || address.isLoopbackAddress() || address.isLinkLocalAddress()
+                    || address.isMulticastAddress() || address.isAnyLocalAddress()) continue;
+            out.add(address.getHostAddress());
+        }
+        return out;
+    }
 
     private void watchNetwork(VpnWorkerGate.Ticket run, Node engine) {
         NetworkWatch started;
@@ -493,9 +583,19 @@ public class MnetVpnService extends VpnService {
         return json;
     }
 
+    // A phone that joined through Multies and is no longer known to the server
+    // does not ask to join again by itself (internal/daemon ErrRemoved). The
+    // connection stops and the home page offers Join again.
+    static final String REMOVED_TEXT = "This phone was removed from its workspace. Open Mnet and tap Join again.";
+
+    private static String stillMember(String json) throws Exception {
+        if (new JSONObject(json).optBoolean("removed", false)) throw new Refusal("device-removed", REMOVED_TEXT);
+        return json;
+    }
+
     private void broadcastLoop(VpnWorkerGate.Ticket run, Node localNode) throws Exception {
         while (WORKERS.active(run)) {
-            if (!publishActive(run, null, checkedConnectionStatus(localNode.status()))) return;
+            if (!publishActive(run, null, stillMember(checkedConnectionStatus(localNode.status())))) return;
             try {
                 Thread.sleep(statusPollMillis);
             } catch (InterruptedException ignored) {
@@ -517,6 +617,11 @@ public class MnetVpnService extends VpnService {
         } catch (Exception unreadable) {
         }
         String state = st == null ? "" : st.optString("status");
+        if (st != null && ("device-removed".equals(st.optString("failure")) || st.optBoolean("removed", false))) {
+            // Kept, so a restarted app shows Join again instead of trying once more.
+            SharedPreferences prefs = getSharedPreferences("mnet", MODE_PRIVATE);
+            if (prefs.getBoolean("multies", false) && !prefs.getBoolean("removed", false)) prefs.edit().putBoolean("removed", true).apply();
+        }
         // Recorded before anyone hears the status: the home page reads it when "up" arrives.
         if ("up".equals(state) || "waiting-approval".equals(state) || "key-expired".equals(state)) {
             SharedPreferences prefs = getSharedPreferences("mnet", MODE_PRIVATE);
@@ -527,7 +632,7 @@ public class MnetVpnService extends VpnService {
         try {
             // The notification says what the engine reports, not more.
             String text = "up".equals(state) ? getString(R.string.notification_title) + ": " + st.optString("ipv4")
-                    : "waiting-approval".equals(state) ? "Waiting for approval. Open Mnet for the link."
+                    : "waiting-approval".equals(state) && !st.optBoolean("paused", false) ? "Waiting for approval. Open Mnet for the link."
                     : "key-expired".equals(state) ? "Access expired. Open Mnet."
                     : "down".equals(state) ? null : CONNECTING;
             if (text != null && !text.equals(notificationText)) {
@@ -556,7 +661,7 @@ public class MnetVpnService extends VpnService {
                         android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT))
                 .setOngoing(true);
         if (!VpnAlwaysOn.managed(this)) {
-            Intent stop = new Intent(this, MnetVpnService.class).setAction("disconnect");
+            Intent stop = new Intent(this, MnetVpnService.class).setAction(ACTION_SWITCH_OFF);
             builder.addAction(new Notification.Action.Builder(
                     null, getString(R.string.disconnect),
                     android.app.PendingIntent.getService(this, 0, stop,

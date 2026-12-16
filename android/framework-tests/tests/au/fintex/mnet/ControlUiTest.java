@@ -48,7 +48,7 @@ public class ControlUiTest {
    @SuppressWarnings("unchecked") ViewerGate<mobile.SessionViewer> gate=(ViewerGate<mobile.SessionViewer>)field(activity,"viewers");
    while(gate.current()==null&&System.nanoTime()<until){idle();Thread.sleep(1);}assertSame(viewer,gate.current());
    Button button=(Button)field(activity,"controlRequest");TextView status=(TextView)field(activity,"controlStatus");
-   Button end=(Button)field(activity,"endViewing");assertEquals("End viewing",end.getText().toString());assertTrue(end.isEnabled());
+   Button end=(Button)field(activity,"endViewing");assertEquals("End",end.getText().toString());assertTrue(end.isEnabled());
    assertFalse(button.isEnabled());assertFalse((boolean)field(activity,"controlAllowed"));
    View root=((ViewGroup)activity.findViewById(android.R.id.content)).getChildAt(0);
    // Placeholder comes only from this isolated fixture, not a real peer.
@@ -59,7 +59,9 @@ public class ControlUiTest {
     assertEquals(mode.equals("pending"),button.getText().toString().equals("Cancel request"));
     assertEquals(mode.equals("available")||mode.equals("pending")||mode.equals("declined")||mode.equals("revoked"),button.isEnabled());
     assertFalse(status.getText().toString().isEmpty());
-    for(int width:new int[]{320,390}){render(root,"viewer-"+mode,width);assertTrue(button.getHeight()>=48);assertTrue(status.getBottom()<=button.getTop());assertTrue(button.getRight()<=width);assertTrue(end.getHeight()>=48);assertTrue(end.getTop()>=0);android.graphics.Rect endRect=new android.graphics.Rect();end.getDrawingRect(endRect);((ViewGroup)root).offsetDescendantRectToMyCoords(end,endRect);assertTrue(endRect.bottom<=root.getHeight());assertTrue(endRect.top>=((ViewGroup)root).getChildAt(0).getBottom());}
+    for(int width:new int[]{320,390}){render(root,"viewer-"+mode,width);assertTrue(button.getHeight()>=48);android.graphics.Rect askRect=new android.graphics.Rect();button.getDrawingRect(askRect);((ViewGroup)root).offsetDescendantRectToMyCoords(button,askRect);View picture=(View)((View)field(activity,"screen")).getParent();android.graphics.Rect pictureRect=new android.graphics.Rect();picture.getDrawingRect(pictureRect);((ViewGroup)root).offsetDescendantRectToMyCoords(picture,pictureRect);
+     // The slim bar is above the picture, at the top of the page, as in the prototype.
+     assertTrue("Ask for control is not in the slim bar above the picture",askRect.top>=0&&askRect.bottom<=pictureRect.top);assertTrue(button.getRight()<=width);assertTrue(end.getHeight()>=48);assertTrue(end.getTop()>=0);android.graphics.Rect endRect=new android.graphics.Rect();end.getDrawingRect(endRect);((ViewGroup)root).offsetDescendantRectToMyCoords(end,endRect);assertTrue(endRect.top>=0&&endRect.bottom<=pictureRect.top);}
    }
    state(activity,"available");button.performClick();
    until=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(2);while(viewer.requests==0&&System.nanoTime()<until){idle();Thread.sleep(1);}assertEquals(1,viewer.requests);

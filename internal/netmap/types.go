@@ -21,6 +21,10 @@ type Network struct {
 	Name      string     `json:"name"`
 	ACL       *ACLPolicy `json:"acl,omitempty"`
 	CreatedAt time.Time  `json:"created_at"`
+	// A network made for a Multies workspace is found by WorkspaceID, never
+	// by its name. WorkspaceName is the workspace's name in Multies, a label.
+	WorkspaceID   string `json:"workspace_id,omitempty"`
+	WorkspaceName string `json:"workspace_name,omitempty"`
 }
 
 // ACLPolicy is the network's access list. Nil or empty means allow all
@@ -54,6 +58,14 @@ type Node struct {
 	CreatedAt time.Time  `json:"created_at"`
 	LastSeen  time.Time  `json:"last_seen"`
 	KeyExpiry *time.Time `json:"key_expiry,omitempty"` // node key stops working after this
+	// Set for a device enrolled through Multies. EnrollmentID is Multies'
+	// record of the enrollment; it is kept from peers. OwnerID is the
+	// Multies user, the owner key; the names and platform are labels.
+	EnrollmentID string `json:"enrollment_id,omitempty"`
+	OwnerID      string `json:"owner_id,omitempty"`
+	OwnerName    string `json:"owner_name,omitempty"`
+	DeviceName   string `json:"device_name,omitempty"`
+	Platform     string `json:"platform,omitempty"`
 }
 
 // KeyExpired reports whether the node's key has passed its expiry.
@@ -86,6 +98,11 @@ type Map struct {
 	Peers     []Node    `json:"peers"`
 	RelayURL  string    `json:"relay_url"` // WebSocket relay endpoint
 	Generated time.Time `json:"generated"`
+	// WorkspaceName is set when the network belongs to a Multies workspace.
+	WorkspaceName string `json:"workspace_name,omitempty"`
+	// ValidForSeconds: how long a workspace device may use this map without
+	// a newer one before it drops its peers (contract Addendum 3, item 8).
+	ValidForSeconds int `json:"valid_for_s,omitempty"`
 }
 
 // JoinRequest is what a client sends to join a network.

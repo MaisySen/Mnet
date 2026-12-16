@@ -92,6 +92,11 @@ func (s *Store) PendingFullNetworks() []string {
 // configured age in one save, so a large backlog costs one state write.
 // A failed save removes nothing.
 func (s *Store) ExpirePending(now time.Time) ([]ExpiredPending, error) {
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return nil, werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.pending.MaxAge == 0 {
@@ -137,6 +142,9 @@ func (s *Store) ExpirePending(now time.Time) ([]ExpiredPending, error) {
 		}
 	}); err != nil {
 		return nil, err
+	}
+	for _, r := range gone {
+		delete(s.pendingRoutes, r.node.ID)
 	}
 	// A request awaiting approval is in no peer's map, so no map version
 	// changes. Only the relay's key index can still name it.
@@ -187,7 +195,9 @@ func (s *Server) RunPendingExpiry(ctx context.Context, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
-		s.ExpirePending()
+		if s.stateServing() {
+			s.ExpirePending()
+		}
 		select {
 		case <-ctx.Done():
 			return

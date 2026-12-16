@@ -14,7 +14,9 @@ print('PASS Android viewer lifecycle wiring source checks; no Activity/runtime e
 
 host = (Path(__file__).resolve().parents[1] / 'android/app/src/main/java/au/fintex/mnet/HostSessionService.java').read_text()
 activity = (Path(__file__).resolve().parents[1] / 'android/app/src/main/java/au/fintex/mnet/HostingActivity.java').read_text()
-for required in ('CONSENT.begin(this)', 'static volatile long consentWaitMillis = 60_000;',
+# The sharing phone waits as long as the viewer, which says "No answer from Sam." after 30 seconds.
+assert 'static volatile long answerWaitMillis = 30_000;' in text
+for required in ('CONSENT.begin(this)', 'static volatile long consentWaitMillis = 30_000;',
                  'CONSENT.await(request, consentWaitMillis, TimeUnit.MILLISECONDS)', 'CONSENT.cancel(this)', 'EXTRA_REQUEST, request.id'):
     assert required in host, required
 assert 'pendingLatch' not in host and 'pendingAnswer' not in host
@@ -66,7 +68,9 @@ print('PASS host pointer boundary/endpoint source checks; real accessibility dis
 
 assert 'node.newSessionConnect()' in text
 assert 'connecting.connectWithControl(peerIp, callbacks(attempt)' in text
-assert text.count('pendingConnect.cancel()') == 2, 'failure and terminal teardown cancel their own pending attempt'
+# Failure, terminal teardown, and the end of an unanswered request (no answer
+# in 30 seconds) each cancel their own pending attempt.
+assert text.count('pendingConnect.cancel()') == 3, 'failure, unanswered request and terminal teardown cancel their own pending attempt'
 assert 'if(pendingConnect==connecting)pendingConnect=null;' in text
 print('PASS per-attempt pending connect cancellation wiring; Go ownership tests and framework fakes are separate evidence')
 

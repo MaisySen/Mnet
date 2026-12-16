@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The Multies light palette (brand/multies/tokens.json). Dark mode uses values-night. -->
+    <style name="Mnet" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#0066CC</item>
+        <item name="android:colorPrimary">#F2F2F7</item>
+        <item name="android:colorPrimaryDark">#F2F2F7</item>
+        <item name="android:statusBarColor">#F2F2F7</item>
+        <item name="android:navigationBarColor">#F2F2F7</item>
+        <item name="android:windowBackground">@color/canvas</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+    <color name="canvas">#F2F2F7</color>
+</resources>

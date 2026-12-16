@@ -29,11 +29,20 @@ type State struct {
 	// re-join by itself when the control plane forgets it (state wipe
 	// on the server). Same sensitivity as the private key beside it.
 	AuthKey string `json:"auth_key,omitempty"`
+	// Enrollment says how the credential was issued. EnrollmentMulties: the
+	// device joined through a Multies workspace and can only rejoin there.
+	Enrollment string `json:"enrollment,omitempty"`
 
 	ExitNode        bool     `json:"exit_node,omitempty"`        // offer to carry others' internet traffic
 	AdvertiseRoutes []string `json:"advertise_routes,omitempty"` // subnet CIDRs this node serves
 	UseExitNode     string   `json:"use_exit_node,omitempty"`    // peer name or mesh IP to send internet traffic via
 }
+
+// EnrollmentMulties marks a credential issued by the control plane's Multies
+// enrollment. The device never asks to join again by itself: an unknown
+// credential means it was removed, and only a new Multies enrollment brings
+// it back.
+const EnrollmentMulties = "multies"
 
 func statePath(dir string) string { return filepath.Join(dir, "state.json") }
 

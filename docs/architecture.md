@@ -4,7 +4,7 @@ Development design. [STATUS](STATUS.md) separates implementation, test evidence,
 
 ## Three execution boundaries
 
-Mnet networking, Remote Desktop and Synergy-like Shared Desk are distinct tools. The [three-tool engineering map](three-tools.md) owns their current implementation and completion gates. Network membership is not view/control permission, and neither grants raw Shared Desk input. Existing legacy sessions below remain separate from attended view-only/pointer entries and the independent one-run Desk protocol. Multies bridge primitives are inactive; the real integration and installed consumer setup remain unfinished.
+Mnet networking, Remote Desktop and Synergy-like Shared Desk are distinct tools. The [three-tool engineering map](three-tools.md) owns their current implementation and completion gates. Network membership is not view/control permission, and neither grants raw Shared Desk input. Existing legacy sessions below remain separate from attended view-only/pointer entries and the independent one-run Desk protocol. Enrollment into a Multies workspace's network is wired through the control plane when the operator configures Multies; the other Multies primitives (person-scoped grants, native intents, attended consent) are still inactive. See the [Multies boundary](multies-boundary.md).
 
 ## Control plane: `mnet-control`
 
@@ -13,6 +13,7 @@ One process stores networks, identities and policies in a JSON file. Changes use
 - `/api/*`: enrollment, credential-authenticated rejoin, approval polling, map polling, endpoint reports and relay WebSocket.
 - `/admin/api/*`: password-session administration of networks, nodes, keys, ACLs, metrics and audit. Explicit membership grant/revoke has a bounded JSON-only same-origin operator route. New source applies JSON/origin checks consistently to login and all admin mutations, method restrictions to all admin routes, and Secure cookies to HTTPS origins. New source caps process-local admin sessions and adds token rotation/server-side logout; see [status](STATUS.md) for verification.
 - `/admin`: embedded dashboard.
+- `/api/multies/*`, only when the operator sets the Multies address and service secret: a device proves it holds its WireGuard key and presents what Multies gave it; the server asks Multies' service routes, then registers the device approved in one network per Multies workspace, found by workspace ID. Every 60 seconds it asks Multies about each such device and removes those no longer allowed; after 15 minutes without a successful answer those devices are paused until one succeeds. Multies reads presence and reports removals with the same secret. Details in [operations](operations.md#joining-through-multies).
 - OIDC: configured issuer and explicit subject/verified-email admission policy, signed-token checks and nonce binding. Verified issuer/subject approval provenance is stored privately, separately from the node display label; it never grants membership. Separate private network/issuer/subject memberships gate an internal own-device query; an operator grant target is not caller authentication. User login/ownership remains unfinished. Tests use a local signed provider; live-issuer certification is not claimed.
 
 Maps contain approved, non-expired peers permitted by the current pair/route policy. Long polls carry changes; local clients cannot learn unseen server policy changes while disconnected. Newer source also enforces known map expiry timestamps locally.
@@ -38,6 +39,7 @@ There is no second session encryption layer; confidentiality depends on WireGuar
 ## Trust and operational boundaries
 
 - The control plane knows device public keys, credentials, addresses, endpoints, approval and topology. Its operator is trusted for mesh admission and peer-key maps.
+- With Multies configured, Multies decides who may enroll into a workspace network and whether they still may. The control plane trusts Multies' answers on the service secret, but binds each answer to the device key the device proved and to the workspace and owner recorded at enrollment. Whoever holds the service secret can read which enrolled devices are online, remove enrolled devices here and call Multies' service routes, so it is kept like a password. It cannot add a device without a code a person approved in Multies and the device's own key.
 - A relay cannot decrypt WireGuard payloads, but can observe metadata or disrupt traffic.
 - Local administrators/SYSTEM and the private state owner remain trusted. A compromised endpoint can see its own plaintext.
 - HTTPS termination must sit in front of the plain HTTP control listener for non-loopback deployment.

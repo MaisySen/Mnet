@@ -207,7 +207,7 @@ func (r *sessionHostRun) serve(name string, cb HostCallbacks) {
 			if !ok {
 				return false, "identity check failed"
 			}
-			// Android's consent UI waits up to60 seconds. Give its reply a
+			// Android's consent UI waits up to 30 seconds. Give its reply a
 			// separate bounded write window after the initial hello deadline.
 			sessMu.Lock()
 			conn := r.pending
@@ -418,6 +418,19 @@ func (n *Node) RevokeSessionControl(sessionID, request string) error {
 	return c.Revoke(sessionID, request)
 }
 
+// RefuseSessionControlForSetting ends the request because this phone cannot
+// give control until its owner turns on a setting (Mnet's Accessibility
+// service): a pending or paused request is declined, an allowed one revoked.
+// The viewer is told that reason and shows its own sentence for it. Viewing
+// goes on.
+func (n *Node) RefuseSessionControlForSetting(sessionID, request string) error {
+	c, err := n.hostControlFor(sessionID, request)
+	if err != nil {
+		return err
+	}
+	return c.Refuse(sessionID, request, session.ControlReasonHostSetting)
+}
+
 // ConnectSession dials a peer's session host by mesh IP.
 func (n *Node) ConnectSession(peerIP string, cb ViewerCallbacks) (*SessionViewer, error) {
 	return n.ConnectSessionWithControl(peerIP, cb, nil)
@@ -464,7 +477,7 @@ func (n *Node) connectSessionControlAttempt(peerIP string, cb ViewerCallbacks, c
 	}
 	conn, err := dialMeshTCPContext(attempt.ctx, state.IPv4, net.JoinHostPort(peerIP, fmt.Sprint(SessionPort)), 10*time.Second)
 	if err != nil {
-		return nil, err
+		return nil, sessionDialError(err)
 	}
 	if err := attempt.attach(conn); err != nil {
 		return nil, err
@@ -675,6 +688,7 @@ func (v *SessionViewer) SendFile(path string) error {
 // Close ends the session.
 func (v *SessionViewer) Close() { v.mux.Close() }
 
+
 // activeSessionAccess rechecks only the current standalone mesh authorization.
 // Once observed invalid it cannot revive, even if a later map restores the key.
 // It closes the mux, never Host.Stop, because capture/input may own host workers.
@@ -820,4 +834,19 @@ func dialMeshTCPContext(ctx context.Context, self, target string, timeout time.D
 // alone must never choose who the host sees in a consent prompt.
 func verifiedSessionPeer(peers []daemon.SessionPeer, claim string, from net.Addr) (string, string, bool) {
 	return daemon.MatchSessionPeer(peers, claim, from)
+}
+
+// errNotSharing ends a dial that the host's device refused: it is on the
+// network and answered, but nothing there accepts sessions, so its owner is
+// not sharing. A viewer that was watching says "Sam stopped sharing." and
+// stops asking by itself. Its text is fixed: the app matches it.
+var errNotSharing = errors.New("session: not sharing")
+
+// sessionDialError tells a refused dial apart from one that timed out or
+// found no route, which are tried again.
+func sessionDialError(err error) error {
+	if connectionRefused(err) {
+		return errNotSharing
+	}
+	return err
 }

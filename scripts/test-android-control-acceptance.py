@@ -46,7 +46,7 @@ class ControlAcceptanceSafety(unittest.TestCase):
             self.assertIn(required, s)
     def test_both_real_orientations_and_no_grant_shortcut(self):
         s = JAVA.read_text()
-        for required in ['hostLeg();viewerLeg();', 'startActivitySync', 'Allow viewing', 'Allow control',
+        for required in ['hostLeg();viewerLeg();', 'startActivitySync', 'button("Allow")', 'Allow control',
                          'actual-accessibility-gesture', 'viewer-bound-input-received',
                          'viewing-after-revoke', 'stale_refused', 'unsupported-viewing-frame',
                          'viewer-large-font', 'injectInputEvent']:
@@ -79,7 +79,7 @@ public class StateTest{
     def test_recreation_and_admission_readiness_wiring(self):
         s=JAVA.read_text()
         for required in ['prerequisite-host-listener-resumed','prerequisite-current-authorized-peer',
-                         'admissionPending();button("Allow viewing")','accept-next-unsupported',
+                         'admissionPending();button("Allow")','accept-next-unsupported',
                          'registerActivityLifecycleCallbacks','large-font-recreated-viewing-ready',
                          'viewerBounds(current)','viewer.controlStatus()']:
             self.assertIn(required,s)

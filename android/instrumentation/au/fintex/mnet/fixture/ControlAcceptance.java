@@ -42,15 +42,32 @@ public class ControlAcceptance extends Instrumentation {
         }
         throw new IllegalStateException("bounded fixture condition not met");
     }
-    private void click(int id) { runOnMainSync(() -> ((Button) activity.findViewById(id)).performClick()); }
+    // Buttons, switches and the rows of a list are all clicked the same way.
+    private void click(int id) { runOnMainSync(() -> ((android.view.View) activity.findViewById(id)).performClick()); }
     private void set(int id, String value) { runOnMainSync(() -> ((EditText) activity.findViewById(id)).setText(value)); }
+    // Manual setup is in Settings, under Advanced. Settings opens over Welcome; its own instance is the one to drive.
+    private void openManualSetup() throws Exception {
+        Instrumentation.ActivityMonitor monitor = addMonitor("au.fintex.mnet.SettingsActivity", null, false);
+        try {
+            click(R.id.settings_button);
+            activity = waitForMonitorWithTimeout(monitor, 15000);
+            if (activity == null) throw new IllegalStateException("settings did not open");
+        } finally {
+            removeMonitor(monitor);
+        }
+        waitForIdleSync();
+        click(R.id.advanced_button);
+        waitForIdleSync();
+        click(R.id.manual_setup_button);
+        waitForIdleSync();
+    }
     private void vpnDisclosure(boolean agree, boolean capture) throws Exception {
         await(() -> {
             AccessibilityNodeInfo root = getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getRootInActiveWindow();
             if (root == null || !"au.fintex.mnet".contentEquals(root.getPackageName() == null ? "" : root.getPackageName())
-                    || root.findAccessibilityNodeInfosByText("VPN data disclosure").isEmpty()) return false;
+                    || root.findAccessibilityNodeInfosByText("One last step").isEmpty()) return false;
 
-            return clickText(root, agree ? "Agree" : "Not now");
+            return clickText(root, agree ? "Continue" : "Not now");
         }, agree ? "vpn-disclosure-agree" : "vpn-disclosure-decline");
         if (agree) {
             await(() -> {
@@ -59,7 +76,7 @@ public class ControlAcceptance extends Instrumentation {
                 // the app ran its listener. Retry only while still unaccepted.
                 AccessibilityNodeInfo root = getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getRootInActiveWindow();
                 if (root != null && "au.fintex.mnet".contentEquals(root.getPackageName() == null ? "" : root.getPackageName())
-                        && !root.findAccessibilityNodeInfosByText("VPN data disclosure").isEmpty()) clickText(root, "Agree");
+                        && !root.findAccessibilityNodeInfosByText("One last step").isEmpty()) clickText(root, "Continue");
                 return false;
             }, "vpn-disclosure-accepted");
         }
@@ -192,10 +209,10 @@ public class ControlAcceptance extends Instrumentation {
  private boolean viewerBounds(Activity current)throws Exception{
   android.view.View status=(android.view.View)field(current,"controlStatus"),button=(android.view.View)field(current,"controlRequest");
   android.graphics.Rect a=new android.graphics.Rect(),b=new android.graphics.Rect();
-  // The viewer page scrolls and its control card can start below the fold at
-  // this text size. Ask for the whole card, then measure what is visible.
-  android.view.View card=(android.view.View)button.getParent();
-  card.requestRectangleOnScreen(new android.graphics.Rect(0,0,card.getWidth(),card.getHeight()),true);
+  // Ask for control sits in the slim bar fixed at the top. The line under the
+  // picture can start below the fold at this text size: ask for it, then
+  // measure what is visible.
+  status.requestRectangleOnScreen(new android.graphics.Rect(0,0,status.getWidth(),status.getHeight()),true);
   return status.isShown()&&button.isShown()&&status.getGlobalVisibleRect(a)&&button.getGlobalVisibleRect(b)
    &&a.height()==status.getHeight()&&a.width()==status.getWidth()&&b.height()==button.getHeight()&&b.width()==button.getWidth();
  }
@@ -224,34 +241,34 @@ public class ControlAcceptance extends Instrumentation {
   await(()->new File(getTargetContext().getFilesDir(),"control-target-ready").exists(),"target-mirrored");
   stage="prerequisite-host-session";await(()->hostReady()&&resumedActivity==activity,"prerequisite-host-listener-resumed");
   await(()->peer().getBoolean("authorized_peer"),"prerequisite-current-authorized-peer");
-  require(command("viewer").getBoolean("ok"));admissionPending();button("Allow viewing");peerState("available");await(()->peer().getInt("frames")>=2,"host-decoded-frames");
+  require(command("viewer").getBoolean("ok"));admissionPending();button("Allow");peerState("available");await(()->peer().getInt("frames")>=2,"host-decoded-frames");
   require(!command("tap").getBoolean("ok"));require(taps.get()==0);shot("host-view-only");
   require(command("request").getBoolean("ok"));hostState("pending");JSONObject canceled=wire();require(command("cancel").getBoolean("ok"));hostState("declined");
   boolean refused=false;try{MnetVpnService.currentNode().decideSessionControl(canceled.getString("session"),canceled.getString("request"),true);}catch(Exception e){refused=true;}require(refused);
-  require(command("request").getBoolean("ok"));hostState("pending");button("Review remote control");shot("host-decline");button("View only");peerState("declined");require(taps.get()==0);
-  require(command("request").getBoolean("ok"));hostState("pending");button("Review remote control");shot("host-allow");button("Allow control");peerState("allowed");
+  require(command("request").getBoolean("ok"));hostState("pending");shot("host-decline");button("View only");peerState("declined");require(taps.get()==0);
+  require(command("request").getBoolean("ok"));hostState("pending");shot("host-allow");button("Allow control");peerState("allowed");
   int before=taps.get();require(command("tap").getBoolean("ok"));await(()->taps.get()>before,"actual-accessibility-gesture");
   button("Review remote control");peerState("paused");require(!command("tap").getBoolean("ok"));shot("host-paused");button("Keep control");peerState("allowed");
   button("Review remote control");button("Revoke control");peerState("revoked");int after=taps.get(),frames=peer().getInt("frames");require(!command("tap").getBoolean("ok"));require(command("rawtap").getBoolean("ok"));SystemClock.sleep(800);require(taps.get()==after);await(()->peer().getInt("frames")>frames,"viewing-after-revoke");shot("host-revoked");
-  require(command("request").getBoolean("ok"));hostState("pending");button("Review remote control");button("Allow control");peerState("allowed");
+  require(command("request").getBoolean("ok"));hostState("pending");button("Allow control");peerState("allowed");
   // Remove only the disposable emulator's optional service permission through OS.
   try(android.os.ParcelFileDescriptor fd=getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).executeShellCommand("settings put secure enabled_accessibility_services ''");java.io.InputStream in=new android.os.ParcelFileDescriptor.AutoCloseInputStream(fd)){while(in.read()!=-1){}}
   await(()->!au.fintex.mnet.MnetAccessibilityService.available(),"accessibility-removed");peerState("revoked");require(!command("tap").getBoolean("ok"));
-  button("Stop hosting");await(()->peer().getBoolean("closed"),"host-stop-closes-peer");
+  button("Stop");await(()->peer().getBoolean("closed"),"host-stop-closes-peer");
   stopped.set(true);command("close");runOnMainSync(()->activity.finish());waitForIdleSync();
  }
  private void viewerLeg()throws Exception{
   require(command("host").getBoolean("ok"));activity=startActivitySync(new Intent(getTargetContext(),au.fintex.mnet.ViewerActivity.class).putExtra("peer_ip",options.getString("peer")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
   viewerState("Ask the host");await(()->(int)field(activity,"frameW")>0,"viewer-decoded-frame");shot("viewer-available");screenTap();require(peer().getInt("inputs")==0);
-  button("Request control");peerState("pending");viewerState("Waiting for");shot("viewer-pending");button("Cancel request");peerState("declined");viewerState("declined or canceled");
-  button("Request control");peerState("pending");require(command("decline").getBoolean("ok"));viewerState("declined or canceled");shot("viewer-declined");
-  button("Request control");peerState("pending");require(command("stale").getBoolean("ok"));require(peer().getBoolean("stale_refused"));require(command("allow").getBoolean("ok"));viewerState("Control allowed");shot("viewer-allowed");screenTap();await(()->peer().getInt("inputs")==1,"viewer-bound-input-received");
+  button("Ask for control");peerState("pending");viewerState("Waiting for");shot("viewer-pending");button("Cancel request");peerState("declined");viewerState("declined or canceled");
+  button("Ask for control");peerState("pending");require(command("decline").getBoolean("ok"));viewerState("declined or canceled");shot("viewer-declined");
+  button("Ask for control");peerState("pending");require(command("stale").getBoolean("ok"));require(peer().getBoolean("stale_refused"));require(command("allow").getBoolean("ok"));viewerState("Control allowed");shot("viewer-allowed");screenTap();await(()->peer().getInt("inputs")==1,"viewer-bound-input-received");
   require(command("pause").getBoolean("ok"));viewerState("Control paused");shot("viewer-paused");screenTap();require(peer().getInt("inputs")==1);require(command("keep").getBoolean("ok"));viewerState("Control allowed");
   require(command("revoke").getBoolean("ok"));viewerState("Control revoked");shot("viewer-revoked");screenTap();require(peer().getInt("inputs")==1);
   // Same peer reconnect creates a different host session and no carried grant.
   JSONObject old=peer().getJSONObject("control");command("close");require(command("host").getBoolean("ok"));viewerState("Ask the host");require(command("stale").getBoolean("ok"));require(peer().getBoolean("stale_refused"));require(!old.getString("session").equals(peer().getJSONObject("control").getString("session")));screenTap();require(peer().getInt("inputs")==0);
   runOnMainSync(()->activity.finish());waitForIdleSync();command("close");require(command("unsupported").getBoolean("ok"));activity=startActivitySync(new Intent(getTargetContext(),au.fintex.mnet.ViewerActivity.class).putExtra("peer_ip",options.getString("peer")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-  await(()->(int)field(activity,"frameW")>0,"unsupported-viewing-frame");viewerState("unavailable");shot("viewer-unsupported");screenTap();require(peer().getInt("inputs")==0);
+  await(()->(int)field(activity,"frameW")>0,"unsupported-viewing-frame");viewerState("not available right now");shot("viewer-unsupported");screenTap();require(peer().getInt("inputs")==0);
   Activity beforeFont=activity;
   // The font configuration recreates the viewer and closes its old connection.
   // Arm exactly one fresh unsupported session on the retained listener first.
@@ -269,10 +286,12 @@ public class ControlAcceptance extends Instrumentation {
  };application.registerActivityLifecycleCallbacks(lifecycle);
  try{
   android.accessibilityservice.AccessibilityServiceInfo info=getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getServiceInfo();info.flags|=android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).setServiceInfo(info);
-  activity=startActivitySync(new Intent(getTargetContext(),MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));set(R.id.server_url,options.getString("server"));set(R.id.network_name,"control-acceptance");set(R.id.auth_key,options.getString("key"));set(R.id.device_name,"android-emulator");
+  activity=startActivitySync(new Intent(getTargetContext(),MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));Activity main=activity;
   // This fixture does not drive Android's notification-permission prompt.
   getTargetContext().getSharedPreferences("mnet",0).edit().putBoolean("notifications_asked",true).commit();
-  click(R.id.connect_button);vpnDisclosure(true,false);vpnConsent();await(this::up,"prerequisite-vpn-up");osVpnReady();
+  openManualSetup();set(R.id.server_url,options.getString("server"));set(R.id.network_name,"control-acceptance");set(R.id.auth_key,options.getString("key"));set(R.id.device_name,"android-emulator");
+  // Connect hands the details to the home page, which asks for the disclosure and Android's consent.
+  click(R.id.connect_button);activity=main;vpnDisclosure(true,false);vpnConsent();await(this::up,"prerequisite-vpn-up");osVpnReady();
   hostLeg();viewerLeg();stage="complete";result.putString("checks",passedStages.toString());result.putString("acceptance","passed");finish(Activity.RESULT_OK,result);
  }catch(Throwable e){result.putString("checks",passedStages.toString());result.putString("acceptance","failed");result.putString("stage",stage);finish(Activity.RESULT_CANCELED,result);}finally{application.unregisterActivityLifecycleCallbacks(lifecycle);}}
 }

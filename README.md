@@ -1,16 +1,18 @@
 # Mnet
 
-A private network for your own devices, with remote screen viewing. Mnet is a development companion for Multies.
+A private network for your team's devices, with remote screen viewing. Mnet is the device companion of Multies.
 
-Setting it up takes one link. Whoever runs the network clicks **Add a device** on the dashboard and gets an invite link and a QR code. The other device opens the link, confirms once, and is connected. Nobody types a server address, a network name or a key. The manual controls still exist under **Advanced** for the people who want them.
+**Mnet for Multies.** On Android, a person in a Multies workspace chooses **Continue with Multies**, allows the phone on the Multies page in the browser, and is connected. They can also scan the QR code that **Add a device** shows on the Multies Devices page. The phone joins its workspace's private network and lists the other devices of that workspace by person, with their names. A teammate's phone screen can be viewed while they share it and once they allow it there, and control is asked for separately. When someone is removed from the workspace in Multies, their devices lose access within about a minute. Nobody types a server address, a network name or a key. How it works and how to run it: [joining through Multies](docs/operations.md#joining-through-multies), [state held by Multies](docs/operations.md#state-held-by-multies) and the [release runbook](docs/RELEASE-MULTIES.md).
 
-The longer-term plan is sign-in through Multies with no invite at all. **That is not implemented yet.** Today's builds are engineering builds: a mesh VPN and remote-session stack where devices use WireGuard-encrypted direct UDP or an encrypted relay. Existing test enrollment/account routes are not production Multies-only enforcement, and you still run the control server yourself.
+**Invite links** remain for computers and for networks outside Multies. Whoever runs such a network clicks **Add a device** on the Mnet dashboard and gets an invite link and a QR code. The other device opens the link, confirms once, and is connected. The manual controls still exist under **Advanced** for the people who want them.
+
+**What is not there yet.** Mnet for Multies passed a test that runs the real Multies server, the real Mnet control server and the app's engine together on one computer, and the app ran on Android emulators; it has not yet run on the live Multies and the hosted control server, or on a real phone against them. Sign-in through Multies exists only in the Android app: the Windows, macOS and Linux programs and the iOS source join with an invite, and there is no Windows or iOS screen app. Screens cannot be viewed in a browser. The hosted control server runs on free hosting that sleeps when idle and shares its monthly hours with another free service, so the first connection after a quiet spell waits up to about a minute. All builds are test builds.
 
 **Test builds only. Do not use Mnet for sensitive traffic or important file transfers yet.** It is not complete, independently audited, or a demonstrated replacement for Tailscale or a production remote-desktop service.
 
 ## Three distinct tools in development
 
-The current product direction separates Mnet private networking, Remote Desktop screen viewing/control, and Synergy-like Shared Desk keyboard/mouse sharing. Current source includes distinct engineering paths for all three, not one consent switch. See the [three-tool map](docs/three-tools.md) for what is implemented, what remains and why network membership or view approval does not grant raw input. Multies integration and the installed consumer experience remain unfinished.
+The current product direction separates Mnet private networking, Remote Desktop screen viewing/control, and Synergy-like Shared Desk keyboard/mouse sharing. Current source includes distinct engineering paths for all three, not one consent switch. See the [three-tool map](docs/three-tools.md) for what is implemented, what remains and why network membership or view approval does not grant raw input. Multies now decides who may join a workspace's network (Android only); viewing and control still use Mnet's own per-session approval, and the installed desktop experience remains unfinished.
 
 ## Start here
 
@@ -19,17 +21,18 @@ The current product direction separates Mnet private networking, Remote Desktop 
 - [Project status](docs/STATUS.md): source versus published builds, verified checks and open work.
 - [Latest published test build](https://github.com/MaisySen/Mnet/releases/tag/v0.8.2-test.1): update the CLI and daemon together.
 - [Operations](docs/operations.md): configuration, credentials, enrollment and security limits.
+- [Releasing Mnet for Multies](docs/RELEASE-MULTIES.md): the order of the server and app steps, how to check each and how to undo it.
 
 ## Components
 
 | Component | Purpose |
 | --- | --- |
-| `mnet-control` | Node registry, invite links, approvals, enrollment keys, maps, OIDC, admin dashboard and encrypted-packet relay. |
+| `mnet-control` | Node registry, invite links, approvals, enrollment keys, enrollment through Multies and its checks, maps, OIDC, admin dashboard and encrypted-packet relay. Its registry can be a state file or a sealed copy kept in Multies. |
 | `mnetd` | WireGuard device, endpoint discovery, direct/relay selection, Magic DNS and optional session host. |
 | `mnet` | Local authenticated daemon controls and session CLI. |
-| `mobile`, `android`, `ios` | Shared Go engine, Android app and iOS source integration. Platform readiness differs. |
+| `mobile`, `android`, `ios` | Shared Go engine (including sign-in through Multies), Android app and iOS source integration. Platform readiness differs. |
 
-The control-plane operator sees device identities, addresses, endpoints and topology. A hosting operator can also observe that metadata. The relay sees encrypted WireGuard packets and traffic metadata, not their plaintext. Sessions may use the relay too. A compromised endpoint or control plane is outside a promise of absolute privacy.
+The control-plane operator sees device identities, addresses, endpoints and topology, and for devices that joined through Multies the person's name and workspace. Teammates in the same workspace see each other's device names and names. With its registry kept in Multies, Multies stores a copy sealed with a key it does not hold. A hosting operator can also observe that metadata. The relay sees encrypted WireGuard packets and traffic metadata, not their plaintext. Sessions may use the relay too. A compromised endpoint or control plane is outside a promise of absolute privacy.
 
 ## Build and try locally (engineering only)
 
@@ -79,7 +82,7 @@ The headless host requires explicit auto-accept; the optional allowlist narrows 
 
 Enrollment, approval, OIDC admission policy, network maps and pair-level ACLs are implemented. ACLs are not application-port rules. Known expiry timestamps are enforced locally in newer source; unseen offline admin revocations cannot be learned until reconnection. See [status](docs/STATUS.md) for what is actually shipped.
 
-A subnet a device offers reaches other devices only after the owner approves it on the dashboard; after an upgrade, routes stored earlier start unapproved. With SSO on, a network can narrow who may sign in to add a device. A device leaves a network by itself with `mnet leave`, or **Leave this network** in the Android app, and can then join another.
+A subnet a device offers reaches other devices only after the owner approves it on the dashboard; after an upgrade, routes stored earlier start unapproved. With SSO on, a network can narrow who may sign in to add a device. A device leaves a network by itself with `mnet leave`, or **Settings**, then **Sign out** in the Android app, and can then join another.
 
 The daemon rejects exit-node selection and advertisement before enrollment or interface creation. Managed Linux supports a bounded RFC1918 IPv4 subnet-routing path. Kernel fixtures exercise separate-LAN TCP, route withdrawal and preservation of unrelated routes. Other platforms and full-tunnel internet routing remain unsupported. [Operations](docs/operations.md#exit-nodes-and-subnet-routes) tracks the limits.
 

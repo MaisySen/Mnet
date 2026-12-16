@@ -191,12 +191,38 @@ func (c *Client) Join(ctx context.Context, req netmap.JoinRequest) (*netmap.Join
 	return &out, nil
 }
 
-// JoinStatus polls approval state.
+// JoinStatus polls approval state. The device's credential goes in the
+// X-Node-ID and X-Node-Token headers, as for /api/map, never in the address,
+// where proxies and server logs keep it.
 func (c *Client) JoinStatus(ctx context.Context, nodeID, token string) (*netmap.JoinStatus, error) {
-	q := url.Values{"node_id": {nodeID}, "token": {token}}
-	r, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url("/api/join/status?"+q.Encode()), nil)
+	return c.joinStatus(ctx, nodeID, token, false)
+}
+
+// InviteJoinStatus is JoinStatus for a device joined with an invite or typed
+// details. A control server from before the header form sees no credential
+// there and answers 401; it is asked once more the old way, with the
+// credential in the address. A Multies device never does this: its 401
+// means removed.
+func (c *Client) InviteJoinStatus(ctx context.Context, nodeID, token string) (*netmap.JoinStatus, error) {
+	st, err := c.joinStatus(ctx, nodeID, token, false)
+	if errors.Is(err, ErrUnauthorized) {
+		return c.joinStatus(ctx, nodeID, token, true)
+	}
+	return st, err
+}
+
+func (c *Client) joinStatus(ctx context.Context, nodeID, token string, inAddress bool) (*netmap.JoinStatus, error) {
+	path := "/api/join/status"
+	if inAddress {
+		path += "?" + url.Values{"node_id": {nodeID}, "token": {token}}.Encode()
+	}
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url(path), nil)
 	if err != nil {
 		return nil, err
+	}
+	if !inAddress {
+		r.Header.Set("X-Node-ID", nodeID)
+		r.Header.Set("X-Node-Token", token)
 	}
 	var out netmap.JoinStatus
 	if err := c.explained(r, &out, token); err != nil {

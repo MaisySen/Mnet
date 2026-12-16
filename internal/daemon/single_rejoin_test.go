@@ -78,8 +78,12 @@ func TestOneAuthorizationLossCausesOneRejoin(t *testing.T) {
 	hub.Detach(first)
 	waitStatus(t, d, "re-join", func(st *Status) bool { return st.Status == "up" && d.State().NodeID != first })
 	// Both loops must have met the new identity before the count is final:
-	// the relay reconnects with it after its own short pause.
-	for relayDials.Load() < dialsBefore+2 {
+	// the relay reconnects with it after its own short pause. Whichever
+	// loop learns of the deletion first joins again; the relay may then
+	// need one dial or two.
+	second := d.State().NodeID
+	deadline = time.Now().Add(20 * time.Second)
+	for relayDials.Load() <= dialsBefore || !hub.OnlineNodes()[second] {
 		if time.Now().After(deadline) {
 			t.Fatal("relay did not reconnect after the re-join")
 		}

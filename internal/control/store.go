@@ -3,7 +3,6 @@
 package control
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -61,7 +60,16 @@ type storeData struct {
 }
 
 // Store is the whole control-plane state, persisted as one JSON file.
+//
+// Locks, always taken in this order: the Multies check round's own lock,
+// then wmu, then mu. Every change (a mutator) takes wmu first, through
+// beginWrite, and holds it until its save has finished, so changes and
+// saves happen one at a time and in order. mu guards the registry itself;
+// reads (maps, relay decisions, snapshots) take only mu, so they never wait
+// for a save that does not hold mu. No mutator calls another while it holds
+// wmu.
 type Store struct {
+	wmu        sync.Mutex // the write lock; see above
 	mu         sync.Mutex
 	path       string
 	data       storeData
@@ -70,6 +78,41 @@ type Store struct {
 	changedAt  map[string]int64                  // network ID -> version of its latest change
 	relayIndex map[string]string                 // network+public key -> node ID, invalidated on identity changes
 	watchers   map[string]map[chan struct{}]bool // network ID -> waiters
+	// multiesHold pauses every Multies-enrolled device: no map, no relay,
+	// not a peer of anyone. The server sets it while Multies has not
+	// confirmed those devices for too long. It is not saved.
+	multiesHold bool
+	// unconfirmed holds the Multies-enrolled devices restored from the
+	// state Multies keeps that no check has confirmed since: like held
+	// ones, they get no map or relay and are nobody's peer. Not saved.
+	unconfirmed map[string]bool
+	// denied holds the enrollment IDs Multies explicitly no longer allows
+	// (a check answered allowed:false, or a revocation notice). A device
+	// with one is refused everything at once, whether or not its removal
+	// could be saved. An entry goes when the removal is stored or a later
+	// check allows the enrollment. Not saved.
+	denied map[string]bool
+	// departed holds the enrollment IDs of devices enrolled through Multies
+	// that left, or that an operator removed, while that removal was not
+	// stored yet. Like a denied device such a device is refused everything
+	// at once. Unlike a denial, a check that still allows the enrollment
+	// does not bring it back: Multies lists it until it is told the device
+	// left. An entry goes when the removal is stored or the device enrolls
+	// again. Not saved.
+	departed map[string]bool
+	// pendingRoutes holds, in memory only, the full route offer of a
+	// device waiting for approval when it offered more than the
+	// maxPendingRoutes it may keep while waiting. Approval gives it the
+	// whole offer: an approved device polls its status and does not join
+	// again, so it would otherwise keep 8 routes until it restarts.
+	pendingRoutes map[string][]string
+
+	// remote is set for -state-store multies, nil for the state file.
+	remote *remoteState
+	// volatileSeq counts changes to last-seen times and endpoints;
+	// savedSeq is its value when the registry was last stored. They differ
+	// while volatile changes wait for a save (Multies state only).
+	volatileSeq, savedSeq uint64
 }
 
 // Open loads or creates the store at path.
@@ -80,14 +123,7 @@ func Open(path string) (*Store, error) {
 		changedAt: map[string]int64{},
 		watchers:  map[string]map[chan struct{}]bool{},
 	}
-	s.data = storeData{
-		PendingSince: map[string]time.Time{},
-		Networks:     map[string]*netmap.Network{},
-		Nodes:        map[string]*netmap.Node{},
-		AuthKeys:     map[string]*netmap.AuthKey{},
-		NodeTokens:   map[string]string{},
-		NextIP:       map[string]int{},
-	}
+	s.data = emptyStoreData()
 	if _, err := os.Lstat(path); err == nil {
 		if err = privatefs.ProtectFile(path); err != nil {
 			return nil, fmt.Errorf("store: private state file required: %w", err)
@@ -102,21 +138,9 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	trimmed := bytes.TrimSpace(b)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return nil, fmt.Errorf("store: expected a state object; file was not changed")
-	}
-	s.data.PendingSince = nil
-	if err := json.Unmarshal(b, &s.data); err != nil {
-		return nil, fmt.Errorf("store: corrupt data file: %w", err)
-	}
-	if err := s.validateLoadedShape(); err != nil {
+	if s.data, err = loadStateData(b); err != nil {
 		return nil, err
 	}
-	if s.data.PendingSince == nil {
-		s.adoptLegacyPendingLocked()
-	}
-	s.pruneRouteApprovalsLocked()
 	return s, nil
 }
 
@@ -158,9 +182,48 @@ func (s *Store) saveLocked() error {
 	return os.Rename(tmp, s.path)
 }
 
+// changeOrigin marks a change that begins on a route with a save budget.
+type changeOrigin int
+
+// fromJoinOrLeaveRoute: the change begins on POST /api/join or /api/leave.
+const fromJoinOrLeaveRoute changeOrigin = 1
+
+// beginWrite takes the write lock for one change and returns its release.
+// Every mutator calls it before it takes mu or reads anything it will
+// change.
+//
+// With the state in Multies it also refuses while this server holds no
+// current registry, and makes the first change claim the stored state.
+func (s *Store) beginWrite() (end func(), err error) {
+	s.wmu.Lock()
+	if s.remote != nil {
+		if err := s.remote.prepareWrite(s); err != nil {
+			s.wmu.Unlock()
+			return nil, err
+		}
+	}
+	return s.wmu.Unlock, nil
+}
+
 // commitLocked makes failed persistence leave the live store unchanged.
 // Rollback closures record only changed entries, not a full-store copy.
-func (s *Store) commitLocked(rollback func()) error {
+// Caller holds the write lock and mu. For the state file it writes the
+// file under mu. For the state in Multies it releases mu while the write
+// is sent (see remoteState.commitLocked).
+func (s *Store) commitLocked(rollback func()) error { return s.commitWithLocked(rollback, false) }
+
+// commitBudgetedLocked is commitLocked for a change that begins on POST
+// /api/join or POST /api/leave: with the state in Multies its save counts
+// against the save budget, and an empty budget rolls back with
+// ErrSaveBudget.
+func (s *Store) commitBudgetedLocked(rollback func()) error {
+	return s.commitWithLocked(rollback, true)
+}
+
+func (s *Store) commitWithLocked(rollback func(), budgeted bool) error {
+	if s.remote != nil {
+		return s.remote.commitLocked(s, rollback, budgeted)
+	}
 	if err := s.saveLocked(); err != nil {
 		rollback()
 		return saveError{err}
@@ -255,6 +318,11 @@ func (s *Store) CreateNetwork(name string) (*netmap.Network, error) {
 	if err != nil {
 		return nil, err
 	}
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return nil, werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, n := range s.data.Networks {
@@ -366,7 +434,10 @@ func validPubKey(pk string) bool {
 
 // Join registers (or refreshes) a node. With a valid auth key the node is
 // approved at once; otherwise it waits for admin approval.
-func (s *Store) Join(req netmap.JoinRequest) (*netmap.JoinResponse, error) {
+// from is set only by POST /api/join, whose save counts against the save
+// budget of the state kept by Multies (see commitBudgetedLocked).
+func (s *Store) Join(req netmap.JoinRequest, from ...changeOrigin) (*netmap.JoinResponse, error) {
+	budgeted := len(from) > 0 && from[0] == fromJoinOrLeaveRoute
 	if !validPubKey(req.PubKey) {
 		return nil, ErrBadPubKey
 	}
@@ -374,6 +445,11 @@ func (s *Store) Join(req netmap.JoinRequest) (*netmap.JoinResponse, error) {
 	if err != nil {
 		return nil, err
 	}
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return nil, werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	network := s.findNetworkLocked(req.Network)
@@ -393,6 +469,15 @@ func (s *Store) Join(req netmap.JoinRequest) (*netmap.JoinResponse, error) {
 	}
 	if node != nil && (req.NodeID != node.ID || req.NodeToken == "" || subtle.ConstantTimeCompare([]byte(s.data.NodeTokens[node.ID]), []byte(req.NodeToken)) != 1) {
 		return nil, ErrUnauthorized
+	}
+	// A Multies workspace network admits devices only through Multies,
+	// which keeps checking them. A device already there may refresh itself
+	// with its own credential; a new device, or any enrollment key, would
+	// put a device there that nothing re-checks. An expired device comes
+	// back only by enrolling again: a refresh would renew its expiry
+	// without approval and hide it from the removal of expired devices.
+	if network.WorkspaceID != "" && (node == nil || req.AuthKey != "" || node.KeyExpired() || s.goneLocked(node)) {
+		return nil, ErrNotFound
 	}
 	var previousNode netmap.Node
 	existed := node != nil
@@ -427,25 +512,13 @@ func (s *Store) Join(req netmap.JoinRequest) (*netmap.JoinResponse, error) {
 		pendingSince, wasPending = s.data.PendingSince[node.ID]
 	}
 	if node == nil {
-		ipv4, err := s.allocIPLocked(network.ID)
+		node, err = s.newNodeLocked(network.ID, name, req.PubKey)
 		if err != nil {
 			if usedKey != nil {
 				usedKey.Uses = previousUses
 			}
 			return nil, err
 		}
-		expiry := time.Now().UTC().Add(DefaultKeyExpiry)
-		node = &netmap.Node{
-			ID:        newID("node"),
-			NetworkID: network.ID,
-			Name:      s.uniqueNodeNameLocked(network.ID, name),
-			PubKey:    req.PubKey,
-			IPv4:      ipv4,
-			CreatedAt: time.Now().UTC(),
-			KeyExpiry: &expiry,
-		}
-		s.data.Nodes[node.ID] = node
-		s.data.NodeTokens[node.ID] = newToken()
 		if !approved {
 			s.data.PendingSince[node.ID] = node.CreatedAt
 		}
@@ -464,11 +537,15 @@ func (s *Store) Join(req netmap.JoinRequest) (*netmap.JoinResponse, error) {
 		node.Approved = approved
 	}
 	node.ExitNode = req.ExitNode
-	node.Routes = cleanRoutes(req.Routes)
+	offered := cleanRoutes(req.Routes)
+	node.Routes = offered
+	if !node.Approved && len(offered) > maxPendingRoutes {
+		node.Routes = append([]string(nil), offered[:maxPendingRoutes]...)
+	}
 	// An approval is for a route the device offers. One it no longer offers
 	// is dropped, so offering it again later asks the owner again.
 	restoreApprovals := s.keepApprovedRoutesLocked(node)
-	if err := s.commitLocked(func() {
+	if err := s.commitWithLocked(func() {
 		restoreApprovals()
 		if existed {
 			*node = previousNode
@@ -488,16 +565,48 @@ func (s *Store) Join(req netmap.JoinRequest) (*netmap.JoinResponse, error) {
 		if usedKey != nil {
 			usedKey.Uses = previousUses
 		}
-	}); err != nil {
+	}, budgeted); err != nil {
 		return nil, err
 	}
 	s.relayIndex = nil
+	if !node.Approved && len(offered) > len(node.Routes) {
+		if s.pendingRoutes == nil {
+			s.pendingRoutes = map[string][]string{}
+		}
+		s.pendingRoutes[node.ID] = offered
+	} else {
+		delete(s.pendingRoutes, node.ID)
+	}
 	s.bumpLocked(network.ID)
 	return &netmap.JoinResponse{
 		NodeID:    node.ID,
 		NodeToken: s.data.NodeTokens[node.ID],
 		Approved:  node.Approved,
 	}, nil
+}
+
+// newNodeLocked adds a device to a network with a fresh mesh address, ID,
+// control credential and key expiry, unapproved. Every way in (a join and
+// a Multies enrollment) creates devices through it. The caller saves, and
+// on failure deletes the node and its token and restores NextIP.
+func (s *Store) newNodeLocked(networkID, name, pubKey string) (*netmap.Node, error) {
+	ipv4, err := s.allocIPLocked(networkID)
+	if err != nil {
+		return nil, err
+	}
+	expiry := time.Now().UTC().Add(DefaultKeyExpiry)
+	node := &netmap.Node{
+		ID:        newID("node"),
+		NetworkID: networkID,
+		Name:      s.uniqueNodeNameLocked(networkID, name),
+		PubKey:    pubKey,
+		IPv4:      ipv4,
+		CreatedAt: time.Now().UTC(),
+		KeyExpiry: &expiry,
+	}
+	s.data.Nodes[node.ID] = node
+	s.data.NodeTokens[node.ID] = newToken()
+	return node, nil
 }
 
 func (s *Store) uniqueNodeNameLocked(networkID, want string) string {
@@ -556,6 +665,11 @@ func (s *Store) AuthorizeNode(nodeID, token string) (*netmap.Node, error) {
 	if token == "" || subtle.ConstantTimeCompare([]byte(s.data.NodeTokens[nodeID]), []byte(token)) != 1 {
 		return nil, ErrUnauthorized
 	}
+	// Multies no longer allows it, or it left: to the device it is gone, as
+	// it will be once its removal is saved.
+	if s.goneLocked(n) {
+		return nil, ErrNotFound
+	}
 	c := cloneNode(n)
 	return &c, nil
 }
@@ -575,8 +689,13 @@ func (s *Store) Touch(nodeID string) {
 	defer s.mu.Unlock()
 	if n := s.data.Nodes[nodeID]; n != nil {
 		n.LastSeen = time.Now().UTC()
+		s.volatileSeq++
 	}
 }
+
+// WorkspaceMapValidFor is how long, in seconds, a device in a Multies
+// workspace network may rely on its map without a newer one.
+const WorkspaceMapValidFor = 86400
 
 // DefaultKeyExpiry is how long a node key stays valid after the first
 // join. Admins re-enable an expired node by rejoining it, which issues a
@@ -585,6 +704,11 @@ const DefaultKeyExpiry = 180 * 24 * time.Hour
 
 // ExpireNode forces a node's key to expire now (admin action and tests).
 func (s *Store) ExpireNode(nodeID string) error {
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := s.data.Nodes[nodeID]
@@ -603,11 +727,14 @@ func (s *Store) ExpireNode(nodeID string) error {
 
 // Bounds on what one device may self-report. Both lists are copied into
 // every peer's map; the reference client serves at most 256 routes and
-// reports a handful of endpoints.
+// reports a handful of endpoints. A device still waiting for approval,
+// which anyone can create on an invite network, keeps at most
+// maxPendingRoutes until it is approved and joins again.
 const (
 	maxNodeRoutes    = 256
-	maxNodeEndpoints = 64
+	maxNodeEndpoints = 16
 	maxEndpointBytes = 128
+	maxPendingRoutes = 8
 )
 
 // meshMapped is the mesh range written as IPv4-mapped IPv6. Every route is
@@ -661,6 +788,11 @@ var ErrRouteNotOffered = errors.New("this device is not offering that route")
 // is opened by it. Asking for what is already so changes nothing: nothing
 // is saved and nobody is woken.
 func (s *Store) SetRouteApproval(nodeID, route string, approve bool) error {
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := s.data.Nodes[nodeID]
@@ -757,6 +889,11 @@ func (s *Store) SetEndpoints(nodeID string, eps []string) error {
 // costs nothing and is never refused. A refused change returns
 // ErrEndpointChurn and leaves the stored endpoints as they were.
 func (s *Store) SetEndpointsAdmitted(nodeID string, eps []string, admit func() bool) error {
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := s.data.Nodes[nodeID]
@@ -764,11 +901,18 @@ func (s *Store) SetEndpointsAdmitted(nodeID string, eps []string, admit func() b
 		return ErrNotFound
 	}
 
+	// An endpoint is a literal address and a port, written the one way
+	// netip writes it: no names, no interface zones, no port 0.
 	clean := make([]string, 0, len(eps))
 	for _, endpoint := range eps {
-		if _, _, err := net.SplitHostPort(endpoint); err == nil && len(endpoint) <= maxEndpointBytes {
-			clean = append(clean, endpoint)
+		if len(endpoint) > maxEndpointBytes {
+			continue
 		}
+		ap, err := netip.ParseAddrPort(endpoint)
+		if err != nil || ap.Port() == 0 || ap.Addr().Zone() != "" {
+			continue
+		}
+		clean = append(clean, ap.String())
 	}
 	sort.Strings(clean)
 	clean = slices.Compact(clean)
@@ -781,6 +925,7 @@ func (s *Store) SetEndpointsAdmitted(nodeID string, eps []string, admit func() b
 	oldSeen, oldEndpoints := n.LastSeen, n.Endpoints
 	n.LastSeen = time.Now().UTC()
 	if slices.Equal(previous, clean) {
+		s.volatileSeq++
 		return nil
 	}
 	if admit != nil && !admit() {
@@ -817,6 +962,7 @@ func (s *Store) sharedNodeLocked(n *netmap.Node) netmap.Node {
 	c.Endpoints = append([]string(nil), n.Endpoints...)
 	c.Routes = append([]string(nil), s.data.ApprovedRoutes[n.ID]...)
 	c.ExitNode = false
+	c.EnrollmentID = ""
 	if n.KeyExpiry != nil {
 		expiry := *n.KeyExpiry
 		c.KeyExpiry = &expiry
@@ -839,16 +985,35 @@ func (s *Store) Map(nodeID string) (*netmap.Map, error) {
 		s.mu.Unlock()
 		return nil, ErrNotFound
 	}
+	if s.goneLocked(self) {
+		// Answered like a removed device: "unknown node or token".
+		s.mu.Unlock()
+		return nil, ErrNotFound
+	}
 	if !self.Approved || self.KeyExpired() {
 		s.mu.Unlock()
 		return nil, ErrUnauthorized
+	}
+	if self.EnrollmentID != "" && s.multiesHold {
+		s.mu.Unlock()
+		return nil, ErrMultiesHold
+	}
+	if self.EnrollmentID != "" && s.unconfirmed[self.ID] {
+		s.mu.Unlock()
+		return nil, ErrMultiesUnconfirmed
 	}
 	network := s.data.Networks[self.NetworkID]
 	if network == nil {
 		s.mu.Unlock()
 		return nil, ErrNotFound
 	}
-	m := &netmap.Map{Version: s.version, Network: cloneNetwork(network), Self: cloneNode(self), Generated: time.Now().UTC()}
+	m := &netmap.Map{Version: s.version, Network: cloneNetwork(network), Self: cloneNode(self), Generated: time.Now().UTC(), WorkspaceName: network.WorkspaceName}
+	if network.WorkspaceID != "" {
+		// A device that has had no newer map for this long drops its peers
+		// until it gets one: Multies' decisions reach it at most this late
+		// even when it cannot hear about a removal.
+		m.ValidForSeconds = WorkspaceMapValidFor
+	}
 	// Snapshot only while holding the lock. ACL evaluation, sorting and
 	// subsequent HTTP encoding work on owned values outside the store lock.
 	// The device's own record keeps what it advertises. Every record used
@@ -856,7 +1021,7 @@ func (s *Store) Map(nodeID string) (*netmap.Map, error) {
 	viewer := s.sharedNodeLocked(self)
 	peers := make([]netmap.Node, 0, len(s.data.Nodes))
 	for _, n := range s.data.Nodes {
-		if n.NetworkID == self.NetworkID && n.ID != self.ID && n.Approved && !n.KeyExpired() {
+		if n.NetworkID == self.NetworkID && n.ID != self.ID && n.Approved && !n.KeyExpired() && !s.heldLocked(n) {
 			peers = append(peers, s.sharedNodeLocked(n))
 		}
 	}
@@ -891,6 +1056,11 @@ func (s *Store) Network(idOrName string) *netmap.Network {
 // SetACL validates and stores the network policy; nil clears it back to
 // allow-all. Bumps the map version so long-polling nodes re-filter.
 func (s *Store) SetACL(networkID string, pol *netmap.ACLPolicy) error {
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := s.findNetworkLocked(networkID)
@@ -949,6 +1119,11 @@ func (s *Store) NodeApprovalIdentity(nodeID string) (ApprovalIdentity, bool) {
 // approveNode approves a device. signedIn is set when a person's sign-in is
 // what approves it; the network's own sign-in rule then has to admit them.
 func (s *Store) approveNode(nodeID string, user *string, identity *ApprovalIdentity, signedIn *OIDCClaims) error {
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := s.data.Nodes[nodeID]
@@ -967,6 +1142,12 @@ func (s *Store) approveNode(nodeID string, user *string, identity *ApprovalIdent
 	identityMapWasNil := s.data.ApprovalIdentities == nil
 	pendingSince, wasPending := s.data.PendingSince[nodeID]
 	delete(s.data.PendingSince, nodeID)
+	oldRoutes := n.Routes
+	// The rest of the routes it offered while it waited (see pendingRoutes),
+	// when that offer is still the one it holds.
+	if full := s.pendingRoutes[nodeID]; !oldApproved && len(full) > len(n.Routes) && slices.Equal(full[:len(n.Routes)], n.Routes) {
+		n.Routes = append([]string(nil), full...)
+	}
 	n.Approved = true
 	if user != nil {
 		n.User = *user
@@ -980,6 +1161,7 @@ func (s *Store) approveNode(nodeID string, user *string, identity *ApprovalIdent
 	if err := s.commitLocked(func() {
 		n.Approved = oldApproved
 		n.User = oldUser
+		n.Routes = oldRoutes
 		if wasPending {
 			s.data.PendingSince[nodeID] = pendingSince
 		}
@@ -994,17 +1176,33 @@ func (s *Store) approveNode(nodeID string, user *string, identity *ApprovalIdent
 	}); err != nil {
 		return err
 	}
+	delete(s.pendingRoutes, nodeID)
 	s.bumpLocked(n.NetworkID)
 	return nil
 }
 
 // DeleteNode removes a node entirely.
 func (s *Store) DeleteNode(nodeID string) error {
+	_, err := s.RemoveNode(nodeID)
+	return err
+}
+
+// RemoveNode removes a node entirely and returns the record it removed.
+func (s *Store) RemoveNode(nodeID string) (netmap.Node, error) { return s.removeNode(nodeID, false) }
+
+// removeNode is RemoveNode; budgeted is set for POST /api/leave (see
+// commitBudgetedLocked).
+func (s *Store) removeNode(nodeID string, budgeted bool) (netmap.Node, error) {
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return netmap.Node{}, werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := s.data.Nodes[nodeID]
 	if n == nil {
-		return ErrNotFound
+		return netmap.Node{}, ErrNotFound
 	}
 	token := s.data.NodeTokens[nodeID]
 	identity, hadIdentity := s.data.ApprovalIdentities[nodeID]
@@ -1015,7 +1213,7 @@ func (s *Store) DeleteNode(nodeID string) error {
 	delete(s.data.NodeTokens, nodeID)
 	delete(s.data.PendingSince, nodeID)
 	delete(s.data.ApprovedRoutes, nodeID)
-	if err := s.commitLocked(func() {
+	if err := s.commitWithLocked(func() {
 		s.data.Nodes[nodeID] = n
 		s.data.NodeTokens[nodeID] = token
 		if hadRoutes {
@@ -1027,20 +1225,34 @@ func (s *Store) DeleteNode(nodeID string) error {
 		if hadIdentity {
 			s.data.ApprovalIdentities[nodeID] = identity
 		}
-	}); err != nil {
-		return err
+	}, budgeted); err != nil {
+		return netmap.Node{}, err
+	}
+	delete(s.pendingRoutes, nodeID)
+	if n.EnrollmentID != "" {
+		// The removal is stored: a departure or denial has done its work.
+		delete(s.departed, n.EnrollmentID)
+		delete(s.denied, n.EnrollmentID)
 	}
 	s.relayIndex = nil
 	s.bumpLocked(n.NetworkID)
-	return nil
+	return cloneNode(n), nil
 }
 
 // CreateAuthKey mints a join key for a network.
 func (s *Store) CreateAuthKey(networkID, note string, reusable bool, ttl time.Duration) (*netmap.AuthKey, error) {
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return nil, werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.data.Networks[networkID] == nil {
 		return nil, ErrNotFound
+	}
+	if s.data.Networks[networkID].WorkspaceID != "" {
+		return nil, ErrWorkspaceNetwork
 	}
 	k := &netmap.AuthKey{
 		ID:        newID("key"),
@@ -1073,6 +1285,11 @@ func cloneAuthKey(k *netmap.AuthKey) netmap.AuthKey {
 
 // DeleteAuthKey removes a key.
 func (s *Store) DeleteAuthKey(id string) error {
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	previous := s.data.AuthKeys[id]
@@ -1103,6 +1320,9 @@ func (s *Store) Snapshot() *Snapshot {
 		snap.Networks = append(snap.Networks, &c)
 	}
 	for _, n := range s.data.Nodes {
+		if n.EnrollmentID != "" && s.departed[n.EnrollmentID] {
+			continue // the operator or the device removed it; only the save waits
+		}
 		c := cloneNode(n)
 		snap.Nodes = append(snap.Nodes, &c)
 	}
@@ -1125,7 +1345,7 @@ func (s *Store) RelayAdmitted(nodeID, networkID, pubKey string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := s.data.Nodes[nodeID]
-	return n != nil && n.NetworkID == networkID && n.PubKey == pubKey && n.Approved && !n.KeyExpired()
+	return n != nil && n.NetworkID == networkID && n.PubKey == pubKey && n.Approved && !n.KeyExpired() && !s.heldLocked(n)
 }
 
 // RelayAllowed revalidates both identities and current ACL on each packet.
@@ -1134,7 +1354,7 @@ func (s *Store) RelayAllowed(sourceID, dstKey string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	source := s.data.Nodes[sourceID]
-	if source == nil || !source.Approved || source.KeyExpired() {
+	if source == nil || !source.Approved || source.KeyExpired() || s.heldLocked(source) {
 		return false
 	}
 	if s.relayIndex == nil {
@@ -1144,7 +1364,7 @@ func (s *Store) RelayAllowed(sourceID, dstKey string) bool {
 		}
 	}
 	dst := s.data.Nodes[s.relayIndex[source.NetworkID+"\x00"+dstKey]]
-	if dst == nil || !dst.Approved || dst.KeyExpired() || dst.NetworkID != source.NetworkID {
+	if dst == nil || !dst.Approved || dst.KeyExpired() || dst.NetworkID != source.NetworkID || s.heldLocked(dst) {
 		return false
 	}
 	network := s.data.Networks[source.NetworkID]

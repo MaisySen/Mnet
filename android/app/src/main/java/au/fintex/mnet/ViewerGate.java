@@ -28,6 +28,14 @@ final class ViewerGate<T> {
         current = null;
         return previous;
     }
+    // Ends whatever attempt is current, without closing the gate: a later
+    // begin() may start a new one. The ended attempt can no longer publish.
+    synchronized T abandon() {
+        T previous = value;
+        value = null;
+        current = null;
+        return previous;
+    }
     synchronized T close() {
         closed = true;
         T previous = value;

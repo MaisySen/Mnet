@@ -35,6 +35,15 @@ type PeerStatus struct {
 	Rx             int64  `json:"rx_bytes"`
 	Tx             int64  `json:"tx_bytes"`
 	Online         bool   `json:"online"`
+	// Who the device belongs to and what it is, for a network that came from
+	// a Multies workspace. Empty for a device joined with an invite.
+	OwnerID    string `json:"owner_id,omitempty"`
+	OwnerName  string `json:"owner_name,omitempty"`
+	DeviceName string `json:"device_name,omitempty"`
+	Platform   string `json:"platform,omitempty"`
+	// LastSeenMS is when the control plane last heard from the device, in
+	// Unix milliseconds, or 0 when it never has.
+	LastSeenMS int64 `json:"last_seen_ms,omitempty"`
 }
 
 // peerTrack is the path-selection state for one peer.
@@ -374,7 +383,9 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 	changes := d.networkChanges()
 	for {
 		var since int64
-		if m := d.currentMap(); m != nil {
+		if m := d.currentMap(); m != nil && !d.isStale() {
+			// After a map ran out the whole map is asked for, even if its
+			// version has not changed, so the peers come back at once.
 			since = m.Version
 		}
 		cc := d.client()
@@ -392,6 +403,7 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 				continue
 			}
 			if errors.Is(err, controlclient.ErrForbidden) {
+				d.setPaused(true)
 				d.denyMap(&netmap.Map{})
 				waitContext(ctx, 2*time.Second)
 				continue
@@ -404,6 +416,8 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 			pause(ctx, changes, 2*time.Second)
 			continue
 		}
+		d.setPaused(false)
+		d.noteMap(m)
 		if m.Self.Approved {
 			d.clearErr(rejoinError) // authorized again, with or without a re-join
 			d.applyMap(m)
@@ -461,21 +475,8 @@ func (d *Daemon) discoverEndpoints(ctx context.Context) {
 	if m := d.currentMap(); m != nil {
 		meshIP = m.Self.IPv4
 	}
-	ifaces, _ := net.Interfaces()
-	for _, iface := range ifaces {
-		if iface.Flags&net.FlagLoopback != 0 || iface.Flags&net.FlagUp == 0 {
-			continue
-		}
-		addrs, _ := iface.Addrs()
-		for _, a := range addrs {
-			ip, _, err := net.ParseCIDR(a.String())
-			if err != nil {
-				continue
-			}
-			if ip4 := ip.To4(); usableUnderlayIP(ip4, meshIP) {
-				eps[fmt.Sprintf("%s:%d", ip4, port)] = true
-			}
-		}
+	for _, e := range d.localEndpoints(port, meshIP) {
+		eps[e] = true
 	}
 
 	out := make([]string, 0, len(eps))
@@ -737,6 +738,7 @@ func (d *Daemon) relayLoop(ctx context.Context) {
 		}
 		if err != nil {
 			if errors.Is(err, controlclient.ErrForbidden) {
+				d.setPaused(true)
 				d.denyMap(&netmap.Map{})
 				waitContext(ctx, 3*time.Second)
 				continue
@@ -790,7 +792,11 @@ func renderPeerStatuses(m *netmap.Map, stats map[string]*peerStats, now time.Tim
 		if err != nil || len(raw) != 32 || base64.StdEncoding.EncodeToString(raw) != p.PubKey {
 			continue
 		}
-		ps := PeerStatus{Name: p.Name, IPv4: p.IPv4, FQDN: p.FQDN(m.Network.Name), PubKeyShort: p.PubKey[:12] + "...", LastHandshake: -1, HandshakeState: "unavailable"}
+		ps := PeerStatus{Name: p.Name, IPv4: p.IPv4, FQDN: p.FQDN(m.Network.Name), PubKeyShort: p.PubKey[:12] + "...", LastHandshake: -1, HandshakeState: "unavailable",
+			OwnerID: p.OwnerID, OwnerName: p.OwnerName, DeviceName: p.DeviceName, Platform: p.Platform}
+		if !p.LastSeen.IsZero() {
+			ps.LastSeenMS = p.LastSeen.UnixMilli()
+		}
 		if s := stats[p.PubKey]; s != nil {
 			ps.Endpoint = s.endpoint
 			ps.Relay = strings.HasPrefix(s.endpoint, bind.RelayPrefix)
@@ -895,9 +901,3 @@ func (d *Daemon) selectPaths(stats map[string]*peerStats, now time.Time) bool {
 	return changed
 }
 
-// Never advertise our own overlay address as an underlay endpoint. The
-// server sorts endpoints, so a 100.64 address can otherwise win before a
-// working LAN address and send encrypted packets back into the tunnel.
-func usableUnderlayIP(ip net.IP, meshIP string) bool {
-	return ip != nil && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !ip.Equal(net.ParseIP(meshIP))
-}

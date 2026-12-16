@@ -125,6 +125,11 @@ func (s *Store) NetworkSignInRule(networkID string) (SignInRule, error) {
 // Devices already approved stay approved: the rule is asked at sign-in.
 func (s *Store) SetNetworkSignInRule(networkID string, rule SignInRule) error {
 	rule, err := cleanSignInRule(rule)
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := s.findNetworkLocked(networkID)
