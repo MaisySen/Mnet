@@ -23,13 +23,14 @@ import (
 
 func main() {
 	var (
-		listen       = flag.String("listen", ":8080", "address to listen on")
-		data         = flag.String("data", "mnet-control.json", "state file")
-		base         = flag.String("base-url", "", "public base URL clients use, for example https://control.example.com (defaults to http://<listen>)")
-		password     = flag.String("admin-password", os.Getenv("MNET_ADMIN_PASSWORD"), "admin dashboard password (or MNET_ADMIN_PASSWORD); generated and printed if empty")
+		listen = flag.String("listen", ":8080", "address to listen on")
+		data   = flag.String("data", "mnet-control.json", "state file")
+		base   = flag.String("base-url", "", "public base URL clients use, for example https://control.example.com (defaults to http://<listen>)")
+		// Secrets have no environment default: usage output prints defaults.
+		password     = flag.String("admin-password", "", "admin dashboard password (or MNET_ADMIN_PASSWORD, preferred so it stays out of the process list); generated and printed if empty")
 		oidcIss      = flag.String("oidc-issuer", os.Getenv("MNET_OIDC_ISSUER"), "OIDC issuer URL for SSO joins (or MNET_OIDC_ISSUER)")
 		oidcID       = flag.String("oidc-client-id", os.Getenv("MNET_OIDC_CLIENT_ID"), "OIDC client id (or MNET_OIDC_CLIENT_ID)")
-		oidcSec      = flag.String("oidc-client-secret", os.Getenv("MNET_OIDC_CLIENT_SECRET"), "OIDC client secret (or MNET_OIDC_CLIENT_SECRET)")
+		oidcSec      = flag.String("oidc-client-secret", "", "OIDC client secret (or MNET_OIDC_CLIENT_SECRET, preferred so it stays out of the process list)")
 		oidcSubjects = flag.String("oidc-allowed-subjects", os.Getenv("MNET_OIDC_ALLOWED_SUBJECTS"), "comma-separated allowed OIDC subjects (exact issuer-local IDs)")
 		oidcDomains  = flag.String("oidc-allowed-email-domains", os.Getenv("MNET_OIDC_ALLOWED_EMAIL_DOMAINS"), "comma-separated allowed OIDC email domains; requires verified email")
 		proxies      = flag.String("trusted-proxies", os.Getenv("MNET_TRUSTED_PROXIES"), "comma-separated trusted reverse-proxy CIDRs; empty ignores X-Forwarded-For (or MNET_TRUSTED_PROXIES)")
@@ -46,6 +47,16 @@ func main() {
 	flag.Parse()
 	if *multiesSecret == "" {
 		*multiesSecret = os.Getenv("MNET_MULTIES_SECRET")
+	}
+	// A flag given on the command line wins, as it did when the environment
+	// was the flag's default; otherwise the environment applies.
+	given := map[string]bool{}
+	flag.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	if !given["admin-password"] {
+		*password = os.Getenv("MNET_ADMIN_PASSWORD")
+	}
+	if !given["oidc-client-secret"] {
+		*oidcSec = os.Getenv("MNET_OIDC_CLIENT_SECRET")
 	}
 	if *showVer {
 		log.Printf("mnet-control %s", version.Version)
