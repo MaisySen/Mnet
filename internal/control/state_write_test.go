@@ -592,3 +592,38 @@ func adminGet(t *testing.T, s *Server, cookie *http.Cookie, path string) map[str
 	}
 	return out
 }
+
+// A server that has loaded the state but not claimed it yet, while Multies
+// does not answer writes: the first request's claim fails with 503 and the
+// requests right after it do not each wait for another try.
+func TestRemoteFailedClaimFailsFastForTheNextRequests(t *testing.T) {
+	fake := newFakeMulties(t)
+	key := newStateKeyText(t)
+	first := newRemote(t, fake, key)
+	if !first.boot(t) {
+		t.Fatal("not ready")
+	}
+	f := newRemote(t, fake, key)
+	if !f.boot(t) {
+		t.Fatal("not ready")
+	}
+	fake.state.set(func(s *fakeStateStore) { s.putStatus = http.StatusServiceUnavailable })
+	puts := fake.state.putCount()
+	for i := 0; i < 5; i++ {
+		rec := serve(f.s, "GET", "/admin/api/state", nil, nil)
+		if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "5" {
+			t.Fatalf("request %d with the claim failing: %d %s", i, rec.Code, rec.Body)
+		}
+	}
+	if got := fake.state.putCount() - puts; got != 2 {
+		t.Fatalf("%d claim writes for five requests, want one claim and its retry", got)
+	}
+	fake.state.set(func(s *fakeStateStore) { s.putStatus = 0 })
+	f.clock.Advance(stateFailFast + time.Second)
+	if rec := serve(f.s, "GET", "/admin/api/state", nil, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("after Multies answers again: %d %s", rec.Code, rec.Body)
+	}
+	if row := fake.state.headRow(fixtureScope); row.epoch != 2 {
+		t.Fatalf("claim not stored: epoch %d", row.epoch)
+	}
+}

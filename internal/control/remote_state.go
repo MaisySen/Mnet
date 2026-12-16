@@ -347,7 +347,10 @@ func (r *remoteState) putLocked(s *Store, kind putKind, hash [32]byte) error {
 	base, epoch, failFast := r.generation, r.epoch, r.failFastUntil
 	usage := r.usage.at(now)
 	r.mu.Unlock()
-	if kind != putClaim && now.Before(failFast) {
+	// Claims too: otherwise every request to a server that has not claimed
+	// yet would wait on the write lock for its own try while Multies is
+	// down. Loading clears the window after a successful read.
+	if now.Before(failFast) {
 		return unreachableState(0, "Multies did not answer a moment ago")
 	}
 	data, err := json.Marshal(&s.data)
