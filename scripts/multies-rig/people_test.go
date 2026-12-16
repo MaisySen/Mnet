@@ -228,3 +228,22 @@ func (p *person) invite(name, email, role string) *person {
 	other.must("POST", "/api/invites/"+token+"/accept", nil, 200)
 	return other
 }
+
+// inviteExisting makes other, who already has a workspace of their own, a
+// member of p's workspace with role too.
+func (p *person) inviteExisting(other *person, role string) {
+	t := p.r.t
+	t.Helper()
+	inv := p.must("POST", "/api/team/invites", map[string]string{"email": other.Email, "role": role}, 201)
+	link, _ := inv["link"].(string)
+	if link == "" {
+		if i, ok := inv["invite"].(map[string]any); ok {
+			link, _ = i["link"].(string)
+		}
+	}
+	_, token, ok := strings.Cut(link, "/invite/")
+	if !ok {
+		t.Fatalf("invite answer without a link: %v", inv)
+	}
+	other.must("POST", "/api/invites/"+token+"/accept", nil, 200)
+}

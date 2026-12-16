@@ -34,7 +34,12 @@ func TestServeForPhones(t *testing.T) {
 	sam := owner.invite("Sam Carter", mail("sam"), "member")
 	priya := owner.invite("Priya Shah", mail("priya"), "member")
 	leo := owner.invite("Leo Grant", mail("leo"), "member")
-	ada := owner.invite("Ada Lim", mail("ada"), "admin")
+	// Ada also runs a workspace of her own with Mnet on, so her Allow page
+	// offers two workspaces.
+	ada := r.signUp("Ada Lim", mail("ada"))
+	ada.must("PATCH", "/api/org", map[string]string{"name": "Lim Design"}, 200)
+	ops.setMnet(ada.OrgID, true)
+	owner.inviteExisting(ada, "admin")
 
 	// Devices the rig runs, so the phones see a team.
 	var phones []*phone
