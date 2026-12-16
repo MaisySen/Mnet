@@ -289,6 +289,22 @@ public class MainActivityTest {
   assertEquals(MainActivity.HOME,activity.mode());assertEquals("Not connected",text("statusTitle"));
   assertEquals("Try again",((Button)activity.findViewById(R.id.status_button)).getText().toString());
  }
+ // An exit device saved by an older version stops the connection with a sentence
+ // that says to tap Try again. Try again lets that value go and connects without it.
+ @Test public void tryAgainConnectsWithoutAnExitSavedByAnOlderVersion()throws Exception{
+  home();
+  activity.getSharedPreferences("mnet",0).edit().putString("exitnode","legacy-exit").commit();
+  String refusal;
+  try{new VpnStartupConfig("https://control.example.com","home","","phone","legacy-exit");throw new AssertionError("legacy exit accepted");}
+  catch(IllegalArgumentException expected){refusal=expected.getMessage();}
+  statusJson("{\"status\":\"down\",\"failure\":\"setup\",\"last_error\":\""+refusal+"\"}");
+  Button again=activity.findViewById(R.id.status_button);
+  assertTrue(visible(again));assertEquals("Try again",again.getText().toString());
+  assertTrue("the sentence names a button that is not there: "+refusal,refusal.contains("tap "+again.getText()));
+  again.performClick();idle();
+  assertEquals("",activity.getSharedPreferences("mnet",0).getString("exitnode",null));
+  assertNotNull("Try again did not connect",Shadows.shadowOf(activity).getNextStartedService());
+ }
  // A new invite to the same network is how a used or expired key is replaced.
  @Test public void inviteToTheSameNetworkOffersConnectWithItsKey()throws Exception{
   saved("HTTPS://Control.Example.com/","home","fixture-old-key");acceptDisclosure();

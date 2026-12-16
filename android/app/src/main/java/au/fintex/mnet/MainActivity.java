@@ -668,7 +668,10 @@ public class MainActivity extends Activity {
             startActivity(new Intent(this, SettingsActivity.class).putExtra(SettingsActivity.EXTRA_DETAILS, true));
             return;
         }
-        // Try again after a connection that ended with a reason.
+        // Try again after a connection that ended with a reason. Sending internet
+        // traffic through another device does not exist: a value an older version
+        // saved for it is let go here, as the service's refusal promises.
+        prefs().edit().putString("exitnode", "").apply();
         MnetVpnService.forgetStatus();
         lastJson = null;
         problem = "";
