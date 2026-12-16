@@ -184,7 +184,10 @@ h2, h3, h4, p { overflow-wrap: break-word; }
 .tag:hover { background: var(--hover); }
 .sample-note { position: absolute; right: 0; top: calc(100% + 8px); z-index: 40; width: 280px; margin: 0; padding: 12px 14px; border-radius: 12px; background: var(--elevated); box-shadow: var(--shadow-pop); font-size: 13px; line-height: 1.45; color: var(--label); }
 
-.seg, .companion-tabs { display: flex; gap: 2px; padding: 3px; border-radius: 13px; background: var(--fill); }
+/* The companion tabs show only beside the phone frame (min-width: 720px above);
+   on a phone they must stay out of the layout, or their width zooms the page out. */
+.seg { display: flex; }
+.seg, .companion-tabs { gap: 2px; padding: 3px; border-radius: 13px; background: var(--fill); }
 .seg-btn { flex: 1 1 auto; min-height: 48px; padding: 0 14px; border: 0; border-radius: 10px; background: transparent; font: 600 14px/1.2 var(--font); color: var(--label-2); white-space: nowrap; }
 .seg-btn[aria-pressed="true"] { background: var(--surface); color: var(--label); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); }
 [data-theme="dark"] .seg-btn[aria-pressed="true"] { background: #3a3a3d; }
@@ -327,8 +330,16 @@ button.row:hover { background: var(--hover); }
 .notice .btn { min-height: 48px; margin: -12px -4px -12px 0; }
 .notice-warn { background: var(--warning-soft); box-shadow: none; }
 .notice-warn > .ico { color: var(--warning); }
+/* The battery card's button row runs under the dismiss button too, so the label stays on one line. */
+.notice-warn { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; column-gap: 12px; row-gap: 12px; }
+.notice-warn .notice-body { display: contents; }
+.notice-warn > .ico { grid-column: 1; grid-row: 1; }
+.notice-warn .notice-body p { grid-column: 2; grid-row: 1; }
+.notice-warn > .icon-btn { grid-column: 3; grid-row: 1; }
+.notice-warn .notice-body .btn { grid-column: 2 / 4; grid-row: 2; justify-self: start; }
 .notice-body { flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
-.notice-body .btn { margin: 0; padding: 0 14px; background: var(--surface); font-size: 15px; white-space: nowrap; }
+/* One line where it fits; it wraps rather than pushing the card wider with wide fonts or large text. */
+.notice-body .btn { margin: 0; padding: 4px 14px; max-width: 100%; background: var(--surface); font-size: 15px; white-space: normal; }
 .notice .icon-btn { margin: -12px -6px -12px 0; color: var(--app-label-2); }
 .search { display: flex; align-items: center; gap: 8px; min-height: 48px; margin: 8px 0 2px; padding: 0 12px; border-radius: var(--r-control); background: var(--fill); }
 .search .ico { width: 20px; height: 20px; color: var(--app-label-2); }

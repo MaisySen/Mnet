@@ -3,6 +3,7 @@
 // fresh throwaway profile against a loopback server (the source files) and
 // against the single-file build opened from disk. SCREENSHOT_DIR writes a
 // viewport picture of every screen and state. ONLY=id,id limits the screens.
+// CPU_SLOWDOWN=4 slows the page down to mimic a busy runner.
 import { createServer } from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
 import { readFileSync, openSync, readSync, closeSync } from 'node:fs';
@@ -111,7 +112,7 @@ const settle = () => evaluate(`new Promise(done => requestAnimationFrame(() => r
 // element is the one a finger would hit there.
 async function tap(selector) {
   await settle();
-  const pos = await evaluate(`(()=>{const el=document.querySelector(${JSON.stringify(selector)});if(!el)return 'missing';if(el.disabled)return 'disabled';el.scrollIntoView({block:'center',inline:'nearest'});const r=el.getBoundingClientRect();const x=r.left+r.width/2,y=r.top+r.height/2;const hit=document.elementFromPoint(x,y);if(!hit||!(el===hit||el.contains(hit)))return 'covered by '+(hit?hit.className||hit.tagName:'nothing');return {x,y};})()`);
+  const pos = await evaluate(`(()=>{const el=document.querySelector(${JSON.stringify(selector)});if(!el)return 'missing';if(el.disabled)return 'disabled';el.scrollIntoView({block:'center',inline:'nearest'});const r=el.getBoundingClientRect();const x=r.left+r.width/2,y=r.top+r.height/2;const hit=document.elementFromPoint(x,y);if(!hit||!(el===hit||el.contains(hit)))return 'covered by '+(hit?hit.className||hit.tagName:'nothing');const v=visualViewport;return {x:(x-v.offsetLeft)*v.scale,y:(y-v.offsetTop)*v.scale};})()`);
   assert.equal(typeof pos, 'object', `tap ${selector}: ${pos}`);
   for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x: pos.x, y: pos.y, button: 'left', clickCount: 1 });
 }
@@ -122,7 +123,7 @@ async function openDrawer() { await tap('#review-open'); assert.equal(await eval
 async function jumpTo(id) { await openDrawer(); await tap(`[data-scene="${id}"]`); assert.equal(await evaluate('document.getElementById("review").open'), false, 'drawer stayed open after a jump'); }
 async function show(surface) { await openDrawer(); await tap(`[data-seg="shown"][data-value="${surface}"]`); await tap('#review-close'); }
 
-const PAGE_CHECK = entry => `(() => {
+const PAGE_CHECK = (entry, width) => `(() => {
   const entry = ${JSON.stringify(entry)};
   const problems = [];
   const vis = el => el.checkVisibility({ checkVisibilityCSS: true });
@@ -132,7 +133,8 @@ const PAGE_CHECK = entry => `(() => {
   const viewEl = entry.show === 'multies' ? document.getElementById('multies') : document.getElementById('phone-' + entry.show);
   if (viewEl.dataset.view !== entry.view) problems.push('shows ' + viewEl.dataset.view + ' instead of ' + entry.view);
   if (entry.banner && viewEl.dataset.banner !== entry.banner) problems.push('banner ' + viewEl.dataset.banner + ' instead of ' + entry.banner);
-  if (document.documentElement.scrollWidth > innerWidth) problems.push('page scrolls sideways');
+  // On a phone a page wider than the screen is zoomed out, which also enlarges innerWidth, so compare with the screen itself.
+  if (innerWidth !== ${width} || document.documentElement.scrollWidth > ${width}) problems.push('page is wider than the ${width} px screen: ' + document.documentElement.scrollWidth + ' px laid out, innerWidth ' + innerWidth);
   const shown = [...document.querySelectorAll('[data-surface]')].filter(s => !s.hidden && vis(s));
   for (const s of shown) {
     const root = s.querySelector('.glass, .window') || s;
@@ -225,7 +227,7 @@ async function matrix(target, base) {
         if (ONLY && !ONLY.has(entry.id)) continue;
         await evaluate(`window.mnetPrototype.jump(${JSON.stringify(entry.id)})`);
         await settle();
-        const problems = await evaluate(PAGE_CHECK(entry));
+        const problems = await evaluate(PAGE_CHECK(entry, width));
         for (const p of problems) failures.push(`${target} ${width}px ${theme} ${entry.id}: ${p}`);
         if (target === 'source' && shotWidths.has(width)) await shoot(`${entry.id}-${width}-${theme}.png`, height);
         checked++;
@@ -241,7 +243,7 @@ async function matrix(target, base) {
         await jumpTo(id);
         await settle();
         const entry = CATALOG.find(c => c.id === id);
-        for (const p of await evaluate(PAGE_CHECK(entry))) failures.push(`${target} ${width}px ${theme} ${id} through the drawer: ${p}`);
+        for (const p of await evaluate(PAGE_CHECK(entry, width))) failures.push(`${target} ${width}px ${theme} ${id} through the drawer: ${p}`);
       }
       drawers++;
       if (width >= 720) {
@@ -371,6 +373,8 @@ try {
   assert.ok(target, 'no Chrome tab');
   session = (await send('Target.attachToTarget', { targetId: target.targetId, flatten: true }, undefined)).sessionId;
   for (const domain of ['Page', 'Runtime', 'Log', 'Network']) await send(`${domain}.enable`);
+  // CPU_SLOWDOWN=4 runs the page four times slower, like a busy CI runner.
+  if (process.env.CPU_SLOWDOWN) await send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.CPU_SLOWDOWN) });
   if (SHOTS) await mkdir(SHOTS, { recursive: true });
   for (const [name, base, allowed] of [['source', `${origin}/`, u => u.startsWith(origin + '/')], ['single-file', fileUrl, u => u === fileUrl || u.startsWith(fileUrl + '?')]]) {
     requests.length = 0;
