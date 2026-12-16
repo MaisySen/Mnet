@@ -132,7 +132,7 @@ final class AppUi {
             footer.setPadding(pad, 0, pad, dp(a, 12));
             shell.addView(footer, new LinearLayout.LayoutParams(-1, -2));
         }
-        ContentInsets.install(shell);
+        ContentInsets.install(shell, a.getWindow(), !dark);
         a.setContentView(shell);
         if (brand) {
             android.widget.ImageView mark = mark(a, 40);

@@ -8,10 +8,14 @@ final class ContentInsets {
     private ContentInsets() {}
 
     static void install(View root) {
-        // This app uses a light canvas. Keep system icons legible when
-        // target35+ edge-to-edge removes the old colored status-bar surface.
-        root.setSystemUiVisibility(root.getSystemUiVisibility() | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-                | (Build.VERSION.SDK_INT >= 26 ? View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0));
+        install(root, null, true);
+    }
+
+    // darkIcons: the page under the bars is light. Target35+ edge-to-edge
+    // removes the old colored status-bar surface, so the icons must be legible
+    // on the page itself, in both themes.
+    static void install(View root, android.view.Window owner, boolean darkIcons) {
+        bars(root, owner, darkIcons);
         final int left = root.getPaddingLeft(), top = root.getPaddingTop();
         final int right = root.getPaddingRight(), bottom = root.getPaddingBottom();
         root.setOnApplyWindowInsetsListener((view, window) -> {
@@ -33,5 +37,21 @@ final class ContentInsets {
             return window;
         });
         root.requestApplyInsets();
+    }
+
+    // Dark system bar icons on a light page, light ones on a dark page: the
+    // old flags (API 23 and 26) and, from API 30, the window's controller,
+    // which newer Android reads instead.
+    static void bars(View root, android.view.Window window, boolean darkIcons) {
+        int flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | (Build.VERSION.SDK_INT >= 26 ? View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0);
+        root.setSystemUiVisibility(darkIcons ? root.getSystemUiVisibility() | flags : root.getSystemUiVisibility() & ~flags);
+        if (Build.VERSION.SDK_INT >= 30 && window != null) {
+            // The controller belongs to the decor, which may not exist yet.
+            window.getDecorView();
+            android.view.WindowInsetsController controller = window.getInsetsController();
+            int appearance = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                    | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            if (controller != null) controller.setSystemBarsAppearance(darkIcons ? appearance : 0, appearance);
+        }
     }
 }

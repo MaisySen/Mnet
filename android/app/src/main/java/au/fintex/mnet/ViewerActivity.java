@@ -172,7 +172,7 @@ public class ViewerActivity extends Activity {
         screen.setContentDescription("Remote screen. Input requires the host's separate approval.");
         picture.addView(screen, new android.widget.FrameLayout.LayoutParams(-1,-1));
         emptyScreen = new TextView(this);
-        emptyScreen.setText("Waiting for a screen\nThe host may need to approve viewing.");
+        emptyScreen.setText("Waiting for " + person + "'s screen\u2026");
         emptyScreen.setTextColor(android.graphics.Color.WHITE);
         emptyScreen.setTextSize(16);
         emptyScreen.setGravity(android.view.Gravity.CENTER);
@@ -360,6 +360,11 @@ public class ViewerActivity extends Activity {
         viewBar.setVisibility(viewing ? android.view.View.VISIBLE : android.view.View.GONE);
         ((android.view.View) cancelAsk.getParent()).setVisibility(viewing ? android.view.View.GONE : android.view.View.VISIBLE);
         shell.setBackgroundColor(viewing ? android.graphics.Color.BLACK : AppUi.CANVAS);
+        // The bars follow the page: black with light icons while viewing.
+        int bar = viewing ? android.graphics.Color.BLACK : AppUi.CANVAS;
+        getWindow().setStatusBarColor(bar);
+        getWindow().setNavigationBarColor(bar);
+        ContentInsets.bars(shell, getWindow(), !viewing && !AppUi.dark);
         boolean waiting = cancelAsk.getVisibility() == android.view.View.VISIBLE;
         // Asking shows a ring round the person; an answer that is no shows them grey.
         ring.getBackground().setAlpha(waiting ? 255 : 0);
@@ -449,7 +454,7 @@ public class ViewerActivity extends Activity {
         if (attempt == null) return;
         sessionStatus.setText(answered ? "Reconnecting\u2026" : asking());
         emptyScreen.setVisibility(android.view.View.VISIBLE);
-        emptyScreen.setText("Waiting for a screen\nThe host may need to approve viewing.");
+        emptyScreen.setText("Waiting for " + person + "'s screen\u2026");
         if (!answered) {
             cancelAsk.setVisibility(android.view.View.VISIBLE);
             showPage();
