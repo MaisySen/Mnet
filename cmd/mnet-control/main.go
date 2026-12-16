@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -43,6 +44,8 @@ func main() {
 		multiesURL   = flag.String("multies-url", os.Getenv("MNET_MULTIES_URL"), "Multies address, for example https://multies.example, for joining devices through Multies (or MNET_MULTIES_URL); needs -multies-secret too")
 		// No environment default here: usage output prints defaults.
 		multiesSecret = flag.String("multies-secret", "", "service secret shared with Multies (or MNET_MULTIES_SECRET, preferred so it stays out of the process list); needs -multies-url too")
+		stateStore    = flag.String("state-store", envOr("MNET_STATE_STORE", "file"), "where the registry is kept: file (the -data file) or multies (sealed with MNET_STATE_KEY and stored by Multies, for hosts without a lasting disk; needs -multies-url and the service secret) (or MNET_STATE_STORE)")
+		stateScope    = flag.String("state-scope", os.Getenv("MNET_STATE_SCOPE"), "name of this deployment's state in Multies (or MNET_STATE_SCOPE); defaults to the host of -base-url")
 	)
 	flag.Parse()
 	if *multiesSecret == "" {
@@ -62,10 +65,42 @@ func main() {
 		log.Printf("mnet-control %s", version.Version)
 		return
 	}
+	var err error
+	publicBase := *base
+	if publicBase == "" {
+		if publicBase, err = defaultPublicBase(*listen); err != nil {
+			log.Fatalf("server: %v", err)
+		}
+	}
 
-	store, err := control.Open(*data)
-	if err != nil {
-		log.Fatalf("open store: %v", err)
+	// With -state-store multies the registry lives in Multies; the state
+	// key, the previous key and the forced start are read from the
+	// environment only, never from a flag.
+	remote := false
+	var store *control.Store
+	switch strings.TrimSpace(*stateStore) {
+	case "file":
+		store, err = control.Open(*data)
+		if err != nil {
+			log.Fatalf("open store: %v", err)
+		}
+	case "multies":
+		remote = true
+		scope := strings.TrimSpace(*stateScope)
+		if scope == "" {
+			scope = defaultStateScope(publicBase)
+		}
+		store, err = control.NewRemoteStore(*data, control.RemoteStateOptions{
+			MultiesURL: strings.TrimSpace(*multiesURL), MultiesSecret: *multiesSecret, Scope: scope,
+			Key: os.Getenv("MNET_STATE_KEY"), PreviousKey: os.Getenv("MNET_STATE_KEY_PREVIOUS"),
+			DefaultNetwork: *defNet, InitForce: os.Getenv("MNET_STATE_INIT_FORCE") == "1",
+		})
+		if err != nil {
+			log.Fatalf("state: %v; not starting", err)
+		}
+		log.Printf("state: kept in Multies at %s as %q; loading it after the listener starts", strings.TrimSpace(*multiesURL), scope)
+	default:
+		log.Fatalf("-state-store must be file or multies")
 	}
 	if err := store.SetPendingPolicy(control.PendingPolicy{MaxPerNetwork: *maxPending, MaxAge: *pendingAge}); err != nil {
 		log.Fatalf("-max-pending-per-network, -pending-max-age: %v", err)
@@ -74,12 +109,6 @@ func main() {
 		log.Fatalf("-audit-max-bytes cannot be negative; use 0 for no limit")
 	}
 	hub := relay.NewHub()
-	publicBase := *base
-	if publicBase == "" {
-		if publicBase, err = defaultPublicBase(*listen); err != nil {
-			log.Fatalf("server: %v", err)
-		}
-	}
 	var proxyCIDRs []string
 	if strings.TrimSpace(*proxies) != "" {
 		proxyCIDRs = strings.Split(*proxies, ",")
@@ -101,7 +130,7 @@ func main() {
 	case *multiesSecret != "":
 		log.Printf("multies: OFF, the Multies service secret is set without -multies-url (flag or MNET_MULTIES_URL)")
 	}
-	if *defNet != "" && len(store.Networks()) == 0 {
+	if !remote && *defNet != "" && len(store.Networks()) == 0 {
 		if _, err := store.CreateNetwork(*defNet); err != nil {
 			log.Fatalf("default network: %v", err)
 		}
@@ -136,16 +165,28 @@ func main() {
 		log.Printf("admin password (set MNET_ADMIN_PASSWORD to choose your own): %s", generated)
 	}
 	// SIGTERM (service managers, containers) and Ctrl-C stop the server in
-	// order. Every acknowledged change is already on disk, so nothing needs
-	// flushing; what is finished here is the requests in flight.
+	// order: the requests in flight are finished. With the state file every
+	// acknowledged change is already on disk. With the state in Multies every
+	// acknowledged change is already stored there; last-seen times and
+	// endpoints are flushed once, inside the grace.
 	stopping, stopNotify := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopNotify()
-	if *pendingAge > 0 {
-		// Short ages are checked as often as they can pass.
-		go srv.RunPendingExpiry(stopping, max(time.Second, min(time.Minute, *pendingAge)))
+	// The background work starts once the registry is loaded: at once for
+	// the state file, when Multies' state is ready otherwise.
+	startBackground := func() {
+		if *pendingAge > 0 {
+			// Short ages are checked as often as they can pass.
+			go srv.RunPendingExpiry(stopping, max(time.Second, min(time.Minute, *pendingAge)))
+		}
+		if srv.MultiesEnabled() {
+			go srv.RunMultiesRecheck(stopping, control.MultiesCheckInterval)
+		}
+		if remote {
+			go srv.RunStateFlush(stopping, control.StateFlushInterval)
+		}
 	}
-	if srv.MultiesEnabled() {
-		go srv.RunMultiesRecheck(stopping, control.MultiesCheckInterval)
+	if !remote {
+		startBackground()
 	}
 	requests, releaseRequests := context.WithCancel(context.Background())
 	defer releaseRequests()
@@ -163,18 +204,68 @@ func main() {
 		defer release.Stop()
 		grace, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 		defer cancel()
-		if err := httpServer.Shutdown(grace); err != nil {
-			log.Printf("stopping: closing requests still open after %s", shutdownGrace)
-			httpServer.Close()
+		shut := make(chan struct{})
+		go func() {
+			defer close(shut)
+			if err := httpServer.Shutdown(grace); err != nil {
+				log.Printf("stopping: closing requests still open after %s", shutdownGrace)
+				httpServer.Close()
+			}
+		}()
+		if remote {
+			// One flush of last-seen times and endpoints, one try of at most
+			// stateStopFlush, started early enough to end inside the grace.
+			select {
+			case <-shut:
+			case <-time.After(shutdownGrace - stateStopFlush):
+			}
+			srv.FlushStateOnStop()
 		}
+		<-shut
 	}()
-	log.Printf("mnet-control %s listening on %s", version.Version, *listen)
-	log.Printf("dashboard: %s/admin", publicBase)
-	if err := httpServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-		log.Fatal(err)
+	if remote {
+		// Listen first: /healthz answers while the registry loads, and every
+		// other route says the server is starting.
+		listener, err := net.Listen("tcp", *listen)
+		if err != nil {
+			log.Fatal(err)
+		}
+		srv.RunStateStore(stopping, startBackground)
+		log.Printf("mnet-control %s listening on %s", version.Version, *listen)
+		log.Printf("dashboard: %s/admin", publicBase)
+		if err := httpServer.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
+	} else {
+		log.Printf("mnet-control %s listening on %s", version.Version, *listen)
+		log.Printf("dashboard: %s/admin", publicBase)
+		if err := httpServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
 	}
 	<-stopped
 	log.Printf("mnet-control stopped")
+}
+
+// stateStopFlush is the one try of the flush on SIGTERM: the write limit.
+const stateStopFlush = 4 * time.Second
+
+// envOr is the environment value of name, or fallback when it is unset or
+// empty. Only for settings that are not secret: usage prints flag defaults.
+func envOr(name, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(name)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+// defaultStateScope is the lower-cased host of the public base URL.
+func defaultStateScope(publicBase string) string {
+	u, err := url.Parse(publicBase)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
 }
 
 // shutdownGrace is how long requests in flight get to finish after SIGTERM.
