@@ -14,7 +14,9 @@ print('PASS Android viewer lifecycle wiring source checks; no Activity/runtime e
 
 host = (Path(__file__).resolve().parents[1] / 'android/app/src/main/java/au/fintex/mnet/HostSessionService.java').read_text()
 activity = (Path(__file__).resolve().parents[1] / 'android/app/src/main/java/au/fintex/mnet/HostingActivity.java').read_text()
-for required in ('CONSENT.begin(this)', 'static volatile long consentWaitMillis = 60_000;',
+# The sharing phone waits as long as the viewer, which says "No answer from Sam." after 30 seconds.
+assert 'static volatile long answerWaitMillis = 30_000;' in text
+for required in ('CONSENT.begin(this)', 'static volatile long consentWaitMillis = 30_000;',
                  'CONSENT.await(request, consentWaitMillis, TimeUnit.MILLISECONDS)', 'CONSENT.cancel(this)', 'EXTRA_REQUEST, request.id'):
     assert required in host, required
 assert 'pendingLatch' not in host and 'pendingAnswer' not in host
