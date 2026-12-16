@@ -1052,6 +1052,18 @@ func TestMultiesAndMnetTogether(t *testing.T) {
 			key, _ := base64.RawURLEncoding.DecodeString(randomText())
 			return post(r.phoneControl()+"/api/multies/enroll/begin", "", `{"pubkey":"`+base64.StdEncoding.EncodeToString(key)+`"}`)
 		}))
+		// Multies' two service budgets: fill the one for joins (300 a minute)
+		// with made-up codes straight from here, then ask a check.
+		redeem := func() int {
+			return post(r.appURL+"/api/mnet/service/redeem", r.secret,
+				`{"code":"`+randomText()+`","deviceKey":"`+randomText()+`","deviceName":"Flood","platform":"android"}`)
+		}
+		joins := burst(330, 15, redeem)
+		checkAfter := post(r.appURL+"/api/mnet/service/check", r.secret, `{"enrollmentIds":["enr_rig_unknown"]}`)
+		r.note("9: Multies service/redeem, 330 calls 15 at a time with the secret and made-up codes: %s; service/check right after: %d", joins, checkAfter)
+		if checkAfter != 200 || !strings.Contains(joins, "429") {
+			t.Errorf("the join budget was not filled, or filling it stopped the checks")
+		}
 		throttled := r.svc.since(time.Time{}, func(ex *exchange) bool { return ex.Status == 429 })
 		r.note("9: control's calls Multies answered 429 over the whole run: %d", len(throttled))
 		if len(throttled) != 0 {

@@ -8,7 +8,11 @@
 //
 //	MNET_RIG_MULTIES=/path/to/multies go test -tags multiesrig -v -timeout 90m ./scripts/multies-rig
 //
-// Everything listens on 127.0.0.1 only. The service secret, the state key,
+// The servers and the recording proxies listen on 127.0.0.1 only. The
+// phones' WireGuard sockets are the app's own and listen as on a phone (all
+// interfaces, a random port); the rig turns off the public STUN servers the
+// app would ask for its address, so nothing leaves this computer. The service
+// secret, the state key,
 // the admin password and every person's password are made at run time and
 // passed to the servers in their environment; none is written to a file.
 // Multies gets a new SQLite database in a temporary folder, which is removed
@@ -52,6 +56,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"fintex.au/mnet/internal/stun"
 )
 
 // stateScope is the name both control instances keep their state under.
@@ -263,6 +269,10 @@ func newRig(t *testing.T) *rig {
 		startedAt: time.Now(),
 	}
 	t.Cleanup(r.close)
+	// No public STUN: the phones find their addresses on this computer only.
+	servers := stun.DefaultServers
+	stun.DefaultServers = nil
+	t.Cleanup(func() { stun.DefaultServers = servers })
 
 	// control, built from this checkout.
 	r.controlBin = filepath.Join(dir, "mnet-control")

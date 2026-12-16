@@ -142,7 +142,7 @@ A sealed blob over 900,000 characters is not sent to grow the registry; the chan
 
 **Going back to a kept state.** Multies keeps the newest 5 stored generations and the newest of each of the last 7 UTC days. To go back, stop the control server, then in Multies copy the kept row as a new newest generation with the epoch raised by one and a fresh write id. Because a blob opens only as the generation it was sealed for, start the server once with `MNET_STATE_ACCEPT_GENERATION` set to the generation of the row you copied (the generation sealed inside it). The server loads it, says so in its log, and stores it again at once as the newest generation; remove the setting after that start. The Multies runbook describes the steps; Multies must never delete the newest row.
 
-**Testing with Multies on one computer.** `scripts/multies-rig` runs the real Multies server, the real `mnet-control` and the app's Go layer (package `mobile`) together, all on 127.0.0.1, and checks the joining, removal, state and outage behaviour above end to end. It needs a Multies checkout with its dependencies installed, Node.js, Go, and about 30 minutes. It is not part of the normal test run:
+**Testing with Multies on one computer.** `scripts/multies-rig` runs the real Multies server, the real `mnet-control` and the app's Go layer (package `mobile`) together on one computer, with every server listening on 127.0.0.1 and the phones' public STUN lookups turned off, and checks the joining, removal, state and outage behaviour above end to end. It needs a Multies checkout with its dependencies installed, Node.js, Go, and about 30 minutes. It is not part of the normal test run:
 
 ```
 MNET_RIG_MULTIES=/path/to/multies go test -tags multiesrig -v -timeout 80m ./scripts/multies-rig
