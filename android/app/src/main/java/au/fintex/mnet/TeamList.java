@@ -156,6 +156,19 @@ final class TeamList {
         return "Last seen over a month ago";
     }
 
+    /**
+     * The picture for a device, as the Multies Devices page draws it: a phone
+     * for Android and iOS, a laptop for a computer, and a neutral device when
+     * the platform is not one Mnet knows.
+     */
+    static String shape(String platform) {
+        switch (platform == null ? "" : platform.toLowerCase(java.util.Locale.ROOT)) {
+            case "android": case "ios": return "phone";
+            case "windows": case "macos": case "darwin": case "linux": return "laptop";
+            default: return "device";
+        }
+    }
+
     /** A kind of device a person recognises, from the platform the map gives. */
     static String kind(String platform) {
         switch (platform == null ? "" : platform.toLowerCase(java.util.Locale.ROOT)) {

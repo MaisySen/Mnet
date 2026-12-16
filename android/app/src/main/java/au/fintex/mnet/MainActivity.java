@@ -93,6 +93,19 @@ public class MainActivity extends Activity {
     private boolean paused;
     private String state = "";
 
+    // Sharing: the "is viewing" bar follows it, and a request for control opens
+    // the sharing page, where its question appears by itself.
+    private final BroadcastReceiver hostReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context ctx, Intent intent) {
+            if (HostSessionService.ACTION_CONTROL_ASK.equals(intent.getAction())) {
+                startActivity(new Intent(MainActivity.this, HostingActivity.class).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
+                return;
+            }
+            showViewingBanner();
+        }
+    };
+
     private final BroadcastReceiver statusReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context ctx, Intent intent) {
@@ -153,6 +166,7 @@ public class MainActivity extends Activity {
             else inviteLink.setText(kept.inviteText);
             keptAsked = kept.asked;
             join = kept.join;
+            explainingJoin = kept.explainingJoin;
             addLink = kept.addLink;
             config = kept.config;
             multiesUrl = kept.multiesUrl;
@@ -411,6 +425,13 @@ public class MainActivity extends Activity {
         Button notNow = AppUi.button(notNowSlot, "Not now", AppUi.SECONDARY);
         notNow.setId(R.id.explain_not_now_button);
         notNow.setOnClickListener(v -> {
+            if (explainingJoin) {
+                // An invite or typed details: nothing is saved, and Welcome is back.
+                explainingJoin = false;
+                join = null;
+                refresh();
+                return;
+            }
             // Nothing starts. The page says what Mnet needs, with the button that asks again.
             permissionRefused = true;
             refresh();
@@ -419,6 +440,12 @@ public class MainActivity extends Activity {
         go.setId(R.id.explain_continue_button);
         go.setOnClickListener(v -> {
             prefs().edit().putBoolean(MnetVpnService.VPN_DISCLOSURE_KEY, true).apply();
+            if (explainingJoin) {
+                // The held details are saved only now, then Android's prompt follows.
+                explainingJoin = false;
+                connectAfterDisclosure();
+                return;
+            }
             requestVpn(true);
         });
     }
@@ -656,7 +683,8 @@ public class MainActivity extends Activity {
 
     int mode() {
         if (LeaveNetwork.leaving()) return LEAVING;
-        if (joinedNetwork().isEmpty()) return WELCOME;
+        // Details for an invite or manual setup wait in memory while the explanation is read.
+        if (joinedNetwork().isEmpty()) return explainingJoin && join != null ? EXPLAIN : WELCOME;
         if (removed()) return REMOVED;
         if (switchedOff()) return OFF;
         if (!prefs().getBoolean(MnetVpnService.VPN_DISCLOSURE_KEY, false)) return permissionRefused ? PERMISSION : EXPLAIN;
@@ -1139,19 +1167,14 @@ public class MainActivity extends Activity {
         connectAfterDisclosure();
     }
 
+    // An invite or manual setup reads the same explanation as a Multies join
+    // before Android's prompt. Nothing is saved until Continue.
+    private boolean explainingJoin;
+
     private void showVpnDisclosure() {
-        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
-                .setTitle("VPN data disclosure")
-                .setMessage(DISCLOSURE_DETAILS + " " +
-                        "Agree continues to Android's separate VPN permission. Not now leaves the VPN off without saving join details.")
-                .setPositiveButton("Agree", (d, w) -> {
-                    prefs().edit().putBoolean(MnetVpnService.VPN_DISCLOSURE_KEY, true).apply();
-                    connectAfterDisclosure();
-                })
-                .setNegativeButton("Not now", null)
-                .create();
-        track(dialog, DIALOG_DISCLOSURE);
-        dialog.show();
+        explainingJoin = true;
+        refresh();
+        page.scrollTo(0, 0);
     }
 
     // Saves the held join details, which the person has now agreed to use.
@@ -1430,7 +1453,7 @@ public class MainActivity extends Activity {
         String label = selfLabel(st);
         // Offline, this phone is not connected whatever the last status said.
         boolean selfUp = up && Connection.online(this);
-        StringBuilder signature = new StringBuilder(query).append('\n').append(label).append(selfUp).append('\n');
+        StringBuilder signature = new StringBuilder(query).append('\n').append(label).append(selfUp).append(statusUnknown()).append('\n');
         for (TeamList.Group g : groups) {
             signature.append('#').append(g.title).append('\n');
             for (TeamList.Device d : g.devices) signature.append(d.key()).append('|').append(d.label).append('|').append(TeamList.seen(d, now)).append('\n');
@@ -1498,6 +1521,7 @@ public class MainActivity extends Activity {
 
     private void addSelfRow(JSONObject st, String label, boolean up) {
         AppUi.Row r = AppUi.listRow(myRows, R.drawable.ic_phone, label, up ? "This phone" : "This phone \u00b7 not connected", true);
+        r.icon.setTag("phone");
         r.view.setTag(ROW_TAG);
         r.dot.setVisibility(up ? View.VISIBLE : View.GONE);
         AppUi.dotColor(r.dot, AppUi.SUCCESS_DOT);
@@ -1514,12 +1538,21 @@ public class MainActivity extends Activity {
     }
 
     private static int platformIcon(String platform) {
-        switch (platform == null ? "" : platform.toLowerCase(java.util.Locale.ROOT)) {
-            case "android": case "ios": return R.drawable.ic_phone;
-            case "macos": case "darwin": return R.drawable.ic_laptop;
-            default: return R.drawable.ic_desktop;
+        switch (TeamList.shape(platform)) {
+            case "phone": return R.drawable.ic_phone;
+            case "laptop": return R.drawable.ic_laptop;
+            default: return R.drawable.ic_devices;
         }
     }
+
+    // Why nobody's state can be known now, or null when it can. While Mnet is
+    // offline, paused, or its map ran out, the list is the one last seen.
+    private String statusUnknown() {
+        if (!Connection.online(this)) return OFFLINE;
+        if (paused) return "Mnet is checking with Multies. Try again in a moment.";
+        return null;
+    }
+    static final String STATUS_UNAVAILABLE = "Status unavailable";
 
     private void dim(AppUi.Row r) {
         if (r.iconBox != null) r.iconBox.setAlpha(0.45f);
@@ -1527,13 +1560,16 @@ public class MainActivity extends Activity {
     }
 
     private void addDeviceRow(LinearLayout into, TeamList.Device d, long now) {
-        String seen = TeamList.seen(d, now);
+        // While Mnet cannot know, no device is called Online.
+        boolean unknown = statusUnknown() != null;
+        String seen = unknown ? STATUS_UNAVAILABLE : TeamList.seen(d, now);
         AppUi.Row r = AppUi.listRow(into, platformIcon(d.platform), d.label, seen, true);
+        r.icon.setTag(TeamList.shape(d.platform));
         r.view.setTag(ROW_TAG);
-        r.dot.setVisibility(d.online ? View.VISIBLE : View.GONE);
+        r.dot.setVisibility(d.online && !unknown ? View.VISIBLE : View.GONE);
         AppUi.dotColor(r.dot, AppUi.SUCCESS_DOT);
         // Offline is greyed, and still opens its details.
-        if (!d.online) dim(r);
+        if (!d.online && !unknown) dim(r);
         String owner = d.ownerName.isEmpty() ? "" : ", " + d.ownerName;
         r.view.setContentDescription(d.label + owner + ", " + seen.toLowerCase(java.util.Locale.ROOT));
         AppUi.clickable(r.view, () -> openSheet(d.key()));
@@ -1569,7 +1605,8 @@ public class MainActivity extends Activity {
         TextView title = AppUi.heading(words, d.label, 20);
         LinearLayout subLine = AppUi.row(this);
         words.addView(subLine, new LinearLayout.LayoutParams(-1, -2));
-        if (d.online) {
+        String unknown = mine ? null : statusUnknown();
+        if (d.online && unknown == null) {
             View dot = AppUi.dot(this, AppUi.SUCCESS_DOT);
             LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(dp(8), dp(8));
             dl.setMarginEnd(dp(6));
@@ -1578,7 +1615,7 @@ public class MainActivity extends Activity {
         TextView sub = new TextView(this);
         String kind = TeamList.kind(d.platform);
         String who = mine ? "This phone" : !d.ownerName.isEmpty() ? d.ownerName : kind;
-        String seenText = TeamList.seen(d, System.currentTimeMillis());
+        String seenText = unknown != null ? STATUS_UNAVAILABLE : TeamList.seen(d, System.currentTimeMillis());
         sub.setText(who.isEmpty() ? seenText : who + " \u00b7 " + seenText);
         sub.setTextSize(15);
         sub.setTextColor(AppUi.MUTED);
@@ -1588,9 +1625,15 @@ public class MainActivity extends Activity {
             view.setId(R.id.sheet_view_button);
             ((LinearLayout.LayoutParams) view.getLayoutParams()).topMargin = dp(20);
             AppUi.leadIcon(view, R.drawable.ic_eye);
-            view.setEnabled(d.viewable());
+            view.setEnabled(d.viewable() && unknown == null);
             view.setContentDescription("View the screen of " + d.label);
             view.setOnClickListener(v -> viewScreen(d.key()));
+            // A switched-off View screen says why.
+            TextView why = AppUi.text(content, unknown == null ? "" : unknown, 14, AppUi.MUTED, false);
+            why.setId(R.id.sheet_view_reason);
+            why.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+            ((LinearLayout.LayoutParams) why.getLayoutParams()).topMargin = dp(8);
+            why.setVisibility(unknown == null ? View.GONE : View.VISIBLE);
         }
         LinearLayout rows = AppUi.column(this);
         LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(-1, -2);
@@ -1620,7 +1663,7 @@ public class MainActivity extends Activity {
         long now = android.os.SystemClock.uptimeMillis();
         if (now - lastViewAt < SWITCH_GUARD_MS) return;
         TeamList.Device current = listed.get(key);
-        if (current == null || !current.viewable()) return;
+        if (current == null || !current.viewable() || statusUnknown() != null) return;
         lastViewAt = now;
         if (sheet != null) sheet.dismiss();
         startActivity(new Intent(this, ViewerActivity.class)
@@ -1776,7 +1819,7 @@ public class MainActivity extends Activity {
 
     private static final String STATE_INVITE_OPEN = "invite_open", STATE_DIALOG = "open_dialog", STATE_TOLD = "told_text";
     private static final String STATE_PERMISSION_REFUSED = "permission_refused", STATE_BATTERY_DISMISSED = "battery_dismissed";
-    private static final String DIALOG_DISCLOSURE = "disclosure", DIALOG_TOLD = "told", DIALOG_INVITE = "invite",
+    private static final String DIALOG_TOLD = "told", DIALOG_INVITE = "invite",
             DIALOG_REFUSED = "invite_refused", DIALOG_ADD = "add", DIALOG_SWITCH = "switch";
     private String toldText;
 
@@ -1789,7 +1832,7 @@ public class MainActivity extends Activity {
         String inviteText, addLink, multiesUrl, note;
         PendingJoin join;
         int config, noteAction;
-        boolean firstJoinPending, permissionRefused, batteryDismissed;
+        boolean firstJoinPending, permissionRefused, batteryDismissed, explainingJoin;
     }
     private Invite keptAsked;
 
@@ -1800,6 +1843,7 @@ public class MainActivity extends Activity {
         kept.inviteText = heldInvite == null ? inviteLink.getText().toString() : "";
         if (openDialog != null && openDialog.isShowing() && DIALOG_INVITE.equals(openDialogKind)) kept.asked = askedInvite;
         kept.join = join;
+        kept.explainingJoin = explainingJoin && join != null;
         kept.addLink = addLink;
         kept.config = config == CONFIG_ASKING ? CONFIG_UNKNOWN : config;
         kept.multiesUrl = multiesUrl;
@@ -1841,8 +1885,7 @@ public class MainActivity extends Activity {
         super.onRestoreInstanceState(saved);
         String kind = saved.getString(STATE_DIALOG);
         // Shown again for the person to answer. Never answered for them.
-        if (DIALOG_DISCLOSURE.equals(kind) && join != null) showVpnDisclosure();
-        else if (DIALOG_REFUSED.equals(kind)) showInvite(null);
+        if (DIALOG_REFUSED.equals(kind)) showInvite(null);
         else if (DIALOG_TOLD.equals(kind)) tell(saved.getString(STATE_TOLD, ""));
         // The invite and the add link are not in the saved state. Without them there is nothing to ask.
         else if (DIALOG_INVITE.equals(kind) && keptAsked != null) showInvite(keptAsked);
@@ -2133,6 +2176,11 @@ public class MainActivity extends Activity {
         super.onResume();
         IntentFilter f = new IntentFilter(MnetVpnService.ACTION_STATUS);
         VpnPlatform.registerPrivateReceiver(this, statusReceiver, f);
+        IntentFilter host = new IntentFilter(HostSessionService.ACTION_STATE);
+        host.addAction(HostSessionService.ACTION_CONTROL_ASK);
+        VpnPlatform.registerPrivateReceiver(this, hostReceiver, host);
+        // A request for control that came while this page was away.
+        if (HostSessionService.controlAsked()) startActivity(new Intent(this, HostingActivity.class).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
         network.start(this);
         // Nothing is delivered while this page is paused behind another app or a
         // system prompt. Re-read the service's latest status instead of keeping
@@ -2155,6 +2203,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         unregisterReceiver(statusReceiver);
+        unregisterReceiver(hostReceiver);
         network.stop(this);
         LeaveNetwork.listen(null);
         awaitingService = false;

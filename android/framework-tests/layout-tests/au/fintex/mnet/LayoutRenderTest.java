@@ -87,7 +87,7 @@ public class LayoutRenderTest {
     private static final String TEAM="{\"status\":\"up\",\"ipv4\":\"100.64.0.2\",\"workspace_name\":\"Fintex\",\"self\":{\"owner_id\":\"u-me\"},\"peers\":["
         +"{\"name\":\"bidurs-laptop\",\"device_name\":\"Bidur's laptop\",\"owner_id\":\"u-me\",\"owner_name\":\"Bidur\",\"ipv4\":\"100.64.0.3\",\"online\":true,\"platform\":\"windows\"},"
         +"{\"name\":\"sams-macbook\",\"device_name\":\"Sam's MacBook\",\"owner_id\":\"u-sam\",\"owner_name\":\"Sam\",\"ipv4\":\"100.64.0.4\",\"online\":true,\"platform\":\"macos\"},"
-        +"{\"name\":\"sams-phone\",\"device_name\":\"Sam's phone\",\"owner_id\":\"u-sam\",\"owner_name\":\"Sam\",\"ipv4\":\"100.64.0.5\",\"online\":false,\"last_seen_ms\":"+(System.currentTimeMillis()-7_200_000L)+"},"
+        +"{\"name\":\"sams-phone\",\"device_name\":\"Sam's phone\",\"owner_id\":\"u-sam\",\"owner_name\":\"Sam\",\"ipv4\":\"100.64.0.5\",\"online\":false,\"platform\":\"android\",\"last_seen_ms\":"+(System.currentTimeMillis()-7_200_000L)+"},"
         +"{\"name\":\"a-device-with-quite-a-long-name-on-this-network\",\"device_name\":\"A reception desk computer with quite a long name\",\"owner_id\":\"u-ali\",\"owner_name\":\"Alexandra Featherstonehaugh\",\"ipv4\":\"100.64.0.6\",\"online\":true,\"relay\":true}]}";
     // Welcome, the explanation, Home and each state, as a new person meets them.
     // A control in the fixed foot of the page is always within the window.
@@ -370,7 +370,12 @@ public class LayoutRenderTest {
                 Field running=HostSessionService.class.getDeclaredField("running");running.setAccessible(true);running.set(service.get(),true);
                 var refresh=HostingActivity.class.getDeclaredMethod("refreshHostingState");refresh.setAccessible(true);refresh.invoke(a);
                 (scroll(a)).scrollTo(0,0);
+                capture(a,prefix+"-host-on",width,height);
+                // Someone is viewing: the page is who, one sentence and Stop (prototype share-live).
+                Field viewing=HostSessionService.class.getDeclaredField("viewing");viewing.setAccessible(true);viewing.set(service.get(),"Sam");
+                refresh.invoke(a);
                 capture(a,prefix+"-host-active",width,height);
+                viewing.set(service.get(),null);refresh.invoke(a);
                 assertTrue(((Button)field(a,"stop")).isEnabled());
                 assertFalse(a.findViewById(R.id.start_hosting_button).isEnabled());
                 inWindow("Stop",a,(View)field(a,"stop"),height);

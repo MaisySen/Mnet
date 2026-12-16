@@ -52,4 +52,5 @@
     <item name="advanced_button" type="id" />
     <item name="back_button" type="id" />
     <item name="sheet_handle" type="id" />
+    <item name="sheet_view_reason" type="id" />
 </resources>

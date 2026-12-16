@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- From the design prototype (prototype/app.mjs ICONS). Tinted where it is used. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:pathData="M4.25,5.0H14.25A1.5,1.5 0 0 1 15.75,6.5V13.0A1.5,1.5 0 0 1 14.25,14.5H4.25A1.5,1.5 0 0 1 2.75,13.0V6.5A1.5,1.5 0 0 1 4.25,5.0z" android:strokeColor="#FF000000" android:strokeWidth="1.75" android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000"/>
+    <path android:pathData="M1.75 18h10.5" android:strokeColor="#FF000000" android:strokeWidth="1.75" android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000"/>
+    <path android:pathData="M17.75,8.25H20.25A1.25,1.25 0 0 1 21.5,9.5V17.5A1.25,1.25 0 0 1 20.25,18.75H17.75A1.25,1.25 0 0 1 16.5,17.5V9.5A1.25,1.25 0 0 1 17.75,8.25z" android:strokeColor="#FF000000" android:strokeWidth="1.75" android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000"/>
+</vector>
