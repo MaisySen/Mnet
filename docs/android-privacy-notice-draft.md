@@ -1,6 +1,6 @@
 # Mnet Android privacy notice - archived review draft
 
-Superseded for the current internal-development test by the [published bounded policy](https://maisysen.github.io/Mnet/) (source: index.html). This earlier review remains historical preparation, not the policy URL.
+Superseded for the current internal-development test by the [published bounded policy](https://maisysen.github.io/Mnet/) (source: index.html). This earlier review remains historical preparation, not the policy URL. Its statement below that a Multies integration is only planned is out of date: version 17 joins through Multies, and the published policy's version of 16 December 2026 describes what that sends and keeps (see [Google Play readiness](google-play-readiness.md#version-17-play-console-answers)).
 
 Updated2026-11-17. **Not published or ready to use as a privacy-policy URL.** The operator verification section at the end must be completed before adoption. This text describes the current source candidate, not an older installed APK or a general public service.
 
