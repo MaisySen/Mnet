@@ -227,9 +227,11 @@ public class MnetVpnService extends VpnService {
             }
             int fd = pfd.detachFd(); // the Go side owns it now
             Log.i(TAG, "interface established, starting node");
+            // Listening starts first: the engine is given the phone's own
+            // addresses before it starts, so its first report offers them.
+            watchNetwork(run, localNode);
             localNode.start(fd, server, network, name, authKey);
             Log.i(TAG, "mesh node started; details stay in private app status");
-            watchNetwork(run, localNode);
             if (WORKERS.active(run)) broadcastLoop(run, localNode);
         } catch (Exception e) {
             String msg = e.getMessage() == null ? e.toString() : e.getMessage();
@@ -265,7 +267,14 @@ public class MnetVpnService extends VpnService {
     // While connected, Android says when the phone's own connection changes:
     // Wi-Fi to mobile data, a new address, a network lost. The engine is told
     // at once, so it finds its peers again instead of waiting to notice.
-    // Only the fact of a change is passed on, never a network name or address.
+    //
+    // The engine is also given the phone's own IPv4 addresses on those
+    // connections, such as its Wi-Fi address. Android refuses an app the
+    // system's list of interfaces, so without them the engine offered only its
+    // public address, and a computer on the same Wi-Fi reached the phone only
+    // through the relay. They go to the control server, which passes them only
+    // to the devices of this phone's own network. Network names and Mnet's own
+    // tunnel, or any other VPN, are never passed on.
     private final class NetworkWatch extends ConnectivityManager.NetworkCallback {
         private final Node engine;
         private final ConnectivityManager connectivity;
@@ -278,11 +287,21 @@ public class MnetVpnService extends VpnService {
         // repeats one when something Mnet does not use changes. Neither is a
         // change: only a difference here, or a connection lost, is passed on.
         private final java.util.Map<Network, String> known = new java.util.HashMap<>();
+        // Each connection's addresses the engine may offer, in the order the
+        // connections appeared. Guarded by known.
+        private final java.util.Map<Network, java.util.List<String>> own = new java.util.LinkedHashMap<>();
+        // Wi-Fi and Ethernet connections, whose addresses are offered first.
+        private final java.util.Set<Network> local = new java.util.HashSet<>();
         private boolean registered;
         private volatile boolean stopped;
         // Several reports about one change become one word to the engine, never on the main thread.
+        // The addresses first: the engine reports them when it hears of the change.
         private final Runnable tell = new Runnable() {
-            @Override public void run() { if (!stopped) engine.networkChanged(); }
+            @Override public void run() {
+                if (stopped) return;
+                engine.setLocalAddresses(addresses());
+                engine.networkChanged();
+            }
         };
 
         NetworkWatch(Node engine) {
@@ -299,13 +318,19 @@ public class MnetVpnService extends VpnService {
                 if (present != null) {
                     for (Network network : present) {
                         if (network == null || tunnel(network)) continue;
-                        String details = details(read(network));
-                        synchronized (known) { known.put(network, details); }
+                        LinkProperties properties = read(network);
+                        String details = details(properties);
+                        synchronized (known) {
+                            known.put(network, details);
+                            remember(network, properties);
+                        }
                     }
                 }
             } catch (RuntimeException unreadable) {
                 // Without the list, the first report about each connection counts as a change.
             }
+            // Before the engine starts (runMesh): its first report already offers them.
+            try { engine.setLocalAddresses(addresses()); } catch (RuntimeException ignored) { }
             try {
                 // The phone's own networks, not a VPN: under Mnet's VPN the app's
                 // default network is the tunnel itself, which says nothing here.
@@ -349,7 +374,8 @@ public class MnetVpnService extends VpnService {
             }
         }
 
-        // Compared, never logged or sent anywhere.
+        // Compared, never logged or sent anywhere. The addresses the engine
+        // is given are read separately (localAddresses).
         private String details(LinkProperties properties) {
             if (properties == null) return null;
             java.util.List<String> addresses = new java.util.ArrayList<>();
@@ -360,20 +386,53 @@ public class MnetVpnService extends VpnService {
 
         private void changed(Network network, boolean lost, LinkProperties properties) {
             if (stopped) return;
-            boolean own = tunnel(network);
+            boolean vpn = tunnel(network);
             if (lost) tunnels.remove(network);
-            if (own) return;
+            if (vpn) return;
             synchronized (known) {
                 if (lost) {
                     known.remove(network);
+                    own.remove(network);
+                    local.remove(network);
                 } else {
                     String details = details(properties);
                     if (known.containsKey(network) && java.util.Objects.equals(known.get(network), details)) return;
                     known.put(network, details);
+                    remember(network, properties);
                 }
             }
             handler.removeCallbacks(tell);
             handler.post(tell);
+        }
+
+        // Holds known. A connection whose kind Android does not say is not offered:
+        // it could be a VPN.
+        private void remember(Network network, LinkProperties properties) {
+            NetworkCapabilities capabilities;
+            try {
+                capabilities = connectivity.getNetworkCapabilities(network);
+            } catch (RuntimeException unreadable) {
+                capabilities = null;
+            }
+            if (capabilities == null || capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                own.remove(network);
+                local.remove(network);
+                return;
+            }
+            own.put(network, localAddresses(properties));
+            if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    || capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) local.add(network);
+            else local.remove(network);
+        }
+
+        // One address per line, Wi-Fi and Ethernet first, each once.
+        private String addresses() {
+            java.util.LinkedHashSet<String> all = new java.util.LinkedHashSet<>();
+            synchronized (known) {
+                for (java.util.Map.Entry<Network, java.util.List<String>> e : own.entrySet()) if (local.contains(e.getKey())) all.addAll(e.getValue());
+                for (java.util.Map.Entry<Network, java.util.List<String>> e : own.entrySet()) if (!local.contains(e.getKey())) all.addAll(e.getValue());
+            }
+            return String.join("\n", all);
         }
 
         @Override public void onAvailable(Network network) { changed(network, false, read(network)); }
@@ -382,6 +441,21 @@ public class MnetVpnService extends VpnService {
     }
 
     private NetworkWatch watch;
+
+    // The addresses on one connection that a peer could send to: IPv4, since
+    // the engine listens on IPv4 only, and not loopback, link-local, multicast
+    // or the wildcard. The engine checks them again.
+    static java.util.List<String> localAddresses(LinkProperties properties) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (properties == null) return out;
+        for (android.net.LinkAddress link : properties.getLinkAddresses()) {
+            java.net.InetAddress address = link.getAddress();
+            if (!(address instanceof java.net.Inet4Address) || address.isLoopbackAddress() || address.isLinkLocalAddress()
+                    || address.isMulticastAddress() || address.isAnyLocalAddress()) continue;
+            out.add(address.getHostAddress());
+        }
+        return out;
+    }
 
     private void watchNetwork(VpnWorkerGate.Ticket run, Node engine) {
         NetworkWatch started;

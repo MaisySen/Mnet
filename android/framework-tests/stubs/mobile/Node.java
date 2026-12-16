@@ -25,6 +25,9 @@ public class Node {
  // Cheap, any thread, nothing when not running.
  public volatile int networkChanges;
  public void networkChanged(){networkChanges++;}
+ // mobile/mobile.go: the phone's own addresses, one per line, before start and before each NetworkChanged.
+ public volatile String localAddresses;
+ public void setLocalAddresses(String list){localAddresses=list;}
  public volatile int hostStops;
  public void stopSessionHost(){hostStops++;}
  public SessionViewer connectSession(String peer,ViewerCallbacks callback){return new SessionViewer();}

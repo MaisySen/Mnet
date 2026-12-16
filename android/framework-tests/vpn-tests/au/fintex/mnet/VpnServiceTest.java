@@ -440,9 +440,15 @@ public class VpnServiceTest {
   connectivity().setNetworkCapabilities(network,capabilities);return network;
  }
  // The engine fake: counts what it was told about the network, and notes a call that came on the main thread.
+ // It also keeps, in order, the address lists it was given and when it started and heard of a change.
  private static class Told extends mobile.Node{
   final java.util.concurrent.atomic.AtomicInteger changes=new java.util.concurrent.atomic.AtomicInteger();volatile boolean onMain;
-  @Override public void networkChanged(){if(Thread.currentThread()==android.os.Looper.getMainLooper().getThread())onMain=true;changes.incrementAndGet();}
+  final java.util.List<String> heard=new java.util.concurrent.CopyOnWriteArrayList<>();
+  @Override public void networkChanged(){if(Thread.currentThread()==android.os.Looper.getMainLooper().getThread())onMain=true;heard.add("changed");changes.incrementAndGet();}
+  @Override public void setLocalAddresses(String list){if(Thread.currentThread()==android.os.Looper.getMainLooper().getThread())onMain=true;heard.add(("addresses "+list.replace('\n',' ')).trim());}
+  @Override public void start(long fd,String server,String network,String name,String key){heard.add("start");}
+  String lastAddresses(){String last=null;for(String e:heard)if(e.startsWith("addresses"))last=e;return last;}
+  boolean given(String list)throws Exception{long end=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);while(!list.equals(lastAddresses())&&System.nanoTime()<end)Thread.sleep(2);return list.equals(lastAddresses());}
   boolean reaches(int count)throws Exception{long end=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(5);while(changes.get()<count&&System.nanoTime()<end)Thread.sleep(2);return changes.get()>=count;}
   // Long enough for a call that should not come to show itself.
   int afterAWhile()throws Exception{Thread.sleep(150);return changes.get();}
@@ -462,6 +468,47 @@ public class VpnServiceTest {
   listener.onLost(wifi);assertTrue("a lost connection never reached the engine",engine.reaches(++heard));
   listener.onAvailable(mobileData);assertTrue("mobile data taking over never reached the engine",engine.reaches(++heard));
   assertFalse("the engine was told on the main thread",engine.onMain);
+ }
+ // Android refuses an app the system's list of interfaces, so the engine is given the phone's own
+ // addresses from Android's information about its connections: before it starts, so its first report
+ // already offers them, and again before each change it hears of. A computer on the same Wi-Fi can then
+ // reach the phone directly instead of through the relay. Mnet's own tunnel, any other VPN, loopback,
+ // link-local and IPv6 addresses are never given.
+ @Test public void theEngineIsGivenThePhonesOwnAddressesBeforeItStarts()throws Exception{
+  android.net.Network wifi=network(101,android.net.NetworkCapabilities.TRANSPORT_WIFI);
+  connectivity().addNetwork(wifi,org.robolectric.shadows.ShadowNetworkInfo.newInstance(android.net.NetworkInfo.DetailedState.CONNECTED,android.net.ConnectivityManager.TYPE_WIFI,0,true,android.net.NetworkInfo.State.CONNECTED));
+  connectivity().setLinkProperties(wifi,links("wlan0","192.168.1.20","fe80::1","2001:db8::20","169.254.3.4","127.0.0.1"));
+  android.net.Network tunnel=network(201,android.net.NetworkCapabilities.TRANSPORT_VPN);
+  connectivity().addNetwork(tunnel,org.robolectric.shadows.ShadowNetworkInfo.newInstance(android.net.NetworkInfo.DetailedState.CONNECTED,android.net.ConnectivityManager.TYPE_VPN,0,true,android.net.NetworkInfo.State.CONNECTED));
+  connectivity().setLinkProperties(tunnel,links("tun0","100.64.0.2","10.8.0.2"));
+  Told engine=connected();
+  int start=engine.heard.indexOf("start");
+  assertTrue("the engine never started: "+engine.heard,start>=0);
+  assertTrue("the engine was not given the phone's addresses before it started: "+engine.heard,start>0);
+  assertEquals("the engine was not given the phone's addresses before it started: "+engine.heard,"addresses 192.168.1.20",engine.heard.get(start-1));
+  assertFalse("the engine was told on the main thread",engine.onMain);
+ }
+ @Test public void aNewAddressReachesTheEngineBeforeItHearsOfTheChange()throws Exception{
+  Told engine=connected();android.net.ConnectivityManager.NetworkCallback listener=listeners().get(0);
+  android.net.Network wifi=network(101,android.net.NetworkCapabilities.TRANSPORT_WIFI),mobileData=network(102,android.net.NetworkCapabilities.TRANSPORT_CELLULAR);
+  listener.onAvailable(wifi);listener.onLinkPropertiesChanged(wifi,links("wlan0","192.168.1.20"));
+  listener.onAvailable(mobileData);listener.onLinkPropertiesChanged(mobileData,links("rmnet0","10.170.4.5"));
+  assertTrue(engine.heard.toString(),engine.given("addresses 192.168.1.20 10.170.4.5"));
+  listener.onLinkPropertiesChanged(wifi,links("wlan0","192.168.7.9"));
+  assertTrue("a new address never reached the engine: "+engine.heard,engine.given("addresses 192.168.7.9 10.170.4.5"));
+  listener.onLost(wifi);
+  assertTrue("a lost connection's address is still offered: "+engine.heard,engine.given("addresses 10.170.4.5"));
+  listener.onLost(mobileData);
+  assertTrue("with no connection the engine still has an address: "+engine.heard,engine.given("addresses"));
+  // Each change is told after the addresses it brought.
+  for(int i=0;i<engine.heard.size();i++)if(engine.heard.get(i).equals("changed")&&engine.heard.indexOf("start")<i)assertTrue("a change came without its addresses: "+engine.heard,engine.heard.get(i-1).startsWith("addresses"));
+  assertFalse("the engine was told on the main thread",engine.onMain);
+ }
+ private static android.net.LinkProperties links(String name,String... addresses)throws Exception{
+  android.net.LinkProperties link=new android.net.LinkProperties();link.setInterfaceName(name);
+  java.util.List<android.net.LinkAddress> list=new java.util.ArrayList<>();
+  for(String address:addresses)list.add(new android.net.LinkAddress(java.net.InetAddress.getByName(address),address.contains(":")?64:24));
+  link.setLinkAddresses(list);return link;
  }
  private static android.net.LinkProperties link(String name,String address)throws Exception{
   android.net.LinkProperties link=new android.net.LinkProperties();link.setInterfaceName(name);

@@ -128,6 +128,13 @@ type Daemon struct {
 	peersMu sync.Mutex
 	peers   map[string]*peerTrack
 
+	// localAddrs is this device's own list of its addresses, given by the
+	// phone app (SetLocalAddresses). Nil until the app gives one; the
+	// operating system's interface list is read instead. interfaceAddrs
+	// replaces that list in tests.
+	localAddrs     atomic.Pointer[[]string]
+	interfaceAddrs func() ([]string, error)
+
 	// STUN bookkeeping.
 	stunMu     sync.Mutex
 	stunTx     map[stun.TxID]time.Time
