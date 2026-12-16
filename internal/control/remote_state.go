@@ -198,6 +198,9 @@ func NewRemoteStore(path string, o RemoteStateOptions) (*Store, error) {
 			return nil, fmt.Errorf("MNET_STATE_KEY_PREVIOUS: %w", err)
 		}
 	}
+	if o.Scope == "" {
+		return nil, errors.New("-state-store multies needs -state-scope (or MNET_STATE_SCOPE), the name of this deployment's state in Multies, for example the control server's host name")
+	}
 	if !ValidStateScope(o.Scope) {
 		return nil, errors.New("the state scope must be 1 to 63 lowercase letters, digits, dots and dashes, starting with a letter or digit; set -state-scope")
 	}

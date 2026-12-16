@@ -28,7 +28,7 @@ func TestTerminationFlushesTheStateKeptByMulties(t *testing.T) {
 	}
 	addr := l.Addr().String()
 	l.Close()
-	cmd := exec.Command(os.Args[0], "-listen", addr, "-data", filepath.Join(t.TempDir(), "state.json"), "-admin-password", "fixture", "-default-network", "home", "-state-store", "multies", "-multies-url", m.srv.URL)
+	cmd := exec.Command(os.Args[0], "-listen", addr, "-data", filepath.Join(t.TempDir(), "state.json"), "-admin-password", "fixture", "-default-network", "home", "-state-store", "multies", "-multies-url", m.srv.URL, "-state-scope", "control.test")
 	cmd.Env = []string{"MNET_CONTROL_TEST_RUN_MAIN=1", "MNET_MULTIES_SECRET=" + fixtureMultiesSecret, "MNET_STATE_KEY=" + fixtureStateKey(t)}
 	logs := &lockedBuffer{}
 	cmd.Stdout, cmd.Stderr = logs, logs
