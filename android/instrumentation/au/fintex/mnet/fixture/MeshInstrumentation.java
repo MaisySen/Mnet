@@ -103,8 +103,37 @@ public class MeshInstrumentation extends Instrumentation {
         }
         throw new IllegalStateException("bounded fixture condition not met");
     }
-    private void click(int id) { runOnMainSync(() -> ((Button) activity.findViewById(id)).performClick()); }
+    // Buttons, switches and the rows of a list are all clicked the same way.
+    private void click(int id) { runOnMainSync(() -> ((android.view.View) activity.findViewById(id)).performClick()); }
     private void set(int id, String value) { runOnMainSync(() -> ((EditText) activity.findViewById(id)).setText(value)); }
+    // Settings opens over the page in front. Its own instance is the one to drive.
+    private Activity openSettings(int button) throws Exception {
+        Instrumentation.ActivityMonitor monitor = addMonitor("au.fintex.mnet.SettingsActivity", null, false);
+        try {
+            click(button);
+            Activity settings = waitForMonitorWithTimeout(monitor, 15000);
+            if (settings == null) throw new IllegalStateException("settings did not open");
+            waitForIdleSync();
+            return settings;
+        } finally {
+            removeMonitor(monitor);
+        }
+    }
+    // Manual setup is under Advanced in Settings: the typed details and their Connect button.
+    private void openManualSetup() throws Exception {
+        click(R.id.advanced_button);
+        waitForIdleSync();
+        click(R.id.manual_setup_button);
+        waitForIdleSync();
+        await(() -> {
+            java.util.concurrent.atomic.AtomicBoolean drawn = new java.util.concurrent.atomic.AtomicBoolean();
+            runOnMainSync(() -> {
+                android.view.View field = activity.findViewById(R.id.connect_button);
+                drawn.set(field != null && field.isShown() && field.getWidth() > 0 && field.getHeight() > 0);
+            });
+            return drawn.get();
+        }, "manual-setup-open");
+    }
     // Callers use pre-enrollment or dedicated host screens with no credentials. Require visible
     // actions and consecutive equal compositor frames, not only a ready tree.
     private AccessibilityNodeInfo captureSettledDialog(String title, String filename, String... actions) throws Exception {
@@ -399,21 +428,15 @@ public class MeshInstrumentation extends Instrumentation {
             stage = "actual-apk-launch";
             Intent launch = new Intent(getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             activity = startActivitySync(launch);
-            click(R.id.privacy_support_button);
-            await(() -> {
-                AccessibilityNodeInfo root = getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getRootInActiveWindow();
-                if (root == null || root.findAccessibilityNodeInfosByText("Privacy and support").isEmpty()) return false;
-                root = captureSettledDialog("Privacy and support", "fixture-privacy.png", "Privacy policy", "Open email app", "Close");
-                return clickText(root, "Close");
-            }, "privacy-support-close");
+            final Activity main = activity;
             // startActivitySync may return before the first display traversal.
-            // Wait for the laid-out main button, then let SurfaceFlinger present
-            // it. The manual form's fields stay closed under Advanced.
+            // Wait for Welcome's laid-out main button, then let SurfaceFlinger
+            // present it. The manual form stays closed under Settings, Advanced.
             await(() -> {
                 java.util.concurrent.atomic.AtomicBoolean drawn = new java.util.concurrent.atomic.AtomicBoolean();
                 runOnMainSync(() -> {
-                    android.view.View field = activity.findViewById(R.id.connect_button);
-                    drawn.set(field != null && field.isShown() && field.getWidth() > 0 && field.getHeight() > 0);
+                    android.view.View button = activity.findViewById(R.id.continue_multies_button);
+                    drawn.set(button != null && button.isShown() && button.getWidth() > 0 && button.getHeight() > 0);
                 });
                 return drawn.get();
             }, "first-layout");
@@ -421,7 +444,7 @@ public class MeshInstrumentation extends Instrumentation {
             await(() -> {
                 AccessibilityNodeInfo root = getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getRootInActiveWindow();
                 return root != null && "au.fintex.mnet".contentEquals(root.getPackageName() == null ? "" : root.getPackageName())
-                    && !root.findAccessibilityNodeInfosByViewId("au.fintex.mnet:id/connect_button").isEmpty();
+                    && !root.findAccessibilityNodeInfosByViewId("au.fintex.mnet:id/continue_multies_button").isEmpty();
             }, "first-visible-window");
             SystemClock.sleep(1500);
             // Capture before fixture keys enter the UI. Never export app state,
@@ -433,12 +456,24 @@ public class MeshInstrumentation extends Instrumentation {
             // This fixture does not drive Android's notification-permission prompt.
             // Mark it as already asked so it cannot cover the consent dialogs below.
             getTargetContext().getSharedPreferences("mnet", 0).edit().putBoolean("notifications_asked", true).commit();
-            // Exercise decline before the enrollment key enters the UI. With no
-            // server or network the main button opens the invite field, so name
-            // those two first: neither is a secret.
+            // Settings, from Welcome's Advanced button: Privacy and support first.
+            activity = openSettings(R.id.settings_button);
+            click(R.id.privacy_support_button);
+            await(() -> {
+                AccessibilityNodeInfo root = getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getRootInActiveWindow();
+                if (root == null || root.findAccessibilityNodeInfosByText("Privacy and support").isEmpty()) return false;
+                root = captureSettledDialog("Privacy and support", "fixture-privacy.png", "Privacy policy", "Open email app", "Close");
+                return clickText(root, "Close");
+            }, "privacy-support-close");
+            waitForIdleSync();
+            // Exercise decline before the enrollment key enters the UI. Manual
+            // setup needs a server and a network, so name those two first:
+            // neither is a secret. Connect hands them to the home page.
+            openManualSetup();
             set(R.id.server_url, options.getString("server"));
             set(R.id.network_name, "android-emulator");
             click(R.id.connect_button);
+            activity = main;
             vpnDisclosure(false, true);
             await(() -> {
                 AccessibilityNodeInfo root = getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getRootInActiveWindow();
@@ -447,23 +482,34 @@ public class MeshInstrumentation extends Instrumentation {
                         && MnetVpnService.currentNode() == null
                         && !getTargetContext().getSharedPreferences("mnet", 0).getBoolean("vpn_disclosure_v1", false);
             }, "vpn-disclosure-decline-stays-off");
+            // Nothing was saved by the decline: the details are typed again, with the key.
+            waitForIdleSync();
+            activity = openSettings(R.id.settings_button);
+            openManualSetup();
+            set(R.id.server_url, options.getString("server"));
+            set(R.id.network_name, "android-emulator");
             set(R.id.auth_key, options.getString("key"));
             set(R.id.device_name, "android-emulator");
             click(R.id.connect_button);
+            activity = main;
             vpnDisclosure(true, false);
             vpnConsent();
             await(this::up, "initial-vpn-up");
             osVpnReady();
             verifyDNSPreservingFailure();
             hashRoundTrip();
-            click(R.id.connect_button);
+            // Stop and start again with the off switch in Settings.
+            waitForIdleSync();
+            activity = openSettings(R.id.home_settings_button);
+            click(R.id.power_switch);
             await(() -> MnetVpnService.currentNode() == null, "manual-stop");
             // A new actual worker/Node must recover saved identity after stop.
             await(() -> { for (Thread thread : Thread.getAllStackTraces().keySet()) if ("mnet-vpn".equals(thread.getName()) && thread.isAlive()) return false; return true; }, "worker-exit-before-reconnect");
             waitForIdleSync();
             // The app ignores a second toggle tap within its double-tap guard.
             SystemClock.sleep(1000);
-            click(R.id.connect_button);
+            click(R.id.power_switch);
+            activity = main;
             vpnConsent();
             await(this::up, "reconnect-vpn-up");
             osVpnReady();
@@ -484,7 +530,8 @@ public class MeshInstrumentation extends Instrumentation {
             checkpoint("main-activity-idle-after-hosting");
             waitForIdleSync();
             checkpoint("final-stop-click");
-            click(R.id.connect_button);
+            activity = openSettings(R.id.home_settings_button);
+            click(R.id.power_switch);
             await(() -> MnetVpnService.currentNode() == null, "final-stop");
             if (!consentClicked) throw new IllegalStateException("no actual initial VPN consent click observed");
             nonDNSChecksCompleted=true;

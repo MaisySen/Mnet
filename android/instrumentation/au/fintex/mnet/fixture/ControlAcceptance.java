@@ -42,8 +42,25 @@ public class ControlAcceptance extends Instrumentation {
         }
         throw new IllegalStateException("bounded fixture condition not met");
     }
-    private void click(int id) { runOnMainSync(() -> ((Button) activity.findViewById(id)).performClick()); }
+    // Buttons, switches and the rows of a list are all clicked the same way.
+    private void click(int id) { runOnMainSync(() -> ((android.view.View) activity.findViewById(id)).performClick()); }
     private void set(int id, String value) { runOnMainSync(() -> ((EditText) activity.findViewById(id)).setText(value)); }
+    // Manual setup is in Settings, under Advanced. Settings opens over Welcome; its own instance is the one to drive.
+    private void openManualSetup() throws Exception {
+        Instrumentation.ActivityMonitor monitor = addMonitor("au.fintex.mnet.SettingsActivity", null, false);
+        try {
+            click(R.id.settings_button);
+            activity = waitForMonitorWithTimeout(monitor, 15000);
+            if (activity == null) throw new IllegalStateException("settings did not open");
+        } finally {
+            removeMonitor(monitor);
+        }
+        waitForIdleSync();
+        click(R.id.advanced_button);
+        waitForIdleSync();
+        click(R.id.manual_setup_button);
+        waitForIdleSync();
+    }
     private void vpnDisclosure(boolean agree, boolean capture) throws Exception {
         await(() -> {
             AccessibilityNodeInfo root = getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getRootInActiveWindow();
@@ -269,10 +286,12 @@ public class ControlAcceptance extends Instrumentation {
  };application.registerActivityLifecycleCallbacks(lifecycle);
  try{
   android.accessibilityservice.AccessibilityServiceInfo info=getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getServiceInfo();info.flags|=android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).setServiceInfo(info);
-  activity=startActivitySync(new Intent(getTargetContext(),MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));set(R.id.server_url,options.getString("server"));set(R.id.network_name,"control-acceptance");set(R.id.auth_key,options.getString("key"));set(R.id.device_name,"android-emulator");
+  activity=startActivitySync(new Intent(getTargetContext(),MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));Activity main=activity;
   // This fixture does not drive Android's notification-permission prompt.
   getTargetContext().getSharedPreferences("mnet",0).edit().putBoolean("notifications_asked",true).commit();
-  click(R.id.connect_button);vpnDisclosure(true,false);vpnConsent();await(this::up,"prerequisite-vpn-up");osVpnReady();
+  openManualSetup();set(R.id.server_url,options.getString("server"));set(R.id.network_name,"control-acceptance");set(R.id.auth_key,options.getString("key"));set(R.id.device_name,"android-emulator");
+  // Connect hands the details to the home page, which asks for the disclosure and Android's consent.
+  click(R.id.connect_button);activity=main;vpnDisclosure(true,false);vpnConsent();await(this::up,"prerequisite-vpn-up");osVpnReady();
   hostLeg();viewerLeg();stage="complete";result.putString("checks",passedStages.toString());result.putString("acceptance","passed");finish(Activity.RESULT_OK,result);
  }catch(Throwable e){result.putString("checks",passedStages.toString());result.putString("acceptance","failed");result.putString("stage",stage);finish(Activity.RESULT_CANCELED,result);}finally{application.unregisterActivityLifecycleCallbacks(lifecycle);}}
 }
