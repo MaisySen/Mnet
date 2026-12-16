@@ -48,10 +48,12 @@ type fakeMultiesService struct {
 	calls       map[string]int
 	left        [][]string
 	next        int
+
+	state *fakeStateStore // GET and PUT /api/mnet/service/state
 }
 
 func newFakeMulties(t *testing.T) *fakeMultiesService {
-	f := &fakeMultiesService{t: t, status: map[string]int{}, codes: map[string]fakeApproval{}, enrollments: map[string]multies.Enrollment{}, denied: map[string]bool{}, ownerSwap: map[string]string{}, calls: map[string]int{}}
+	f := &fakeMultiesService{t: t, status: map[string]int{}, codes: map[string]fakeApproval{}, enrollments: map[string]multies.Enrollment{}, denied: map[string]bool{}, ownerSwap: map[string]string{}, calls: map[string]int{}, state: newFakeStateStore(t)}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.srv.Close)
 	return f
@@ -90,6 +92,11 @@ func (f *fakeMultiesService) leftCalls() [][]string {
 
 func (f *fakeMultiesService) serve(w http.ResponseWriter, r *http.Request) {
 	route := strings.TrimPrefix(r.URL.Path, "/api/mnet/service/")
+	if route == "state" {
+		// Its own lock: a held write must not block checks.
+		f.state.serve(w, r)
+		return
+	}
 	raw, _ := io.ReadAll(r.Body)
 	f.mu.Lock()
 	defer f.mu.Unlock()
