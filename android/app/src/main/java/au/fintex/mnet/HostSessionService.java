@@ -441,10 +441,10 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             stopSelf();
         });
         reader = ImageReader.newInstance(frameW, frameH, PixelFormat.RGBA_8888, 2);
-        display = projection.createVirtualDisplay("mnet-session", frameW, frameH,
-                dm.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                reader.getSurface(), null, captureHandler);
-        if (display == null) throw new IllegalStateException("Screen capture display unavailable");
+        // The reader is listened to before the display exists. A display made
+        // first can fill both of the reader's buffers before a listener is
+        // set; nobody then takes an image, the display has no buffer left to
+        // draw into, and no image ever arrives (a viewer waits with no picture).
         reader.setOnImageAvailableListener(r -> {
             Image img = null;
             try {
@@ -467,6 +467,10 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                 if (img != null) img.close();
             }
         }, captureHandler);
+        display = projection.createVirtualDisplay("mnet-session", frameW, frameH,
+                dm.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.getSurface(), null, captureHandler);
+        if (display == null) throw new IllegalStateException("Screen capture display unavailable");
     }
 
     // HostCallbacks
