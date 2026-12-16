@@ -97,7 +97,8 @@ public class SettingsActivity extends Activity {
         power = new android.widget.Switch(this);
         power.setId(R.id.power_switch);
         AppUi.styleSwitch(power);
-        power.setContentDescription("Mnet");
+        // TalkBack says what the switch does, then whether it is on.
+        power.setContentDescription("Connect to your team's devices");
         power.setMinimumHeight(dp(48));
         power.setMinimumWidth(dp(48));
         powerRow.end.addView(power, new LinearLayout.LayoutParams(-2, -2));
@@ -155,17 +156,17 @@ public class SettingsActivity extends Activity {
         AppUi.Row inviteRow = AppUi.listRow(tools, R.drawable.ic_link, "Invite link", "Join with a link from an admin", true);
         inviteButton = inviteRow.view;
         inviteButton.setId(R.id.invite_link_button);
-        inviteButton.setContentDescription("Invite link");
+        inviteButton.setContentDescription("Invite link. Join with a link from an admin");
         AppUi.clickable(inviteButton, this::openInviteLink);
         AppUi.Row manualRow = AppUi.listRow(tools, R.drawable.ic_pencil, "Manual setup", "Server, network and join key", true);
         setupToggle = manualRow.view;
         setupToggle.setId(R.id.manual_setup_button);
-        setupToggle.setContentDescription("Manual setup");
+        setupToggle.setContentDescription("Manual setup. Server, network and join key");
         AppUi.clickable(setupToggle, () -> setSetupOpen(setupCard.getVisibility() != View.VISIBLE));
         AppUi.Row techRow = AppUi.listRow(tools, R.drawable.ic_info, "Technical details", "Address, key and connection", true);
         detailsToggle = techRow.view;
         detailsToggle.setId(R.id.technical_details_button);
-        detailsToggle.setContentDescription("Technical details");
+        detailsToggle.setContentDescription("Technical details. Address, key and connection");
         AppUi.clickable(detailsToggle, () -> setDetailsOpen(detailsCard.getVisibility() != View.VISIBLE));
         setupCard = AppUi.card(advancedPage);
         ((LinearLayout.LayoutParams) setupCard.getLayoutParams()).topMargin = dp(12);
