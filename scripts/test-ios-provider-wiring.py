@@ -17,15 +17,19 @@ class ProviderOwnership(unittest.TestCase):
 
     def test_no_swallowed_setup_errors(self):
         self.assertNotIn('try?', self.source)
-        self.assertIn('try node.setUseExit(exitNode)', self.source)
         self.assertIn('error: &prepareError)', self.source)
-        self.assertIn('if let error = prepareError { throw error }', self.source)
+        self.assertIn('if prepareError != nil { throw Self.failure(node.lastFailureCode()) }', self.source)
         self.assertIn('try node.start(Flow(', self.source)
-        self.assertNotIn('if !exitNode.isEmpty {\n            try', self.source)
+        self.assertIn('guard !server.isEmpty else { throw', self.source)
+
+    def test_app_questions_never_return_the_identity(self):
+        answers = self.source.split('override func handleAppMessage', 1)[1].split('override func stopTunnel', 1)[0]
+        self.assertIn('default: completionHandler(nil)', answers)
+        for secret in ['Identity', 'identity', 'Export']:
+            self.assertNotIn(secret, answers)
 
     def test_target_contains_coordinator(self):
         project = (ROOT / 'ios/project.yml').read_text()
-        self.assertIn('- path: ContentView.swift', project)
         self.assertIn('- path: TunnelLifecycle.swift', project)
         checks = (ROOT / 'scripts/test-ios-source.sh').read_text()
         self.assertIn('TunnelLifecycleTest.swift', checks)

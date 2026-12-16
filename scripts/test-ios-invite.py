@@ -16,16 +16,17 @@ def links(text):
 
 class IosInvite(unittest.TestCase):
     def setUp(self):
-        self.view = (ROOT / 'ios/ContentView.swift').read_text()
-        self.reader = (ROOT / 'ios/Invite.swift').read_text()
-        self.table = (ROOT / 'ios-tests/InviteTest.swift').read_text()
+        self.mesh = (ROOT / 'ios/Mesh.swift').read_text(encoding='utf-8')
+        self.pages = (ROOT / 'ios/Pages.swift').read_text(encoding='utf-8')
+        self.reader = (ROOT / 'ios/Invite.swift').read_text(encoding='utf-8')
+        self.table = (ROOT / 'ios-tests/InviteTest.swift').read_text(encoding='utf-8')
 
     def test_same_cases_as_the_go_reader(self):
-        go = links((ROOT / 'internal/invite/invite_test.go').read_text())
+        go = links((ROOT / 'internal/invite/invite_test.go').read_text(encoding='utf-8'))
         self.assertGreaterEqual(len(go), 40)
         missing = sorted(go - links(self.table))
         self.assertEqual(missing, [], "links the Go reader is tested with and the Swift one is not")
-        java = (ROOT / 'android/app/src/main/java/au/fintex/mnet/Invite.java').read_text()
+        java = (ROOT / 'android/app/src/main/java/au/fintex/mnet/Invite.java').read_text(encoding='utf-8')
         refusal = re.search(r'REFUSAL = "([^"]+)"', java).group(1)
         self.assertIn('"%s"' % refusal, self.reader)
 
@@ -42,32 +43,29 @@ class IosInvite(unittest.TestCase):
 
     def test_a_link_only_asks(self):
         # Opening or pasting a link may read it and put the question up.
-        # Only the person's own Join button may save or connect.
-        self.assertIn('.onOpenURL { url in offer(url.absoluteString) }', self.view)
-        offer = self.view.split('private func offer(', 1)[1].split('private func join(', 1)[0]
-        for effect in ['connect()', 'save()', 'startVPNTunnel', 'saveToPreferences', 'server =', 'network =', 'authKey =']:
-            self.assertNotIn(effect, offer)
-        self.assertIn('MnetInvite.parse(', offer)
-        self.assertEqual(self.view.count('join(pending)'), 1)
-        alert = self.view.split('.alert(', 1)[1].split('.onAppear', 1)[0]
-        self.assertIn('Button("Join") { join(pending) }', alert)
-        self.assertIn('role: .cancel', alert)
-        join = self.view.split('private func join(', 1)[1].split('private func save()', 1)[0]
-        self.assertLess(join.index('authKey = pending.key'), join.index('connect()'))
+        # Only the person's own Join button may join.
+        self.assertIn('.onOpenURL { mesh.open($0.absoluteString) }', (ROOT / 'ios/MnetApp.swift').read_text(encoding='utf-8'))
+        opened = self.mesh.split('func open(', 1)[1].split('func join(', 1)[0]
+        self.assertIn('pendingInvite = invite', opened)
+        self.assertNotIn('prepare(', opened)
+        self.assertEqual(self.pages.count('mesh.join('), 1)
+        self.assertIn('Button("Join") { mesh.join(invite) }', self.pages)
 
     def test_key_is_not_saved_logged_or_shown(self):
-        self.assertNotIn('print(', self.view)
-        self.assertNotIn('pending.key)', self.view.replace('authKey = pending.key', ''))
-        panel = (ROOT / 'ios/MnetConnectionPanel.swift').read_text()
-        field = panel.split('Join with an invite', 1)[1].split('Set up this device', 1)[0]
+        # Its one use is the join itself.
+        self.assertEqual(self.mesh.count('invite.key'), 1)
+        self.assertIn('authKey: invite.key, error: failure)', self.mesh)
+        self.assertNotIn('.key)"', self.pages)
+        self.assertNotIn('invite.key', self.pages)
+        field = self.pages.split('Join with an invite link', 1)[1].split('Paste the link an admin', 1)[0]
         self.assertIn('SecureField(', field)
         self.assertNotIn('TextField(', field)
 
     def test_sources_are_compiled_and_tested(self):
-        self.assertIn('- path: Invite.swift', (ROOT / 'ios/project.yml').read_text())
-        checks = (ROOT / 'scripts/test-ios-source.sh').read_text()
+        self.assertIn('- path: Invite.swift', (ROOT / 'ios/project.yml').read_text(encoding='utf-8'))
+        checks = (ROOT / 'scripts/test-ios-source.sh').read_text(encoding='utf-8')
         self.assertIn('"$ROOT/ios/Invite.swift" "$ROOT/ios-tests/InviteTest.swift"', checks)
-        self.assertRegex(checks, r'-typecheck[^\n]*\\\n[^\n]*"\$ROOT/ios/Invite\.swift"')
+        self.assertIn('"$ROOT/ios/Invite.swift" "$ROOT/ios/TunnelManagerPolicy.swift"', checks)
         self.assertIn('test-ios-invite.py', checks)
 
 

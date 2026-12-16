@@ -2,8 +2,8 @@
 """Read-only look at what App Store Connect already holds for Mnet.
 
 Makes GET requests only. This repository's logs are public, so it prints Mnet's
-own entries and bare counts, never another app's name or ID, and never a key,
-token or Apple's raw reply.
+own entries only: nothing about the account's other apps, not even a count, and
+never a key, token or Apple's raw reply.
 """
 import base64, json, os, re, subprocess, sys, tempfile, time
 import urllib.error, urllib.parse, urllib.request
@@ -81,7 +81,7 @@ def main():
     apps = look('apps', lambda: rows(bearer, '/v1/apps', **{'fields[apps]': 'bundleId,name', 'limit': 200}))
     if apps is not None:
         mine = [a for a in apps if ours(a['attributes']['bundleId']) or ours(a['attributes']['name'])]
-        print(f'apps: {len(apps)} visible, {len(mine)} for Mnet')
+        print(f'apps for Mnet: {len(mine)}')
         for a in mine:
             print('  app', a['attributes']['bundleId'], '|', a['attributes']['name'])
             builds = look('  builds', lambda: rows(bearer, '/v1/builds', **{
@@ -93,17 +93,11 @@ def main():
     if ids is not None:
         mine = [i for i in ids if ours(i['attributes']['identifier']) or ours(i['attributes']['name'])]
         teams = {i['attributes'].get('seedId') for i in ids}
-        print(f'bundle ids: {len(ids)} visible, {len(mine)} for Mnet; expected team present: {TEAM in teams}')
+        print(f'bundle ids for Mnet: {len(mine)}; expected team: {TEAM in teams}')
         for i in mine:
             caps = look('  capabilities', lambda: rows(bearer, f"/v1/bundleIds/{i['id']}/bundleIdCapabilities"))
             kinds = sorted(c['attributes']['capabilityType'] for c in caps or [])
             print('  id', i['attributes']['identifier'], i['attributes']['platform'], ','.join(kinds) or '-')
-
-    certs = look('certificates', lambda: rows(bearer, '/v1/certificates', **{
-        'fields[certificates]': 'certificateType', 'limit': 200}))
-    if certs is not None:
-        kinds = [c['attributes']['certificateType'] for c in certs]
-        print('certificates:', ', '.join(f'{k} x{kinds.count(k)}' for k in sorted(set(kinds))) or 'none')
 
     ready = apps is not None and any(a['attributes']['bundleId'] == APP for a in apps)
     print('RESULT:', 'app record found' if ready else f'no app record for {APP}')

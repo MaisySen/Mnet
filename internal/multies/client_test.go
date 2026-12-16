@@ -94,7 +94,7 @@ func TestExchangeSendsTheContractBodyWithTheSecretOnly(t *testing.T) {
 	if err := json.Unmarshal(sent, &body); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"code": req.Handoff.Code, "verifier": req.Handoff.Verifier, "workspaceId": "ws_fixture", "deviceKey": req.DeviceKey, "platform": "android", "redirectUri": AndroidRedirect, "state": req.Handoff.State, "challenge": req.Handoff.Challenge}
+	want := map[string]string{"code": req.Handoff.Code, "verifier": req.Handoff.Verifier, "workspaceId": "ws_fixture", "deviceKey": req.DeviceKey, "platform": "android", "redirectUri": PhoneRedirect, "state": req.Handoff.State, "challenge": req.Handoff.Challenge}
 	if len(body) != len(want) {
 		t.Fatalf("body keys %v", body)
 	}
