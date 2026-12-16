@@ -334,6 +334,57 @@ func (s *Store) RemoveExpiredMulties() ([]RemovedNode, error) {
 	return s.removeNodesLocked(func(n *netmap.Node) bool { return n.EnrollmentID != "" && n.KeyExpired() })
 }
 
+// MultiesRenewWithin is how much key lifetime may be left before a
+// successful check renews the key of a device it allowed: half of
+// DefaultKeyExpiry. A check every minute therefore saves a renewal about
+// once every 90 days per device, not once a minute.
+const MultiesRenewWithin = DefaultKeyExpiry / 2
+
+// RenewMultiesExpiry gives each of targets that Multies just allowed a fresh
+// key expiry, so a device that joined through Multies is never removed only
+// because its key aged out. A device is renewed only when it is still the
+// same enrollment, its key has not expired and less than MultiesRenewWithin
+// of it is left. An expired key is never renewed: an operator's Expire key
+// is not undone by a check that was already under way. All renewals are one
+// save; a failed save renews nothing. Returns how many were renewed.
+func (s *Store) RenewMultiesExpiry(targets []MultiesTarget) (int, error) {
+	now := time.Now().UTC()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	previous := map[string]*time.Time{}
+	for _, t := range targets {
+		n := s.data.Nodes[t.NodeID]
+		if n == nil || n.EnrollmentID == "" || n.EnrollmentID != t.EnrollmentID || n.KeyExpiry == nil || n.KeyExpired() {
+			continue
+		}
+		if _, done := previous[n.ID]; done || n.KeyExpiry.Sub(now) >= MultiesRenewWithin {
+			continue
+		}
+		previous[n.ID] = n.KeyExpiry
+		expiry := now.Add(DefaultKeyExpiry)
+		n.KeyExpiry = &expiry
+	}
+	if len(previous) == 0 {
+		return 0, nil
+	}
+	if err := s.commitLocked(func() {
+		for id, expiry := range previous {
+			s.data.Nodes[id].KeyExpiry = expiry
+		}
+	}); err != nil {
+		return 0, err
+	}
+	// The expiry is in each device's own map entry and its peers'.
+	woken := map[string]bool{}
+	for id := range previous {
+		if network := s.data.Nodes[id].NetworkID; !woken[network] {
+			woken[network] = true
+			s.bumpLocked(network)
+		}
+	}
+	return len(previous), nil
+}
+
 // MultiesTarget is one Multies-enrolled device as the re-check asks about it.
 type MultiesTarget struct {
 	NodeID       string

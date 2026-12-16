@@ -518,6 +518,7 @@ func (s *Server) multiesRecheck(ctx context.Context) {
 	}
 	reached := true
 	var deny []string
+	var renew []MultiesTarget
 	for start := 0; start < len(ids); start += multies.MaxCheckBatch {
 		batch := ids[start:min(start+multies.MaxCheckBatch, len(ids))]
 		results, err := b.service.Check(ctx, batch)
@@ -528,6 +529,7 @@ func (s *Server) multiesRecheck(ctx context.Context) {
 			continue
 		}
 		unexpected := false
+		var allowed []MultiesTarget
 		for _, id := range batch {
 			result := results[id]
 			if !result.Allowed {
@@ -539,15 +541,19 @@ func (s *Server) multiesRecheck(ctx context.Context) {
 					unexpected = true
 				}
 			}
+			allowed = append(allowed, byEnrollment[id]...)
 		}
 		if unexpected {
 			// Allowed, but for another owner or workspace than the device
 			// enrolled with. Not a decision to act on: the batch counts as
-			// unanswered, so a lasting disagreement ends in the pause.
+			// unanswered, so a lasting disagreement ends in the pause, and
+			// nothing in it is renewed.
 			reached = false
 			s.metrics.bump(&s.metrics.MultiesChecksFailed)
 			log.Printf("multies check: an allowed enrollment names another owner or workspace than it enrolled with")
+			continue
 		}
+		renew = append(renew, allowed...)
 	}
 	if len(deny) > 0 {
 		removed, err := s.store.RemoveMultiesEnrollments(deny)
@@ -556,6 +562,13 @@ func (s *Server) multiesRecheck(ctx context.Context) {
 		}
 		// Multies decided this, so it is not told back that they left.
 		s.dropRemoved(nil, "multies_recheck_remove", removed, &s.metrics.MultiesRecheckRemoved)
+	}
+	if len(renew) > 0 && ctx.Err() == nil {
+		// Multies keeps deciding about these devices, so their keys do not
+		// run out by age. Saved only when one is in its last half.
+		if _, err := s.store.RenewMultiesExpiry(renew); err != nil {
+			log.Printf("multies check: key renewal not saved: %v", err)
+		}
 	}
 	if ctx.Err() != nil {
 		return
