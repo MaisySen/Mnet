@@ -195,11 +195,11 @@ public class MeshInstrumentation extends Instrumentation {
         await(() -> {
             AccessibilityNodeInfo root = getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getRootInActiveWindow();
             if (root == null || !"au.fintex.mnet".contentEquals(root.getPackageName() == null ? "" : root.getPackageName())
-                    || root.findAccessibilityNodeInfosByText("VPN data disclosure").isEmpty()) return false;
+                    || root.findAccessibilityNodeInfosByText("One last step").isEmpty()) return false;
             if (capture) {
-                root = captureSettledDialog("VPN data disclosure", "fixture-vpn-disclosure.png", "Agree", "Not now");
+                root = captureSettledDialog("One last step", "fixture-vpn-disclosure.png", "Continue", "Not now");
             }
-            return clickText(root, agree ? "Agree" : "Not now");
+            return clickText(root, agree ? "Continue" : "Not now");
         }, agree ? "vpn-disclosure-agree" : "vpn-disclosure-decline");
         if (agree) {
             await(() -> {
@@ -208,7 +208,7 @@ public class MeshInstrumentation extends Instrumentation {
                 // the app ran its listener. Retry only while still unaccepted.
                 AccessibilityNodeInfo root = getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getRootInActiveWindow();
                 if (root != null && "au.fintex.mnet".contentEquals(root.getPackageName() == null ? "" : root.getPackageName())
-                        && !root.findAccessibilityNodeInfosByText("VPN data disclosure").isEmpty()) clickText(root, "Agree");
+                        && !root.findAccessibilityNodeInfosByText("One last step").isEmpty()) clickText(root, "Continue");
                 return false;
             }, "vpn-disclosure-accepted");
         }
@@ -392,14 +392,12 @@ public class MeshInstrumentation extends Instrumentation {
         pulseStopped.set(true);SystemClock.sleep(700);
         if(au.fintex.mnet.HostSessionService.controlAllowed()||remoteTapped.get())throw new IllegalStateException("view consent granted input");
         await(()->"pending".equals(new org.json.JSONObject(au.fintex.mnet.MnetVpnService.currentNode().sessionControlStatus()).optString("state")),"screen-control-request");
-        await(()->{AccessibilityNodeInfo root=getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getRootInActiveWindow();return root!=null&&clickText(root,"Review remote control");},"screen-control-decline-open");
         await(()->{AccessibilityNodeInfo root=getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getRootInActiveWindow();return root!=null&&clickText(root,"View only");},"screen-control-decline");
         SystemClock.sleep(700);
         if(au.fintex.mnet.HostSessionService.controlAllowed()||remoteTapped.get())throw new IllegalStateException("decline allowed input");
         await(()->"pending".equals(new org.json.JSONObject(au.fintex.mnet.MnetVpnService.currentNode().sessionControlStatus()).optString("state")),"screen-control-new-request");
-        await(()->{AccessibilityNodeInfo root=getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getRootInActiveWindow();return root!=null&&clickText(root,"Review remote control");},"screen-control-open");
         stage="screen-control-approval";
-        AccessibilityNodeInfo controlDialog=captureSettledDialog("Allow remote control?","fixture-consent.png","Allow control","View only");
+        AccessibilityNodeInfo controlDialog=captureSettledDialog("wants to control your screen","fixture-consent.png","Allow control","View only");
         if(!clickText(controlDialog,"Allow control"))throw new IllegalStateException("control approval unavailable");
         await(remoteTapped::get, "remote-mesh-gesture-click");
         await(()->{AccessibilityNodeInfo root=getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getRootInActiveWindow();return root!=null&&clickText(root,"Review remote control");},"screen-control-revoke-open");
@@ -479,7 +477,7 @@ public class MeshInstrumentation extends Instrumentation {
             await(() -> {
                 AccessibilityNodeInfo root = getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getRootInActiveWindow();
                 return root != null && "au.fintex.mnet".contentEquals(root.getPackageName() == null ? "" : root.getPackageName())
-                        && root.findAccessibilityNodeInfosByText("VPN data disclosure").isEmpty()
+                        && root.findAccessibilityNodeInfosByText("One last step").isEmpty()
                         && MnetVpnService.currentNode() == null
                         && !getTargetContext().getSharedPreferences("mnet", 0).getBoolean("vpn_disclosure_v1", false);
             }, "vpn-disclosure-decline-stays-off");
@@ -574,7 +572,7 @@ public class MeshInstrumentation extends Instrumentation {
                     diagnostics += " disclosureAccepted=" + getTargetContext().getSharedPreferences("mnet", 0).getBoolean("vpn_disclosure_v1", false)
                         + " rootMnet=" + "au.fintex.mnet".equals(pkg) + " rootVpnDialog=" + "com.android.vpndialogs".equals(pkg)
                         + " rootSystemUI=" + "com.android.systemui".equals(pkg)
-                        + " disclosureVisible=" + (root != null && !root.findAccessibilityNodeInfosByText("VPN data disclosure").isEmpty());
+                        + " disclosureVisible=" + (root != null && !root.findAccessibilityNodeInfosByText("One last step").isEmpty());
                     boolean ok = false, enabled = false, clickable = false;
                     if (root != null) for (AccessibilityNodeInfo button : root.findAccessibilityNodeInfosByViewId("android:id/button1")) {
                         ok |= "OK".equals(String.valueOf(button.getText()));
