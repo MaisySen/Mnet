@@ -43,6 +43,13 @@ public class MultiesUnitsTest {
   // Search matches the device, its network name and its person.
   assertEquals(1,TeamList.groups(all,"u-me","amy").get(1).devices.size());
  }
+ // The picture for a device, as the Multies Devices page draws it: a phone, a
+ // laptop for a computer, and a neutral device when the platform is not known.
+ @Test public void aDevicesPictureFollowsItsPlatform(){
+  for(String phone:new String[]{"android","Android","ios"})assertEquals(phone,"phone",TeamList.shape(phone));
+  for(String computer:new String[]{"windows","macos","darwin","linux"})assertEquals(computer,"laptop",TeamList.shape(computer));
+  for(String unknown:new String[]{null,"","freebsd","toaster"})assertEquals(String.valueOf(unknown),"device",TeamList.shape(unknown));
+ }
  @Test public void lastSeenReadsAsAPersonWouldSayIt()throws Exception{
   long now=1_800_000_000_000L;
   TeamList.Device on=d("a","A","u","U",true);assertEquals("Online",TeamList.seen(on,now));

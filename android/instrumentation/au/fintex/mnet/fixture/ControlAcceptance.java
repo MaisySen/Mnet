@@ -65,9 +65,9 @@ public class ControlAcceptance extends Instrumentation {
         await(() -> {
             AccessibilityNodeInfo root = getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getRootInActiveWindow();
             if (root == null || !"au.fintex.mnet".contentEquals(root.getPackageName() == null ? "" : root.getPackageName())
-                    || root.findAccessibilityNodeInfosByText("VPN data disclosure").isEmpty()) return false;
+                    || root.findAccessibilityNodeInfosByText("One last step").isEmpty()) return false;
 
-            return clickText(root, agree ? "Agree" : "Not now");
+            return clickText(root, agree ? "Continue" : "Not now");
         }, agree ? "vpn-disclosure-agree" : "vpn-disclosure-decline");
         if (agree) {
             await(() -> {
@@ -76,7 +76,7 @@ public class ControlAcceptance extends Instrumentation {
                 // the app ran its listener. Retry only while still unaccepted.
                 AccessibilityNodeInfo root = getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getRootInActiveWindow();
                 if (root != null && "au.fintex.mnet".contentEquals(root.getPackageName() == null ? "" : root.getPackageName())
-                        && !root.findAccessibilityNodeInfosByText("VPN data disclosure").isEmpty()) clickText(root, "Agree");
+                        && !root.findAccessibilityNodeInfosByText("One last step").isEmpty()) clickText(root, "Continue");
                 return false;
             }, "vpn-disclosure-accepted");
         }
@@ -245,12 +245,12 @@ public class ControlAcceptance extends Instrumentation {
   require(!command("tap").getBoolean("ok"));require(taps.get()==0);shot("host-view-only");
   require(command("request").getBoolean("ok"));hostState("pending");JSONObject canceled=wire();require(command("cancel").getBoolean("ok"));hostState("declined");
   boolean refused=false;try{MnetVpnService.currentNode().decideSessionControl(canceled.getString("session"),canceled.getString("request"),true);}catch(Exception e){refused=true;}require(refused);
-  require(command("request").getBoolean("ok"));hostState("pending");button("Review remote control");shot("host-decline");button("View only");peerState("declined");require(taps.get()==0);
-  require(command("request").getBoolean("ok"));hostState("pending");button("Review remote control");shot("host-allow");button("Allow control");peerState("allowed");
+  require(command("request").getBoolean("ok"));hostState("pending");shot("host-decline");button("View only");peerState("declined");require(taps.get()==0);
+  require(command("request").getBoolean("ok"));hostState("pending");shot("host-allow");button("Allow control");peerState("allowed");
   int before=taps.get();require(command("tap").getBoolean("ok"));await(()->taps.get()>before,"actual-accessibility-gesture");
   button("Review remote control");peerState("paused");require(!command("tap").getBoolean("ok"));shot("host-paused");button("Keep control");peerState("allowed");
   button("Review remote control");button("Revoke control");peerState("revoked");int after=taps.get(),frames=peer().getInt("frames");require(!command("tap").getBoolean("ok"));require(command("rawtap").getBoolean("ok"));SystemClock.sleep(800);require(taps.get()==after);await(()->peer().getInt("frames")>frames,"viewing-after-revoke");shot("host-revoked");
-  require(command("request").getBoolean("ok"));hostState("pending");button("Review remote control");button("Allow control");peerState("allowed");
+  require(command("request").getBoolean("ok"));hostState("pending");button("Allow control");peerState("allowed");
   // Remove only the disposable emulator's optional service permission through OS.
   try(android.os.ParcelFileDescriptor fd=getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).executeShellCommand("settings put secure enabled_accessibility_services ''");java.io.InputStream in=new android.os.ParcelFileDescriptor.AutoCloseInputStream(fd)){while(in.read()!=-1){}}
   await(()->!au.fintex.mnet.MnetAccessibilityService.available(),"accessibility-removed");peerState("revoked");require(!command("tap").getBoolean("ok"));

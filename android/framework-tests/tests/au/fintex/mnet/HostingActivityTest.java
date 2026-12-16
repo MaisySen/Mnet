@@ -17,6 +17,27 @@ public class HostingActivityTest {
  @After public void destroy(){controller.pause().stop().destroy();}
  private Button accessButton(android.view.View view){if(view instanceof Button && ((Button)view).getText().toString().equals("Open accessibility settings"))return (Button)view;if(view instanceof android.view.ViewGroup){android.view.ViewGroup group=(android.view.ViewGroup)view;for(int i=0;i<group.getChildCount();i++){Button found=accessButton(group.getChildAt(i));if(found!=null)return found;}}return null;}
  private AlertDialog disclosure(){Button access=accessButton(activity.findViewById(android.R.id.content));assertNotNull(access);access.performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();assertNotNull(dialog);assertTrue(dialog.isShowing());assertNull(Shadows.shadowOf(activity).getNextStartedActivity());String text=Shadows.shadowOf(dialog).getMessage().toString();assertTrue(text.contains("tap and scroll"));assertTrue(text.contains("does not read text or window contents"));assertTrue(text.contains("VPN and viewing remain available"));return dialog;}
+ // While sharing (prototype share-live): who is viewing, one sentence with their name, and Stop.
+ @Test public void whileSharingThePageIsWhoIsViewingOneSentenceAndStop()throws Exception{
+  org.robolectric.android.controller.ServiceController<HostSessionService> service=Robolectric.buildService(HostSessionService.class).create();
+  try{
+   java.lang.reflect.Field running=HostSessionService.class.getDeclaredField("running");running.setAccessible(true);running.set(service.get(),true);
+   java.lang.reflect.Field viewing=HostSessionService.class.getDeclaredField("viewing");viewing.setAccessible(true);viewing.set(service.get(),"Sam");
+   java.lang.reflect.Method refresh=HostingActivity.class.getDeclaredMethod("refreshHostingState");refresh.setAccessible(true);refresh.invoke(activity);
+   StringBuilder shown=new StringBuilder();Pages.collectShownText(activity.findViewById(android.R.id.content),shown);
+   String page=shown.toString();
+   assertTrue(page,page.contains("Sam is viewing\n"));
+   assertTrue(page,page.contains("Sam can see your screen but can't control it."));
+   assertFalse("Before you start is shown while sharing",page.contains("Before you start"));
+   assertFalse(Pages.visible(activity.findViewById(R.id.start_hosting_button)));
+   android.widget.Button stop=(android.widget.Button)Pages.field(activity,"stop");assertTrue(Pages.visible(stop));assertTrue(stop.isEnabled());
+   for(String old:new String[]{"Screen sharing active","Approved viewers","Stop hosting","approve viewing"})assertFalse("the page still says "+old,page.contains(old));
+   // Sharing with nobody viewing yet.
+   viewing.set(service.get(),null);refresh.invoke(activity);
+   shown=new StringBuilder();Pages.collectShownText(activity.findViewById(android.R.id.content),shown);
+   assertTrue(shown.toString(),shown.toString().contains("Sharing is on\n"));assertFalse(shown.toString().contains("Before you start"));
+  }finally{service.destroy();}
+ }
  @Test public void hostingStateIsReadFromServiceAndStopRemainsIndependent()throws Exception{
   android.widget.Button start=(android.widget.Button)activity.findViewById(R.id.start_hosting_button);
   java.lang.reflect.Field stopField=HostingActivity.class.getDeclaredField("stop");stopField.setAccessible(true);
@@ -81,7 +102,7 @@ public class HostingActivityTest {
  }
 
  // Reviewing control asks the engine on the hosting worker; the dialog follows when the engine has answered.
- private AlertDialog review()throws Exception{activity.showControlConsent();ServiceTest.settle();return ShadowAlertDialog.getLatestAlertDialog();}
+ private AlertDialog review()throws Exception{activity.reviewControl();ServiceTest.settle();return ShadowAlertDialog.getLatestAlertDialog();}
  private static void tap(AlertDialog dialog,int which)throws Exception{dialog.getButton(which).performClick();ServiceTest.settle();}
  private static Button button(android.view.View view,String text){if(view instanceof Button&&((Button)view).getText().toString().equals(text))return (Button)view;if(view instanceof android.view.ViewGroup){android.view.ViewGroup group=(android.view.ViewGroup)view;for(int i=0;i<group.getChildCount();i++){Button found=button(group.getChildAt(i),text);if(found!=null)return found;}}return null;}
  @Test public void reviewingAnsweringLosingAndStoppingControlNeverCallTheEngineOnTheMainThread()throws Exception{

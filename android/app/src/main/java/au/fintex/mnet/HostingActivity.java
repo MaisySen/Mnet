@@ -22,6 +22,8 @@ import android.widget.TextView;
 public class HostingActivity extends Activity {
 
     private TextView log, hostStatus, sharingHint;
+    // The one choice before starting; not shown while sharing.
+    private android.view.View beforeHeading, beforeOptions;
     private android.widget.FrameLayout badge;
     private Button start, stop;
     private boolean starting;
@@ -39,6 +41,9 @@ public class HostingActivity extends Activity {
             if (HostSessionService.ACTION_LOG.equals(intent.getAction())) {
                 // The service already kept the line. The broadcast says "read again".
                 showLog(true);
+            } else if (HostSessionService.ACTION_CONTROL_ASK.equals(intent.getAction())) {
+                // Someone asks for control: the question opens by itself.
+                showControlConsent();
             } else if (HostSessionService.ACTION_ASK.equals(intent.getAction())) {
                 showSessionRequest(intent.getStringExtra(HostSessionService.EXTRA_PEER),
                         intent.getStringExtra(HostSessionService.EXTRA_REQUEST));
@@ -203,8 +208,9 @@ public class HostingActivity extends Activity {
         ((LinearLayout.LayoutParams) sharingHint.getLayoutParams()).topMargin = AppUi.dp(this, 8);
 
         // The one choice before starting.
-        AppUi.section(root, "Before you start");
+        beforeHeading = AppUi.section(root, "Before you start");
         LinearLayout options = AppUi.group(root);
+        beforeOptions = options;
         LinearLayout option = AppUi.column(this);
         option.setPadding(AppUi.dp(this, 16), AppUi.dp(this, 6), AppUi.dp(this, 16), AppUi.dp(this, 14));
         options.addView(option, new LinearLayout.LayoutParams(-1, -2));
@@ -226,7 +232,7 @@ public class HostingActivity extends Activity {
             if (MnetVpnService.currentNode() == null) {
                 // Android's capture consent is single-use: do not ask for one that cannot host.
                 hostStatus.setText("Connect to your network first");
-                sharingHint.setText("Screen sharing needs an active Mnet connection. Go back to Mnet, connect, then start hosting.");
+                sharingHint.setText("Sharing needs Mnet to be connected. Go back, wait for Connected, then try again.");
                 return;
             }
             capturePending = true;
@@ -255,9 +261,9 @@ public class HostingActivity extends Activity {
 
         AppUi.section(root, "Remote control");
         LinearLayout controlCard = AppUi.card(root);
-        AppUi.text(controlCard, "A viewer asks for control after connecting. Review that request here. You can pause or revoke control without stopping viewing.", 14, AppUi.MUTED, false);
+        AppUi.text(controlCard, "When a viewer asks for control, the question opens by itself. Here you can pause or take back control without stopping viewing.", 14, AppUi.MUTED, false);
         Button control = AppUi.button(controlCard, "Review remote control", AppUi.SECONDARY);
-        control.setOnClickListener(v -> showControlConsent());
+        control.setOnClickListener(v -> reviewControl());
         AppUi.gap(controlCard, 14);
         AppUi.text(controlCard, "To allow taps and scrolling, Android also needs Mnet Accessibility turned on. Opening settings is a separate choice.", 14, AppUi.MUTED, false);
         Button accessibility = AppUi.button(controlCard, "Open accessibility settings", AppUi.SECONDARY);
@@ -293,8 +299,19 @@ public class HostingActivity extends Activity {
     private void refreshHostingState() {
         boolean active = HostSessionService.isHosting();
         String viewer = HostSessionService.viewing();
-        hostStatus.setText(active && viewer != null ? viewer + " is viewing" : active ? "Screen sharing active" : capturePending ? "Waiting for screen permission" : starting ? "Starting screen sharing..." : "Not sharing");
-        sharingHint.setText(active ? "Approved viewers can see your screen. Stop hosting before opening sensitive content." : "Android will ask which screen to share. Viewers still need your approval. Avoid opening sensitive content while sharing.");
+        boolean control = HostSessionService.controlAllowed();
+        hostStatus.setText(active && viewer != null ? (control ? viewer + " has control" : viewer + " is viewing")
+                : active ? "Sharing is on" : capturePending ? "Waiting for screen permission" : starting ? "Starting to share\u2026" : "Not sharing");
+        sharingHint.setText(active && viewer != null ? (control ? viewer + " can see your screen and tap and type on it. Stop when you are done."
+                        : viewer + " can see your screen but can't control it.")
+                : active ? "Only people you allow can see your screen. Stop before you open anything private."
+                : "Android will ask which screen to share. You choose who can see it. Don't open anything private while sharing.");
+        // While sharing, the page is who is viewing, one sentence and Stop.
+        boolean sharing = active || starting;
+        beforeHeading.setVisibility(sharing ? android.view.View.GONE : android.view.View.VISIBLE);
+        beforeOptions.setVisibility(sharing ? android.view.View.GONE : android.view.View.VISIBLE);
+        // The question for control closes once its request is answered, cancelled or ended.
+        if (controlQuestion != null && controlQuestion.isShowing() && !HostSessionService.decisionOpen(controlDecision)) controlQuestion.dismiss();
         start.setEnabled(!active && !capturePending && !starting);
         stop.setEnabled(active || starting);
         // One answer at the foot of the page: Start while not sharing, Stop while sharing.
@@ -303,6 +320,21 @@ public class HostingActivity extends Activity {
         AppUi.setBadge(badge, active && viewer != null ? R.drawable.ic_eye : R.drawable.ic_cast, active ? AppUi.TONE_OK : AppUi.TONE_ACCENT);
         autoAccept.setEnabled(!active && !capturePending && !starting);
     }
+
+    // A question about control must not stay up once its request is answered
+    // elsewhere, cancelled by the viewer or ended with the session.
+    private void watchControlQuestion(AlertDialog dialog,String decision){
+        dialog.getWindow().getDecorView().postDelayed(new Runnable(){
+            @Override public void run(){
+                if(!dialog.isShowing())return;
+                if(HostSessionService.decisionOpen(decision))dialog.getWindow().getDecorView().postDelayed(this,1000);
+                else dialog.dismiss();
+            }
+        },1000);
+    }
+
+    // The tap on Review remote control.
+    void reviewControl(){askedByTap=true;showControlConsent();}
 
     // The engine is asked off the main thread. One review at a time: a second
     // tap while it answers must not open a second dialog.
@@ -320,16 +352,27 @@ public class HostingActivity extends Activity {
             showControlDecision(decision);
         });
     }
+    // The open question about control, and the decision it answers.
+    private AlertDialog controlQuestion;
+    private String controlDecision;
+    // An automatic ask that finds nothing to decide shows nothing; a tap on Review says so.
+    private boolean askedByTap;
     private void showControlDecision(SessionControl.Decision decision){
-        if(decision==null){new AlertDialog.Builder(this).setTitle("No control request").setMessage("The viewer must request control first using a compatible app. Viewing alone never enables input.").setPositiveButton("OK",null).show();return;}
+        boolean byTap=askedByTap;askedByTap=false;
+        if(decision==null){if(byTap)new AlertDialog.Builder(this).setTitle("No control request").setMessage("The viewer must request control first using a compatible app. Viewing alone never enables input.").setPositiveButton("OK",null).show();return;}
         String session=decision.id;
         boolean allowed=decision.wasAllowed;
+        String who=HostSessionService.viewing();if(who==null||who.isEmpty())who="The viewer";
         // Pause before showing host controls: remote gestures must not dismiss
         // or operate the dialog that manages their own authority.
         AlertDialog dialog=new AlertDialog.Builder(this)
-            .setTitle(allowed?"Revoke remote control?":"Allow remote control?")
-            .setMessage(allowed?"Remote control is paused while this dialog is open. Revoke it or choose Keep control to resume. Screen viewing continues.":"Let this viewer tap and scroll on this phone for this session. Android Accessibility must also be enabled. Viewing continues if you decline. Approval ends when the session ends; you can revoke it here at any time.")
-            .setPositiveButton(allowed?"Revoke control":"Allow control",(d,w)->HostSessionService.answerControl(session,!allowed))
+            .setTitle(allowed?"Revoke remote control?":who+" wants to control your screen")
+            .setMessage(allowed?"Remote control is paused while this dialog is open. Revoke it or choose Keep control to resume. Screen viewing continues.":who+" will be able to tap and type on this phone for this session. You can stop at any time. Viewing continues if you decline.")
+            .setPositiveButton(allowed?"Revoke control":"Allow control",(d,w)->{
+                boolean on=HostSessionService.answerControl(session,!allowed);
+                // Android's Accessibility setting is asked about only now, when control is allowed and it is off.
+                if(!allowed&&!on&&MnetAccessibilityService.instance()==null)showAccessibilityDisclosure();
+            })
             .setNegativeButton(allowed?"Keep control":"View only",(d,w)->{
                 HostSessionService.answerControl(session,allowed);
             })
@@ -338,11 +381,19 @@ public class HostingActivity extends Activity {
         AppUi.sheetDialog(dialog,allowed?AppUi.DANGER_BUTTON:AppUi.PRIMARY);
         dialog.setOnCancelListener(d->HostSessionService.answerControl(session,false));
         dialog.setCanceledOnTouchOutside(false);
+        // Nothing drawn over the question can tap its answers.
+        dialog.getWindow().getDecorView().setFilterTouchesWhenObscured(true);
+        for(int which:new int[]{AlertDialog.BUTTON_POSITIVE,AlertDialog.BUTTON_NEGATIVE}){Button b=dialog.getButton(which);if(b!=null)b.setFilterTouchesWhenObscured(true);}
+        if(controlQuestion!=null&&controlQuestion.isShowing())controlQuestion.dismiss();
+        controlQuestion=dialog;controlDecision=session;
+        watchControlQuestion(dialog,session);
     }
 
+    private AlertDialog accessibilityQuestion;
     // Separate, just-in-time consent for gesture access. Declining leaves VPN,
     // viewing and screen-sharing flows available; it never opens Settings.
     void showAccessibilityDisclosure() {
+        if (accessibilityQuestion != null && accessibilityQuestion.isShowing()) return;
         AlertDialog disclosure = new AlertDialog.Builder(this)
                 .setTitle("Remote-control accessibility access")
                 .setMessage("Mnet uses Android Accessibility to let a connected viewer you approve " +
@@ -365,6 +416,7 @@ public class HostingActivity extends Activity {
                 .setNegativeButton("Not now", (d, w) -> { })
                 .show();
         AppUi.sheetDialog(disclosure, AppUi.PRIMARY);
+        accessibilityQuestion = disclosure;
     }
 
     @Override
@@ -422,6 +474,7 @@ public class HostingActivity extends Activity {
         f.addAction(HostSessionService.ACTION_LOG);
         f.addAction(HostSessionService.ACTION_STATE);
         f.addAction(HostSessionService.ACTION_ASK);
+        f.addAction(HostSessionService.ACTION_CONTROL_ASK);
         VpnPlatform.registerPrivateReceiver(this, receiver, f);
         HostSessionService.pageInFront(true);
         starting = false;
@@ -429,6 +482,8 @@ public class HostingActivity extends Activity {
         showLog(false);
         String[] missed = HostSessionService.pendingSessionRequest();
         if (missed != null) showSessionRequest(missed[0], missed[1]);
+        // A request for control that came while the page was away, for example from its notification.
+        else if (HostSessionService.controlAsked() && (controlQuestion == null || !controlQuestion.isShowing())) showControlConsent();
     }
 
     @Override

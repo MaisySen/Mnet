@@ -340,6 +340,55 @@ public class MultiesFlowTest {
  private static String peer(String name,String label,String owner,String ownerName,boolean online,long lastSeen,String ip){
   return "{\"name\":\""+name+"\",\"device_name\":\""+label+"\",\"owner_id\":\""+owner+"\",\"owner_name\":\""+ownerName+"\",\"online\":"+online+",\"last_seen_ms\":"+lastSeen+",\"ipv4\":\""+ip+"\",\"platform\":\"windows\"}";
  }
+ private static String phone(String name,String label,String owner,String ownerName,boolean online,String ip){
+  return "{\"name\":\""+name+"\",\"device_name\":\""+label+"\",\"owner_id\":\""+owner+"\",\"owner_name\":\""+ownerName+"\",\"online\":"+online+",\"ipv4\":\""+ip+"\",\"platform\":\"android\"}";
+ }
+ private static String unknownKind(String name,String label,String owner,String ownerName,String ip){
+  return "{\"name\":\""+name+"\",\"device_name\":\""+label+"\",\"owner_id\":\""+owner+"\",\"owner_name\":\""+ownerName+"\",\"online\":true,\"ipv4\":\""+ip+"\"}";
+ }
+ private String shapeOf(String label){
+  for(android.view.View v:all(rowOf(label)))if(v instanceof android.widget.ImageView&&v.getTag()!=null)return String.valueOf(v.getTag());
+  return null;
+ }
+ // An Android device draws a phone, a computer a laptop, an unknown platform a neutral device.
+ @Test public void eachRowDrawsTheDevicesKind()throws Exception{
+  multiesHome();
+  up(phone("sams-phone","Sam's phone","u-sam","Sam",true,"100.64.0.5"),
+     peer("bidurs-laptop","Bidur's laptop","u-me","Bidur",true,0,"100.64.0.3"),
+     unknownKind("desk","Reception desk","u-ali","Ali","100.64.0.6"));
+  assertEquals("phone",shapeOf("Sam's phone"));
+  assertEquals("laptop",shapeOf("Bidur's laptop"));
+  assertEquals("device",shapeOf("Reception desk"));
+  assertEquals("phone",shapeOf("Fixture Phone"));
+ }
+ // While Mnet waits (paused, a map that ran out) or is offline, nobody's state is
+ // known: rows say "Status unavailable", never Online, and View screen says why it is off.
+ @Test public void rowsSayStatusUnavailableWhileMnetCannotKnow()throws Exception{
+  multiesHome();
+  up(peer("sams-laptop","Sam's laptop","u-sam","Sam",true,0,"100.64.0.5"));
+  assertEquals(java.util.Arrays.asList("Team","Sam","Sam's laptop|Online"),rows(R.id.team_devices));
+  statusJson("{\"status\":\"up\",\"paused\":true}");
+  assertEquals(java.util.Arrays.asList("Team","Sam","Sam's laptop|Status unavailable"),rows(R.id.team_devices));
+  assertFalse("a paused page still says Online",shownText(activity).contains("Online"));
+  rowOf("Sam's laptop").performClick();idle();
+  android.app.Dialog sheet=sheet();
+  android.widget.Button view=sheet.findViewById(R.id.sheet_view_button);
+  assertFalse("View screen is offered while Mnet cannot reach anyone",view.isEnabled());
+  TextView why=sheet.findViewById(R.id.sheet_view_reason);
+  assertTrue(visible(why));assertEquals("Mnet is checking with Multies. Try again in a moment.",why.getText().toString());
+  sheet.dismiss();
+  // The next good status brings the state back.
+  up(peer("sams-laptop","Sam's laptop","u-sam","Sam",true,0,"100.64.0.5"));
+  assertEquals(java.util.Arrays.asList("Team","Sam","Sam's laptop|Online"),rows(R.id.team_devices));
+  // Offline: the same, with its own reason.
+  Connection.forced=false;up(peer("sams-laptop","Sam's laptop","u-sam","Sam",true,0,"100.64.0.5"));
+  assertEquals(java.util.Arrays.asList("Team","Sam","Sam's laptop|Status unavailable"),rows(R.id.team_devices));
+  rowOf("Sam's laptop").performClick();idle();
+  sheet=sheet();
+  assertFalse(((android.widget.Button)sheet.findViewById(R.id.sheet_view_button)).isEnabled());
+  assertEquals("You're offline. Mnet will reconnect by itself.",((TextView)sheet.findViewById(R.id.sheet_view_reason)).getText().toString());
+  Connection.forced=true;
+ }
  private void up(String... peers)throws Exception{
   statusJson("{\"status\":\"up\",\"ipv4\":\"100.64.0.2\",\"workspace_name\":\"Fintex\",\"self\":{\"owner_id\":\"u-me\",\"owner_name\":\"Bidur\"},\"peers\":["+String.join(",",peers)+"]}");
  }

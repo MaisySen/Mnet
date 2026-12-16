@@ -47,6 +47,10 @@ public class MainActivityTest {
  }
  private String everyViewText(){StringBuilder all=new StringBuilder();collectText(activity.findViewById(android.R.id.content),all);return all.toString();}
  private String joinName(){return DeviceName.fit(android.os.Build.MODEL);}
+ // Invite and manual setup read the same explanation page as a Multies join before Android's prompt.
+ private void explaining(){assertEquals("the explanation is not shown",MainActivity.EXPLAIN,activity.mode());assertTrue(visible(activity.findViewById(R.id.explain_text)));}
+ private void agreeOnThePage(){activity.findViewById(R.id.explain_continue_button).performClick();idle();}
+ private void notNowOnThePage(){activity.findViewById(R.id.explain_not_now_button).performClick();idle();}
  private void acceptDisclosure(){activity.getSharedPreferences("mnet",0).edit().putBoolean(MnetVpnService.VPN_DISCLOSURE_KEY,true).commit();}
  private void recreate(){controller.recreate();activity=controller.get();idle();}
  private void restart(){controller.pause().stop().destroy();controller=Robolectric.buildActivity(MainActivity.class).create().start().resume();activity=controller.get();idle();}
@@ -141,11 +145,11 @@ public class MainActivityTest {
   assertEquals(SUMMARY,inviteField().getText().toString());assertFalse(everyViewText().contains("mnet_"));
   android.os.Bundle whileAsking=new android.os.Bundle();controller.saveInstanceState(whileAsking);
   click(restored,android.app.AlertDialog.BUTTON_POSITIVE);
-  assertEquals("VPN data disclosure",title(latestDialog()));
+  explaining();
   assertFalse("the key was written to the saved state",savedState(controller).contains("mnet_"));
-  // The join waits in memory across a rotation, and the person's Agree saves it.
-  recreate();assertEquals("VPN data disclosure",title(latestDialog()));
-  click(latestDialog(),android.app.AlertDialog.BUTTON_POSITIVE);
+  // The join waits in memory across a rotation, and the person's Continue saves it.
+  recreate();explaining();
+  agreeOnThePage();
   assertEquals(KEY,activity.getSharedPreferences("mnet",0).getString("authkey",null));
  }
  @Test public void aLinkPastedIntoTheFieldIsShownAsASummaryAndEditingItLetsItGo()throws Exception{
@@ -184,12 +188,12 @@ public class MainActivityTest {
  @Test public void joinContinuesThroughTheDisclosureAndAndroidsVpnPrompt()throws Exception{
   android.app.AlertDialog asked=continueWith(LINK);
   click(asked,android.app.AlertDialog.BUTTON_POSITIVE);
-  android.app.AlertDialog disclosure=latestDialog();assertNotSame(asked,disclosure);assertFalse(asked.isShowing());
-  assertEquals("VPN data disclosure",title(disclosure));
+  assertFalse(asked.isShowing());
+  explaining();
   nothingSavedOrStarted();
-  assertFalse(everythingOnScreen(activity,disclosure).contains("mnet_"));
+  assertFalse(everythingOnScreen(activity,null).contains("mnet_"));
   assertEquals("the link, with its key, was left in the field","",inviteField().getText().toString());
-  click(disclosure,android.app.AlertDialog.BUTTON_POSITIVE);
+  agreeOnThePage();
   SharedPreferences prefs=activity.getSharedPreferences("mnet",0);
   assertEquals("https://control.example.com",prefs.getString("server",null));assertEquals("home",prefs.getString("network",null));
   assertEquals(KEY,prefs.getString("authkey",null));assertEquals(joinName(),prefs.getString("name",null));assertEquals("",prefs.getString("exitnode",null));
@@ -204,8 +208,8 @@ public class MainActivityTest {
  }
  @Test public void decliningTheDisclosureAfterJoinLeavesNothingSaved()throws Exception{
   click(continueWith(LINK),android.app.AlertDialog.BUTTON_POSITIVE);
-  android.app.AlertDialog disclosure=latestDialog();assertEquals("VPN data disclosure",title(disclosure));
-  click(disclosure,android.app.AlertDialog.BUTTON_NEGATIVE);
+  explaining();
+  notNowOnThePage();
   nothingSavedOrStarted();assertEquals(MainActivity.WELCOME,activity.mode());
   assertFalse(everythingOnScreen(activity,null).contains("mnet_"));
  }
@@ -314,7 +318,7 @@ public class MainActivityTest {
   activity.findViewById(R.id.invite_continue_button).performClick();idle();
   recreate();
   click(latestDialog(),android.app.AlertDialog.BUTTON_POSITIVE);
-  assertEquals("VPN data disclosure",title(latestDialog()));
+  explaining();
  }
  // Any app or web page can open the page with a link. All a link can do is ask.
  @Test public void inviteOpenedFromALinkGoesStraightToTheQuestionAndNeverJoinsByItself()throws Exception{
@@ -393,11 +397,11 @@ public class MainActivityTest {
  @Test public void manualDetailsFromSettingsAreSavedOnlyAfterTheDisclosure()throws Exception{
   PendingJoin.hand(new PendingJoin("https://control.example.com","home","fixture-manual-key","maisys-phone"));
   controller.newIntent(new Intent(activity,MainActivity.class).setAction(MainActivity.ACTION_MANUAL_JOIN));idle();
-  android.app.AlertDialog disclosure=latestDialog();assertEquals("VPN data disclosure",title(disclosure));
+  explaining();
   nothingSavedOrStarted();
   assertFalse("the key reached the saved state",savedState(controller).contains("fixture-manual-key"));
   assertNull("the details were handed over twice",PendingJoin.take());
-  click(disclosure,android.app.AlertDialog.BUTTON_POSITIVE);
+  agreeOnThePage();
   SharedPreferences prefs=activity.getSharedPreferences("mnet",0);
   assertEquals("home",prefs.getString("network",null));assertEquals("fixture-manual-key",prefs.getString("authkey",null));assertEquals("maisys-phone",prefs.getString("name",null));
   assertNotNull(Shadows.shadowOf(activity).getNextStartedActivityForResult());
@@ -446,7 +450,7 @@ public class MainActivityTest {
   Shadows.shadowOf(RuntimeEnvironment.getApplication()).checkActivities(true);
   try{
    click(continueWith(LINK),android.app.AlertDialog.BUTTON_POSITIVE);
-   click(latestDialog(),android.app.AlertDialog.BUTTON_POSITIVE);
+   explaining();agreeOnThePage();
    assertNull(Shadows.shadowOf(activity).getNextStartedService());
    assertEquals(MainActivity.PERMISSION,activity.mode());
    assertTrue(text("problemText"),text("problemText").contains("VPN permission screen"));

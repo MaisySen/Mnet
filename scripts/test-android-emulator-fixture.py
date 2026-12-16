@@ -214,7 +214,7 @@ class Guards(unittest.TestCase):
         self.assertIn('screen-control-revoke',test)
         self.assertIn('!control.allowed()',host)
         self.assertIn('control.end()',host)
-        self.assertIn('captureSettledDialog("Allow remote control?"',test)
+        self.assertIn('captureSettledDialog("wants to control your screen"',test)
         self.assertIn('captureSettledDialog("Revoke remote control?"',test)
         self.assertIn('input remained active in host controls',test)
     def test_fixtures_click_labels_the_app_really_has(self):
@@ -257,7 +257,7 @@ class Guards(unittest.TestCase):
         self.assertIn('previous.sameAs(sample)', fixture)
         self.assertIn('equalFrames >= 3', fixture)
         self.assertIn('captureSettledDialog("Privacy and support"', fixture)
-        self.assertIn('captureSettledDialog("VPN data disclosure"', fixture)
+        self.assertIn('captureSettledDialog("One last step"', fixture)
         self.assertIn("'window_animation_scale', 'transition_animation_scale', 'animator_duration_scale'", runner)
         app = (ROOT / 'android/app/src/main/java/au/fintex/mnet/MainActivity.java').read_text()
         self.assertNotIn('animation_scale', app)
