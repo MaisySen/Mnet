@@ -63,12 +63,13 @@ public class ViewerActivity extends Activity {
         String named = getIntent().getStringExtra("peer_name");
         if (named != null && named.matches("[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")) peerLabel = named;
         else peerLabel = peerIp;
-        // The device by the name the list shows. Without one, its name from the
-        // connection's list, and never a bare address.
+        // The device by the name the list shows, else its name from the
+        // connection's list. Only a device reached by its typed address is
+        // named by that address.
         boolean fromList = named != null && peerLabel.equals(named);
         String device = getIntent().getStringExtra(EXTRA_DEVICE);
         String listed = fromList ? People.device(named) : "";
-        deviceLabel = plain(device) ? device.trim() : plain(listed) ? listed.trim() : "Remote device";
+        deviceLabel = plain(device) ? device.trim() : plain(listed) ? listed.trim() : peerLabel;
         // The person: their name from the list, else the device's.
         String owner = getIntent().getStringExtra(EXTRA_OWNER);
         String known = fromList ? People.name(named) : "";
@@ -446,7 +447,7 @@ public class ViewerActivity extends Activity {
         if (userClosed || isFinishing()) return;
         ViewerGate.Ticket attempt = viewers.begin();
         if (attempt == null) return;
-        sessionStatus.setText(answered ? "Reconnecting…" : asking());
+        sessionStatus.setText(answered ? "Reconnecting\u2026" : asking());
         emptyScreen.setVisibility(android.view.View.VISIBLE);
         emptyScreen.setText("Waiting for a screen\nThe host may need to approve viewing.");
         if (!answered) {

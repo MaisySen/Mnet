@@ -54,7 +54,7 @@ unzip -q -o "$AAR" -d "$OUT/aar"
 # App Java plus the gomobile bindings. javac reads the source list itself, so
 # its paths are relative to where it runs: on Windows it cannot open /c/... paths.
 (cd "$ROOT" && find android/app/src/main/java android/out/gen -name '*.java') > "$OUT/sources.txt"
-(cd "$ROOT" && javac -source 11 -target 11 \
+(cd "$ROOT" && javac -encoding UTF-8 -source 11 -target 11 \
     -cp "$AJAR:$OUT/aar/classes.jar" \
     -d "$OUT/classes" \
     @android/out/sources.txt)

@@ -138,7 +138,10 @@ public class HostingActivity extends Activity {
         ViewGroup bar = (ViewGroup) yes.getParent();
         android.view.View buttons = bar.getParent() instanceof android.view.View ? (android.view.View) bar.getParent() : bar;
         if (body.getLayoutParams() != null) body.getLayoutParams().height = ViewGroup.LayoutParams.MATCH_PARENT;
-        buttons.setMinimumHeight(AppUi.dp(this, 84));
+        // The answers' full height, as they lay out across the screen.
+        bar.measure(android.view.View.MeasureSpec.makeMeasureSpec(getResources().getDisplayMetrics().widthPixels, android.view.View.MeasureSpec.AT_MOST),
+                android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED));
+        buttons.setMinimumHeight(Math.max(AppUi.dp(this, 84), bar.getMeasuredHeight() + buttons.getPaddingTop() + buttons.getPaddingBottom()));
         if (holder.getLayoutParams() instanceof android.widget.FrameLayout.LayoutParams) {
             ((android.widget.FrameLayout.LayoutParams) holder.getLayoutParams()).gravity = android.view.Gravity.CENTER_VERTICAL;
         }

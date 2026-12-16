@@ -533,7 +533,7 @@ public class MainActivity extends Activity {
         statusButton = AppUi.button(statusCard, "", AppUi.SECONDARY);
         statusButton.setId(R.id.status_button);
         statusButton.setOnClickListener(v -> onStatusButton());
-        refreshNote = AppUi.text(homeCard, "Refreshing…", 13, AppUi.MUTED, false);
+        refreshNote = AppUi.text(homeCard, "Refreshing\u2026", 13, AppUi.MUTED, false);
         refreshNote.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
         refreshNote.setVisibility(View.GONE);
 
@@ -712,7 +712,7 @@ public class MainActivity extends Activity {
                 break;
             case LEAVING:
                 AppUi.dotColor(statusDot, AppUi.offlineGrey());
-                say(statusTitle, "Leaving…");
+                say(statusTitle, "Leaving\u2026");
                 say(statusHint, "Removing this phone from " + workspaceName() + ". This can take a few seconds.");
                 show(statusCard, true);
                 show(statusButton, false);
@@ -766,7 +766,7 @@ public class MainActivity extends Activity {
         show(invitePanel, inviteFirst || inviteOpen);
         say(inviteIntro, inviteFirst ? "Paste the invite link you were sent." : "Paste the link an admin sent you.");
         // With the invite open, Multies is the other way in, not the main button.
-        boolean quiet = inviteOpen && !problem;
+        boolean quiet = inviteOpen;
         if (quiet != multiesQuiet) {
             multiesQuiet = quiet;
             AppUi.style(continueMultiesButton, quiet ? AppUi.SECONDARY : AppUi.PRIMARY);
@@ -774,6 +774,9 @@ public class MainActivity extends Activity {
         continueMultiesButton.setEnabled(!busy);
         welcomeRetry.setEnabled(!busy);
         say(welcomeNote, problem ? note : "");
+        // A state is one short sentence, shown large. A longer explanation reads better smaller.
+        float noteSize = problem && note.length() > 70 ? 18 : 22;
+        if (welcomeNote.getTextSize() != noteSize * getResources().getDisplayMetrics().scaledDensity) welcomeNote.setTextSize(noteSize);
         say(welcomeBusy, busy ? busyNote : "");
         show(welcomeBusy, busy);
         show(welcomeRetry, problem && noteAction != RETRY_NONE && noteAction != RETRY_SIGN_IN);
@@ -843,12 +846,12 @@ public class MainActivity extends Activity {
         }
         signInWanted = true;
         // The control server may be asleep and take a minute to wake. That is not a problem to show.
-        setBusy(true, "Connecting…");
+        setBusy(true, "Connecting\u2026");
         if (config != CONFIG_ASKING) askConfig();
     }
 
     private void openMulties() {
-        setBusy(true, "Connecting…");
+        setBusy(true, "Connecting\u2026");
         String dir = MultiesClient.stateDir(this), control = MultiesClient.control(this), url = multiesUrl, label = MultiesClient.deviceLabel(this);
         MultiesClient.run(() -> mobile.Mobile.multiesBeginSignIn(dir, control, url, label), (link, kind, sentence) -> {
             if (isFinishing() || isDestroyed()) return;
@@ -887,13 +890,13 @@ public class MainActivity extends Activity {
         if (mode() != WELCOME) return;
         note = null;
         noteAction = RETRY_NONE;
-        setBusy(true, "Connecting…");
+        setBusy(true, "Connecting\u2026");
         String dir = MultiesClient.stateDir(this);
         MultiesClient.run(() -> mobile.Mobile.multiesCompleteSignIn(dir, link), this::onEnrolled);
     }
 
     private void finishSignInAgain() {
-        setBusy(true, "Connecting…");
+        setBusy(true, "Connecting\u2026");
         String dir = MultiesClient.stateDir(this);
         MultiesClient.run(() -> {
             if (!mobile.Mobile.multiesPendingSignIn(dir)) throw new Exception("no-attempt");
@@ -1012,7 +1015,7 @@ public class MainActivity extends Activity {
         addLink = link;
         note = null;
         noteAction = RETRY_NONE;
-        setBusy(true, "Connecting…");
+        setBusy(true, "Connecting\u2026");
         String dir = MultiesClient.stateDir(this), control = MultiesClient.control(this), label = MultiesClient.deviceLabel(this);
         MultiesClient.run(() -> mobile.Mobile.multiesAddDevice(dir, control, link, label), this::onEnrolled);
     }
@@ -1341,17 +1344,17 @@ public class MainActivity extends Activity {
         int dot, icon = R.drawable.ic_info;
         if (!online) {
             dot = AppUi.offlineGrey();
-            title = "Offline · " + ws;
+            title = "Offline \u00b7 " + ws;
             hint = OFFLINE;
             icon = R.drawable.ic_wifi_off;
         } else if (paused) {
             dot = AppUi.WARNING;
-            title = "Connecting…";
+            title = "Connecting\u2026";
             hint = CHECKING;
             icon = R.drawable.ic_cloud_off;
         } else if (up) {
             dot = AppUi.SUCCESS_DOT;
-            title = "Connected · " + ws;
+            title = "Connected \u00b7 " + ws;
             if (alwaysOn) hint = "Android Settings controls this always-on connection.";
         } else if ("waiting-approval".equals(state)) {
             dot = AppUi.WARNING;
@@ -1369,7 +1372,7 @@ public class MainActivity extends Activity {
             button = "Try again";
         } else if (starting || connected || awaitingService || MnetVpnService.alive() || lastJson == null) {
             dot = AppUi.WARNING;
-            title = "Connecting…";
+            title = "Connecting\u2026";
         } else {
             // Stopped without a reason, for example by Android. Nothing is running.
             dot = AppUi.offlineGrey();
@@ -1491,7 +1494,7 @@ public class MainActivity extends Activity {
     }
 
     private void addSelfRow(JSONObject st, String label, boolean up) {
-        AppUi.Row r = AppUi.listRow(myRows, R.drawable.ic_phone, label, up ? "This phone" : "This phone · not connected", true);
+        AppUi.Row r = AppUi.listRow(myRows, R.drawable.ic_phone, label, up ? "This phone" : "This phone \u00b7 not connected", true);
         r.view.setTag(ROW_TAG);
         r.dot.setVisibility(up ? View.VISIBLE : View.GONE);
         AppUi.dotColor(r.dot, AppUi.SUCCESS_DOT);
@@ -1573,7 +1576,7 @@ public class MainActivity extends Activity {
         String kind = TeamList.kind(d.platform);
         String who = mine ? "This phone" : !d.ownerName.isEmpty() ? d.ownerName : kind;
         String seenText = TeamList.seen(d, System.currentTimeMillis());
-        sub.setText(who.isEmpty() ? seenText : who + " · " + seenText);
+        sub.setText(who.isEmpty() ? seenText : who + " \u00b7 " + seenText);
         sub.setTextSize(15);
         sub.setTextColor(AppUi.MUTED);
         subLine.addView(sub, new LinearLayout.LayoutParams(0, -2, 1));

@@ -127,12 +127,13 @@ public class ViewerActivityTest {
    ImageView screen=(ImageView)field(activity,"screen");android.graphics.Rect bounds=new android.graphics.Rect();screen.getDrawingRect(bounds);root.offsetDescendantRectToMyCoords(screen,bounds);
    // Branding can move the picture below the fold. Scroll the real nested
    // viewport to its center before dispatching a user tap, never tap a footer.
-   android.widget.ScrollView viewport=(android.widget.ScrollView)root.getChildAt(0);
+   // The slim bar sits above the scrolling page; the page is the shell's ScrollView.
+   android.widget.ScrollView viewport=null;for(int i=0;i<root.getChildCount();i++)if(root.getChildAt(i) instanceof android.widget.ScrollView)viewport=(android.widget.ScrollView)root.getChildAt(i);
    viewport.scrollBy(0,Math.max(0,Math.round(bounds.exactCenterY()-viewport.getHeight()/2f)));
    Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
    screen.getDrawingRect(bounds);root.offsetDescendantRectToMyCoords(screen,bounds);
    float x=bounds.exactCenterX(),y=bounds.exactCenterY();
-   assertTrue("remote tap target must be visible inside scroll viewport",y>0&&y<viewport.getHeight());
+   assertTrue("remote tap target must be visible inside scroll viewport",y>viewport.getTop()&&y<viewport.getBottom());
    int beforeScroll=viewport.getScrollY();
    long now=android.os.SystemClock.uptimeMillis();
    for(int action:new int[]{MotionEvent.ACTION_DOWN,MotionEvent.ACTION_UP}){MotionEvent event=MotionEvent.obtain(now,now+10,action,x,y,0);root.dispatchTouchEvent(event);event.recycle();}
