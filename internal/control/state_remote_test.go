@@ -88,7 +88,7 @@ func (f *remoteFixture) stored(t *testing.T) (storeData, fakeStateRow) {
 	if row.data == "" {
 		t.Fatal("nothing stored")
 	}
-	env, _, err := openState(stateKeys{current: mustStateKey(t, f.key)}, fixtureScope, row.data)
+	env, _, err := openState(stateKeys{current: mustStateKey(t, f.key)}, fixtureScope, row.data, row.generation)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +327,7 @@ func TestRemotePreviousKeyReadsAndTheNextWriteUsesTheCurrentKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	row := fake.state.headRow(fixtureScope)
-	if _, _, err := openState(stateKeys{current: mustStateKey(t, current)}, fixtureScope, row.data); err != nil {
+	if _, _, err := openState(stateKeys{current: mustStateKey(t, current)}, fixtureScope, row.data, row.generation); err != nil {
 		t.Fatalf("the write after rotation is not readable with the current key alone: %v", err)
 	}
 	// Without the previous key the old blob is named as a key mismatch.

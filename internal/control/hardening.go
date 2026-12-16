@@ -72,6 +72,30 @@ func (l *ipLimiters) allow(ip string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
+	bkt := l.bucketLocked(ip, now)
+	return bkt != nil && bkt.lim.AllowN(now, 1)
+}
+
+// reserve takes one token for ip at now when one is there, and returns how
+// to give it back, for a caller that may still refuse for another reason.
+func (l *ipLimiters) reserve(ip string, now time.Time) (giveBack func(), ok bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	bkt := l.bucketLocked(ip, now)
+	if bkt == nil {
+		return nil, false
+	}
+	r := bkt.lim.ReserveN(now, 1)
+	if !r.OK() || r.DelayFrom(now) > 0 {
+		r.CancelAt(now)
+		return nil, false
+	}
+	return func() { r.CancelAt(now) }, true
+}
+
+// bucketLocked finds or makes ip's bucket, or returns nil when the table
+// is full. Caller holds mu.
+func (l *ipLimiters) bucketLocked(ip string, now time.Time) *ipBucket {
 	if !now.Before(l.nextSweep) {
 		for ip, bkt := range l.m {
 			if now.Sub(bkt.last) > time.Hour {
@@ -89,13 +113,13 @@ func (l *ipLimiters) allow(ip string) bool {
 			limit = maxIPBuckets
 		}
 		if len(l.m) >= limit {
-			return false
+			return nil
 		}
 		bkt = &ipBucket{lim: rate.NewLimiter(l.r, l.b)}
 		l.m[ip] = bkt
 	}
 	bkt.last = now
-	return bkt.lim.AllowN(now, 1)
+	return bkt
 }
 
 // limit wraps h with a 429 when the client IP exceeds the bucket.

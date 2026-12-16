@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -45,7 +46,7 @@ func main() {
 		// No environment default here: usage output prints defaults.
 		multiesSecret = flag.String("multies-secret", "", "service secret shared with Multies (or MNET_MULTIES_SECRET, preferred so it stays out of the process list); needs -multies-url too")
 		stateStore    = flag.String("state-store", envOr("MNET_STATE_STORE", "file"), "where the registry is kept: file (the -data file) or multies (sealed with MNET_STATE_KEY and stored by Multies, for hosts without a lasting disk; needs -multies-url and the service secret) (or MNET_STATE_STORE)")
-		stateScope    = flag.String("state-scope", os.Getenv("MNET_STATE_SCOPE"), "name of this deployment's state in Multies (or MNET_STATE_SCOPE); defaults to the host of -base-url")
+		stateScope    = flag.String("state-scope", os.Getenv("MNET_STATE_SCOPE"), "name of this deployment's state in Multies, required with -state-store multies, for example the control server's host name (or MNET_STATE_SCOPE)")
 	)
 	flag.Parse()
 	if *multiesSecret == "" {
@@ -80,6 +81,12 @@ func main() {
 	var store *control.Store
 	switch strings.TrimSpace(*stateStore) {
 	case "file":
+		// Devices that join through Multies live only in the registry: with
+		// the state file on a public server they are lost with the file at
+		// the next restart. The state file is for a server on this machine.
+		if strings.TrimSpace(*multiesURL) != "" && !onThisMachine(publicBase) {
+			log.Fatalf("multies: joining through Multies on a public server needs -state-store multies; the state file is allowed only when -base-url is on this machine. Not starting")
+		}
 		store, err = control.Open(*data)
 		if err != nil {
 			log.Fatalf("open store: %v", err)
@@ -87,13 +94,17 @@ func main() {
 	case "multies":
 		remote = true
 		scope := strings.TrimSpace(*stateScope)
-		if scope == "" {
-			scope = defaultStateScope(publicBase)
+		var accept int64
+		if v := strings.TrimSpace(os.Getenv("MNET_STATE_ACCEPT_GENERATION")); v != "" {
+			if accept, err = strconv.ParseInt(v, 10, 64); err != nil || accept < 1 {
+				log.Fatalf("state: MNET_STATE_ACCEPT_GENERATION must be the generation number sealed in the restored state, 1 or more; not starting")
+			}
 		}
 		store, err = control.NewRemoteStore(*data, control.RemoteStateOptions{
 			MultiesURL: strings.TrimSpace(*multiesURL), MultiesSecret: *multiesSecret, Scope: scope,
 			Key: os.Getenv("MNET_STATE_KEY"), PreviousKey: os.Getenv("MNET_STATE_KEY_PREVIOUS"),
 			DefaultNetwork: *defNet, InitForce: os.Getenv("MNET_STATE_INIT_FORCE") == "1",
+			AcceptGeneration: accept,
 		})
 		if err != nil {
 			log.Fatalf("state: %v; not starting", err)
@@ -259,13 +270,19 @@ func envOr(name, fallback string) string {
 	return fallback
 }
 
-// defaultStateScope is the lower-cased host of the public base URL.
-func defaultStateScope(publicBase string) string {
+// onThisMachine reports whether the public base URL names this machine:
+// localhost or a loopback address.
+func onThisMachine(publicBase string) bool {
 	u, err := url.Parse(publicBase)
 	if err != nil {
-		return ""
+		return false
 	}
-	return strings.ToLower(u.Hostname())
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // shutdownGrace is how long requests in flight get to finish after SIGTERM.

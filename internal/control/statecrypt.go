@@ -6,8 +6,11 @@ package control
 //
 // Blob: "MNS1", the 8-byte key id (the first 8 bytes of SHA-256 of the key),
 // a 12-byte random nonce, then AES-256-GCM ciphertext and tag. Associated
-// data: "mnet-state-v1|" and the scope. Plaintext: gzip of the compact JSON
-// envelope. On the wire it is base64url without padding.
+// data: "mnet-state-v2|", the scope, "|" and the generation the blob is
+// stored as, so a blob opens only as the generation it was written for: an
+// old blob stored again as a newer generation does not open. Plaintext:
+// gzip of the compact JSON envelope, whose generation must match too. On
+// the wire it is base64url without padding.
 
 import (
 	"bytes"
@@ -21,11 +24,12 @@ import (
 	"errors"
 	"io"
 	"regexp"
+	"strconv"
 )
 
 const (
 	stateBlobMagic = "MNS1"
-	stateADPrefix  = "mnet-state-v1|"
+	stateADPrefix  = "mnet-state-v2|"
 	// stateMaxChars is the longest blob Multies accepts, in characters of
 	// its base64url form. A larger one is never sent.
 	stateMaxChars = 900_000
@@ -105,9 +109,12 @@ type stateEnvelope struct {
 	Data       json.RawMessage `json:"data"`
 }
 
-func stateAD(scope string) []byte { return []byte(stateADPrefix + scope) }
+func stateAD(scope string, generation int64) []byte {
+	return []byte(stateADPrefix + scope + "|" + strconv.FormatInt(generation, 10))
+}
 
-// sealState returns the blob text for env, sealed with key for scope.
+// sealState returns the blob text for env, sealed with key for scope and
+// for the generation env names.
 func sealState(key *stateKey, scope string, env stateEnvelope) (string, error) {
 	if key == nil {
 		return "", errors.New("no state key")
@@ -133,14 +140,15 @@ func sealState(key *stateKey, scope string, env stateEnvelope) (string, error) {
 		return "", err
 	}
 	blob = append(blob, nonce...)
-	blob = key.aead.Seal(blob, nonce, packed.Bytes(), stateAD(scope))
+	blob = key.aead.Seal(blob, nonce, packed.Bytes(), stateAD(scope, env.Generation))
 	return base64.RawURLEncoding.EncodeToString(blob), nil
 }
 
-// openState opens a blob for scope with the current key or the previous
-// one, and reports whether it took the previous one. A key id that matches
-// neither is errStateKeyMismatch; anything else wrong is errStateUnreadable.
-func openState(keys stateKeys, scope, text string) (stateEnvelope, bool, error) {
+// openState opens a blob for scope stored as generation, with the current
+// key or the previous one, and reports whether it took the previous one. A
+// key id that matches neither is errStateKeyMismatch; anything else wrong,
+// a blob sealed for another generation included, is errStateUnreadable.
+func openState(keys stateKeys, scope, text string, generation int64) (stateEnvelope, bool, error) {
 	var env stateEnvelope
 	blob, err := base64.RawURLEncoding.Strict().DecodeString(text)
 	head := len(stateBlobMagic) + stateKeyIDLen + stateNonceLen
@@ -156,7 +164,7 @@ func openState(keys stateKeys, scope, text string) (stateEnvelope, bool, error) 
 		}
 	}
 	nonce := blob[len(stateBlobMagic)+stateKeyIDLen : head]
-	packed, err := key.aead.Open(nil, nonce, blob[head:], stateAD(scope))
+	packed, err := key.aead.Open(nil, nonce, blob[head:], stateAD(scope, generation))
 	if err != nil {
 		return env, false, errStateUnreadable
 	}
@@ -173,7 +181,7 @@ func openState(keys stateKeys, scope, text string) (stateEnvelope, bool, error) 
 	if err = dec.Decode(&env); err != nil || dec.More() {
 		return stateEnvelope{}, false, errStateUnreadable
 	}
-	if env.V != 1 || env.Scope != scope || env.Generation < 0 || len(bytes.TrimSpace(env.Data)) == 0 || bytes.TrimSpace(env.Data)[0] != '{' {
+	if env.V != 1 || env.Scope != scope || env.Generation != generation || len(bytes.TrimSpace(env.Data)) == 0 || bytes.TrimSpace(env.Data)[0] != '{' {
 		return stateEnvelope{}, false, errStateUnreadable
 	}
 	return env, previous, nil

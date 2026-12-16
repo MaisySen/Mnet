@@ -24,6 +24,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/time/rate"
+
 	"fintex.au/mnet/internal/multies"
 	"fintex.au/mnet/internal/netmap"
 )
@@ -34,6 +36,17 @@ const (
 	// maxEnrollAttempts bounds begun enrollments. When full, new ones are
 	// refused until some finish or expire; none is pushed out.
 	maxEnrollAttempts = 1024
+	// maxEnrollAttemptsPerAddress bounds the begun enrollments one client
+	// address holds at once.
+	maxEnrollAttemptsPerAddress = 8
+	// multiesCallsPerMinute and multiesCallBurst cap the exchange and
+	// redeem calls this server makes to Multies, all callers together, so
+	// clients with no credential cannot spend Multies' service budget.
+	multiesCallsPerMinute = 120
+	multiesCallBurst      = 40
+	// multiesCallsPerAddress caps those calls per client address, per
+	// minute and as a burst: checked before the shared cap.
+	multiesCallsPerAddress = 10
 	// MultiesCheckInterval is how often Multies is asked about every
 	// Multies-enrolled device.
 	MultiesCheckInterval = 60 * time.Second
@@ -58,6 +71,7 @@ type enrollAttempt struct {
 	pubKey  string
 	shared  []byte // X25519(server private, device public)
 	expires time.Time
+	addr    string // the client address that began it, as the limiters key it
 }
 
 // multiesBridge is the server's Multies state. nil on the server means the
@@ -72,6 +86,9 @@ type multiesBridge struct {
 	mu       sync.Mutex
 	attempts map[[32]byte]enrollAttempt
 	lastOK   time.Time // the last check that reached Multies for every device
+
+	calls     *rate.Limiter // exchange and redeem calls to Multies, all callers
+	addrCalls *ipLimiters   // the same calls per client address, checked first
 
 	checking sync.Mutex // one check round at a time
 	kick     chan struct{}
@@ -94,6 +111,8 @@ func newMultiesBridge(url, secret string, service multiesService, now func() tim
 		lastOK:     now(), // the outage clock starts when the server does
 		kick:       make(chan struct{}, 1),
 		leftDelays: []time.Duration{0, 20 * time.Second, 40 * time.Second},
+		calls:      rate.NewLimiter(rate.Every(time.Minute/multiesCallsPerMinute), multiesCallBurst),
+		addrCalls:  newIPLimiters(multiesCallsPerAddress, multiesCallsPerAddress),
 	}
 }
 
@@ -108,9 +127,9 @@ func (s *Server) MultiesURL() string {
 	return s.multies.url
 }
 
-// begin stores a new attempt and returns its nonce, or false when the
-// pending set is full.
-func (b *multiesBridge) begin(pubKey string, shared []byte) ([]byte, bool) {
+// begin stores a new attempt for a client address and returns its nonce,
+// or false when the pending set, or that address's share of it, is full.
+func (b *multiesBridge) begin(pubKey string, shared []byte, addr string) ([]byte, bool) {
 	nonce := make([]byte, 32)
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, false
@@ -126,31 +145,62 @@ func (b *multiesBridge) begin(pubKey string, shared []byte) ([]byte, bool) {
 	if len(b.attempts) >= maxEnrollAttempts {
 		return nil, false
 	}
-	b.attempts[sha256.Sum256(nonce)] = enrollAttempt{pubKey: pubKey, shared: shared, expires: now.Add(enrollAttemptLifetime)}
+	open := 0
+	for _, a := range b.attempts {
+		if a.addr == addr {
+			open++
+		}
+	}
+	if open >= maxEnrollAttemptsPerAddress {
+		return nil, false
+	}
+	b.attempts[sha256.Sum256(nonce)] = enrollAttempt{pubKey: pubKey, shared: shared, expires: now.Add(enrollAttemptLifetime), addr: addr}
 	return nonce, true
 }
 
+// takeResult is what take decided.
+type takeResult int
+
+const (
+	attemptTaken       takeResult = iota
+	attemptNotProven              // no such attempt, expired, or a wrong key or proof
+	attemptAddressBusy            // proven, but this address used its calls; kept
+	attemptOverBudget             // proven, but the cap for everyone is reached; kept
+)
+
 // take consumes the attempt for nonce when it was begun for pubKey, has not
 // expired and proof is HMAC-SHA256 over the raw nonce bytes keyed by the
-// X25519 shared secret. A wrong key or proof leaves the attempt to its
-// owner; only a correct proof uses it up.
-func (b *multiesBridge) take(nonce []byte, pubKey, proof string) bool {
+// X25519 shared secret, and the limits on calls to Multies allow one more:
+// first the caller's address's own limit, then the cap for everyone, so a
+// request refused for its proof or by its address's limit never uses the
+// shared cap. A wrong key or proof leaves the attempt to its owner, and so
+// does either limit: only a call that will be made uses it up.
+func (b *multiesBridge) take(nonce []byte, pubKey, proof, addr string) takeResult {
 	key := sha256.Sum256(nonce)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	a, ok := b.attempts[key]
 	if !ok {
-		return false
+		return attemptNotProven
 	}
-	if !a.expires.After(b.now()) {
+	now := b.now()
+	if !a.expires.After(now) {
 		delete(b.attempts, key)
-		return false
+		return attemptNotProven
 	}
 	if a.pubKey != pubKey || !proofMatches(a.shared, nonce, proof) {
-		return false
+		return attemptNotProven
+	}
+	giveBack, ok := b.addrCalls.reserve(addr, now)
+	if !ok {
+		return attemptAddressBusy
+	}
+	if !b.calls.AllowN(now, 1) {
+		giveBack()
+		return attemptOverBudget
 	}
 	delete(b.attempts, key)
-	return true
+	return attemptTaken
 }
 
 func proofMatches(shared, nonce []byte, proof string) bool {
@@ -212,7 +262,7 @@ func (s *Server) handleMultiesBegin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, ErrBadPubKey.Error())
 		return
 	}
-	nonce, ok := s.multies.begin(body.PubKey, shared.secret)
+	nonce, ok := s.multies.begin(body.PubKey, shared.secret, limiterKey(s.clientAddress(r)))
 	if !ok {
 		s.metrics.bump(&s.metrics.RateLimited)
 		w.Header().Set("Retry-After", "60")
@@ -289,6 +339,7 @@ const (
 	enrollNotApproved = "Multies did not approve this device. Start again."
 	enrollUnreachable = "Can't reach Multies right now. Try again."
 	enrollNotSaved    = "The device could not be saved. Try again later."
+	enrollBusy        = "Too many devices are joining right now. Try again in a minute."
 )
 
 func (s *Server) handleMultiesEnroll(w http.ResponseWriter, r *http.Request) {
@@ -334,8 +385,19 @@ func (s *Server) handleMultiesEnroll(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusForbidden, "request out of bounds", enrollUnreadable)
 		return
 	}
-	if !b.take(nonce, body.PubKey, body.Proof) {
+	switch result := b.take(nonce, body.PubKey, body.Proof, limiterKey(s.clientAddress(r))); result {
+	case attemptNotProven:
 		refuse(http.StatusForbidden, "key possession not proven", enrollNotProven)
+		return
+	case attemptAddressBusy, attemptOverBudget:
+		reason := "over this address's limit on calls to Multies"
+		if result == attemptOverBudget {
+			reason = "over the cap on calls to Multies for everyone"
+		}
+		s.audit(r, "multies_enroll", "", reason, false)
+		s.metrics.bump(&s.metrics.RateLimited)
+		w.Header().Set("Retry-After", "30")
+		writeErr(w, http.StatusTooManyRequests, enrollBusy)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), multiesEnrollTimeout)
@@ -449,15 +511,28 @@ func (s *Server) handleMultiesRevoked(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Denied at once in memory; the removal is saved now or by a later
+	// check round.
+	denied := s.store.DenyMulties(body.EnrollmentIDs)
+	s.denyNow(r, "multies_revoked_deny", denied)
 	removed, err := s.store.RemoveMultiesEnrollments(body.EnrollmentIDs)
 	if err != nil {
-		log.Printf("multies revoked: %v", err)
-		writeErr(w, http.StatusInternalServerError, "the devices could not be removed; try again later")
-		return
+		log.Printf("multies revoked: removal not saved; the devices stay denied and the next check round tries again: %v", err)
 	}
 	// Multies asked for this, so it is not told back that they left.
 	s.dropRemoved(r, "multies_revoked", removed, &s.metrics.MultiesRevoked)
-	writeJSON(w, http.StatusOK, map[string]int{"removed": len(removed)})
+	writeJSON(w, http.StatusOK, map[string]int{"removed": len(denied)})
+}
+
+// denyNow closes the relay connections of devices Multies just denied and
+// records each denial.
+func (s *Server) denyNow(r *http.Request, event string, denied []RemovedNode) {
+	for _, n := range denied {
+		if s.hub != nil {
+			s.hub.Detach(n.ID)
+		}
+		s.audit(r, event, n.Name, n.ID+": "+n.EnrollmentID, true)
+	}
 }
 
 // dropRemoved closes the relay connections of removed devices and records
@@ -521,7 +596,7 @@ func (s *Server) multiesRecheck(ctx context.Context) {
 		byEnrollment[t.EnrollmentID] = append(byEnrollment[t.EnrollmentID], t)
 	}
 	reached := true
-	var deny []string
+	var deny, allowedIDs []string
 	var renew []MultiesTarget
 	for start := 0; start < len(ids); start += multies.MaxCheckBatch {
 		batch := ids[start:min(start+multies.MaxCheckBatch, len(ids))]
@@ -558,11 +633,24 @@ func (s *Server) multiesRecheck(ctx context.Context) {
 			continue
 		}
 		renew = append(renew, allowed...)
+		for _, t := range allowed {
+			allowedIDs = append(allowedIDs, t.EnrollmentID)
+		}
+	}
+	if len(allowedIDs) > 0 {
+		// Allowed again: a denial of these, if any, is over.
+		s.store.AllowMulties(allowedIDs)
 	}
 	if len(deny) > 0 {
-		removed, err := s.store.RemoveMultiesEnrollments(deny)
+		// Denied now, saved or not.
+		s.denyNow(nil, "multies_recheck_deny", s.store.DenyMulties(deny))
+	}
+	// Every denial whose removal is not stored yet is tried again, also when
+	// Multies did not answer this round.
+	if pending := s.store.DeniedMulties(); len(pending) > 0 {
+		removed, err := s.store.RemoveMultiesEnrollments(pending)
 		if err != nil {
-			log.Printf("multies check: removal not saved: %v", err)
+			log.Printf("multies check: removal not saved; the devices stay denied and it is tried again next round: %v", err)
 		}
 		// Multies decided this, so it is not told back that they left.
 		s.dropRemoved(nil, "multies_recheck_remove", removed, &s.metrics.MultiesRecheckRemoved)
@@ -574,12 +662,12 @@ func (s *Server) multiesRecheck(ctx context.Context) {
 			log.Printf("multies check: key renewal not saved: %v", err)
 		}
 	}
+	// Restored devices are confirmed only by an answer about them: the
+	// allowed devices of the batches Multies answered usably, also when the
+	// round ran out of time after them.
+	s.store.ConfirmMulties(renew)
 	if ctx.Err() != nil {
 		return
-	}
-	if reached {
-		// Every device restored from the stored state is confirmed.
-		s.store.ConfirmMulties()
 	}
 	b.mu.Lock()
 	if reached {

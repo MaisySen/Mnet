@@ -247,14 +247,25 @@ func (s *Server) bootStateOnce(ctx context.Context) bool {
 	rs.failFastUntil = time.Time{}
 	rs.mu.Unlock()
 	if read.exists {
-		data, usage, err := rs.open(read)
+		data, usage, accepted, err := rs.open(read)
 		if err != nil {
 			log.Printf("state: %v; staying in loading", err)
 			return false
 		}
-		s.store.loadState(data, read.generation, read.epoch, usage)
+		s.store.loadState(data, read.generation, read.epoch, usage, len(read.blob))
+		if accepted {
+			// Seal the restored registry as the newest generation now, so
+			// the next start needs nothing named.
+			if err := s.store.ensureClaimed(); err != nil {
+				log.Printf("state: the restored state could not be stored again, staying in loading: %v", err)
+				rs.mu.Lock()
+				rs.loaded = false
+				rs.mu.Unlock()
+				return false
+			}
+		}
 	} else {
-		s.store.loadState(rs.initialData(), 0, 0, stateUsage{})
+		s.store.loadState(rs.initialData(), 0, 0, stateUsage{}, 0)
 		// Generation 1 is written by a claim before the server is ready.
 		if err := s.store.ensureClaimed(); err != nil {
 			log.Printf("state: the first save to Multies failed, staying in loading: %v", err)

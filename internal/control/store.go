@@ -86,6 +86,12 @@ type Store struct {
 	// state Multies keeps that no check has confirmed since: like held
 	// ones, they get no map or relay and are nobody's peer. Not saved.
 	unconfirmed map[string]bool
+	// denied holds the enrollment IDs Multies explicitly no longer allows
+	// (a check answered allowed:false, or a revocation notice). A device
+	// with one is refused everything at once, whether or not its removal
+	// could be saved. An entry goes when the removal is stored or a later
+	// check allows the enrollment. Not saved.
+	denied map[string]bool
 
 	// remote is set for -state-store multies, nil for the state file.
 	remote *remoteState
@@ -456,7 +462,7 @@ func (s *Store) Join(req netmap.JoinRequest, from ...changeOrigin) (*netmap.Join
 	// put a device there that nothing re-checks. An expired device comes
 	// back only by enrolling again: a refresh would renew its expiry
 	// without approval and hide it from the removal of expired devices.
-	if network.WorkspaceID != "" && (node == nil || req.AuthKey != "" || node.KeyExpired()) {
+	if network.WorkspaceID != "" && (node == nil || req.AuthKey != "" || node.KeyExpired() || s.deniedLocked(node)) {
 		return nil, ErrNotFound
 	}
 	var previousNode netmap.Node
@@ -518,6 +524,9 @@ func (s *Store) Join(req netmap.JoinRequest, from ...changeOrigin) (*netmap.Join
 	}
 	node.ExitNode = req.ExitNode
 	node.Routes = cleanRoutes(req.Routes)
+	if !node.Approved && len(node.Routes) > maxPendingRoutes {
+		node.Routes = node.Routes[:maxPendingRoutes]
+	}
 	// An approval is for a route the device offers. One it no longer offers
 	// is dropped, so offering it again later asks the owner again.
 	restoreApprovals := s.keepApprovedRoutesLocked(node)
@@ -633,6 +642,11 @@ func (s *Store) AuthorizeNode(nodeID, token string) (*netmap.Node, error) {
 	if token == "" || subtle.ConstantTimeCompare([]byte(s.data.NodeTokens[nodeID]), []byte(token)) != 1 {
 		return nil, ErrUnauthorized
 	}
+	// Multies no longer allows it: to the device it is gone, as it will be
+	// once its removal is saved.
+	if s.deniedLocked(n) {
+		return nil, ErrNotFound
+	}
 	c := cloneNode(n)
 	return &c, nil
 }
@@ -655,6 +669,10 @@ func (s *Store) Touch(nodeID string) {
 		s.volatileSeq++
 	}
 }
+
+// WorkspaceMapValidFor is how long, in seconds, a device in a Multies
+// workspace network may rely on its map without a newer one.
+const WorkspaceMapValidFor = 86400
 
 // DefaultKeyExpiry is how long a node key stays valid after the first
 // join. Admins re-enable an expired node by rejoining it, which issues a
@@ -686,11 +704,14 @@ func (s *Store) ExpireNode(nodeID string) error {
 
 // Bounds on what one device may self-report. Both lists are copied into
 // every peer's map; the reference client serves at most 256 routes and
-// reports a handful of endpoints.
+// reports a handful of endpoints. A device still waiting for approval,
+// which anyone can create on an invite network, keeps at most
+// maxPendingRoutes until it is approved and joins again.
 const (
 	maxNodeRoutes    = 256
-	maxNodeEndpoints = 64
+	maxNodeEndpoints = 16
 	maxEndpointBytes = 128
+	maxPendingRoutes = 8
 )
 
 // meshMapped is the mesh range written as IPv4-mapped IPv6. Every route is
@@ -857,11 +878,18 @@ func (s *Store) SetEndpointsAdmitted(nodeID string, eps []string, admit func() b
 		return ErrNotFound
 	}
 
+	// An endpoint is a literal address and a port, written the one way
+	// netip writes it: no names, no interface zones, no port 0.
 	clean := make([]string, 0, len(eps))
 	for _, endpoint := range eps {
-		if _, _, err := net.SplitHostPort(endpoint); err == nil && len(endpoint) <= maxEndpointBytes {
-			clean = append(clean, endpoint)
+		if len(endpoint) > maxEndpointBytes {
+			continue
 		}
+		ap, err := netip.ParseAddrPort(endpoint)
+		if err != nil || ap.Port() == 0 || ap.Addr().Zone() != "" {
+			continue
+		}
+		clean = append(clean, ap.String())
 	}
 	sort.Strings(clean)
 	clean = slices.Compact(clean)
@@ -934,7 +962,7 @@ func (s *Store) Map(nodeID string) (*netmap.Map, error) {
 		s.mu.Unlock()
 		return nil, ErrNotFound
 	}
-	if !self.Approved || self.KeyExpired() {
+	if !self.Approved || self.KeyExpired() || s.deniedLocked(self) {
 		s.mu.Unlock()
 		return nil, ErrUnauthorized
 	}
@@ -952,6 +980,12 @@ func (s *Store) Map(nodeID string) (*netmap.Map, error) {
 		return nil, ErrNotFound
 	}
 	m := &netmap.Map{Version: s.version, Network: cloneNetwork(network), Self: cloneNode(self), Generated: time.Now().UTC(), WorkspaceName: network.WorkspaceName}
+	if network.WorkspaceID != "" {
+		// A device that has had no newer map for this long drops its peers
+		// until it gets one: Multies' decisions reach it at most this late
+		// even when it cannot hear about a removal.
+		m.ValidForS = WorkspaceMapValidFor
+	}
 	// Snapshot only while holding the lock. ACL evaluation, sorting and
 	// subsequent HTTP encoding work on owned values outside the store lock.
 	// The device's own record keeps what it advertises. Every record used

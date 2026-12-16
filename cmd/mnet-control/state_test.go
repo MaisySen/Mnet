@@ -126,6 +126,7 @@ func TestStateStoreMultiesNeedsItsSettings(t *testing.T) {
 		{"bad key", []string{"MNET_STATE_KEY=" + key[:40], "MNET_MULTIES_URL=http://127.0.0.1:9", "MNET_MULTIES_SECRET=" + fixtureMultiesSecret}, nil, "MNET_STATE_KEY"},
 		{"bad previous key", []string{"MNET_STATE_KEY=" + key, "MNET_STATE_KEY_PREVIOUS=not-a-key", "MNET_MULTIES_URL=http://127.0.0.1:9", "MNET_MULTIES_SECRET=" + fixtureMultiesSecret}, nil, "MNET_STATE_KEY_PREVIOUS"},
 		{"bad scope", []string{"MNET_STATE_KEY=" + key, "MNET_MULTIES_URL=http://127.0.0.1:9", "MNET_MULTIES_SECRET=" + fixtureMultiesSecret}, []string{"-state-scope", "Not_A_Scope"}, "-state-scope"},
+		{"no scope", []string{"MNET_STATE_KEY=" + key, "MNET_MULTIES_URL=http://127.0.0.1:9", "MNET_MULTIES_SECRET=" + fixtureMultiesSecret}, []string{"-base-url", "https://control.example.test"}, "-state-scope"},
 		{"bad store", nil, []string{"-state-store", "disk"}, "-state-store must be file or multies"},
 	} {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -176,7 +177,7 @@ func TestStateStoreMultiesLoadsBeforeServing(t *testing.T) {
 	addr := l.Addr().String()
 	l.Close()
 	dir := t.TempDir()
-	cmd := exec.Command(os.Args[0], "-listen", addr, "-data", filepath.Join(dir, "state.json"), "-admin-password", "fixture", "-default-network", "home", "-state-store", "multies", "-multies-url", m.srv.URL)
+	cmd := exec.Command(os.Args[0], "-listen", addr, "-data", filepath.Join(dir, "state.json"), "-admin-password", "fixture", "-default-network", "home", "-state-store", "multies", "-multies-url", m.srv.URL, "-state-scope", "control.test")
 	cmd.Env = []string{"MNET_CONTROL_TEST_RUN_MAIN=1", "MNET_MULTIES_SECRET=" + fixtureMultiesSecret, "MNET_STATE_KEY=" + key}
 	logs := &lockedBuffer{}
 	cmd.Stdout, cmd.Stderr = logs, logs
@@ -249,4 +250,30 @@ func TestUsageDoesNotPrintTheStateKey(t *testing.T) {
 	if !strings.Contains(string(out), "-state-store") || !strings.Contains(string(out), "-state-scope") || strings.Contains(string(out), key) {
 		t.Fatalf("usage:\n%s", out)
 	}
+}
+
+// Joining through Multies with the state file is for a server on this
+// machine only: on a public server the file loses every enrolled device
+// at the next restart. Elsewhere -multies-url needs -state-store multies.
+func TestMultiesWithTheStateFileOnlyOnThisMachine(t *testing.T) {
+	for _, base := range []string{"https://control.example.test", "http://192.0.2.10:8080"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		cmd := exec.CommandContext(ctx, os.Args[0], "-listen", "127.0.0.1:0", "-data", filepath.Join(t.TempDir(), "state.json"), "-admin-password", "fixture", "-base-url", base)
+		cmd.Env = []string{"MNET_CONTROL_TEST_RUN_MAIN=1", "MNET_MULTIES_URL=https://multies.example", "MNET_MULTIES_SECRET=" + fixtureMultiesSecret}
+		out, err := cmd.CombinedOutput()
+		cancel()
+		text := string(out)
+		if err == nil || !strings.Contains(text, "-state-store multies") || strings.Contains(text, "listening on") || strings.Contains(text, fixtureMultiesSecret) {
+			t.Errorf("-base-url %s with the state file and Multies: %v\n%s", base, err, text)
+		}
+	}
+	// On this machine it still starts (the existing start-up tests use the
+	// default local origin); so does a public server without Multies.
+	for _, base := range []string{"http://localhost:8080", "http://[::1]:8080"} {
+		_, logs := startWithEnv(t, []string{"MNET_MULTIES_URL=http://127.0.0.1:9", "MNET_MULTIES_SECRET=" + fixtureMultiesSecret}, "-base-url", base)
+		if !strings.Contains(logs.String(), "multies: ON") {
+			t.Fatalf("-base-url %s: %s", base, logs.String())
+		}
+	}
+	startWithEnv(t, nil, "-base-url", "https://control.example.test")
 }

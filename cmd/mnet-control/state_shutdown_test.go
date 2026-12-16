@@ -28,7 +28,7 @@ func TestTerminationFlushesTheStateKeptByMulties(t *testing.T) {
 	}
 	addr := l.Addr().String()
 	l.Close()
-	cmd := exec.Command(os.Args[0], "-listen", addr, "-data", filepath.Join(t.TempDir(), "state.json"), "-admin-password", "fixture", "-default-network", "home", "-state-store", "multies", "-multies-url", m.srv.URL)
+	cmd := exec.Command(os.Args[0], "-listen", addr, "-data", filepath.Join(t.TempDir(), "state.json"), "-admin-password", "fixture", "-default-network", "home", "-state-store", "multies", "-multies-url", m.srv.URL, "-state-scope", "control.test")
 	cmd.Env = []string{"MNET_CONTROL_TEST_RUN_MAIN=1", "MNET_MULTIES_SECRET=" + fixtureMultiesSecret, "MNET_STATE_KEY=" + fixtureStateKey(t)}
 	logs := &lockedBuffer{}
 	cmd.Stdout, cmd.Stderr = logs, logs
@@ -59,13 +59,15 @@ func TestTerminationFlushesTheStateKeptByMulties(t *testing.T) {
 	var joined netmap.JoinResponse
 	json.NewDecoder(resp.Body).Decode(&joined)
 	resp.Body.Close()
-	req, _ := http.NewRequest("POST", base+"/api/endpoints", strings.NewReader(`{"endpoints":["192.0.2.1:41641"]}`))
+	// The device joins again with its credential: only its last-seen time
+	// changes, which waits for a flush.
+	req, _ := http.NewRequest("POST", base+"/api/join", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Node-ID", joined.NodeID)
 	req.Header.Set("X-Node-Token", joined.NodeToken)
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil || resp.StatusCode != 200 {
-		t.Fatalf("endpoints: %v %v", err, resp)
+		t.Fatalf("repeat join: %v %v", err, resp)
 	}
 	resp.Body.Close()
 	before := len(m.writes())

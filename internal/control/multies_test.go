@@ -5,6 +5,7 @@ import (
 	"crypto/ecdh"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -225,11 +226,11 @@ func TestMultiesPendingAttemptsAreBoundedWithoutEviction(t *testing.T) {
 	fake.approve("fixture-code-0000000001", withChallenge(teamA))
 	nonce, proof := phone.begin(t, s)
 	for i := 1; i < maxEnrollAttempts; i++ {
-		if _, ok := s.multies.begin(phone.pubKey, make([]byte, 32)); !ok {
+		if _, ok := s.multies.begin(phone.pubKey, make([]byte, 32), fmt.Sprintf("198.51.100.%d", i)); !ok {
 			t.Fatalf("refused at %d", i)
 		}
 	}
-	if _, ok := s.multies.begin(phone.pubKey, make([]byte, 32)); ok {
+	if _, ok := s.multies.begin(phone.pubKey, make([]byte, 32), "198.51.100.250"); ok {
 		t.Fatal("pending set grew past its bound")
 	}
 	s.multiesLim = newIPLimiters(6000, 6000)
@@ -242,7 +243,7 @@ func TestMultiesPendingAttemptsAreBoundedWithoutEviction(t *testing.T) {
 		t.Fatalf("first attempt after the set filled: %d %s", rec.Code, rec.Body)
 	}
 	clock.Advance(enrollAttemptLifetime + time.Second)
-	if _, ok := s.multies.begin(phone.pubKey, make([]byte, 32)); !ok {
+	if _, ok := s.multies.begin(phone.pubKey, make([]byte, 32), "198.51.100.1"); !ok {
 		t.Fatal("expired attempts were not cleared")
 	}
 }
@@ -794,14 +795,14 @@ func TestMultiesConcurrentEnrollmentsMakeOneNetwork(t *testing.T) {
 		d := newFixtureDevice(t)
 		code := "fixture-code-concurrent-" + string(rune('a'+i))
 		fake.approve(code, withChallenge(teamA))
+		// One address per device: a client address may hold only a few
+		// begun enrollments at once.
+		addr := fmt.Sprintf("198.51.100.%d:4000", i+1)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			rec := serve(s, http.MethodPost, "/api/multies/enroll/begin", map[string]string{"pubkey": d.pubKey}, nil)
-			var begun struct{ Nonce, Server_key string }
-			json.Unmarshal(rec.Body.Bytes(), &begun)
-			proof := d.proofFor(t, begun.Nonce, begun.Server_key)
-			results <- serve(s, http.MethodPost, "/api/multies/enroll", d.handoffBody(begun.Nonce, proof, code, teamA.workspaceID), nil).Code
+			_, nonce, proof := d.beginFrom(t, s, addr)
+			results <- enrollFrom(s, addr, d.handoffBody(nonce, proof, code, teamA.workspaceID)).Code
 		}()
 	}
 	wg.Wait()

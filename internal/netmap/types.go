@@ -100,6 +100,10 @@ type Map struct {
 	Generated time.Time `json:"generated"`
 	// WorkspaceName is set when the network belongs to a Multies workspace.
 	WorkspaceName string `json:"workspace_name,omitempty"`
+	// ValidForS is set for a Multies workspace network: how many seconds the
+	// device may keep using this map without a newer one. After that it
+	// drops its peers until it gets one.
+	ValidForS int `json:"valid_for_s,omitempty"`
 }
 
 // JoinRequest is what a client sends to join a network.

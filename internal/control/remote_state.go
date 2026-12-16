@@ -96,6 +96,10 @@ type RemoteStateOptions struct {
 	DefaultNetwork string
 	// InitForce is MNET_STATE_INIT_FORCE=1.
 	InitForce bool
+	// AcceptGeneration is MNET_STATE_ACCEPT_GENERATION: the generation
+	// sealed inside a kept blob an operator restored as the newest row.
+	// 0 when not set.
+	AcceptGeneration int64
 }
 
 // usageMeter counts awake seconds in the current UTC month, a lower bound
@@ -140,11 +144,13 @@ type remoteState struct {
 	writer string
 	now    func() time.Time
 
-	dataPath       string
-	defaultNetwork string
-	initForce      bool
-	backoff        []time.Duration
-	budget         *rate.Limiter
+	dataPath         string
+	defaultNetwork   string
+	initForce        bool
+	acceptGeneration int64 // MNET_STATE_ACCEPT_GENERATION, 0 when not set
+	backoff          []time.Duration
+	budget           *rate.Limiter
+	maxChars         int // the largest blob sent to grow the registry: stateMaxChars
 
 	mu             sync.Mutex
 	mode           stateMode
@@ -192,6 +198,9 @@ func NewRemoteStore(path string, o RemoteStateOptions) (*Store, error) {
 			return nil, fmt.Errorf("MNET_STATE_KEY_PREVIOUS: %w", err)
 		}
 	}
+	if o.Scope == "" {
+		return nil, errors.New("-state-store multies needs -state-scope (or MNET_STATE_SCOPE), the name of this deployment's state in Multies, for example the control server's host name")
+	}
 	if !ValidStateScope(o.Scope) {
 		return nil, errors.New("the state scope must be 1 to 63 lowercase letters, digits, dots and dashes, starting with a letter or digit; set -state-scope")
 	}
@@ -213,17 +222,19 @@ func NewRemoteStore(path string, o RemoteStateOptions) (*Store, error) {
 		unconfirmed: map[string]bool{},
 	}
 	s.remote = &remoteState{
-		client:         client,
-		keys:           keys,
-		scope:          o.Scope,
-		writer:         newStateID(),
-		now:            time.Now,
-		dataPath:       path,
-		defaultNetwork: o.DefaultNetwork,
-		initForce:      o.InitForce,
-		backoff:        defaultStateBackoff,
-		budget:         rate.NewLimiter(rate.Every(stateSaveRefill), stateSaveBudget),
-		usage:          usageMeter{since: time.Now().UTC()},
+		client:           client,
+		keys:             keys,
+		scope:            o.Scope,
+		writer:           newStateID(),
+		now:              time.Now,
+		dataPath:         path,
+		defaultNetwork:   o.DefaultNetwork,
+		initForce:        o.InitForce,
+		acceptGeneration: o.AcceptGeneration,
+		backoff:          defaultStateBackoff,
+		budget:           rate.NewLimiter(rate.Every(stateSaveRefill), stateSaveBudget),
+		maxChars:         stateMaxChars,
+		usage:            usageMeter{since: time.Now().UTC()},
 	}
 	return s, nil
 }
@@ -281,44 +292,54 @@ func (r *remoteState) claim(s *Store) error {
 		if !read.exists {
 			return saveError{errStateUnreadable}
 		}
-		data, usage, err := r.open(read)
+		data, usage, _, err := r.open(read)
 		if err != nil {
 			return saveError{err}
 		}
 		s.mu.Lock()
 		s.replaceLocked(data)
-		r.adoptLocked(s, read.generation, read.epoch, usage)
+		r.adoptLocked(s, read.generation, read.epoch, usage, len(read.blob))
 		s.mu.Unlock()
 		r.signal(r.onReplaced)
 	}
 }
 
-// open decrypts and checks a stored registry.
-func (r *remoteState) open(read stateRead) (storeData, stateUsage, error) {
-	env, previous, err := openState(r.keys, r.scope, read.blob)
-	if err != nil {
-		return storeData{}, stateUsage{}, err
+// open decrypts and checks a stored registry. It must have been sealed for
+// the generation Multies stores it as. The one exception is the
+// generation an operator names in MNET_STATE_ACCEPT_GENERATION to restore
+// a kept blob; accepted reports that it was taken that way.
+func (r *remoteState) open(read stateRead) (data storeData, usage stateUsage, accepted bool, err error) {
+	env, previous, err := openState(r.keys, r.scope, read.blob, read.generation)
+	if err != nil && !errors.Is(err, errStateKeyMismatch) && r.acceptGeneration > 0 && r.acceptGeneration != read.generation {
+		if named, p, err2 := openState(r.keys, r.scope, read.blob, r.acceptGeneration); err2 == nil {
+			log.Printf("state: the newest stored state was sealed as generation %d and is stored as generation %d; loading it because MNET_STATE_ACCEPT_GENERATION names it. Remove that setting once the server is ready", r.acceptGeneration, read.generation)
+			env, previous, err, accepted = named, p, nil, true
+		}
 	}
-	data, err := loadStateData(env.Data)
 	if err != nil {
-		return storeData{}, stateUsage{}, errStateUnreadable
+		return storeData{}, stateUsage{}, false, err
+	}
+	data, err = loadStateData(env.Data)
+	if err != nil {
+		return storeData{}, stateUsage{}, false, errStateUnreadable
 	}
 	if previous {
 		log.Printf("state: read with MNET_STATE_KEY_PREVIOUS; the next save uses MNET_STATE_KEY")
 	}
-	return data, env.Usage, nil
+	return data, env.Usage, accepted, nil
 }
 
 // adoptLocked records that the store now holds the registry stored as
-// generation gen (0: nothing stored yet). Caller holds mu.
-func (r *remoteState) adoptLocked(s *Store, gen, epoch int64, usage stateUsage) {
+// generation gen (0: nothing stored yet), chars characters sealed. Caller
+// holds mu.
+func (r *remoteState) adoptLocked(s *Store, gen, epoch int64, usage stateUsage, chars int) {
 	hash := [32]byte{}
 	if gen > 0 {
 		hash = s.durableHashLocked()
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.generation, r.epoch, r.claimed, r.loaded, r.savedHash = gen, epoch, false, true, hash
+	r.generation, r.epoch, r.claimed, r.loaded, r.savedHash, r.blobChars = gen, epoch, false, true, hash, chars
 	r.usage.adopt(usage, r.now())
 }
 
@@ -344,7 +365,7 @@ const (
 func (r *remoteState) putLocked(s *Store, kind putKind, hash [32]byte) error {
 	now := r.now()
 	r.mu.Lock()
-	base, epoch, failFast := r.generation, r.epoch, r.failFastUntil
+	base, epoch, failFast, lastChars := r.generation, r.epoch, r.failFastUntil, r.blobChars
 	usage := r.usage.at(now)
 	r.mu.Unlock()
 	// Claims too: otherwise every request to a server that has not claimed
@@ -353,13 +374,14 @@ func (r *remoteState) putLocked(s *Store, kind putKind, hash [32]byte) error {
 	if now.Before(failFast) {
 		return unreachableState(0, "Multies did not answer a moment ago")
 	}
-	data, err := json.Marshal(&s.data)
+	view := s.storedViewLocked(true)
+	data, err := json.Marshal(&view)
 	if err != nil {
 		return err
 	}
 	seq := s.volatileSeq
 	s.mu.Unlock()
-	gen, newEpoch, chars, err := r.send(kind, base, epoch, usage, data, now)
+	gen, newEpoch, chars, err := r.send(kind, base, epoch, usage, data, now, lastChars)
 	s.mu.Lock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -394,15 +416,18 @@ func (r *remoteState) putLocked(s *Store, kind putKind, hash [32]byte) error {
 	return err
 }
 
-// send seals and stores data on generation base. No lock is held.
-func (r *remoteState) send(kind putKind, base, epoch int64, usage stateUsage, data []byte, now time.Time) (int64, int64, int, error) {
+// send seals and stores data on generation base. lastChars is the size
+// of the registry stored last. No lock is held.
+func (r *remoteState) send(kind putKind, base, epoch int64, usage stateUsage, data []byte, now time.Time, lastChars int) (int64, int64, int, error) {
 	blob, err := sealState(r.keys.current, r.scope, stateEnvelope{Generation: base + 1, SavedAt: now.UnixMilli(), Usage: usage, Data: data})
 	if err != nil {
 		return 0, 0, 0, err
 	}
 	chars := len(blob)
-	if chars > stateMaxChars {
-		log.Printf("state: the sealed registry is %d characters, over the %d Multies accepts; the change was not saved", chars, stateMaxChars)
+	// A registry over the limit never blocks a change that makes it
+	// smaller: a removal is still sent, and Multies decides.
+	if chars > r.maxChars && chars >= lastChars {
+		log.Printf("state: the sealed registry is %d characters, over the %d Multies accepts; the change was not saved", chars, r.maxChars)
 		return 0, 0, chars, &stateCallError{Kind: stateRefused, Reason: "the registry is too large to store"}
 	}
 	if chars >= stateWarnChars {
@@ -462,18 +487,28 @@ func (r *remoteState) commitLocked(s *Store, rollback func(), budgeted bool) err
 	return nil
 }
 
-// durableHashLocked is SHA-256 of the registry with each device's
-// last_seen and endpoints left out: what decides whether a change must be
-// stored before its reply. Caller holds mu.
-func (s *Store) durableHashLocked() [32]byte {
+// storedViewLocked is the registry as Multies keeps it: each device's
+// endpoints left out (devices report them again within a minute), and its
+// last-seen time too unless keepSeen. Caller holds mu.
+func (s *Store) storedViewLocked(keepSeen bool) storeData {
 	view := s.data
 	view.Nodes = make(map[string]*netmap.Node, len(s.data.Nodes))
 	for id, n := range s.data.Nodes {
 		c := *n
-		c.LastSeen = time.Time{}
+		if !keepSeen {
+			c.LastSeen = time.Time{}
+		}
 		c.Endpoints = nil
 		view.Nodes[id] = &c
 	}
+	return view
+}
+
+// durableHashLocked is SHA-256 of the registry with each device's
+// last_seen and endpoints left out: what decides whether a change must be
+// stored before its reply. Caller holds mu.
+func (s *Store) durableHashLocked() [32]byte {
+	view := s.storedViewLocked(false)
 	h := sha256.New()
 	if err := json.NewEncoder(h).Encode(&view); err != nil {
 		// Not expected: the same registry is marshalled for every save.
@@ -518,13 +553,13 @@ func (s *Store) replaceLocked(data storeData) {
 
 // loadState puts a registry read from Multies (gen > 0) or made because
 // Multies holds none (gen 0) in place, unclaimed.
-func (s *Store) loadState(data storeData, gen, epoch int64, usage stateUsage) {
+func (s *Store) loadState(data storeData, gen, epoch int64, usage stateUsage, chars int) {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.replaceLocked(data)
-	s.remote.adoptLocked(s, gen, epoch, usage)
+	s.remote.adoptLocked(s, gen, epoch, usage, chars)
 }
 
 // ensureClaimed claims the stored state unless this server already has.
