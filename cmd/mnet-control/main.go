@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -90,10 +91,17 @@ func main() {
 		if scope == "" {
 			scope = defaultStateScope(publicBase)
 		}
+		var accept int64
+		if v := strings.TrimSpace(os.Getenv("MNET_STATE_ACCEPT_GENERATION")); v != "" {
+			if accept, err = strconv.ParseInt(v, 10, 64); err != nil || accept < 1 {
+				log.Fatalf("state: MNET_STATE_ACCEPT_GENERATION must be the generation number sealed in the restored state, 1 or more; not starting")
+			}
+		}
 		store, err = control.NewRemoteStore(*data, control.RemoteStateOptions{
 			MultiesURL: strings.TrimSpace(*multiesURL), MultiesSecret: *multiesSecret, Scope: scope,
 			Key: os.Getenv("MNET_STATE_KEY"), PreviousKey: os.Getenv("MNET_STATE_KEY_PREVIOUS"),
 			DefaultNetwork: *defNet, InitForce: os.Getenv("MNET_STATE_INIT_FORCE") == "1",
+			AcceptGeneration: accept,
 		})
 		if err != nil {
 			log.Fatalf("state: %v; not starting", err)

@@ -72,7 +72,7 @@ func TestStateBlobRoundTripAndRefusals(t *testing.T) {
 	if !strings.HasPrefix(blob, "TU5T") || strings.ContainsAny(blob, "+/=") || strings.Contains(blob, "fixture-token") {
 		t.Fatalf("blob form: %.40s", blob)
 	}
-	got, previous, err := openState(stateKeys{current: current}, "control.example.test", blob)
+	got, previous, err := openState(stateKeys{current: current}, "control.example.test", blob, 7)
 	if err != nil || previous || got.Generation != 7 || got.Usage.AwakeS != 3600 || got.Scope != "control.example.test" || got.V != 1 {
 		t.Fatalf("round trip: %+v %v %v", got, previous, err)
 	}
@@ -82,23 +82,30 @@ func TestStateBlobRoundTripAndRefusals(t *testing.T) {
 
 	// The wrong key is named as such; a flipped byte anywhere, or another
 	// scope, is unreadable.
-	if _, _, err := openState(stateKeys{current: other}, "control.example.test", blob); !errors.Is(err, errStateKeyMismatch) {
+	if _, _, err := openState(stateKeys{current: other}, "control.example.test", blob, 7); !errors.Is(err, errStateKeyMismatch) {
 		t.Fatalf("wrong key: %v", err)
 	}
-	if _, _, err := openState(stateKeys{current: current}, "other.example.test", blob); !errors.Is(err, errStateUnreadable) {
+	if _, _, err := openState(stateKeys{current: current}, "other.example.test", blob, 7); !errors.Is(err, errStateUnreadable) {
 		t.Fatalf("wrong scope: %v", err)
+	}
+	// Sealed for generation 7, it opens as no other generation: stored again
+	// as a newer one it is unreadable.
+	for _, gen := range []int64{6, 8, 70} {
+		if _, _, err := openState(stateKeys{current: current}, "control.example.test", blob, gen); !errors.Is(err, errStateUnreadable) {
+			t.Fatalf("opened as generation %d: %v", gen, err)
+		}
 	}
 	raw, _ := base64.RawURLEncoding.DecodeString(blob)
 	for _, at := range []int{0, 3, 13, 20, 30, len(raw) / 2, len(raw) - 1} {
 		flipped := append([]byte(nil), raw...)
 		flipped[at] ^= 0x01
-		_, _, err := openState(stateKeys{current: current}, "control.example.test", base64.RawURLEncoding.EncodeToString(flipped))
+		_, _, err := openState(stateKeys{current: current}, "control.example.test", base64.RawURLEncoding.EncodeToString(flipped), 7)
 		if err == nil {
 			t.Errorf("byte %d flipped and still opened", at)
 		}
 	}
 	for _, garbage := range []string{"", "TU5T", "not base64 at all!", blob + "=", blob[:len(blob)-4]} {
-		if _, _, err := openState(stateKeys{current: current}, "control.example.test", garbage); err == nil {
+		if _, _, err := openState(stateKeys{current: current}, "control.example.test", garbage, 7); err == nil {
 			t.Errorf("garbage %.20q opened", garbage)
 		}
 	}
@@ -108,7 +115,7 @@ func TestStateBlobRoundTripAndRefusals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, previous, err = openState(stateKeys{current: rotated, previous: current}, "control.example.test", blob)
+	got, previous, err = openState(stateKeys{current: rotated, previous: current}, "control.example.test", blob, 7)
 	if err != nil || !previous || got.Generation != 7 {
 		t.Fatalf("previous key: %v %v", previous, err)
 	}
@@ -116,7 +123,7 @@ func TestStateBlobRoundTripAndRefusals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := openState(stateKeys{current: current}, "control.example.test", next); !errors.Is(err, errStateKeyMismatch) {
+	if _, _, err := openState(stateKeys{current: current}, "control.example.test", next, 7); !errors.Is(err, errStateKeyMismatch) {
 		t.Fatalf("a write after rotation was not sealed with the current key: %v", err)
 	}
 }

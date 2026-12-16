@@ -96,6 +96,10 @@ type RemoteStateOptions struct {
 	DefaultNetwork string
 	// InitForce is MNET_STATE_INIT_FORCE=1.
 	InitForce bool
+	// AcceptGeneration is MNET_STATE_ACCEPT_GENERATION: the generation
+	// sealed inside a kept blob an operator restored as the newest row.
+	// 0 when not set.
+	AcceptGeneration int64
 }
 
 // usageMeter counts awake seconds in the current UTC month, a lower bound
@@ -140,12 +144,13 @@ type remoteState struct {
 	writer string
 	now    func() time.Time
 
-	dataPath       string
-	defaultNetwork string
-	initForce      bool
-	backoff        []time.Duration
-	budget         *rate.Limiter
-	maxChars       int // the largest blob sent to grow the registry: stateMaxChars
+	dataPath         string
+	defaultNetwork   string
+	initForce        bool
+	acceptGeneration int64 // MNET_STATE_ACCEPT_GENERATION, 0 when not set
+	backoff          []time.Duration
+	budget           *rate.Limiter
+	maxChars         int // the largest blob sent to grow the registry: stateMaxChars
 
 	mu             sync.Mutex
 	mode           stateMode
@@ -214,18 +219,19 @@ func NewRemoteStore(path string, o RemoteStateOptions) (*Store, error) {
 		unconfirmed: map[string]bool{},
 	}
 	s.remote = &remoteState{
-		client:         client,
-		keys:           keys,
-		scope:          o.Scope,
-		writer:         newStateID(),
-		now:            time.Now,
-		dataPath:       path,
-		defaultNetwork: o.DefaultNetwork,
-		initForce:      o.InitForce,
-		backoff:        defaultStateBackoff,
-		budget:         rate.NewLimiter(rate.Every(stateSaveRefill), stateSaveBudget),
-		maxChars:       stateMaxChars,
-		usage:          usageMeter{since: time.Now().UTC()},
+		client:           client,
+		keys:             keys,
+		scope:            o.Scope,
+		writer:           newStateID(),
+		now:              time.Now,
+		dataPath:         path,
+		defaultNetwork:   o.DefaultNetwork,
+		initForce:        o.InitForce,
+		acceptGeneration: o.AcceptGeneration,
+		backoff:          defaultStateBackoff,
+		budget:           rate.NewLimiter(rate.Every(stateSaveRefill), stateSaveBudget),
+		maxChars:         stateMaxChars,
+		usage:            usageMeter{since: time.Now().UTC()},
 	}
 	return s, nil
 }
@@ -283,7 +289,7 @@ func (r *remoteState) claim(s *Store) error {
 		if !read.exists {
 			return saveError{errStateUnreadable}
 		}
-		data, usage, err := r.open(read)
+		data, usage, _, err := r.open(read)
 		if err != nil {
 			return saveError{err}
 		}
@@ -295,20 +301,29 @@ func (r *remoteState) claim(s *Store) error {
 	}
 }
 
-// open decrypts and checks a stored registry.
-func (r *remoteState) open(read stateRead) (storeData, stateUsage, error) {
-	env, previous, err := openState(r.keys, r.scope, read.blob)
-	if err != nil {
-		return storeData{}, stateUsage{}, err
+// open decrypts and checks a stored registry. It must have been sealed for
+// the generation Multies stores it as. The one exception is the
+// generation an operator names in MNET_STATE_ACCEPT_GENERATION to restore
+// a kept blob; accepted reports that it was taken that way.
+func (r *remoteState) open(read stateRead) (data storeData, usage stateUsage, accepted bool, err error) {
+	env, previous, err := openState(r.keys, r.scope, read.blob, read.generation)
+	if err != nil && !errors.Is(err, errStateKeyMismatch) && r.acceptGeneration > 0 && r.acceptGeneration != read.generation {
+		if named, p, err2 := openState(r.keys, r.scope, read.blob, r.acceptGeneration); err2 == nil {
+			log.Printf("state: the newest stored state was sealed as generation %d and is stored as generation %d; loading it because MNET_STATE_ACCEPT_GENERATION names it. Remove that setting once the server is ready", r.acceptGeneration, read.generation)
+			env, previous, err, accepted = named, p, nil, true
+		}
 	}
-	data, err := loadStateData(env.Data)
 	if err != nil {
-		return storeData{}, stateUsage{}, errStateUnreadable
+		return storeData{}, stateUsage{}, false, err
+	}
+	data, err = loadStateData(env.Data)
+	if err != nil {
+		return storeData{}, stateUsage{}, false, errStateUnreadable
 	}
 	if previous {
 		log.Printf("state: read with MNET_STATE_KEY_PREVIOUS; the next save uses MNET_STATE_KEY")
 	}
-	return data, env.Usage, nil
+	return data, env.Usage, accepted, nil
 }
 
 // adoptLocked records that the store now holds the registry stored as
