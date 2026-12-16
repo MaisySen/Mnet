@@ -27,7 +27,7 @@ type fakeStateStore struct {
 	getDelay      time.Duration // GET waits this long first
 	getBody       string        // when set, served instead of the head's blob (checksum kept)
 	badChecksum   bool          // serve a wrong X-Mnet-State-Sha256
-	storeThenFail int           // the next n PUTs are stored, then answered 503
+	storeThenFail int           // the answers of the next n PUTs that succeed (stored or a retry of a stored one) are lost: 503 instead
 	hold          chan struct{} // when set, a PUT waits for it before deciding
 	holding       chan struct{} // receives once per PUT that waits on hold
 
@@ -215,6 +215,12 @@ func (f *fakeStateStore) servePut(w http.ResponseWriter, r *http.Request, scope,
 	}
 	switch {
 	case head.writeID != "" && head.writeID == put.writeID: // a: retry of a stored write
+		if f.storeThenFail > 0 {
+			f.storeThenFail--
+			record(503)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		record(200)
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]int64{"generation": head.generation, "epoch": head.epoch})
