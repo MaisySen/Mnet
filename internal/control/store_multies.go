@@ -150,6 +150,11 @@ func (s *Store) EnrollMulties(e MultiesEnrollment) (*MultiesEnrolled, error) {
 	}
 	name := nodeNameFor(e.Name, e.DeviceName)
 	now := time.Now().UTC()
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return nil, werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -320,6 +325,11 @@ func (s *Store) RemoveMultiesEnrollments(ids []string) ([]RemovedNode, error) {
 			want[id] = true
 		}
 	}
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return nil, werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.removeNodesLocked(func(n *netmap.Node) bool { return n.EnrollmentID != "" && want[n.EnrollmentID] })
@@ -329,6 +339,11 @@ func (s *Store) RemoveMultiesEnrollments(ids []string) ([]RemovedNode, error) {
 // by age or because an operator expired it. Such a device cannot be made
 // current again except by enrolling through Multies.
 func (s *Store) RemoveExpiredMulties() ([]RemovedNode, error) {
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return nil, werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.removeNodesLocked(func(n *netmap.Node) bool { return n.EnrollmentID != "" && n.KeyExpired() })
@@ -349,6 +364,11 @@ const MultiesRenewWithin = DefaultKeyExpiry / 2
 // save; a failed save renews nothing. Returns how many were renewed.
 func (s *Store) RenewMultiesExpiry(targets []MultiesTarget) (int, error) {
 	now := time.Now().UTC()
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return 0, werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	previous := map[string]*time.Time{}
@@ -485,6 +505,11 @@ func (s *Store) MultiesHold() bool {
 // sign-in rule and membership grants. A network with any device, approved
 // or waiting, is refused with ErrNetworkNotEmpty.
 func (s *Store) DeleteNetwork(networkID string) (*netmap.Network, error) {
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return nil, werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	network := s.data.Networks[networkID]

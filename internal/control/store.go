@@ -61,7 +61,16 @@ type storeData struct {
 }
 
 // Store is the whole control-plane state, persisted as one JSON file.
+//
+// Locks, always taken in this order: the Multies check round's own lock,
+// then wmu, then mu. Every change (a mutator) takes wmu first, through
+// beginWrite, and holds it until its save has finished, so changes and
+// saves happen one at a time and in order. mu guards the registry itself;
+// reads (maps, relay decisions, snapshots) take only mu, so they never wait
+// for a save that does not hold mu. No mutator calls another while it holds
+// wmu.
 type Store struct {
+	wmu        sync.Mutex // the write lock; see above
 	mu         sync.Mutex
 	path       string
 	data       storeData
@@ -162,6 +171,14 @@ func (s *Store) saveLocked() error {
 	return os.Rename(tmp, s.path)
 }
 
+// beginWrite takes the write lock for one change and returns its release.
+// Every mutator calls it before it takes mu or reads anything it will
+// change.
+func (s *Store) beginWrite() (end func(), err error) {
+	s.wmu.Lock()
+	return s.wmu.Unlock, nil
+}
+
 // commitLocked makes failed persistence leave the live store unchanged.
 // Rollback closures record only changed entries, not a full-store copy.
 func (s *Store) commitLocked(rollback func()) error {
@@ -259,6 +276,11 @@ func (s *Store) CreateNetwork(name string) (*netmap.Network, error) {
 	if err != nil {
 		return nil, err
 	}
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return nil, werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, n := range s.data.Networks {
@@ -378,6 +400,11 @@ func (s *Store) Join(req netmap.JoinRequest) (*netmap.JoinResponse, error) {
 	if err != nil {
 		return nil, err
 	}
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return nil, werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	network := s.findNetworkLocked(req.Network)
@@ -610,6 +637,11 @@ const DefaultKeyExpiry = 180 * 24 * time.Hour
 
 // ExpireNode forces a node's key to expire now (admin action and tests).
 func (s *Store) ExpireNode(nodeID string) error {
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := s.data.Nodes[nodeID]
@@ -686,6 +718,11 @@ var ErrRouteNotOffered = errors.New("this device is not offering that route")
 // is opened by it. Asking for what is already so changes nothing: nothing
 // is saved and nobody is woken.
 func (s *Store) SetRouteApproval(nodeID, route string, approve bool) error {
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := s.data.Nodes[nodeID]
@@ -782,6 +819,11 @@ func (s *Store) SetEndpoints(nodeID string, eps []string) error {
 // costs nothing and is never refused. A refused change returns
 // ErrEndpointChurn and leaves the stored endpoints as they were.
 func (s *Store) SetEndpointsAdmitted(nodeID string, eps []string, admit func() bool) error {
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := s.data.Nodes[nodeID]
@@ -921,6 +963,11 @@ func (s *Store) Network(idOrName string) *netmap.Network {
 // SetACL validates and stores the network policy; nil clears it back to
 // allow-all. Bumps the map version so long-polling nodes re-filter.
 func (s *Store) SetACL(networkID string, pol *netmap.ACLPolicy) error {
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := s.findNetworkLocked(networkID)
@@ -979,6 +1026,11 @@ func (s *Store) NodeApprovalIdentity(nodeID string) (ApprovalIdentity, bool) {
 // approveNode approves a device. signedIn is set when a person's sign-in is
 // what approves it; the network's own sign-in rule then has to admit them.
 func (s *Store) approveNode(nodeID string, user *string, identity *ApprovalIdentity, signedIn *OIDCClaims) error {
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := s.data.Nodes[nodeID]
@@ -1036,6 +1088,11 @@ func (s *Store) DeleteNode(nodeID string) error {
 
 // RemoveNode removes a node entirely and returns the record it removed.
 func (s *Store) RemoveNode(nodeID string) (netmap.Node, error) {
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return netmap.Node{}, werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := s.data.Nodes[nodeID]
@@ -1073,6 +1130,11 @@ func (s *Store) RemoveNode(nodeID string) (netmap.Node, error) {
 
 // CreateAuthKey mints a join key for a network.
 func (s *Store) CreateAuthKey(networkID, note string, reusable bool, ttl time.Duration) (*netmap.AuthKey, error) {
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return nil, werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.data.Networks[networkID] == nil {
@@ -1112,6 +1174,11 @@ func cloneAuthKey(k *netmap.AuthKey) netmap.AuthKey {
 
 // DeleteAuthKey removes a key.
 func (s *Store) DeleteAuthKey(id string) error {
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	previous := s.data.AuthKeys[id]

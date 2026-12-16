@@ -92,6 +92,11 @@ func (s *Store) PendingFullNetworks() []string {
 // configured age in one save, so a large backlog costs one state write.
 // A failed save removes nothing.
 func (s *Store) ExpirePending(now time.Time) ([]ExpiredPending, error) {
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return nil, werr
+	}
+	defer end()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.pending.MaxAge == 0 {
