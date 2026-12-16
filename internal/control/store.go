@@ -196,7 +196,9 @@ func (s *Store) commitLocked(rollback func()) error { return s.commitWithLocked(
 // /api/join or POST /api/leave: with the state in Multies its save counts
 // against the save budget, and an empty budget rolls back with
 // ErrSaveBudget.
-func (s *Store) commitBudgetedLocked(rollback func()) error { return s.commitWithLocked(rollback, true) }
+func (s *Store) commitBudgetedLocked(rollback func()) error {
+	return s.commitWithLocked(rollback, true)
+}
 
 func (s *Store) commitWithLocked(rollback func(), budgeted bool) error {
 	if s.remote != nil {

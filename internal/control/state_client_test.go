@@ -84,7 +84,9 @@ func TestStateClientWritesAndReadsWithTheContractHeaders(t *testing.T) {
 func TestStateClientReadsOnlyAWholeAnswerAsState(t *testing.T) {
 	key := mustStateKey(t, newStateKeyText(t))
 	f, c := fakeStateServer(t)
-	f.rows[fixtureScope] = []fakeStateRow{{generation: 4, epoch: 2, writeID: newStateID(), data: sealedFixture(t, key)}}
+	f.set(func(s *fakeStateStore) {
+		s.rows[fixtureScope] = []fakeStateRow{{generation: 4, epoch: 2, writeID: newStateID(), data: sealedFixture(t, key)}}
+	})
 	for name, apply := range map[string]func(*fakeStateStore){
 		"401":          func(f *fakeStateStore) { f.getStatus = 401 },
 		"404":          func(f *fakeStateStore) { f.getStatus = 404 },

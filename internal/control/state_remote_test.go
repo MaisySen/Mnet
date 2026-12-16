@@ -188,7 +188,9 @@ func TestRemoteBootNeverServesAnUnreadableState(t *testing.T) {
 	for name, apply := range cases {
 		t.Run(name, func(t *testing.T) {
 			fake := newFakeMulties(t)
-			fake.state.rows[fixtureScope] = []fakeStateRow{{generation: 3, epoch: 1, writeID: newStateID(), data: sealedWith(t, key, `{"networks":{},"nodes":{},"auth_keys":{},"node_tokens":{},"next_ip":{}}`)}}
+			fake.state.set(func(s *fakeStateStore) {
+				s.rows[fixtureScope] = []fakeStateRow{{generation: 3, epoch: 1, writeID: newStateID(), data: sealedWith(t, key, `{"networks":{},"nodes":{},"auth_keys":{},"node_tokens":{},"next_ip":{}}`)}}
+			})
 			fake.state.set(apply)
 			f := newRemote(t, fake, key)
 			f.st.remote.client.readTimeout = 100 * time.Millisecond
@@ -280,7 +282,7 @@ func TestRemoteBootWithoutStateStartsFromTheFileOrTheDefaultNetwork(t *testing.T
 func TestRemoteStateMissingStaysLoadingUnlessForced(t *testing.T) {
 	key := newStateKeyText(t)
 	fake := newFakeMulties(t)
-	fake.state.active = true
+	fake.state.set(func(s *fakeStateStore) { s.active = true })
 	f := newRemote(t, fake, key)
 	for i := 0; i < 3; i++ {
 		if f.boot(t) {
@@ -330,7 +332,9 @@ func TestRemotePreviousKeyReadsAndTheNextWriteUsesTheCurrentKey(t *testing.T) {
 	}
 	// Without the previous key the old blob is named as a key mismatch.
 	fake2 := newFakeMulties(t)
-	fake2.state.rows[fixtureScope] = []fakeStateRow{{generation: 1, epoch: 1, writeID: newStateID(), data: sealedWith(t, old, `{"networks":{},"nodes":{},"auth_keys":{},"node_tokens":{},"next_ip":{}}`)}}
+	fake2.state.set(func(s *fakeStateStore) {
+		s.rows[fixtureScope] = []fakeStateRow{{generation: 1, epoch: 1, writeID: newStateID(), data: sealedWith(t, old, `{"networks":{},"nodes":{},"auth_keys":{},"node_tokens":{},"next_ip":{}}`)}}
+	})
 	if newRemote(t, fake2, current).boot(t) {
 		t.Fatal("a state sealed with another key was loaded")
 	}

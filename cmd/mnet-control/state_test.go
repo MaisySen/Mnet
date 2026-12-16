@@ -165,7 +165,9 @@ func healthState(t *testing.T, base string) string {
 // serves. The -data file is never written; the key never printed.
 func TestStateStoreMultiesLoadsBeforeServing(t *testing.T) {
 	m := newStateMulties(t)
+	m.mu.Lock()
 	m.failReads = true
+	m.mu.Unlock()
 	key := fixtureStateKey(t)
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

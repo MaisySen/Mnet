@@ -59,6 +59,7 @@ func newFakeStateStore(t *testing.T) *fakeStateStore {
 
 var fakeStateIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{22}$`)
 var fakeStateIntPattern = regexp.MustCompile(`^(0|[1-9][0-9]{0,14})$`)
+
 // fakeStateBody is ^[A-Za-z0-9_-]{60,900000}$, which Go's regexp cannot
 // spell with a repeat that large.
 func fakeStateBody(s string) bool {
