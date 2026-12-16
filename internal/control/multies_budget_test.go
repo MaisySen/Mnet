@@ -153,3 +153,71 @@ func TestMultiesEnrollAttemptsArePerAddressBounded(t *testing.T) {
 		}
 	}
 }
+
+// Limits per client address are checked before the cap for everyone: one
+// address hammering Multies with made-up codes gets at most 10 calls a
+// minute through, requests refused for a bad proof or by the per-address
+// limits use none of the shared cap, and other addresses keep joining.
+func TestOneAddressHammeringDoesNotStopOthersJoining(t *testing.T) {
+	fake := newFakeMulties(t)
+	s, _, _ := multiesServer(t, fake)
+	s.multiesLim = newIPLimiters(6000, 6000) // the request pacing per address is not what this checks
+	const noisy = "203.0.113.66:4000"
+	limited := 0
+	for i := 0; i < 60; i++ {
+		d := newFixtureDevice(t)
+		rec, nonce, proof := d.beginFrom(t, s, noisy)
+		if rec.Code == http.StatusTooManyRequests {
+			continue // 8 begun attempts held open
+		}
+		rec = enrollFrom(s, noisy, d.addCodeBody(nonce, proof, fmt.Sprintf("made-up-code-%010d", i)))
+		if rec.Code == http.StatusTooManyRequests {
+			limited++
+			if rec.Header().Get("Retry-After") == "" {
+				t.Fatal("no Retry-After")
+			}
+		}
+	}
+	if got := fake.count("redeem"); got != multiesCallsPerAddress || multiesCallsPerAddress != 10 {
+		t.Fatalf("one address made %d calls to Multies, want %d", got, multiesCallsPerAddress)
+	}
+	if limited == 0 {
+		t.Fatal("the address was never told to wait")
+	}
+
+	// Wrong proofs from many addresses cost nothing.
+	for i := 0; i < 50; i++ {
+		addr := fmt.Sprintf("198.18.0.%d:4000", i+1)
+		d := newFixtureDevice(t)
+		_, nonce, _ := d.beginFrom(t, s, addr)
+		if rec := enrollFrom(s, addr, d.addCodeBody(nonce, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "made-up-code-0000000000")); rec.Code != http.StatusForbidden {
+			t.Fatalf("wrong proof: %d", rec.Code)
+		}
+	}
+	if got := fake.count("redeem"); got != multiesCallsPerAddress {
+		t.Fatalf("wrong proofs reached Multies: %d calls", got)
+	}
+
+	// Someone else joins.
+	phone := newFixtureDevice(t)
+	fake.approve("fixture-code-0000000001", withChallenge(teamA))
+	_, nonce, proof := phone.beginFrom(t, s, "198.51.100.7:4000")
+	if rec := enrollFrom(s, "198.51.100.7:4000", phone.handoffBody(nonce, proof, "fixture-code-0000000001", teamA.workspaceID)); rec.Code != http.StatusOK {
+		t.Fatalf("another address joining: %d %s", rec.Code, rec.Body)
+	}
+	// What the noisy address could not use is still there for others: the
+	// shared burst of 40 holds 29 more calls, then refuses.
+	for i := 0; i < 29; i++ {
+		addr := fmt.Sprintf("192.0.2.%d:4000", i/9+1)
+		d := newFixtureDevice(t)
+		_, nonce, proof := d.beginFrom(t, s, addr)
+		if rec := enrollFrom(s, addr, d.addCodeBody(nonce, proof, fmt.Sprintf("other-code-%012d", i))); rec.Code != http.StatusForbidden {
+			t.Fatalf("call %d from other addresses: %d", i, rec.Code)
+		}
+	}
+	d := newFixtureDevice(t)
+	_, nonce, proof = d.beginFrom(t, s, "192.0.2.200:4000")
+	if rec := enrollFrom(s, "192.0.2.200:4000", d.addCodeBody(nonce, proof, "other-code-999999999999")); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("41st call in the burst: %d", rec.Code)
+	}
+}

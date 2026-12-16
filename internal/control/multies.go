@@ -44,6 +44,9 @@ const (
 	// clients with no credential cannot spend Multies' service budget.
 	multiesCallsPerMinute = 120
 	multiesCallBurst      = 40
+	// multiesCallsPerAddress caps those calls per client address, per
+	// minute and as a burst: checked before the shared cap.
+	multiesCallsPerAddress = 10
 	// MultiesCheckInterval is how often Multies is asked about every
 	// Multies-enrolled device.
 	MultiesCheckInterval = 60 * time.Second
@@ -84,7 +87,8 @@ type multiesBridge struct {
 	attempts map[[32]byte]enrollAttempt
 	lastOK   time.Time // the last check that reached Multies for every device
 
-	calls *rate.Limiter // exchange and redeem calls to Multies, all callers
+	calls     *rate.Limiter // exchange and redeem calls to Multies, all callers
+	addrCalls *ipLimiters   // the same calls per client address, checked first
 
 	checking sync.Mutex // one check round at a time
 	kick     chan struct{}
@@ -108,6 +112,7 @@ func newMultiesBridge(url, secret string, service multiesService, now func() tim
 		kick:       make(chan struct{}, 1),
 		leftDelays: []time.Duration{0, 20 * time.Second, 40 * time.Second},
 		calls:      rate.NewLimiter(rate.Every(time.Minute/multiesCallsPerMinute), multiesCallBurst),
+		addrCalls:  newIPLimiters(multiesCallsPerAddress, multiesCallsPerAddress),
 	}
 }
 
@@ -157,17 +162,20 @@ func (b *multiesBridge) begin(pubKey string, shared []byte, addr string) ([]byte
 type takeResult int
 
 const (
-	attemptTaken      takeResult = iota
-	attemptNotProven             // no such attempt, expired, or a wrong key or proof
-	attemptOverBudget            // proven, but Multies may not be called now; kept
+	attemptTaken       takeResult = iota
+	attemptNotProven              // no such attempt, expired, or a wrong key or proof
+	attemptAddressBusy            // proven, but this address used its calls; kept
+	attemptOverBudget             // proven, but the cap for everyone is reached; kept
 )
 
 // take consumes the attempt for nonce when it was begun for pubKey, has not
 // expired and proof is HMAC-SHA256 over the raw nonce bytes keyed by the
-// X25519 shared secret, and the cap on calls to Multies allows one more.
-// A wrong key or proof leaves the attempt to its owner, and so does the
-// cap: only a call that will be made uses it up.
-func (b *multiesBridge) take(nonce []byte, pubKey, proof string) takeResult {
+// X25519 shared secret, and the limits on calls to Multies allow one more:
+// first the caller's address's own limit, then the cap for everyone, so a
+// request refused for its proof or by its address's limit never uses the
+// shared cap. A wrong key or proof leaves the attempt to its owner, and so
+// does either limit: only a call that will be made uses it up.
+func (b *multiesBridge) take(nonce []byte, pubKey, proof, addr string) takeResult {
 	key := sha256.Sum256(nonce)
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -183,7 +191,12 @@ func (b *multiesBridge) take(nonce []byte, pubKey, proof string) takeResult {
 	if a.pubKey != pubKey || !proofMatches(a.shared, nonce, proof) {
 		return attemptNotProven
 	}
+	giveBack, ok := b.addrCalls.reserve(addr, now)
+	if !ok {
+		return attemptAddressBusy
+	}
 	if !b.calls.AllowN(now, 1) {
+		giveBack()
 		return attemptOverBudget
 	}
 	delete(b.attempts, key)
@@ -372,12 +385,16 @@ func (s *Server) handleMultiesEnroll(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusForbidden, "request out of bounds", enrollUnreadable)
 		return
 	}
-	switch b.take(nonce, body.PubKey, body.Proof) {
+	switch result := b.take(nonce, body.PubKey, body.Proof, limiterKey(s.clientAddress(r))); result {
 	case attemptNotProven:
 		refuse(http.StatusForbidden, "key possession not proven", enrollNotProven)
 		return
-	case attemptOverBudget:
-		s.audit(r, "multies_enroll", "", "over the cap on calls to Multies", false)
+	case attemptAddressBusy, attemptOverBudget:
+		reason := "over this address's limit on calls to Multies"
+		if result == attemptOverBudget {
+			reason = "over the cap on calls to Multies for everyone"
+		}
+		s.audit(r, "multies_enroll", "", reason, false)
 		s.metrics.bump(&s.metrics.RateLimited)
 		w.Header().Set("Retry-After", "30")
 		writeErr(w, http.StatusTooManyRequests, enrollBusy)

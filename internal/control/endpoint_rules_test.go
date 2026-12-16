@@ -267,7 +267,10 @@ func TestRemoteApprovedDevicesEndpointsDoNotBlockRemovals(t *testing.T) {
 	if !f.boot(t) {
 		t.Fatal("not ready")
 	}
+	// 31 enrollments from one test address: pacing per address is not what
+	// this checks.
 	f.s.multiesLim = newIPLimiters(6000, 6000)
+	f.s.multies.addrCalls = newIPLimiters(6000, 6000)
 	victim := newFixtureDevice(t).enrollVia(t, f.s, fake, "fixture-code-0000000001", teamA)
 	ids := enrollmentIDs(f.st)
 	var devices []netmap.JoinResponse
