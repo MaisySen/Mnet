@@ -736,11 +736,21 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             engine(() -> { try { engine.stopSessionHost(); } catch (Exception ignored) { } });
         }
         if (display != null) { display.release(); display = null; }
-        if (reader != null) { reader.close(); reader = null; }
+        // The reader is closed on the capture thread, after any image that
+        // thread is still encoding: closed from here, it could free that
+        // image's memory while the capture thread reads it.
+        ImageReader closing = reader;
+        reader = null;
+        if (closing != null) {
+            Handler capture = captureHandler;
+            if (capture == null || !capture.post(() -> { closing.setOnImageAvailableListener(null, null); closing.close(); })) closing.close();
+        }
         if (projectionGuard != null) { projectionGuard.close(); projectionGuard = null; }
         else if (projection != null) { projection.stop(); }
         projection = null;
+        // quitSafely runs the close posted above before the thread ends.
         if (captureThread != null) { captureThread.quitSafely(); captureThread = null; }
+        captureHandler = null;
         stopForeground(true);
     }
 

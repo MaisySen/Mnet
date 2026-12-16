@@ -14,9 +14,12 @@ assert service.index('new ProjectionGuard(') < service.index('projection.createV
 # gave no image at all; with the listener first the first image came at once.
 assert service.index('reader.setOnImageAvailableListener(') < service.index('projection.createVirtualDisplay('), \
     'listen to the image reader before creating the virtual display'
+# The reader is closed on the capture thread, behind any image it is encoding.
+assert 'capture.post(() -> { closing.setOnImageAvailableListener(null, null); closing.close(); })' in service
+assert service.index('capture.post(() -> { closing') < service.index('captureThread.quitSafely()')
 assert 'START_STICKY' not in service, 'capture consent must not be replayed'
 assert service.index('if (running) return') < service.index('startCapture(resultCode, data)')
-assert 'projectionGuard.close()' in service and 'display.release()' in service and 'reader.close()' in service
+assert 'projectionGuard.close()' in service and 'display.release()' in service and 'closing.close()' in service
 assert 'latestJpeg = null;' in service and 'if (!running || latestSeq == servedSeq)' in service
 assert 'if (!running) return;' in service and 'if (!running) return false;' in service
 files = {
