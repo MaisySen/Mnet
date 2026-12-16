@@ -38,6 +38,25 @@ type Status struct {
 	LastError   string          `json:"last_error,omitempty"`
 	StartRetry  *StartRetry     `json:"start_retry,omitempty"` // a failed start that will be tried again
 	Peers       []PeerStatus    `json:"peers,omitempty"`
+	// WorkspaceName is the Multies workspace this device's network belongs
+	// to, empty for a network joined with an invite.
+	WorkspaceName string `json:"workspace_name,omitempty"`
+	// Self is who this device is, as the network map names it.
+	Self *SelfStatus `json:"self,omitempty"`
+	// Removed: this Multies-enrolled device is no longer known to the
+	// control plane. It will not rejoin by itself (ErrRemoved).
+	Removed bool `json:"removed,omitempty"`
+	// Paused: the control plane refuses this device for now (403), as it
+	// does while it cannot check Multies. The device keeps its place.
+	Paused bool `json:"paused,omitempty"`
+}
+
+// SelfStatus is this device as the network map names it.
+type SelfStatus struct {
+	OwnerID    string `json:"owner_id,omitempty"`
+	OwnerName  string `json:"owner_name,omitempty"`
+	DeviceName string `json:"device_name,omitempty"`
+	Platform   string `json:"platform,omitempty"`
 }
 
 // StartRetry describes the pending retry of a start (mnetd -up or mnet up)
@@ -81,7 +100,17 @@ func (d *Daemon) Status() *Status {
 		if snapshotMap.Network.Name != "" {
 			st.Network = snapshotMap.Network.Name
 		}
+		st.WorkspaceName = snapshotMap.WorkspaceName
+		if st.WorkspaceName == "" {
+			st.WorkspaceName = snapshotMap.Network.WorkspaceName
+		}
+		self := snapshotMap.Self
+		if self.OwnerID != "" || self.OwnerName != "" || self.DeviceName != "" || self.Platform != "" {
+			st.Self = &SelfStatus{OwnerID: self.OwnerID, OwnerName: self.OwnerName, DeviceName: self.DeviceName, Platform: self.Platform}
+		}
 	}
+	st.Removed = d.removed
+	st.Paused = d.paused && d.status != "down"
 	d.mu.Unlock()
 	st.DNSReady = d.dns != nil && d.dns.Ready()
 	if d.localDNS != nil {

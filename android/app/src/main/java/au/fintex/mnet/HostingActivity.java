@@ -53,13 +53,33 @@ public class HostingActivity extends Activity {
         if (!HostSessionService.consentPending(requestId)) return;
         if (requestId.equals(sessionRequestId) && sessionRequest != null && sessionRequest.isShowing()) return;
         sessionRequestId = requestId;
+        // The person by the name they know them by, from the network map.
+        String who = People.name(peer), device = People.device(peer);
+        LinearLayout face = AppUi.column(this);
+        face.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+        int pad = AppUi.dp(this, 24);
+        face.setPadding(pad, pad, pad, 0);
+        TextView initial = new TextView(this);
+        initial.setText(who.isEmpty() ? "?" : who.substring(0, 1).toUpperCase(java.util.Locale.ROOT));
+        initial.setTextSize(28);
+        initial.setTextColor(android.graphics.Color.WHITE);
+        initial.setGravity(android.view.Gravity.CENTER);
+        android.graphics.drawable.GradientDrawable circle = new android.graphics.drawable.GradientDrawable();
+        circle.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        circle.setColor(AppUi.ACCENT);
+        initial.setBackground(circle);
+        initial.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        face.addView(initial, new LinearLayout.LayoutParams(AppUi.dp(this, 72), AppUi.dp(this, 72)));
         sessionRequest = new AlertDialog.Builder(HostingActivity.this)
-                .setTitle("Session request")
-                .setMessage(peer + " wants to view this phone. Remote control stays off unless you approve it separately.")
-                .setPositiveButton("Allow viewing", (d, w) -> HostSessionService.answerSession(requestId, true))
-                .setNegativeButton("Refuse", (d, w) -> HostSessionService.answerSession(requestId, false))
+                .setTitle(who + " wants to view your screen")
+                .setMessage("From " + device + ". Remote control stays off unless you allow it separately.")
+                .setView(face)
+                .setPositiveButton("Allow", (d, w) -> HostSessionService.answerSession(requestId, true))
+                .setNegativeButton("Decline", (d, w) -> HostSessionService.answerSession(requestId, false))
                 .setOnCancelListener(d -> HostSessionService.answerSession(requestId, false))
                 .show();
+        // Full screen: nothing else on the page competes with the answer.
+        if (sessionRequest.getWindow() != null) sessionRequest.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         watchSessionRequest(sessionRequest, requestId);
     }
 
@@ -87,7 +107,7 @@ public class HostingActivity extends Activity {
         Button back = AppUi.button(root, "Back to Mnet", false);
         back.setOnClickListener(v -> finish());
         AppUi.gap(root, 20);
-        AppUi.text(root, "Share this screen", 28, AppUi.INK, true);
+        AppUi.heading(root, "Share my screen", 28);
         AppUi.text(root, "You choose who can view and control this phone.", 16, AppUi.MUTED, false);
         AppUi.gap(root, 24);
 
@@ -130,9 +150,10 @@ public class HostingActivity extends Activity {
                 sharingHint.setText("This device has no Android screen-sharing prompt for Mnet to open. A work profile or device policy can remove it.");
             }
         });
-        stop = AppUi.button(footer, "Stop hosting", false);
+        stop = AppUi.button(footer, "Stop", false);
+        stop.setContentDescription("Stop sharing");
         stop.setTextColor(new android.content.res.ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{}},
-                new int[]{AppUi.MUTED,android.graphics.Color.rgb(176,0,23)}));
+                new int[]{AppUi.MUTED,AppUi.DANGER}));
         stop.setOnClickListener(v -> {
             stop.setEnabled(false);
             hostStatus.setText("Stopping screen sharing...");
@@ -179,7 +200,8 @@ public class HostingActivity extends Activity {
 
     private void refreshHostingState() {
         boolean active = HostSessionService.isHosting();
-        hostStatus.setText(active ? "Screen sharing active" : capturePending ? "Waiting for screen permission" : starting ? "Starting screen sharing..." : "Not sharing");
+        String viewer = HostSessionService.viewing();
+        hostStatus.setText(active && viewer != null ? viewer + " is viewing" : active ? "Screen sharing active" : capturePending ? "Waiting for screen permission" : starting ? "Starting screen sharing..." : "Not sharing");
         sharingHint.setText(active ? "Approved viewers can see your screen. Stop hosting before opening sensitive content." : "Android will ask which screen to share. Viewers still need your approval. Avoid opening sensitive content while sharing.");
         start.setEnabled(!active && !capturePending && !starting);
         stop.setEnabled(active || starting);

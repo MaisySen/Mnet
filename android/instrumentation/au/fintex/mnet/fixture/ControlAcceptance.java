@@ -224,7 +224,7 @@ public class ControlAcceptance extends Instrumentation {
   await(()->new File(getTargetContext().getFilesDir(),"control-target-ready").exists(),"target-mirrored");
   stage="prerequisite-host-session";await(()->hostReady()&&resumedActivity==activity,"prerequisite-host-listener-resumed");
   await(()->peer().getBoolean("authorized_peer"),"prerequisite-current-authorized-peer");
-  require(command("viewer").getBoolean("ok"));admissionPending();button("Allow viewing");peerState("available");await(()->peer().getInt("frames")>=2,"host-decoded-frames");
+  require(command("viewer").getBoolean("ok"));admissionPending();button("Allow");peerState("available");await(()->peer().getInt("frames")>=2,"host-decoded-frames");
   require(!command("tap").getBoolean("ok"));require(taps.get()==0);shot("host-view-only");
   require(command("request").getBoolean("ok"));hostState("pending");JSONObject canceled=wire();require(command("cancel").getBoolean("ok"));hostState("declined");
   boolean refused=false;try{MnetVpnService.currentNode().decideSessionControl(canceled.getString("session"),canceled.getString("request"),true);}catch(Exception e){refused=true;}require(refused);
@@ -237,15 +237,15 @@ public class ControlAcceptance extends Instrumentation {
   // Remove only the disposable emulator's optional service permission through OS.
   try(android.os.ParcelFileDescriptor fd=getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).executeShellCommand("settings put secure enabled_accessibility_services ''");java.io.InputStream in=new android.os.ParcelFileDescriptor.AutoCloseInputStream(fd)){while(in.read()!=-1){}}
   await(()->!au.fintex.mnet.MnetAccessibilityService.available(),"accessibility-removed");peerState("revoked");require(!command("tap").getBoolean("ok"));
-  button("Stop hosting");await(()->peer().getBoolean("closed"),"host-stop-closes-peer");
+  button("Stop");await(()->peer().getBoolean("closed"),"host-stop-closes-peer");
   stopped.set(true);command("close");runOnMainSync(()->activity.finish());waitForIdleSync();
  }
  private void viewerLeg()throws Exception{
   require(command("host").getBoolean("ok"));activity=startActivitySync(new Intent(getTargetContext(),au.fintex.mnet.ViewerActivity.class).putExtra("peer_ip",options.getString("peer")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
   viewerState("Ask the host");await(()->(int)field(activity,"frameW")>0,"viewer-decoded-frame");shot("viewer-available");screenTap();require(peer().getInt("inputs")==0);
-  button("Request control");peerState("pending");viewerState("Waiting for");shot("viewer-pending");button("Cancel request");peerState("declined");viewerState("declined or canceled");
-  button("Request control");peerState("pending");require(command("decline").getBoolean("ok"));viewerState("declined or canceled");shot("viewer-declined");
-  button("Request control");peerState("pending");require(command("stale").getBoolean("ok"));require(peer().getBoolean("stale_refused"));require(command("allow").getBoolean("ok"));viewerState("Control allowed");shot("viewer-allowed");screenTap();await(()->peer().getInt("inputs")==1,"viewer-bound-input-received");
+  button("Ask for control");peerState("pending");viewerState("Waiting for");shot("viewer-pending");button("Cancel request");peerState("declined");viewerState("declined or canceled");
+  button("Ask for control");peerState("pending");require(command("decline").getBoolean("ok"));viewerState("declined or canceled");shot("viewer-declined");
+  button("Ask for control");peerState("pending");require(command("stale").getBoolean("ok"));require(peer().getBoolean("stale_refused"));require(command("allow").getBoolean("ok"));viewerState("Control allowed");shot("viewer-allowed");screenTap();await(()->peer().getInt("inputs")==1,"viewer-bound-input-received");
   require(command("pause").getBoolean("ok"));viewerState("Control paused");shot("viewer-paused");screenTap();require(peer().getInt("inputs")==1);require(command("keep").getBoolean("ok"));viewerState("Control allowed");
   require(command("revoke").getBoolean("ok"));viewerState("Control revoked");shot("viewer-revoked");screenTap();require(peer().getInt("inputs")==1);
   // Same peer reconnect creates a different host session and no carried grant.

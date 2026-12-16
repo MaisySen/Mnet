@@ -66,7 +66,9 @@ print('PASS host pointer boundary/endpoint source checks; real accessibility dis
 
 assert 'node.newSessionConnect()' in text
 assert 'connecting.connectWithControl(peerIp, callbacks(attempt)' in text
-assert text.count('pendingConnect.cancel()') == 2, 'failure and terminal teardown cancel their own pending attempt'
+# Failure, terminal teardown, and the end of an unanswered request (no answer
+# in 30 seconds) each cancel their own pending attempt.
+assert text.count('pendingConnect.cancel()') == 3, 'failure, unanswered request and terminal teardown cancel their own pending attempt'
 assert 'if(pendingConnect==connecting)pendingConnect=null;' in text
 print('PASS per-attempt pending connect cancellation wiring; Go ownership tests and framework fakes are separate evidence')
 

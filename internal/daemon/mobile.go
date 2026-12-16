@@ -114,7 +114,7 @@ func (d *Daemon) Prepare(server, network, nodeName, authKey string) (string, err
 	cc := &controlclient.Client{Base: d.state.Server, NodeID: d.state.NodeID, Token: d.state.NodeToken}
 	m, err := cc.WaitMap(ctx, 0)
 	if err != nil {
-		return "", fmt.Errorf("first map: %w", err)
+		return "", d.pausedOr(err)
 	}
 	return m.Self.IPv4, nil
 }

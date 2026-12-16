@@ -2,6 +2,28 @@
 
 19 November 2026. Implemented application screens, not a separate web mockup.
 
+## Mnet for Multies, 15 December 2026
+
+This section is current where it disagrees with the ones below. It describes version 17 (0.10.0-dev).
+
+**Welcome.** The Multies mark, "Your team's devices, one tap away", one primary button, **Continue with Multies**, and under it a quiet "Have an invite link?" that opens the invite field described below, unchanged. Continue with Multies asks the control server whether Multies sign-in is on, then opens the Multies approval page in the browser. While the server answers, which can take a minute when it was asleep, the card says "Connecting…". When the server does not offer Multies sign-in (an older server answers 404, or it says it is off), the invite field is the way in and Continue with Multies is not shown, so the app is never a dead end.
+
+**Coming back from Multies.** The browser returns to `mnet://multies/callback`. The page uses it only for a sign-in this phone started, and the Go side checks it again. A declined sign-in is back on Welcome with nothing lost. An answer for another sign-in, the same answer twice or a malformed link changes nothing. A QR code from Multies opens `mnet://multies/add`; the page asks "Add this phone to a Multies workspace?" with Add and Not now before anything happens, because any app or web page can open that link.
+
+**One explanation, then Android.** After joining, one card says "Android will ask to set up a VPN. That is how Mnet reaches your team's devices. Nothing else on your phone changes." The VPN data disclosure Google Play asks for is on the same card in smaller text. Continue opens Android's VPN prompt, and once that is allowed the connection starts with no further taps. Not now starts nothing.
+
+**Home.** One line at the top: a green dot and "Connected · Fintex", "Connecting…", or "You're offline. Mnet will reconnect by itself." Tapping the line offers to switch workspace. Then **My devices**, which starts with this phone, and **Team**, one group per person, people with something online first, online devices first in each group, and "Last seen 2h ago" for the rest, greyed. Above eight other devices a search field appears. Pulling the page down refreshes the list; TalkBack offers the same as a Refresh action. Tapping a device opens a sheet with **View screen**, **Copy address** and **Details**; addresses and connection paths are only in Details. **Share my screen** sits at the bottom. There is no Connect button. Mnet starts the connection itself once it may, tries again when the phone's network comes back, and starts again after an app update. A connection that stopped with a reason shows that reason with Try again instead of retrying by itself. The notification's Disconnect switches Mnet off, like the switch in Settings, so it is not started again on the next return. Failure sentences on these pages use no network words.
+
+**States.** Each is one sentence and, where something fixes it, one button: "Can't reach Multies right now." with Try again; "Only this phone so far." with Add a device; "No answer from Sam." and "Sam declined." with Ask again (in the viewer); "You no longer have access to Fintex." with Choose another workspace; "This phone was removed from Fintex." with Join again, shown when the control server answers that it no longer knows this phone, never for a pause or an outage; "Mnet needs the VPN permission to work." with Allow; a battery card once, with Open battery settings; and "Mnet is switched off." with Turn on. While the control server cannot check Multies it pauses devices; the page then says "Connecting…" and "Mnet is checking with Multies. Your devices will be back in a moment.", keeps the list as it was, and starts again by itself. While the server is busy the page says "Mnet is busy. Try again in a moment." with Try again.
+
+**Settings.** Device name, workspace with Switch workspace, the switch that turns Mnet off and on, notifications, Advanced (Invite link, Manual setup and Technical details, the last two moved here from the home page with the same behaviour), Privacy and support, and Sign out, which leaves through the existing leave path.
+
+**Viewing and being viewed.** The viewer says "Asking Sam…" with Cancel, and has a slim bar with End, Ask for control and the picture as "Good" or "Slow". The host sees a full-screen request with the person's name and initial, Decline and Allow. While someone is viewing, the sharing page and the notification say "Sam is viewing" with Stop.
+
+**Dark mode and access.** The pages follow the system's dark mode with the Multies dark tokens. Every control has words for TalkBack and is at least 48dp; AccessibilityTest checks each page at 360dp, at 1.3 times text and at 2 times text on a 320dp screen.
+
+These pages were checked with the Robolectric framework tests and the packaged-resource raster tests (`sh scripts/render-android-layouts.sh` writes the pictures, in light and dark, at 390dp, at 320dp with 160% text and in landscape), not on a phone or an emulator. The emulator fixtures under android/instrumentation still connect through the old home-page form and need reworking before the next emulator run.
+
 ## Leaving, the held invite and sharing after joining, 12 December 2026
 
 This section is current where it disagrees with the one below.

@@ -13,4 +13,35 @@
     <item name="view_peer_button" type="id" />
     <item name="start_hosting_button" type="id" />
     <item name="privacy_support_button" type="id" />
+    <item name="continue_multies_button" type="id" />
+    <item name="have_invite_button" type="id" />
+    <item name="welcome_note" type="id" />
+    <item name="welcome_retry_button" type="id" />
+    <item name="explain_text" type="id" />
+    <item name="explain_continue_button" type="id" />
+    <item name="explain_not_now_button" type="id" />
+    <item name="problem_text" type="id" />
+    <item name="problem_button" type="id" />
+    <item name="settings_button" type="id" />
+    <item name="status_title" type="id" />
+    <item name="status_hint" type="id" />
+    <item name="status_button" type="id" />
+    <item name="device_search" type="id" />
+    <item name="my_devices" type="id" />
+    <item name="team_devices" type="id" />
+    <item name="empty_text" type="id" />
+    <item name="add_device_button" type="id" />
+    <item name="refresh_action" type="id" />
+    <item name="sheet_view_button" type="id" />
+    <item name="sheet_copy_button" type="id" />
+    <item name="sheet_details_button" type="id" />
+    <item name="settings_device_name" type="id" />
+    <item name="settings_workspace" type="id" />
+    <item name="switch_workspace_button" type="id" />
+    <item name="power_switch" type="id" />
+    <item name="notifications_button" type="id" />
+    <item name="invite_link_button" type="id" />
+    <item name="manual_setup_button" type="id" />
+    <item name="technical_details_button" type="id" />
+    <item name="technical_status" type="id" />
 </resources>

@@ -182,8 +182,12 @@ public class HostingActivityTest {
    controller.resume();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
    AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();
    assertNotNull("unanswered viewing request was never shown after returning",dialog);
-   assertEquals("Session request",Shadows.shadowOf(dialog).getTitle().toString());
+   // The person by name, full screen, with Decline and Allow. Without an owner in the map, the device's name.
+   assertEquals("fixture-peer wants to view your screen",Shadows.shadowOf(dialog).getTitle().toString());
    assertTrue(Shadows.shadowOf(dialog).getMessage().toString().contains("fixture-peer"));
+   assertEquals("Allow",dialog.getButton(AlertDialog.BUTTON_POSITIVE).getText().toString());
+   assertEquals("Decline",dialog.getButton(AlertDialog.BUTTON_NEGATIVE).getText().toString());
+   assertEquals(android.view.ViewGroup.LayoutParams.MATCH_PARENT,dialog.getWindow().getAttributes().height);
    controller.pause();controller.resume();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
    assertSame("one request, one dialog",dialog,ShadowAlertDialog.getLatestAlertDialog());
    dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();

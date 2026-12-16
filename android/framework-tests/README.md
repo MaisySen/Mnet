@@ -1,5 +1,18 @@
 # Selected Android framework simulation
 
+## Mnet for Multies checkpoint, 15 December 2026
+
+This section is current where it disagrees with the ones below. The selected suite now runs 681 cases and the VPN suite 258, all passing locally on JDK 17 with Robolectric 4.18.
+
+- `MainActivityTest` keeps the invite tests; the invite field now opens from Welcome's "Have an invite link?", and the join details wait in memory instead of in the manual form.
+- `MultiesFlowTest` covers Welcome, the fallback to the invite when Multies sign-in is off, the sign-in answer (good, wrong state, declined, replayed and malformed links that never reach the Go side), the "Add this phone to a Multies workspace?" question, every row of the plan's states table, the paused and busy answers, Home grouping and order, search above eight devices, the device sheet, the absence of a Connect button, starting by itself, and the notification question at the first Share my screen.
+- `SettingsActivityTest` holds the manual setup, technical details, device dialog, privacy notice and leave tests, moved from the home page with the same behaviour, plus the off switch and Sign out.
+- `ViewerRequestTest` covers "Asking Sam…" with Cancel, a decline, no answer in 30 seconds and the slim bar.
+- `MultiesUnitsTest` covers the link rules, list order, last seen wording, the dark and light palettes and the reconnect after an app update.
+- `Pages` holds helpers the page tests share.
+
+`mobile.Mobile` gains fake Multies calls that tests program and record. The Go side itself is tested in `mobile/multies_test.go` against a fake control server.
+
 ## Current UI layout checkpoint
 
 The November19 home/setup/sharing implementation adds `AppUi` screen furniture, required setup guidance, peer-address validation and service-owned hosting state. Fresh local functional suites pass168 selected cases plus78VPN cases. These suites still do not validate app resources or pixels. A separate [packaged-resource native-raster layout suite](../../docs/android-ui-layouts.md) renders the actual implemented Views/resources and covers compact/enlarged-text scroll reachability and the fixed Stop/End footers, viewer control states and chat. Its pixels remain simulated Android layout evidence, not phone/emulator/JNI/consent acceptance. Older counts and results below are historical checkpoints.

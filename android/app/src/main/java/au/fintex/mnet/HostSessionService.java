@@ -34,6 +34,9 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
 
     public static final String ACTION_STATE = "au.fintex.mnet.HOST_STATE";
     public static boolean isHosting() { HostSessionService host = currentHost; return host != null && host.running; }
+    // Who is viewing now, by the name the person knows them by, or null.
+    private volatile String viewing;
+    static String viewing() { HostSessionService host = currentHost; return host == null || !host.running ? null : host.viewing; }
 
     public static final String ACTION_LOG = "au.fintex.mnet.SESSION_LOG";
     public static final String EXTRA_LOG = "log";
@@ -340,20 +343,39 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                 android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
+    // While someone is viewing, the notification says who, with Stop always there.
+    private Notification sharingNotification(android.app.PendingIntent stop) {
+        String who = viewing;
+        return VpnPlatform.notification(this, CHANNEL, "Mnet sessions")
+                .setContentTitle(who == null ? "Mnet is sharing this screen" : who + " is viewing")
+                .setContentText(who == null ? "Tap to manage sharing. Remote control needs separate approval."
+                        : "Tap Stop to end it now. Remote control needs separate approval.")
+                .setSmallIcon(R.drawable.multies_notification)
+                .setOngoing(true)
+                .setContentIntent(openHostingPage())
+                .addAction(new Notification.Action.Builder(null, "Stop", stop).build())
+                .build();
+    }
+
+    private void setViewing(String who) {
+        viewing = who;
+        if (!running) return;
+        try {
+            android.app.PendingIntent stop = android.app.PendingIntent.getService(this, 0,
+                    new Intent(this, HostSessionService.class).setAction("stop"), android.app.PendingIntent.FLAG_IMMUTABLE);
+            getSystemService(android.app.NotificationManager.class).notify(NOTIF_ID, sharingNotification(stop));
+        } catch (RuntimeException unavailable) {
+        }
+        publishHostingState();
+    }
+
     private void startFg() {
         // Whoever's screen is shared can end it from the notification shade,
         // without finding the app first. Stop takes the same path as the page's button.
         android.app.PendingIntent stop = android.app.PendingIntent.getService(this, 0,
                 new Intent(this, HostSessionService.class).setAction("stop"),
                 android.app.PendingIntent.FLAG_IMMUTABLE);
-        Notification n = VpnPlatform.notification(this, CHANNEL, "Mnet sessions")
-                .setContentTitle("Mnet is sharing this screen")
-                .setContentText("Tap to manage sharing. Remote control needs separate approval.")
-                .setSmallIcon(R.drawable.multies_notification)
-                .setOngoing(true)
-                .setContentIntent(openHostingPage())
-                .addAction(new Notification.Action.Builder(null, "Stop sharing", stop).build())
-                .build();
+        Notification n = sharingNotification(stop);
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(NOTIF_ID, n,
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
@@ -493,6 +515,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         if (autoAccept) {
             synchronized(hostLifecycle){if(!running)return false;control.begin();clearWireControl();MnetAccessibilityService.setHosting(false);}
             log("accepted viewing from " + peerNodeName + " (view-only auto-accept)");
+            setViewing(People.name(peerNodeName));
             return true;
         }
         SessionConsent.Request request;
@@ -514,6 +537,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                 if(!accepted||!running)return false;
                 control.begin();clearWireControl();MnetAccessibilityService.setHosting(false);
                 log("viewing approved; remote control is off");
+                setViewing(People.name(peerNodeName));
                 return true;
             }
         } catch (InterruptedException ignored) {
@@ -564,6 +588,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     @Override
     public void onSessionEnd() {
         synchronized(hostLifecycle){control.end();clearWireControl();MnetAccessibilityService.setHosting(false);}
+        setViewing(null);
         log("session ended");
     }
 

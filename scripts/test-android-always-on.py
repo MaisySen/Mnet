@@ -27,9 +27,13 @@ with tempfile.TemporaryDirectory(prefix='mnet-always-on-') as tmp:
     subprocess.run(['java', '-cp', tmp, 'au.fintex.mnet.AlwaysOnTest'], check=True)
 service = (source / 'MnetVpnService.java').read_text()
 activity = (source / 'MainActivity.java').read_text()
+settings = (source / 'SettingsActivity.java').read_text()
 assert 'if (VpnAlwaysOn.managed(this)) {' in service
 assert 'if (!VpnAlwaysOn.managed(this)) {' in service
 assert 'i.putExtra(EXTRA_ALWAYS_ON, VpnAlwaysOn.managed(this))' in service
-assert 'toggle.setEnabled(!connected || !alwaysOn)' in activity
-assert 'if (alwaysOn) return;' in activity
+# Since Mnet for Multies the home page has no Connect/Disconnect button. The
+# off switch is in Settings and cannot stop an always-on connection.
+assert 'power.setEnabled(member && !leaving && !held)' in settings
+assert 'if (alwaysOn && connected()) {' in settings
+assert 'if (alwaysOn && MnetVpnService.alive()) {' in activity
 print('PASS source wiring checks only; no notification/UI/device proof')

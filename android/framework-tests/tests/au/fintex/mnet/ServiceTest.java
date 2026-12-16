@@ -125,7 +125,7 @@ public class ServiceTest{
    assertEquals(HostingActivity.class.getName(),open.getSavedIntent().getComponent().getClassName());
    assertEquals(RuntimeEnvironment.getApplication().getPackageName(),open.getSavedIntent().getComponent().getPackageName());
    assertNotNull("no stop action on the sharing notification",n.actions);assertEquals(1,n.actions.length);
-   assertEquals("Stop sharing",n.actions[0].title.toString());
+   assertEquals("Stop",n.actions[0].title.toString());
    org.robolectric.shadows.ShadowPendingIntent stop=shadowOf(n.actions[0].actionIntent);
    assertTrue(stop.isServiceIntent());assertTrue("mutable PendingIntent",stop.isImmutable());
    assertEquals(HostSessionService.class.getName(),stop.getSavedIntent().getComponent().getClassName());
