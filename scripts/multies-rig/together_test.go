@@ -665,7 +665,9 @@ func TestMultiesAndMnetTogether(t *testing.T) {
 		from := time.Now()
 		r.multies.kill()
 		// A device leaves while Multies is down: control cannot store the
-		// removal, so it refuses it and the device leaves on its own side.
+		// removal, but the device is gone at once and the leave is answered
+		// 200; control stores the removal and tells Multies once it is back.
+		_, presBefore := r.servicePresence(r.controlURL(r.current()), w1, r.secret)
 		leaver, err := mobile.NewNode(k2dir)
 		if err != nil {
 			t.Fatal(err)
@@ -675,6 +677,13 @@ func TestMultiesAndMnetTogether(t *testing.T) {
 		leaver.Close()
 		leaves := r.app.since(leaveFrom, pathIs("POST", "/api/leave"))
 		r.note("8a: K2 left while Multies was down: control answered %s %s; the app's Leave returned %v", statuses(leaves), bodies(leaves), leaveErr)
+		if leaveErr != nil || len(leaves) == 0 || leaves[len(leaves)-1].Status != 200 {
+			t.Errorf("K2's leave while Multies was down: %s, Leave returned %v", statuses(leaves), leaveErr)
+		}
+		_, presAfter := r.servicePresence(r.controlURL(r.current()), w1, r.secret)
+		if before, after := presenceCount(presBefore), presenceCount(presAfter); after != before-1 {
+			t.Errorf("control still lists K2 after it left while Multies was down: %d devices before, %d after", before, after)
+		}
 		// A refused or unreachable enrollment while Multies is down.
 		probe := r.newPhone("down-probe")
 		err = probe.addWithCode("mnet://multies/add?c="+randomText(), "Probe")
@@ -706,9 +715,21 @@ func TestMultiesAndMnetTogether(t *testing.T) {
 			return false
 		})
 		pst, pres := r.servicePresence(r.controlURL(r.current()), w1, r.secret)
-		r.note("8a: Multies back after %s; next successful check %s later; A removed %v; control still holds K2: %d %s", up.Round(time.Second), took.Round(time.Second), a.status().Removed, pst, presenceText(pres))
+		r.note("8a: Multies back after %s; next successful check %s later; A removed %v; control's presence: %d %s", up.Round(time.Second), took.Round(time.Second), a.status().Removed, pst, presenceText(pres))
 		if !ok {
 			t.Errorf("no successful check after Multies came back")
+		}
+		// The check rounds store K2's removal and tell Multies, which then
+		// drops it from the Devices page.
+		var told []exchange
+		gone, isGone := eventually(150*time.Second, func() bool {
+			told = r.svc.since(restarted, pathIs("POST", "/api/mnet/service/left"))
+			_, list, _ := olive.devices(w1)
+			return find(list, "Olive's other spare") == nil
+		})
+		r.note("8a: K2 off the Devices page %s after Multies came back: %v; left notices since %s", gone.Round(time.Second), isGone, statuses(told))
+		if !isGone {
+			t.Errorf("K2, which left while Multies was down, is still on the Devices page after Multies came back")
 		}
 	})
 
@@ -1001,11 +1022,14 @@ func TestMultiesAndMnetTogether(t *testing.T) {
 		}
 		_, before, _ := olive.devices(w1)
 		_, after, _ := olive.devices(w1)
-		r.note("9: Devices page %s after the early device was enrolled: early listed %v (again %v); K3's orphaned enrollment listed %v; K2 (left while Multies was down, still held by control) listed %v",
+		r.note("9: Devices page %s after the early device was enrolled: early listed %v (again %v); K3's orphaned enrollment listed %v; K2 (left while Multies was down) listed %v",
 			time.Since(earlyAt).Round(time.Second), find(before, "Olive's old tablet") != nil, find(after, "Olive's old tablet") != nil,
 			find(before, "Olive's third spare") != nil, find(before, "Olive's other spare") != nil)
 		if find(before, "Olive's old tablet") != nil || find(after, "Olive's old tablet") != nil {
 			t.Errorf("a device that left is still listed after five minutes")
+		}
+		if find(before, "Olive's other spare") != nil {
+			t.Errorf("K2, which left while Multies was down, is still listed")
 		}
 
 		// The wake calls Multies made.
@@ -1116,6 +1140,11 @@ func describe(list []listed) string {
 		parts = append(parts, fmt.Sprintf("%q of %s (mine %v, online %s, last seen %s)", d.DeviceName, d.UserName, d.Mine, on, seen))
 	}
 	return "[" + strings.Join(parts, "; ") + "]"
+}
+
+func presenceCount(m map[string]any) int {
+	devs, _ := m["devices"].([]any)
+	return len(devs)
 }
 
 func presenceText(m map[string]any) string {
