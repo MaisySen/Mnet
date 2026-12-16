@@ -47,8 +47,22 @@ func TestLocalAPIQueuedUpCannotRunAfterCompletedDown(t *testing.T) {
 			}
 			time.Sleep(50 * time.Millisecond)
 			state := d.State()
-			if state.PrivateKey != "" || len(state.AdvertiseRoutes) != 0 || d.Status().LastError != "" || d.Status().Status != "down" {
-				t.Fatal("queued startup acted after completed Down")
+			status := d.Status()
+			var acted []string
+			if state.PrivateKey != "" {
+				acted = append(acted, "a private key exists")
+			}
+			if len(state.AdvertiseRoutes) != 0 {
+				acted = append(acted, fmt.Sprintf("routes are saved %v", state.AdvertiseRoutes))
+			}
+			if status.LastError != "" {
+				acted = append(acted, fmt.Sprintf("LastError is %q", status.LastError))
+			}
+			if status.Status != "down" {
+				acted = append(acted, fmt.Sprintf("Status is %q", status.Status))
+			}
+			if len(acted) > 0 {
+				t.Fatalf("queued startup acted after completed Down: %s", strings.Join(acted, "; "))
 			}
 		})
 	}
