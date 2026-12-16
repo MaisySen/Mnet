@@ -200,6 +200,14 @@ func (p *person) confirmEmail() {
 	}
 }
 
+// setMnet turns Mnet on or off for one workspace as an operator does in the
+// console: Multies' workspace flag mnetEnroll is off unless an operator
+// turns it on. p must be a signed-in operator.
+func (p *person) setMnet(orgID string, on bool) {
+	p.r.t.Helper()
+	p.must("PUT", "/api/console/flags/mnetEnroll/workspaces/"+orgID, map[string]any{"value": on, "reason": "integration rig: Mnet for this test workspace"}, 200)
+}
+
 // invite makes other a member of p's workspace with role.
 func (p *person) invite(name, email, role string) *person {
 	t := p.r.t
