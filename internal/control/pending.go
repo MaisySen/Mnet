@@ -143,6 +143,9 @@ func (s *Store) ExpirePending(now time.Time) ([]ExpiredPending, error) {
 	}); err != nil {
 		return nil, err
 	}
+	for _, r := range gone {
+		delete(s.pendingRoutes, r.node.ID)
+	}
 	// A request awaiting approval is in no peer's map, so no map version
 	// changes. Only the relay's key index can still name it.
 	s.relayIndex = nil

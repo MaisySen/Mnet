@@ -92,6 +92,12 @@ type Store struct {
 	// could be saved. An entry goes when the removal is stored or a later
 	// check allows the enrollment. Not saved.
 	denied map[string]bool
+	// pendingRoutes holds, in memory only, the full route offer of a
+	// device waiting for approval when it offered more than the
+	// maxPendingRoutes it may keep while waiting. Approval gives it the
+	// whole offer: an approved device polls its status and does not join
+	// again, so it would otherwise keep 8 routes until it restarts.
+	pendingRoutes map[string][]string
 
 	// remote is set for -state-store multies, nil for the state file.
 	remote *remoteState
@@ -523,9 +529,10 @@ func (s *Store) Join(req netmap.JoinRequest, from ...changeOrigin) (*netmap.Join
 		node.Approved = approved
 	}
 	node.ExitNode = req.ExitNode
-	node.Routes = cleanRoutes(req.Routes)
-	if !node.Approved && len(node.Routes) > maxPendingRoutes {
-		node.Routes = node.Routes[:maxPendingRoutes]
+	offered := cleanRoutes(req.Routes)
+	node.Routes = offered
+	if !node.Approved && len(offered) > maxPendingRoutes {
+		node.Routes = append([]string(nil), offered[:maxPendingRoutes]...)
 	}
 	// An approval is for a route the device offers. One it no longer offers
 	// is dropped, so offering it again later asks the owner again.
@@ -554,6 +561,14 @@ func (s *Store) Join(req netmap.JoinRequest, from ...changeOrigin) (*netmap.Join
 		return nil, err
 	}
 	s.relayIndex = nil
+	if !node.Approved && len(offered) > len(node.Routes) {
+		if s.pendingRoutes == nil {
+			s.pendingRoutes = map[string][]string{}
+		}
+		s.pendingRoutes[node.ID] = offered
+	} else {
+		delete(s.pendingRoutes, node.ID)
+	}
 	s.bumpLocked(network.ID)
 	return &netmap.JoinResponse{
 		NodeID:    node.ID,
@@ -1114,6 +1129,12 @@ func (s *Store) approveNode(nodeID string, user *string, identity *ApprovalIdent
 	identityMapWasNil := s.data.ApprovalIdentities == nil
 	pendingSince, wasPending := s.data.PendingSince[nodeID]
 	delete(s.data.PendingSince, nodeID)
+	oldRoutes := n.Routes
+	// The rest of the routes it offered while it waited (see pendingRoutes),
+	// when that offer is still the one it holds.
+	if full := s.pendingRoutes[nodeID]; !oldApproved && len(full) > len(n.Routes) && slices.Equal(full[:len(n.Routes)], n.Routes) {
+		n.Routes = append([]string(nil), full...)
+	}
 	n.Approved = true
 	if user != nil {
 		n.User = *user
@@ -1127,6 +1148,7 @@ func (s *Store) approveNode(nodeID string, user *string, identity *ApprovalIdent
 	if err := s.commitLocked(func() {
 		n.Approved = oldApproved
 		n.User = oldUser
+		n.Routes = oldRoutes
 		if wasPending {
 			s.data.PendingSince[nodeID] = pendingSince
 		}
@@ -1141,6 +1163,7 @@ func (s *Store) approveNode(nodeID string, user *string, identity *ApprovalIdent
 	}); err != nil {
 		return err
 	}
+	delete(s.pendingRoutes, nodeID)
 	s.bumpLocked(n.NetworkID)
 	return nil
 }
@@ -1192,6 +1215,7 @@ func (s *Store) removeNode(nodeID string, budgeted bool) (netmap.Node, error) {
 	}, budgeted); err != nil {
 		return netmap.Node{}, err
 	}
+	delete(s.pendingRoutes, nodeID)
 	s.relayIndex = nil
 	s.bumpLocked(n.NetworkID)
 	return cloneNode(n), nil
