@@ -449,15 +449,28 @@ func (s *Server) handleMultiesRevoked(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Denied at once in memory; the removal is saved now or by a later
+	// check round.
+	denied := s.store.DenyMulties(body.EnrollmentIDs)
+	s.denyNow(r, "multies_revoked_deny", denied)
 	removed, err := s.store.RemoveMultiesEnrollments(body.EnrollmentIDs)
 	if err != nil {
-		log.Printf("multies revoked: %v", err)
-		writeErr(w, http.StatusInternalServerError, "the devices could not be removed; try again later")
-		return
+		log.Printf("multies revoked: removal not saved; the devices stay denied and the next check round tries again: %v", err)
 	}
 	// Multies asked for this, so it is not told back that they left.
 	s.dropRemoved(r, "multies_revoked", removed, &s.metrics.MultiesRevoked)
-	writeJSON(w, http.StatusOK, map[string]int{"removed": len(removed)})
+	writeJSON(w, http.StatusOK, map[string]int{"removed": len(denied)})
+}
+
+// denyNow closes the relay connections of devices Multies just denied and
+// records each denial.
+func (s *Server) denyNow(r *http.Request, event string, denied []RemovedNode) {
+	for _, n := range denied {
+		if s.hub != nil {
+			s.hub.Detach(n.ID)
+		}
+		s.audit(r, event, n.Name, n.ID+": "+n.EnrollmentID, true)
+	}
 }
 
 // dropRemoved closes the relay connections of removed devices and records
@@ -521,7 +534,7 @@ func (s *Server) multiesRecheck(ctx context.Context) {
 		byEnrollment[t.EnrollmentID] = append(byEnrollment[t.EnrollmentID], t)
 	}
 	reached := true
-	var deny []string
+	var deny, allowedIDs []string
 	var renew []MultiesTarget
 	for start := 0; start < len(ids); start += multies.MaxCheckBatch {
 		batch := ids[start:min(start+multies.MaxCheckBatch, len(ids))]
@@ -558,11 +571,24 @@ func (s *Server) multiesRecheck(ctx context.Context) {
 			continue
 		}
 		renew = append(renew, allowed...)
+		for _, t := range allowed {
+			allowedIDs = append(allowedIDs, t.EnrollmentID)
+		}
+	}
+	if len(allowedIDs) > 0 {
+		// Allowed again: a denial of these, if any, is over.
+		s.store.AllowMulties(allowedIDs)
 	}
 	if len(deny) > 0 {
-		removed, err := s.store.RemoveMultiesEnrollments(deny)
+		// Denied now, saved or not.
+		s.denyNow(nil, "multies_recheck_deny", s.store.DenyMulties(deny))
+	}
+	// Every denial whose removal is not stored yet is tried again, also when
+	// Multies did not answer this round.
+	if pending := s.store.DeniedMulties(); len(pending) > 0 {
+		removed, err := s.store.RemoveMultiesEnrollments(pending)
 		if err != nil {
-			log.Printf("multies check: removal not saved: %v", err)
+			log.Printf("multies check: removal not saved; the devices stay denied and it is tried again next round: %v", err)
 		}
 		// Multies decided this, so it is not told back that they left.
 		s.dropRemoved(nil, "multies_recheck_remove", removed, &s.metrics.MultiesRecheckRemoved)

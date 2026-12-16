@@ -8,6 +8,7 @@ package control
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -306,6 +307,10 @@ func (s *Store) removeNodesLocked(match func(*netmap.Node) bool) ([]RemovedNode,
 	}
 	s.relayIndex = nil
 	removed := make([]RemovedNode, 0, len(gone))
+	for _, k := range gone {
+		// The removal is stored: the denial has done its work.
+		delete(s.denied, k.node.EnrollmentID)
+	}
 	woken := map[string]bool{}
 	for _, k := range gone {
 		removed = append(removed, RemovedNode{ID: k.node.ID, Name: k.node.Name, NetworkID: k.node.NetworkID, EnrollmentID: k.node.EnrollmentID})
@@ -459,7 +464,7 @@ func (s *Store) MultiesDevices(workspaceID string) []MultiesDevice {
 		return out
 	}
 	for _, n := range s.data.Nodes {
-		if n.NetworkID == networkID && n.EnrollmentID != "" {
+		if n.NetworkID == networkID && n.EnrollmentID != "" && !s.deniedLocked(n) {
 			out = append(out, MultiesDevice{NodeID: n.ID, EnrollmentID: n.EnrollmentID, IPv4: n.IPv4, LastSeen: n.LastSeen})
 		}
 	}
@@ -467,10 +472,84 @@ func (s *Store) MultiesDevices(workspaceID string) []MultiesDevice {
 	return out
 }
 
-// heldLocked reports whether n is paused: by the Multies hold, or because
-// it was restored from the stored state and no check has confirmed it yet.
+// heldLocked reports whether n is kept out: paused by the Multies hold,
+// restored from the stored state and not confirmed by a check yet, or
+// denied by Multies.
 func (s *Store) heldLocked(n *netmap.Node) bool {
-	return n.EnrollmentID != "" && (s.multiesHold || s.unconfirmed[n.ID])
+	return n.EnrollmentID != "" && (s.multiesHold || s.unconfirmed[n.ID] || s.denied[n.EnrollmentID])
+}
+
+// deniedLocked reports whether Multies no longer allows n.
+func (s *Store) deniedLocked(n *netmap.Node) bool {
+	return n.EnrollmentID != "" && s.denied[n.EnrollmentID]
+}
+
+// DenyMulties takes away, at once and in memory, every device whose
+// current enrollment is one of ids: no map, no relay, in no peer's map.
+// It holds no write lock, so it is not delayed by a save in flight, and
+// it does not depend on the removal being saved. It returns the devices
+// it found, for the caller to close their relay connections and record.
+func (s *Store) DenyMulties(ids []string) []RemovedNode {
+	want := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if id != "" {
+			want[id] = true
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var found []RemovedNode
+	woken := map[string]bool{}
+	for _, n := range s.data.Nodes {
+		if n.EnrollmentID == "" || !want[n.EnrollmentID] {
+			continue
+		}
+		if s.denied == nil {
+			s.denied = map[string]bool{}
+		}
+		s.denied[n.EnrollmentID] = true
+		found = append(found, RemovedNode{ID: n.ID, Name: n.Name, NetworkID: n.NetworkID, EnrollmentID: n.EnrollmentID})
+		if !woken[n.NetworkID] {
+			woken[n.NetworkID] = true
+			s.bumpLocked(n.NetworkID)
+		}
+	}
+	sort.Slice(found, func(i, j int) bool { return found[i].ID < found[j].ID })
+	return found
+}
+
+// AllowMulties forgets the denial of ids: a check allowed them again.
+func (s *Store) AllowMulties(ids []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := false
+	for _, id := range ids {
+		if s.denied[id] {
+			delete(s.denied, id)
+			changed = true
+		}
+	}
+	if !changed {
+		return
+	}
+	for _, n := range s.data.Nodes {
+		if n.EnrollmentID != "" && slices.Contains(ids, n.EnrollmentID) {
+			s.bumpLocked(n.NetworkID)
+		}
+	}
+}
+
+// DeniedMulties lists the denied enrollments whose removal is not stored
+// yet, for the next check round to try again.
+func (s *Store) DeniedMulties() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, 0, len(s.denied))
+	for id := range s.denied {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // MultiesUnconfirmed reports whether a Multies-enrolled device restored

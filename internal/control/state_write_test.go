@@ -122,7 +122,12 @@ func TestRemoteFailedSavesAreServerFaultsWithoutDetail(t *testing.T) {
 
 	// Multies routes.
 	ids := enrollmentIDs(st)
-	check("multies revoked", serve(f.s, "POST", "/api/multies/revoked", map[string][]string{"enrollment_ids": {ids[phone.NodeID]}}, map[string]string{"Authorization": "Bearer " + fixtureServiceSecret}), 500)
+	// A revocation is answered once the device is denied in memory; its
+	// removal waits for a later round (see multies_denied_test.go).
+	check("multies revoked", serve(f.s, "POST", "/api/multies/revoked", map[string][]string{"enrollment_ids": {ids[phone.NodeID]}}, map[string]string{"Authorization": "Bearer " + fixtureServiceSecret}), 200)
+	if code, _ := mapFor(t, f.s, phone.JoinResponse); code != http.StatusUnauthorized {
+		t.Errorf("revoked device after a failed removal: %d", code)
+	}
 	tablet := newFixtureDevice(t)
 	f.fake.approve("fixture-code-0000000002", fakeApproval{workspaceID: teamA.workspaceID, workspaceName: teamA.workspaceName, userID: teamA.userID, userName: teamA.userName, challenge: fixtureChallenge()})
 	nonce, proof := tablet.begin(t, f.s)

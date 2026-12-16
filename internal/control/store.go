@@ -86,6 +86,12 @@ type Store struct {
 	// state Multies keeps that no check has confirmed since: like held
 	// ones, they get no map or relay and are nobody's peer. Not saved.
 	unconfirmed map[string]bool
+	// denied holds the enrollment IDs Multies explicitly no longer allows
+	// (a check answered allowed:false, or a revocation notice). A device
+	// with one is refused everything at once, whether or not its removal
+	// could be saved. An entry goes when the removal is stored or a later
+	// check allows the enrollment. Not saved.
+	denied map[string]bool
 
 	// remote is set for -state-store multies, nil for the state file.
 	remote *remoteState
@@ -456,7 +462,7 @@ func (s *Store) Join(req netmap.JoinRequest, from ...changeOrigin) (*netmap.Join
 	// put a device there that nothing re-checks. An expired device comes
 	// back only by enrolling again: a refresh would renew its expiry
 	// without approval and hide it from the removal of expired devices.
-	if network.WorkspaceID != "" && (node == nil || req.AuthKey != "" || node.KeyExpired()) {
+	if network.WorkspaceID != "" && (node == nil || req.AuthKey != "" || node.KeyExpired() || s.deniedLocked(node)) {
 		return nil, ErrNotFound
 	}
 	var previousNode netmap.Node
@@ -632,6 +638,11 @@ func (s *Store) AuthorizeNode(nodeID, token string) (*netmap.Node, error) {
 	// comparison must not stop at the first differing byte.
 	if token == "" || subtle.ConstantTimeCompare([]byte(s.data.NodeTokens[nodeID]), []byte(token)) != 1 {
 		return nil, ErrUnauthorized
+	}
+	// Multies no longer allows it: to the device it is gone, as it will be
+	// once its removal is saved.
+	if s.deniedLocked(n) {
+		return nil, ErrNotFound
 	}
 	c := cloneNode(n)
 	return &c, nil
@@ -934,7 +945,7 @@ func (s *Store) Map(nodeID string) (*netmap.Map, error) {
 		s.mu.Unlock()
 		return nil, ErrNotFound
 	}
-	if !self.Approved || self.KeyExpired() {
+	if !self.Approved || self.KeyExpired() || s.deniedLocked(self) {
 		s.mu.Unlock()
 		return nil, ErrUnauthorized
 	}
