@@ -97,7 +97,8 @@ public class AccessibilityTest {
      lines.getHeight()<=t.getHeight()-t.getCompoundPaddingTop()-t.getCompoundPaddingBottom());
    }
   }
-  assertTrue(where+": nothing was looked at ("+controls+" controls, "+texts+" texts)",controls>=2&&texts>=4);
+  // A states-table page is one sentence and one button by design (with Settings above it), so three texts is a real page.
+  assertTrue(where+": nothing was looked at ("+controls+" controls, "+texts+" texts)",controls>=2&&texts>=3);
  }
  private <T extends Activity> T start(Class<T> type,Intent intent){
   ActivityController<T> c=Robolectric.buildActivity(type,intent).create().start().resume();open.add(c);idle();return c.get();
