@@ -16,6 +16,23 @@ public class HostingActivityTest {
  @Before public void create(){controller=Robolectric.buildActivity(HostingActivity.class).create().start().resume();activity=controller.get();}
  @After public void destroy(){controller.pause().stop().destroy();}
  private Button accessButton(android.view.View view){if(view instanceof Button && ((Button)view).getText().toString().equals("Open accessibility settings"))return (Button)view;if(view instanceof android.view.ViewGroup){android.view.ViewGroup group=(android.view.ViewGroup)view;for(int i=0;i<group.getChildCount();i++){Button found=accessButton(group.getChildAt(i));if(found!=null)return found;}}return null;}
+ // Every fact the Accessibility disclosure must give, in short paragraphs, with room above its answers.
+ static final String[] DISCLOSURE_FACTS={"Mnet uses Android Accessibility","a viewer you approve","tap and scroll on this phone","while you share your screen",
+  "over your private network","does not read text or window contents","collect accessibility events","or type text","Screen sharing is a separate permission",
+  "Do not share sensitive screens","turn off Mnet in Accessibility settings","If you decline, a viewer cannot tap and scroll on this phone",
+  "VPN and viewing remain available","Agree to open Android Settings","You still choose there whether to turn on Mnet"};
+ @Test public void theAccessibilityDisclosureIsShortParagraphsWithEveryFactAndRoomAboveItsAnswers()throws Exception{
+  AlertDialog dialog=disclosure();String text=Shadows.shadowOf(dialog).getMessage().toString();
+  for(String fact:DISCLOSURE_FACTS)assertTrue("the disclosure lost: "+fact,text.contains(fact));
+  String[] paragraphs=text.split("\n\n");
+  assertTrue("one long paragraph",paragraphs.length>=5);
+  for(String p:paragraphs)assertTrue("a long paragraph: "+p,p.length()<=170&&!p.contains("\n"));
+  android.widget.TextView message=dialog.findViewById(android.R.id.message);
+  assertTrue("no room above the answers",message.getPaddingBottom()>=AppUi.dp(activity,16));
+  // The answers' panel keeps their full height under the long message.
+  Button agree=dialog.getButton(AlertDialog.BUTTON_POSITIVE);android.view.View panel=(android.view.View)agree.getParent().getParent();
+  assertTrue("the answers can be cut off",panel.getMinimumHeight()>=AppUi.dp(activity,52+8+8+12));
+ }
  private AlertDialog disclosure(){Button access=accessButton(activity.findViewById(android.R.id.content));assertNotNull(access);access.performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();assertNotNull(dialog);assertTrue(dialog.isShowing());assertNull(Shadows.shadowOf(activity).getNextStartedActivity());String text=Shadows.shadowOf(dialog).getMessage().toString();assertTrue(text.contains("tap and scroll"));assertTrue(text.contains("does not read text or window contents"));assertTrue(text.contains("VPN and viewing remain available"));return dialog;}
  // While sharing (prototype share-live): who is viewing, one sentence with their name, and Stop.
  @Test public void whileSharingThePageIsWhoIsViewingOneSentenceAndStop()throws Exception{
@@ -117,9 +134,10 @@ public class HostingActivityTest {
    ServiceTest.requestControl(service.get(),engine);tap(review(),AlertDialog.BUTTON_NEGATIVE);assertEquals("declined",engine.wireState);
    ServiceTest.requestControl(service.get(),engine);tap(review(),AlertDialog.BUTTON_POSITIVE);assertTrue(HostSessionService.controlAllowed());
    // Android takes Accessibility away: the viewer must not go on believing it has control.
-   HostSessionService.controlUnavailable();ServiceTest.settle();assertFalse(HostSessionService.controlAllowed());assertEquals("revoked",engine.wireState);
+   HostSessionService.accessibilityLost();ServiceTest.settle();assertFalse(HostSessionService.controlAllowed());assertEquals("revoked",engine.wireState);
+   assertEquals("the viewer was not told why control ended","host-setting",engine.wireReason);
    service.get().onStartCommand(new Intent().setAction("stop"),0,2);ServiceTest.settle();assertEquals(1,engine.hostStops);
-   for(String call:new String[]{"status","allow","decline","pause","revoke","stop"})assertTrue(call+" never reached the engine",engine.calls.contains(call));
+   for(String call:new String[]{"status","allow","decline","pause","revoke","refuse","stop"})assertTrue(call+" never reached the engine",engine.calls.contains(call));
    assertEquals("engine calls on the main thread",java.util.Collections.emptyList(),engine.onMain);
   }finally{service.destroy();MnetAccessibilityService.current=null;}
  }
@@ -220,6 +238,39 @@ public class HostingActivityTest {
   }finally{worker.shutdownNow();service.destroy();}
  }
 
+ // The viewer gives up after 30 seconds with "No answer from Sam." (ViewerRequestTest). The question on
+ // this phone closes after the same 30 seconds, with its notification, and an Allow that comes later,
+ // from the closed question, lets nobody view.
+ @Test public void anUntouchedQuestionClosesWhenTheViewerStopsWaitingAndALateAllowDoesNothing()throws Exception{
+  assertEquals("the host and the viewer wait different times",ViewerActivity.answerWaitMillis,HostSessionService.consentWaitMillis);
+  assertEquals(30_000,HostSessionService.consentWaitMillis);
+  org.robolectric.android.controller.ServiceController<HostSessionService> service=Robolectric.buildService(HostSessionService.class).create();
+  java.lang.reflect.Field running=HostSessionService.class.getDeclaredField("running");running.setAccessible(true);running.set(service.get(),true);
+  java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newSingleThreadExecutor();
+  long wait=HostSessionService.consentWaitMillis;HostSessionService.consentWaitMillis=1500;
+  android.app.NotificationManager nm=(android.app.NotificationManager)RuntimeEnvironment.getApplication().getSystemService(android.content.Context.NOTIFICATION_SERVICE);
+  try{
+   java.util.concurrent.Future<Boolean> answer=worker.submit(()->service.get().acceptSession("fixture-peer"));
+   long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(1);
+   while(System.nanoTime()<deadline&&HostSessionService.pendingSessionRequest()==null)Thread.sleep(1);
+   String[] asked=HostSessionService.pendingSessionRequest();assertNotNull(asked);
+   // Away from the page: the notification asks. Back on it: the question.
+   controller.pause();Thread.sleep(20);assertNotNull("no notification while the page was away",Shadows.shadowOf(nm).getNotification(3));
+   controller.resume();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();assertTrue(dialog.isShowing());
+   assertFalse("the wait ran out, so nobody may view",answer.get(5,java.util.concurrent.TimeUnit.SECONDS));
+   Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2));
+   assertFalse("the untouched question stayed on screen",dialog.isShowing());
+   assertNull("the notification outlived the question",Shadows.shadowOf(nm).getNotification(3));
+   // Allow on the closed question, and the same answer by its request.
+   dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();HostSessionService.answerSession(asked[1],true);
+   Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertFalse(HostSessionService.consentPending(asked[1]));
+   String who=HostSessionService.viewing();assertTrue("a late Allow let "+who+" view",who==null||who.isEmpty());
+   assertFalse("a late Allow was taken as approval",logText().contains("viewing approved"));
+  }finally{HostSessionService.consentWaitMillis=wait;worker.shutdownNow();service.destroy();}
+ }
+
  // A question nobody waits for any more must not stay up: answering it would do nothing.
  @Test public void aViewingQuestionGoesAwayWhenItsRequestEnds()throws Exception{
   org.robolectric.android.controller.ServiceController<HostSessionService> service=Robolectric.buildService(HostSessionService.class).create();
@@ -246,7 +297,7 @@ public class HostingActivityTest {
    controller.pause();controller.resume();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
    assertSame("an ended request was offered again",dialog,ShadowAlertDialog.getLatestAlertDialog());
    assertFalse(dialog.isShowing());
-  }finally{HostSessionService.consentWaitMillis=60000;worker.shutdownNow();service.destroy();}
+  }finally{HostSessionService.consentWaitMillis=30000;worker.shutdownNow();service.destroy();}
  }
 
  // The service raises a notification for a viewing request only while this page cannot show its dialog.

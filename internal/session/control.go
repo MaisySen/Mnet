@@ -14,6 +14,16 @@ const controlKind = "mnet-control-v1"
 // button holds. The empty scope retains explicit legacy full-control behavior.
 const ControlScopePointer = "pointer-v1"
 
+// ControlReasonHostSetting says why control did not start or ended: the
+// host's owner must turn on a setting on that device first (on Android,
+// Mnet's Accessibility service). A reason travels only with a declined or
+// revoked status. It is a code from a fixed list, never text to show: the
+// viewer shows a sentence of its own. Viewers that do not know the field
+// ignore it.
+const ControlReasonHostSetting = "host-setting"
+
+func knownControlReason(reason string) bool { return reason == ControlReasonHostSetting }
+
 type ControlStatus struct {
 	Scope     string `json:"scope,omitempty"`
 	PointerV1 bool   `json:"pointer_v1,omitempty"`
@@ -21,6 +31,7 @@ type ControlStatus struct {
 	Request   string `json:"request,omitempty"`
 	Revision  uint64 `json:"revision"`
 	State     string `json:"state"`
+	Reason    string `json:"reason,omitempty"`
 }
 type controlMessage struct {
 	Scope     string `json:"scope,omitempty"`
@@ -30,6 +41,7 @@ type controlMessage struct {
 	Request   string `json:"request,omitempty"`
 	Revision  uint64 `json:"revision,omitempty"`
 	State     string `json:"state,omitempty"`
+	Reason    string `json:"reason,omitempty"`
 }
 
 func controlToken() string {
@@ -112,7 +124,7 @@ func (c *HostControl) emitLocked() error {
 	if c.mux == nil {
 		return errors.New("control unavailable")
 	}
-	err := c.mux.controlJSON(c.stream, controlMessage{Kind: controlKind, Session: c.status.Session, Request: c.status.Request, State: c.status.State, Revision: c.status.Revision, Scope: c.status.Scope, PointerV1: c.status.PointerV1})
+	err := c.mux.controlJSON(c.stream, controlMessage{Kind: controlKind, Session: c.status.Session, Request: c.status.Request, State: c.status.State, Revision: c.status.Revision, Scope: c.status.Scope, PointerV1: c.status.PointerV1, Reason: c.status.Reason})
 	if err != nil {
 		c.ended = true
 		c.status.State = "unavailable"
@@ -185,6 +197,7 @@ func (c *HostControl) receive(s Stream) {
 			c.status.Request = msg.Request
 			c.status.Scope = msg.Scope
 			c.status.State = "pending"
+			c.status.Reason = ""
 			notify = true
 		case "cancel":
 			if msg.Request != c.status.Request || (c.status.State != "pending" && c.status.State != "allowed" && c.status.State != "paused") {
@@ -192,6 +205,7 @@ func (c *HostControl) receive(s Stream) {
 				continue
 			}
 			c.status.State = "declined"
+			c.status.Reason = ""
 			notify = true
 		default:
 			c.mu.Unlock()
@@ -220,6 +234,30 @@ func (c *HostControl) Decide(sessionID, request string, allow bool) error {
 	} else {
 		c.status.State = "declined"
 	}
+	c.status.Reason = ""
+	return c.emitLocked()
+}
+
+// Refuse ends this request for a reason from the fixed list: a pending or
+// paused request is declined, an allowed one revoked. Viewing goes on.
+func (c *HostControl) Refuse(sessionID, request, reason string) error {
+	if !knownControlReason(reason) {
+		return errors.New("unknown control reason")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ended || sessionID != c.status.Session || request == "" || request != c.status.Request {
+		return errors.New("stale control decision")
+	}
+	switch c.status.State {
+	case "pending", "paused":
+		c.status.State = "declined"
+	case "allowed":
+		c.status.State = "revoked"
+	default:
+		return errors.New("stale control decision")
+	}
+	c.status.Reason = reason
 	return c.emitLocked()
 }
 func (c *HostControl) Pause(sessionID, request string) error {
@@ -229,6 +267,7 @@ func (c *HostControl) Pause(sessionID, request string) error {
 		return errors.New("control is not granted")
 	}
 	c.status.State = "paused"
+	c.status.Reason = ""
 	return c.emitLocked()
 }
 func (c *HostControl) Revoke(sessionID, request string) error {
@@ -238,12 +277,14 @@ func (c *HostControl) Revoke(sessionID, request string) error {
 		return errors.New("stale control revocation")
 	}
 	c.status.State = "revoked"
+	c.status.Reason = ""
 	return c.emitLocked()
 }
 func (c *HostControl) End() {
 	c.mu.Lock()
 	c.ended = true
 	c.status.State = "unavailable"
+	c.status.Reason = ""
 	c.mu.Unlock()
 }
 
@@ -340,6 +381,10 @@ func (c *ViewerControl) Handle(s Stream) {
 		}
 		c.status.State = msg.State
 		c.status.Revision = msg.Revision
+		c.status.Reason = ""
+		if (msg.State == "declined" || msg.State == "revoked") && knownControlReason(msg.Reason) {
+			c.status.Reason = msg.Reason
+		}
 		c.mu.Unlock()
 		c.notify()
 	}
@@ -364,6 +409,7 @@ func (c *ViewerControl) request(scope string) error {
 	c.status.Request = token
 	c.status.Scope = scope
 	c.status.State = "pending"
+	c.status.Reason = ""
 	err := c.mux.controlJSON(c.stream, controlMessage{Kind: controlKind, Session: c.status.Session, Request: token, State: "request", Scope: scope})
 	c.mu.Unlock()
 	c.notify()
@@ -380,6 +426,7 @@ func (c *ViewerControl) Cancel() error {
 		return errors.New("no pending control request")
 	}
 	c.status.State = "declined"
+	c.status.Reason = ""
 	err := c.mux.controlJSON(c.stream, controlMessage{Kind: controlKind, Session: c.status.Session, Request: c.status.Request, State: "cancel"})
 	c.mu.Unlock()
 	c.notify()
@@ -410,6 +457,7 @@ func (c *ViewerControl) End() {
 	}
 	c.ended = true
 	c.status.State = "unavailable"
+	c.status.Reason = ""
 	c.mu.Unlock()
 	c.notify()
 }
@@ -423,6 +471,7 @@ func (c *ViewerControl) Withdraw() error {
 		return errors.New("no active control request")
 	}
 	c.status.State = "declined"
+	c.status.Reason = ""
 	err := c.mux.controlJSON(c.stream, controlMessage{Kind: controlKind, Session: c.status.Session, Request: c.status.Request, State: "cancel"})
 	c.mu.Unlock()
 	c.notify()

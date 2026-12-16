@@ -341,3 +341,40 @@ func TestExactNativeInputRevisionAndLocalWithdraw(t *testing.T) {
 	default:
 	}
 }
+
+// A host can say why control did not start or ended, from a fixed list only.
+// The viewer keeps a reason it knows and drops any other text: what it shows
+// is its own sentence, never words written by the host.
+func TestControlReasonIsAFixedCodeTheViewerChecks(t *testing.T) {
+	client, host := pipe(t)
+	defer client.Close()
+	defer host.Close()
+	requests := make(chan ControlStatus, 8)
+	hc := NewHostControl(func(s ControlStatus) { requests <- s })
+	vc := NewViewerControl(nil)
+	ConnectViewerWithOptions(client, ViewerOptions{Control: vc})
+	h := ServeHostWithOptions(host, &authorizationCapturer{}, &authorizationInjector{}, 8, HostOptions{Control: hc, NegotiateControl: true})
+	defer h.Stop()
+	waitControl(t, vc, "available")
+	if vc.Request() != nil {
+		t.Fatal("request failed")
+	}
+	request := <-requests
+	if hc.Refuse(request.Session, request.Request, "Sam's free text") == nil {
+		t.Fatal("a reason outside the list was accepted")
+	}
+	if hc.Snapshot().State != "pending" {
+		t.Fatalf("a refused reason changed the state to %s", hc.Snapshot().State)
+	}
+	// A host built differently sends text of its own.
+	hc.mu.Lock()
+	hc.status.State, hc.status.Reason = "declined", "Sam's free text"
+	err := hc.emitLocked()
+	hc.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitControl(t, vc, "declined"); got.Reason != "" {
+		t.Fatalf("the viewer kept the host's own text %q", got.Reason)
+	}
+}

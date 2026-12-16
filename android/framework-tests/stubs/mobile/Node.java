@@ -18,13 +18,19 @@ public class Node {
  // mobile/session.go hostControlFor: every decision names the request it is for, and an older one is refused.
  private void current(String session,String request){if(!wireSession.equals(session)||!wireRequest.equals(request))throw new IllegalStateException("stale control decision");}
  public void pauseSessionControl(String session,String request){current(session,request);if(!wireState.equals("allowed"))throw new IllegalStateException();wireState="paused";wireRevision++;}
- public void revokeSessionControl(String session,String request){current(session,request);wireState="revoked";wireRevision++;}
+ public void revokeSessionControl(String session,String request){current(session,request);wireState="revoked";wireReason="";wireRevision++;}
+ // mobile/session.go RefuseSessionControlForSetting: the viewer is told the host must turn on a setting first.
+ public String wireReason="";
+ public void refuseSessionControlForSetting(String session,String request){current(session,request);if(wireState.equals("pending")||wireState.equals("paused"))wireState="declined";else if(wireState.equals("allowed"))wireState="revoked";else throw new IllegalStateException();wireReason="host-setting";wireRevision++;}
  // mobile/mobile.go: Leave stops the node, tells the server and deletes the saved identity. It throws only if the identity could not be removed.
  public volatile int leaves;
  public void leave()throws Exception{leaves++;}
  // Cheap, any thread, nothing when not running.
  public volatile int networkChanges;
  public void networkChanged(){networkChanges++;}
+ // mobile/mobile.go: the phone's own addresses, one per line, before start and before each NetworkChanged.
+ public volatile String localAddresses;
+ public void setLocalAddresses(String list){localAddresses=list;}
  public volatile int hostStops;
  public void stopSessionHost(){hostStops++;}
  public SessionViewer connectSession(String peer,ViewerCallbacks callback){return new SessionViewer();}

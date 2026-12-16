@@ -59,7 +59,7 @@ final class MultiesClient {
     }
 
     // The name Multies shows for this phone: the one its owner gave it in
-    // Android Settings ("Bidur's Galaxy S23"), else its model.
+    // Android Settings ("Priya's Galaxy S23"), else its model.
     static String deviceLabel(Context c) {
         String name = null;
         try {

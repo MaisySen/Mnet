@@ -96,8 +96,9 @@ public class HostingControlQuestionTest {
   asked.getButton(AlertDialog.BUTTON_POSITIVE).performClick();ServiceTest.settle();
   AlertDialog access=question();assertNotSame(asked,access);assertTrue(access.isShowing());
   assertTrue(Shadows.shadowOf(access).getMessage().toString().contains("does not read text or window contents"));
-  // Without the setting, allowing does not turn input on.
+  // Without the setting, allowing does not turn input on, and the viewer is told the setting must be turned on first.
   assertFalse(HostSessionService.controlAllowed());assertFalse(MnetAccessibilityService.hosting);
+  assertEquals("declined",engine.wireState);assertEquals("the viewer was not told why","host-setting",engine.wireReason);
   assertNull("Settings opened without Agree",Shadows.shadowOf(page.get()).getNextStartedActivity());
  }
 }

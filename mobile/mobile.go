@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 
 	"fintex.au/mnet/internal/daemon"
@@ -113,6 +114,22 @@ func (n *Node) Leave() error {
 // same change, cause one recovery.
 func (n *Node) NetworkChanged() {
 	n.d.NetworkChanged()
+}
+
+// SetLocalAddresses gives the node this phone's own addresses on the networks
+// it is connected to, one literal address per line, so that a device on the
+// same Wi-Fi can reach it directly instead of through the relay. Android
+// refuses an app the system's interface list, so the app reads them from its
+// own network information (LinkProperties on Android): call it before Start
+// and again whenever they change, before NetworkChanged. Leave out VPN
+// networks, Mnet's own included.
+//
+// Once called, the list replaces the interface list, even when it is empty.
+// The node keeps only IPv4 addresses a peer could use, at most 8, and sends
+// them with its public address to the control server, which gives them only
+// to the devices of this phone's own network.
+func (n *Node) SetLocalAddresses(addresses string) {
+	n.d.SetLocalAddresses(strings.Fields(addresses))
 }
 
 // MeshIPv4 returns the assigned mesh address after a successful Start,

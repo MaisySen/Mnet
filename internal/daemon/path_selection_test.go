@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"net"
 	"testing"
 	"time"
 
@@ -72,7 +71,7 @@ func TestUnderlayCandidatesExcludeOverlayAddress(t *testing.T) {
 	}{
 		{"100.64.0.1", false}, {"198.18.10.2", true}, {"192.168.1.2", true}, {"127.0.0.1", false}, {"169.254.1.2", false},
 	} {
-		if got := usableUnderlayIP(net.ParseIP(tc.ip).To4(), "100.64.0.1"); got != tc.want {
+		if _, got := parseLocal(tc.ip); got != tc.want {
 			t.Errorf("%s: %v", tc.ip, got)
 		}
 	}

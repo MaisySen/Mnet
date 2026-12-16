@@ -475,21 +475,8 @@ func (d *Daemon) discoverEndpoints(ctx context.Context) {
 	if m := d.currentMap(); m != nil {
 		meshIP = m.Self.IPv4
 	}
-	ifaces, _ := net.Interfaces()
-	for _, iface := range ifaces {
-		if iface.Flags&net.FlagLoopback != 0 || iface.Flags&net.FlagUp == 0 {
-			continue
-		}
-		addrs, _ := iface.Addrs()
-		for _, a := range addrs {
-			ip, _, err := net.ParseCIDR(a.String())
-			if err != nil {
-				continue
-			}
-			if ip4 := ip.To4(); usableUnderlayIP(ip4, meshIP) {
-				eps[fmt.Sprintf("%s:%d", ip4, port)] = true
-			}
-		}
+	for _, e := range d.localEndpoints(port, meshIP) {
+		eps[e] = true
 	}
 
 	out := make([]string, 0, len(eps))
@@ -914,9 +901,3 @@ func (d *Daemon) selectPaths(stats map[string]*peerStats, now time.Time) bool {
 	return changed
 }
 
-// Never advertise our own overlay address as an underlay endpoint. The
-// server sorts endpoints, so a 100.64 address can otherwise win before a
-// working LAN address and send encrypted packets back into the tunnel.
-func usableUnderlayIP(ip net.IP, meshIP string) bool {
-	return ip != nil && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !ip.Equal(net.ParseIP(meshIP))
-}

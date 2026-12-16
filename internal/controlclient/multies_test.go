@@ -88,7 +88,7 @@ func TestMultiesEnrollSendsTheContractShapeAndRequiresAnApprovedCredential(t *te
 	}
 
 	out, err := c.MultiesEnroll(context.Background(), MultiesEnroll{
-		PubKey: "PUB", Name: "bidurs-galaxy-s23", DeviceName: "Bidur's Galaxy S23", Platform: "android",
+		PubKey: "PUB", Name: "priyas-galaxy-s23", DeviceName: "Priya's Galaxy S23", Platform: "android",
 		Nonce: "N", Proof: "P",
 		Handoff: &MultiesHandoff{Code: "C", Verifier: "V", WorkspaceID: "W", State: "S", Challenge: "CH", RedirectURI: "mnet://multies/callback"},
 	})
@@ -104,7 +104,7 @@ func TestMultiesEnrollSendsTheContractShapeAndRequiresAnApprovedCredential(t *te
 	if _, present := got["add_code"]; present {
 		t.Errorf("a handoff enrollment also sent add_code: %v", got)
 	}
-	for key, want := range map[string]string{"pubkey": "PUB", "name": "bidurs-galaxy-s23", "device_name": "Bidur's Galaxy S23", "platform": "android", "nonce": "N", "proof": "P"} {
+	for key, want := range map[string]string{"pubkey": "PUB", "name": "priyas-galaxy-s23", "device_name": "Priya's Galaxy S23", "platform": "android", "nonce": "N", "proof": "P"} {
 		if got[key] != want {
 			t.Errorf("%s = %v, want %s", key, got[key], want)
 		}

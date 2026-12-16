@@ -81,11 +81,11 @@ public class LayoutRenderTest {
     private static void join(boolean disclosure){
         RuntimeEnvironment.getApplication().getSharedPreferences("mnet",0).edit().putString("server","https://control.example.com").putString("network","net_fixture")
             .putString("name","fixture-phone").putBoolean(MultiesClient.MULTIES_KEY,true).putString(MultiesClient.WORKSPACE_KEY,"Fintex")
-            .putString(MultiesClient.LABEL_KEY,"Bidur's Galaxy S23").putBoolean(MnetVpnService.JOINED_KEY,true)
+            .putString(MultiesClient.LABEL_KEY,"Priya's Galaxy S23").putBoolean(MnetVpnService.JOINED_KEY,true)
             .putBoolean(MnetVpnService.VPN_DISCLOSURE_KEY,disclosure).commit();
     }
     private static final String TEAM="{\"status\":\"up\",\"ipv4\":\"100.64.0.2\",\"workspace_name\":\"Fintex\",\"self\":{\"owner_id\":\"u-me\"},\"peers\":["
-        +"{\"name\":\"bidurs-laptop\",\"device_name\":\"Bidur's laptop\",\"owner_id\":\"u-me\",\"owner_name\":\"Bidur\",\"ipv4\":\"100.64.0.3\",\"online\":true,\"platform\":\"windows\"},"
+        +"{\"name\":\"priyas-laptop\",\"device_name\":\"Priya's laptop\",\"owner_id\":\"u-me\",\"owner_name\":\"Priya\",\"ipv4\":\"100.64.0.3\",\"online\":true,\"platform\":\"windows\"},"
         +"{\"name\":\"sams-macbook\",\"device_name\":\"Sam's MacBook\",\"owner_id\":\"u-sam\",\"owner_name\":\"Sam\",\"ipv4\":\"100.64.0.4\",\"online\":true,\"platform\":\"macos\"},"
         +"{\"name\":\"sams-phone\",\"device_name\":\"Sam's phone\",\"owner_id\":\"u-sam\",\"owner_name\":\"Sam\",\"ipv4\":\"100.64.0.5\",\"online\":false,\"platform\":\"android\",\"last_seen_ms\":"+(System.currentTimeMillis()-7_200_000L)+"},"
         +"{\"name\":\"a-device-with-quite-a-long-name-on-this-network\",\"device_name\":\"A reception desk computer with quite a long name\",\"owner_id\":\"u-ali\",\"owner_name\":\"Alexandra Featherstonehaugh\",\"ipv4\":\"100.64.0.6\",\"online\":true,\"relay\":true}]}";

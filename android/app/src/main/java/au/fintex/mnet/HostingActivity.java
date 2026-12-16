@@ -396,16 +396,14 @@ public class HostingActivity extends Activity {
         if (accessibilityQuestion != null && accessibilityQuestion.isShowing()) return;
         AlertDialog disclosure = new AlertDialog.Builder(this)
                 .setTitle("Remote-control accessibility access")
-                .setMessage("Mnet uses Android Accessibility to let a connected viewer you approve " +
-                        "tap and scroll on this phone while you are hosting a session. " +
-                        "The viewer's pointer commands are sent over your private network to control the phone. " +
-                        "This accessibility service does not read text or window contents, collect " +
-                        "accessibility events, or type text. Screen sharing is a separate permission " +
-                        "and shows your screen to the viewer. Do not share sensitive screens. " +
-                        "You can stop hosting at any time and disable Mnet in Accessibility Settings. " +
-                        "If you decline, a viewer cannot tap and scroll on this phone; VPN and viewing " +
-                        "remain available. Agree to open Android Settings? You must still choose " +
-                        "whether to enable Mnet there.")
+                // Short paragraphs, every fact kept (HostingActivityTest.DISCLOSURE_FACTS).
+                .setMessage("Mnet uses Android Accessibility to let a viewer you approve tap and scroll on this phone while you share your screen.\n\n"
+                        + "The viewer's taps and scrolls reach this phone over your private network. "
+                        + "This service does not read text or window contents, collect accessibility events, or type text.\n\n"
+                        + "Screen sharing is a separate permission and shows your screen to the viewer. Do not share sensitive screens.\n\n"
+                        + "You can stop sharing at any time and turn off Mnet in Accessibility settings.\n\n"
+                        + "If you decline, a viewer cannot tap and scroll on this phone. The VPN and viewing remain available.\n\n"
+                        + "Agree to open Android Settings? You still choose there whether to turn on Mnet.")
                 .setPositiveButton("Agree", (d, w) -> {
                     try {
                         startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
@@ -416,6 +414,9 @@ public class HostingActivity extends Activity {
                 .setNegativeButton("Not now", (d, w) -> { })
                 .show();
         AppUi.sheetDialog(disclosure, AppUi.PRIMARY);
+        // Room between the last paragraph and the answers.
+        TextView message = disclosure.findViewById(android.R.id.message);
+        if (message != null) message.setPadding(message.getPaddingLeft(), message.getPaddingTop(), message.getPaddingRight(), AppUi.dp(this, 20));
         accessibilityQuestion = disclosure;
     }
 

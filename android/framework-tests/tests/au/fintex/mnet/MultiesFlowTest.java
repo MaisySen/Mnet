@@ -354,10 +354,10 @@ public class MultiesFlowTest {
  @Test public void eachRowDrawsTheDevicesKind()throws Exception{
   multiesHome();
   up(phone("sams-phone","Sam's phone","u-sam","Sam",true,"100.64.0.5"),
-     peer("bidurs-laptop","Bidur's laptop","u-me","Bidur",true,0,"100.64.0.3"),
+     peer("priyas-laptop","Priya's laptop","u-me","Priya",true,0,"100.64.0.3"),
      unknownKind("desk","Reception desk","u-ali","Ali","100.64.0.6"));
   assertEquals("phone",shapeOf("Sam's phone"));
-  assertEquals("laptop",shapeOf("Bidur's laptop"));
+  assertEquals("laptop",shapeOf("Priya's laptop"));
   assertEquals("device",shapeOf("Reception desk"));
   assertEquals("phone",shapeOf("Fixture Phone"));
  }
@@ -390,7 +390,7 @@ public class MultiesFlowTest {
   Connection.forced=true;
  }
  private void up(String... peers)throws Exception{
-  statusJson("{\"status\":\"up\",\"ipv4\":\"100.64.0.2\",\"workspace_name\":\"Fintex\",\"self\":{\"owner_id\":\"u-me\",\"owner_name\":\"Bidur\"},\"peers\":["+String.join(",",peers)+"]}");
+  statusJson("{\"status\":\"up\",\"ipv4\":\"100.64.0.2\",\"workspace_name\":\"Fintex\",\"self\":{\"owner_id\":\"u-me\",\"owner_name\":\"Priya\"},\"peers\":["+String.join(",",peers)+"]}");
  }
  private static String rowText(android.view.View row){StringBuilder out=new StringBuilder();collectShownText(row,out);return out.toString().trim().replace('\n','|');}
  // The list as a person reads it: section headings, each person's name, and each device with its line.
@@ -416,10 +416,10 @@ public class MultiesFlowTest {
   multiesHome();
   long now=System.currentTimeMillis();
   up(peer("sams-laptop","Sam's laptop","u-sam","Sam",false,now-2*3600_000L,"100.64.0.5"),
-     peer("my-desktop","My desktop","u-me","Bidur",true,0,"100.64.0.3"),
+     peer("my-desktop","My desktop","u-me","Priya",true,0,"100.64.0.3"),
      peer("sams-phone","Sam's phone","u-sam","Sam",true,0,"100.64.0.6"),
      peer("alis-pc","Ali's PC","u-ali","Ali",false,now-3*86400_000L,"100.64.0.7"),
-     peer("my-old-laptop","My old laptop","u-me","Bidur",false,0,"100.64.0.4"));
+     peer("my-old-laptop","My old laptop","u-me","Priya",false,0,"100.64.0.4"));
   assertEquals("Connected · Fintex",text(R.id.status_title));
   assertEquals(java.util.Arrays.asList("Fixture Phone|This phone","My desktop|Online","My old laptop|Offline"),rows(R.id.my_devices));
   assertEquals(java.util.Arrays.asList("Team","Sam","Sam's phone|Online","Sam's laptop|Last seen 2h ago","Ali","Ali's PC|Last seen 3d ago"),rows(R.id.team_devices));
@@ -434,10 +434,10 @@ public class MultiesFlowTest {
   // A status that says the same again rebuilds nothing.
   android.view.View first=rowOf("My desktop");
   up(peer("sams-laptop","Sam's laptop","u-sam","Sam",false,now-2*3600_000L,"100.64.0.5"),
-     peer("my-desktop","My desktop","u-me","Bidur",true,0,"100.64.0.3"),
+     peer("my-desktop","My desktop","u-me","Priya",true,0,"100.64.0.3"),
      peer("sams-phone","Sam's phone","u-sam","Sam",true,0,"100.64.0.6"),
      peer("alis-pc","Ali's PC","u-ali","Ali",false,now-3*86400_000L,"100.64.0.7"),
-     peer("my-old-laptop","My old laptop","u-me","Bidur",false,0,"100.64.0.4"));
+     peer("my-old-laptop","My old laptop","u-me","Priya",false,0,"100.64.0.4"));
   assertSame("the list was rebuilt by an unchanged status",first,rowOf("My desktop"));
  }
  // States table: no other devices yet.

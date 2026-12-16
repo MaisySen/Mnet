@@ -475,6 +475,15 @@ public class MainActivityTest {
  private void optimised(boolean yes){
   Shadows.shadowOf((android.os.PowerManager)activity.getSystemService(Context.POWER_SERVICE)).setIgnoringBatteryOptimizations(activity.getPackageName(),!yes);
  }
+ // Android's own "Restricted" battery setting for Mnet (Android 9 and later): background work is stopped.
+ private void restricted(boolean yes){
+  Shadows.shadowOf((android.app.ActivityManager)activity.getSystemService(Context.ACTIVITY_SERVICE)).setBackgroundRestricted(yes);
+ }
+ private void interruptedRun(){
+  boot(7);MnetVpnService.alive=true;
+  activity.getSharedPreferences("mnet",0).edit().putInt(MnetVpnService.RUN_MARK_KEY,7).commit();
+  MnetVpnService.alive=false;
+ }
  private void boot(int count){android.provider.Settings.Global.putInt(activity.getContentResolver(),android.provider.Settings.Global.BOOT_COUNT,count);}
  private void returnToPage(){controller.pause();controller.resume();idle();}
  // States table: battery saver stopping Mnet. One card, once, with Open battery settings.
@@ -482,9 +491,8 @@ public class MainActivityTest {
   home();
   android.view.View card=(android.view.View)field("batteryCard");
   assertFalse("guidance shown with nothing to explain",visible(card));
-  boot(7);optimised(true);MnetVpnService.alive=true;
-  activity.getSharedPreferences("mnet",0).edit().putInt(MnetVpnService.RUN_MARK_KEY,7).commit();
-  MnetVpnService.alive=false;
+  org.junit.Assume.assumeTrue("Android has a Restricted battery setting from version 9",android.os.Build.VERSION.SDK_INT>=28);
+  optimised(true);restricted(true);interruptedRun();
   returnToPage();
   assertTrue("a connection that ended in the background was not explained",visible(card));
   String said=text("batteryText");
@@ -498,6 +506,23 @@ public class MainActivityTest {
   // Once: a later interrupted run is not explained again.
   activity.getSharedPreferences("mnet",0).edit().putInt(MnetVpnService.RUN_MARK_KEY,7).commit();
   returnToPage();assertFalse("the card was shown twice",visible(card));
+ }
+ // The device test: after Force stop the card said battery use was restricted, on a phone where it
+ // was not. Android's default for every app, "Optimized", is not a restriction. The card appears
+ // only when Android really restricts Mnet in the background, and so says nothing false.
+ @Test public void theBatteryCardAppearsOnlyWhenAndroidRestrictsMnet()throws Exception{
+  home();
+  android.view.View card=(android.view.View)field("batteryCard");
+  optimised(true);restricted(false);interruptedRun();
+  returnToPage();
+  assertFalse("the card said battery use is restricted on a phone with the default setting",visible(card));
+  restricted(true);interruptedRun();
+  returnToPage();
+  assertEquals("the card follows Android's own Restricted setting",android.os.Build.VERSION.SDK_INT>=28,visible(card));
+  if(visible(card))assertTrue(text("batteryText"),text("batteryText").contains("battery use is restricted for Mnet"));
+  // Exempt from optimisation is not restricted either, whatever else is set.
+  restricted(false);optimised(false);interruptedRun();
+  returnToPage();assertFalse(visible(card));
  }
  @Test public void welcomeAndInviteDialogsUsePlainWords()throws Exception{
   assertPlain("welcome",everyViewText());

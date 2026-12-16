@@ -35,7 +35,7 @@ public class SettingsActivityTest {
   SharedPreferences.Editor e=prefs().edit().clear().putString("server","https://control.example.com").putString("network",network).putString("authkey","fixture-saved-key")
    .putString("name","maisys-phone").putString("exitnode","").putBoolean(MnetVpnService.JOINED_KEY,true).putBoolean("needs_invite",true)
    .putBoolean(MnetVpnService.VPN_DISCLOSURE_KEY,true).putBoolean("notifications_asked",true);
-  if(multies)e.putBoolean(MultiesClient.MULTIES_KEY,true).putString(MultiesClient.WORKSPACE_KEY,"Fintex").putString(MultiesClient.LABEL_KEY,"Bidur's Galaxy");
+  if(multies)e.putBoolean(MultiesClient.MULTIES_KEY,true).putString(MultiesClient.WORKSPACE_KEY,"Fintex").putString(MultiesClient.LABEL_KEY,"Priya's Galaxy");
   e.commit();restart();
  }
  private void membershipIntact(String network){
@@ -43,11 +43,20 @@ public class SettingsActivityTest {
   assertEquals("fixture-saved-key",prefs().getString("authkey",null));assertTrue(prefs().getBoolean(MnetVpnService.JOINED_KEY,false));
  }
 
+ // TalkBack reads a row by its description. Each Advanced row says what is in it, as its second line does,
+ // and the Mnet switch says what it does, not only its name.
+ @Test public void screenReadersHearWhatEachAdvancedRowAndTheMnetSwitchAreFor()throws Exception{
+  assertEquals("Invite link. Join with a link from an admin",String.valueOf(button(R.id.invite_link_button).getContentDescription()));
+  assertEquals("Manual setup. Server, network and join key",String.valueOf(button(R.id.manual_setup_button).getContentDescription()));
+  assertEquals("Technical details. Address, key and connection",String.valueOf(button(R.id.technical_details_button).getContentDescription()));
+  assertEquals("Advanced. Invite link, manual setup, technical details",String.valueOf(button(R.id.advanced_button).getContentDescription()));
+  assertEquals("Connect to your team's devices",String.valueOf(button(R.id.power_switch).getContentDescription()));
+ }
  @Test public void showsThisPhonesNameAndWorkspace()throws Exception{
   assertEquals("Not in a workspace yet",((TextView)activity.findViewById(R.id.settings_workspace)).getText().toString());
   assertFalse("Sign out offered with nothing to sign out of",visible(button(R.id.leave_network_button)));
   joinedTo("net_fixture",true);
-  assertEquals("Bidur's Galaxy",((TextView)activity.findViewById(R.id.settings_device_name)).getText().toString());
+  assertEquals("Priya's Galaxy",((TextView)activity.findViewById(R.id.settings_device_name)).getText().toString());
   assertEquals("Fintex",((TextView)activity.findViewById(R.id.settings_workspace)).getText().toString());
   assertTrue(button(R.id.switch_workspace_button).isClickable());assertTrue(visible(button(R.id.leave_network_button)));
   assertEquals("Sign out\n",words(button(R.id.leave_network_button)));

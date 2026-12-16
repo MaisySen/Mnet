@@ -11,6 +11,7 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -55,6 +56,7 @@ type Mux struct {
 	inboundBytes atomic.Int64 // queued DATA payloads across all streams
 	lastRead     atomic.Int64 // unixnano; any inbound frame proves liveness
 	lastRTT      atomic.Int64 // nanoseconds; last keepalive round trip
+	peerClosed   atomic.Bool  // the other side closed the connection (ClosedByPeer)
 	onStreamMu   sync.RWMutex
 	onStream     func(Stream)
 	nextID       uint32 // dynamic stream ids, partitioned by side
@@ -447,6 +449,19 @@ func (s Stream) Recv(timeout time.Duration) (Frame, error) {
 // Closed returns a channel closed when the session ends.
 func (m *Mux) Closed() <-chan struct{} { return m.closed }
 
+// ClosedByPeer reports whether the session ended because the other side
+// closed the connection, as a host does when its owner stops sharing,
+// rather than this side closing it or a path that went silent.
+func (m *Mux) ClosedByPeer() bool { return m.peerClosed.Load() }
+
+// closedByPeer: the connection ended in order (end of stream, also part
+// way through a frame) or the other side's system reset it. A connection
+// this side closed fails with net.ErrClosed instead, and a silent path is
+// closed here by the keepalive.
+func closedByPeer(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET)
+}
+
 // Keepalive pings the peer every interval and closes the mux when no
 // frame has arrived for timeout. NAT reboots, sleep-wake cycles and
 // dead relays otherwise leave a session looking open forever. Both
@@ -747,6 +762,14 @@ func (m *Mux) readLoop() {
 	for {
 		f, err := readFrame(m.conn)
 		if err != nil {
+			select {
+			case <-m.closed:
+				// Closed here first: by this side, or its keepalive giving up.
+			default:
+				if closedByPeer(err) {
+					m.peerClosed.Store(true)
+				}
+			}
 			m.Close()
 			return
 		}

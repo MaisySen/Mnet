@@ -121,7 +121,7 @@ public class AccessibilityTest {
 
   // A phone that joined through Multies: the explanation, then Home.
   home.getSharedPreferences("mnet",0).edit().putString("server","https://control.example.com").putString("network","net_fixture").putString("name","fixture-phone")
-   .putBoolean(MultiesClient.MULTIES_KEY,true).putString(MultiesClient.WORKSPACE_KEY,"A workspace with quite a long name").putString(MultiesClient.LABEL_KEY,"Bidur's Galaxy S23")
+   .putBoolean(MultiesClient.MULTIES_KEY,true).putString(MultiesClient.WORKSPACE_KEY,"A workspace with quite a long name").putString(MultiesClient.LABEL_KEY,"Priya's Galaxy S23")
    .putBoolean(MnetVpnService.JOINED_KEY,true).commit();
   MainActivity explain=start(MainActivity.class,null);
   check(size+" explanation before Android's prompt",explain,width,height);

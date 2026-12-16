@@ -838,7 +838,7 @@ Refusing a viewer or receiving a malformed peer handshake should close that conn
 
 ### Mobile hello timeout (verified native loopback)
 
-Accepted mobile-host connections get15 seconds for their hello and then70 seconds for consent/reply transport I/O. The active-session deadline is cleared after approval. Timeout closes the peer, not the listener. The existing Android consent prompt waits60 seconds; arbitrary blocked callbacks cannot be forcibly interrupted. Local short-deadline loopback/race tests pass, native extension pending. Public-internet load and physical Android are unverified.
+Accepted mobile-host connections get15 seconds for their hello and then70 seconds for consent/reply transport I/O. The active-session deadline is cleared after approval. Timeout closes the peer, not the listener. The Android consent prompt waits 30 seconds, the same time the viewer waits before it says "No answer from Sam." (60 seconds until the device fixes of 16 December 2026); arbitrary blocked callbacks cannot be forcibly interrupted. Local short-deadline loopback/race tests pass, native extension pending. Public-internet load and physical Android are unverified.
 
 ### Mobile viewer stop (verified native in-memory transport)
 
@@ -850,7 +850,7 @@ Activity source now closes its current viewer and permanently invalidates the at
 
 ### Session consent request identity (new source)
 
-Each Android host prompt now carries its own request ID. Allow/refuse/cancel affects only that pending request; stale dialogs cannot answer a newer peer and stopped workers cannot clear its prompt. No dialog response still refuses after 60 seconds. Explicit auto-accept behavior is unchanged. JVM/source/Java/dex checks pass locally; real Android dialogs and physical consent/capture remain unverified. Published APK unchanged.
+Each Android host prompt now carries its own request ID. Allow/refuse/cancel affects only that pending request; stale dialogs cannot answer a newer peer and stopped workers cannot clear its prompt. No dialog response still refuses, now after 30 seconds (it was 60). Explicit auto-accept behavior is unchanged. JVM/source/Java/dex checks pass locally; real Android dialogs and physical consent/capture remain unverified. Published APK unchanged.
 
 ### Auto-accept is per hosting run (new source)
 

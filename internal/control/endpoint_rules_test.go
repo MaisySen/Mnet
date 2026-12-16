@@ -102,6 +102,50 @@ func TestEndpointsAreLiteralAddressesAndAtMostSixteen(t *testing.T) {
 	}
 }
 
+// A device's endpoints include its addresses on its own network, such as a
+// phone's Wi-Fi address. They go to the devices of its own network, in their
+// maps, and to no device of another network.
+func TestEndpointsReachOnlyTheDevicesOfTheSameNetwork(t *testing.T) {
+	_, st, key := fileServer(t)
+	phone, err := st.Join(netmap.JoinRequest{Network: "home", Name: "phone", PubKey: fixturePubKey(1), AuthKey: key.Key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	computer, err := st.Join(netmap.JoinRequest{Network: "home", Name: "computer", PubKey: fixturePubKey(2), AuthKey: key.Key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := st.CreateNetwork("other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherKey, err := st.CreateAuthKey(other.ID, "fixture", true, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outsider, err := st.Join(netmap.JoinRequest{Network: "other", Name: "outsider", PubKey: fixturePubKey(3), AuthKey: otherKey.Key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetEndpoints(phone.NodeID, []string{"192.168.1.20:41641", "203.0.113.9:41641"}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := st.Map(computer.NodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Peers) != 1 || strings.Join(m.Peers[0].Endpoints, ",") != "192.168.1.20:41641,203.0.113.9:41641" {
+		t.Fatalf("the computer on the same network was given %+v", m.Peers)
+	}
+	m, err = st.Map(outsider.NodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(fmt.Sprint(m), "192.168.1.20") || len(m.Peers) != 0 {
+		t.Fatalf("a device of another network was given %+v", m)
+	}
+}
+
 func randomRoute() string {
 	b := make([]byte, 16)
 	rand.Read(b)
