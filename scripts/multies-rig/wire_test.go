@@ -62,9 +62,12 @@ type tap struct {
 
 const keepBody = 256 << 10
 
-func newTap(t *testing.T, name string) *tap {
+func newTap(t *testing.T, name string) *tap { return newTapOn(t, name, 0) }
+
+// newTapOn listens on one chosen loopback port (0: any free one).
+func newTapOn(t *testing.T, name string, port int) *tap {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		t.Fatal(err)
 	}

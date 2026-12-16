@@ -219,6 +219,8 @@ type rig struct {
 	multiesPort int
 	appURL      string // Multies as the browser sees it
 
+	direct bool // control calls Multies at appURL, not through the svc tap
+
 	app  *tap // phones -> control
 	svc  *tap // control -> Multies
 	back *tap // Multies -> control
@@ -244,7 +246,16 @@ func (r *rig) note(format string, args ...any) {
 	r.t.Log(line)
 }
 
-func newRig(t *testing.T) *rig {
+// rigOptions are for a rig that real phones use (TestServeForPhones).
+type rigOptions struct {
+	appPort     int  // the phones' address of control (0: any free port)
+	multiesPort int  // Multies' port (0: any free port)
+	direct      bool // control calls Multies at its own address, the one browsers open
+}
+
+func newRig(t *testing.T) *rig { return newRigWith(t, rigOptions{}) }
+
+func newRigWith(t *testing.T, opts rigOptions) *rig {
 	t.Helper()
 	multiesDir := os.Getenv("MNET_RIG_MULTIES")
 	if multiesDir == "" {
@@ -289,9 +300,13 @@ func newRig(t *testing.T) *rig {
 		t.Fatalf("build mnet-control: %v\n%s", err, out)
 	}
 
-	r.multiesPort = freePort(t)
+	r.multiesPort = opts.multiesPort
+	if r.multiesPort == 0 {
+		r.multiesPort = freePort(t)
+	}
+	r.direct = opts.direct
 	r.appURL = fmt.Sprintf("http://127.0.0.1:%d", r.multiesPort)
-	r.app = newTap(t, "app")
+	r.app = newTapOn(t, "app", opts.appPort)
 	r.svc = newTap(t, "svc")
 	r.back = newTap(t, "back")
 	r.svc.setTarget(r.appURL)
@@ -424,7 +439,7 @@ func (r *rig) startControl(wait bool) *proc {
 		"-default-network", "home",
 		"-state-store", "multies",
 		"-state-scope", stateScope,
-		"-multies-url", r.svc.url(),
+		"-multies-url", r.multiesForControl(),
 		// The phones' tap is the front proxy; a flood test sends its own
 		// X-Forwarded-For through it to come from other addresses.
 		"-trusted-proxies", "127.0.0.1/32",
@@ -437,6 +452,15 @@ func (r *rig) startControl(wait bool) *proc {
 		r.waitState(p, "ready", 60*time.Second)
 	}
 	return p
+}
+
+// multiesForControl is the Multies address control is given, which it also
+// tells phones to open in their browser.
+func (r *rig) multiesForControl() string {
+	if r.direct {
+		return r.appURL
+	}
+	return r.svc.url()
 }
 
 func (r *rig) controlURL(p *proc) string {
