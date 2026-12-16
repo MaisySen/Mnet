@@ -256,3 +256,46 @@ func TestRemoteOutsidersCannotGrowTheRegistryPastTheLimit(t *testing.T) {
 		t.Fatal("the denial was not stored")
 	}
 }
+
+// The review's second case: approved devices (one member's own, enrolled
+// through Multies) each report the most endpoints a device may keep. The
+// endpoints are not stored, so the stored registry does not grow with them
+// and a denial is still stored.
+func TestRemoteApprovedDevicesEndpointsDoNotBlockRemovals(t *testing.T) {
+	fake := newFakeMulties(t)
+	f := newRemote(t, fake, newStateKeyText(t))
+	if !f.boot(t) {
+		t.Fatal("not ready")
+	}
+	f.s.multiesLim = newIPLimiters(6000, 6000)
+	victim := newFixtureDevice(t).enrollVia(t, f.s, fake, "fixture-code-0000000001", teamA)
+	ids := enrollmentIDs(f.st)
+	var devices []netmap.JoinResponse
+	for i := 0; i < 30; i++ {
+		d := newFixtureDevice(t).enrollVia(t, f.s, fake, fmt.Sprintf("fixture-code-2%015d", i), teamA)
+		devices = append(devices, d.JoinResponse)
+	}
+	before := f.st.remote.status().BlobChars
+	for i, d := range devices {
+		var eps []string
+		for j := 0; j < 64; j++ {
+			eps = append(eps, fmt.Sprintf("[2001:db8:%x:%x::%x]:%d", i, j, i*64+j, 40000+j))
+		}
+		if rec := serve(f.s, "POST", "/api/endpoints", map[string]any{"endpoints": eps}, nodeHeadersFor(d)); rec.Code != http.StatusOK {
+			t.Fatalf("endpoints: %d", rec.Code)
+		}
+	}
+	if err := f.st.FlushState(false); err != nil {
+		t.Fatal(err)
+	}
+	if after := f.st.remote.status().BlobChars; after > before+before/10 {
+		t.Fatalf("endpoints grew the stored registry from %d to %d characters", before, after)
+	}
+	fake.mu.Lock()
+	fake.denied[ids[victim.NodeID]] = true
+	fake.mu.Unlock()
+	f.s.multiesRecheck(t.Context())
+	if data, _ := f.stored(t); data.Nodes[victim.NodeID] != nil {
+		t.Fatal("the denial was not stored")
+	}
+}
