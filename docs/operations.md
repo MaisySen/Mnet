@@ -136,6 +136,14 @@ A sealed blob over 900,000 characters is not sent; the change is undone and logg
 
 **Going back to a kept state.** Multies keeps the newest 5 stored generations and the newest of each of the last 7 UTC days. To go back, stop the control server, then in Multies copy the kept row as a new newest generation with the epoch raised by one and a fresh write id, and start the server again. The Multies runbook describes the steps; Multies must never delete the newest row.
 
+**Testing with Multies on one computer.** `scripts/multies-rig` runs the real Multies server, the real `mnet-control` and the app's Go layer (package `mobile`) together, all on 127.0.0.1, and checks the joining, removal, state and outage behaviour above end to end. It needs a Multies checkout with its dependencies installed, Node.js, Go, and about 30 minutes. It is not part of the normal test run:
+
+```
+MNET_RIG_MULTIES=/path/to/multies go test -tags multiesrig -v -timeout 80m ./scripts/multies-rig
+```
+
+Each run makes its own service secret, state key and passwords and passes them to the servers in their environment only. Multies gets a new database in a temporary folder. Recording proxies sit between the phones and control, control and Multies, and Multies and control, so every request and answer is compared with the agreed shapes. `MNET_RIG_EVIDENCE=<file>` writes a summary of what was measured, without secrets. The temporary folder holds device credentials while the run lasts and is removed at the end, unless `MNET_RIG_KEEP=1` is set.
+
 **Waking and the free instance hours.** The host puts the server to sleep after 15 minutes without requests. Nothing keeps it awake on a schedule: it shares its free instance hours with another free service in the same workspace. Multies wakes it with a request to `/healthz` when someone starts adding a device, and the app's first call allows 90 seconds for the server to start. `/admin/api/metrics` reports `awake_hours_this_month` (a lower bound, carried across restarts in the stored state and reset when the UTC month changes) together with `state_store`, `state_mode`, `state_generation`, `state_epoch`, `state_last_saved_ms`, `state_save_failures`, `state_blob_chars` and `state_budget_refused`.
 
 ## Staying connected
