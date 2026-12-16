@@ -482,7 +482,11 @@ func (s *Server) RunMultiesRecheck(ctx context.Context, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
-		s.multiesRecheck(ctx)
+		// Not while the state is loading or another server holds it: its
+		// removals would be refused, and loading runs its own round.
+		if s.stateServing() {
+			s.multiesRecheck(ctx)
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -572,6 +576,10 @@ func (s *Server) multiesRecheck(ctx context.Context) {
 	}
 	if ctx.Err() != nil {
 		return
+	}
+	if reached {
+		// Every device restored from the stored state is confirmed.
+		s.store.ConfirmMulties()
 	}
 	b.mu.Lock()
 	if reached {

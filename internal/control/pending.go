@@ -192,7 +192,9 @@ func (s *Server) RunPendingExpiry(ctx context.Context, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
-		s.ExpirePending()
+		if s.stateServing() {
+			s.ExpirePending()
+		}
 		select {
 		case <-ctx.Done():
 			return

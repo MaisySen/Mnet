@@ -239,6 +239,8 @@ func (s *Store) EnrollMulties(e MultiesEnrollment) (*MultiesEnrolled, error) {
 	}); err != nil {
 		return nil, err
 	}
+	// Multies confirmed this device just now.
+	delete(s.unconfirmed, node.ID)
 	s.relayIndex = nil
 	s.bumpLocked(network.ID)
 	return &MultiesEnrolled{
@@ -465,8 +467,42 @@ func (s *Store) MultiesDevices(workspaceID string) []MultiesDevice {
 	return out
 }
 
-// heldLocked reports whether n is paused by the Multies hold.
-func (s *Store) heldLocked(n *netmap.Node) bool { return s.multiesHold && n.EnrollmentID != "" }
+// heldLocked reports whether n is paused: by the Multies hold, or because
+// it was restored from the stored state and no check has confirmed it yet.
+func (s *Store) heldLocked(n *netmap.Node) bool {
+	return n.EnrollmentID != "" && (s.multiesHold || s.unconfirmed[n.ID])
+}
+
+// MultiesUnconfirmed reports whether a Multies-enrolled device restored
+// from the stored state still waits for a successful check.
+func (s *Store) MultiesUnconfirmed(nodeID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.unconfirmed[nodeID]
+}
+
+// hasUnconfirmed reports whether any device waits for a successful check.
+func (s *Store) hasUnconfirmed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.unconfirmed) > 0
+}
+
+// ConfirmMulties ends the wait of every restored device after a check
+// round that Multies answered in full, and wakes their networks so they
+// appear in their peers' maps.
+func (s *Store) ConfirmMulties() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	woken := map[string]bool{}
+	for id := range s.unconfirmed {
+		if n := s.data.Nodes[id]; n != nil && !woken[n.NetworkID] {
+			woken[n.NetworkID] = true
+			s.bumpLocked(n.NetworkID)
+		}
+	}
+	s.unconfirmed = map[string]bool{}
+}
 
 // SetMultiesHold pauses (or resumes) every Multies-enrolled device. When the
 // state changes it wakes the networks those devices are in, so their long

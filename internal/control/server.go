@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
@@ -65,6 +66,13 @@ type Server struct {
 	multies        *multiesBridge // nil: enrollment through Multies is off
 	multiesLim     *ipLimiters    // enrollment begin and finish, per address
 	serviceAuthLim *ipLimiters    // failed Multies service authentication, per address
+
+	// The state kept by Multies (nil store.remote: the state file).
+	auditStdout     bool // also write each audit event as one JSON line to standard output
+	stateMu         sync.Mutex
+	stateCtx        context.Context
+	stateFirstReady func()
+	stateReadyOnce  sync.Once
 }
 
 // ServerOptions configures control-plane request trust.
@@ -165,6 +173,22 @@ func NewServerWithOptions(store *Store, hub *relay.Hub, publicBase, adminPasswor
 		}
 		s.multies = newMultiesBridge(client.URL(), opts.MultiesSecret, client, nil)
 	}
+	if rs := store.remote; rs != nil {
+		if s.multies == nil {
+			return nil, "", fmt.Errorf("-state-store multies needs -multies-url and the Multies service secret")
+		}
+		// The host's files do not outlive it: audit events go to standard
+		// output too, where the host keeps its logs.
+		s.auditStdout = true
+		rs.onSuperseded = s.detachAllRelays
+		rs.onReload = s.startStateBoot
+		rs.onReplaced = func() {
+			select {
+			case s.multies.kick <- struct{}{}:
+			default:
+			}
+		}
+	}
 	// Events are dropped, not fatal, when the log cannot be written. Find a
 	// log this server will refuse (a link, a directory) before serving.
 	if _, err := os.Lstat(s.auditPath); err == nil {
@@ -238,7 +262,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/admin/api/memberships", s.adminOnly(s.handleAdminMembership))
 	mux.HandleFunc("/admin/api/acl", s.adminOnly(s.handleAdminACL))
 	mux.HandleFunc("/admin/api/metrics", s.adminOnly(s.handleAdminMetrics))
-	return securityHeaders(mux)
+	return securityHeaders(s.stateGate(mux))
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -300,10 +324,10 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 	}
 	req.NodeID = r.Header.Get("X-Node-ID")
 	req.NodeToken = r.Header.Get("X-Node-Token")
-	resp, err := s.store.Join(req)
+	resp, err := s.store.Join(req, fromJoinOrLeaveRoute)
 	if err == ErrPendingFull && s.ExpirePending() > 0 {
 		// Requests past their age were still holding the queue.
-		resp, err = s.store.Join(req)
+		resp, err = s.store.Join(req, fromJoinOrLeaveRoute)
 	}
 	if err != nil {
 		// Valid network names and IDs are far shorter; keep the reason readable.
@@ -327,6 +351,12 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 			s.metrics.bump(&s.metrics.PendingRefused)
 			w.Header().Set("Retry-After", "300")
 			writeErr(w, http.StatusTooManyRequests, err.Error()+"; ask the network operator to approve or deny waiting requests, or join with an auth key, then try again")
+		case ErrSaveBudget:
+			// The state kept by Multies takes a bounded number of saves from
+			// joins and leaves. Nothing was changed.
+			s.metrics.bump(&s.metrics.RateLimited)
+			w.Header().Set("Retry-After", "60")
+			writeErr(w, http.StatusTooManyRequests, err.Error())
 		default:
 			// Allocation and persistence faults can name the operator's
 			// state path. Keep the detail in the server and audit logs.
@@ -377,6 +407,12 @@ func (s *Server) handleMap(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Err() != nil {
 			return
 		}
+		// A long poll that wakes after this server stopped serving its
+		// registry says "try again", never a map or a refusal.
+		if !s.stateServing() {
+			writeStarting(w, s.stateRetryAfter())
+			return
+		}
 	}
 	m, err := s.store.Map(node.ID)
 	if err != nil {
@@ -388,6 +424,12 @@ func (s *Server) handleMap(w http.ResponseWriter, r *http.Request) {
 			// Forbidden, not unauthorized: the device keeps its enrollment,
 			// drops its peers and asks again until Multies confirms it.
 			writeErr(w, http.StatusForbidden, "Mnet cannot confirm this device with Multies right now. It reconnects by itself when it can.")
+			return
+		}
+		if err == ErrMultiesUnconfirmed {
+			// Restored from the stored state and not checked yet: try again.
+			w.Header().Set("Retry-After", "5")
+			writeErr(w, http.StatusServiceUnavailable, startingMessage)
 			return
 		}
 		writeErr(w, http.StatusNotFound, "node gone")
@@ -475,7 +517,13 @@ func (s *Server) handleLeave(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusTooManyRequests, "too many devices left from this address; this device is still in the network, retry later")
 		return
 	}
-	removed, err := s.store.RemoveNode(node.ID)
+	removed, err := s.store.removeNode(node.ID, true)
+	if errors.Is(err, ErrSaveBudget) {
+		s.metrics.bump(&s.metrics.RateLimited)
+		w.Header().Set("Retry-After", "60")
+		writeErr(w, http.StatusTooManyRequests, err.Error()+"; this device is still in the network")
+		return
+	}
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			// Removed by someone else since it was authorized: no longer a device.
@@ -506,6 +554,11 @@ func (s *Server) handleRelayWS(w http.ResponseWriter, r *http.Request) {
 	}
 	if node.EnrollmentID != "" && s.store.MultiesHold() {
 		writeErr(w, http.StatusForbidden, "Mnet cannot confirm this device with Multies right now.")
+		return
+	}
+	if node.EnrollmentID != "" && s.store.MultiesUnconfirmed(node.ID) {
+		w.Header().Set("Retry-After", "5")
+		writeErr(w, http.StatusServiceUnavailable, startingMessage)
 		return
 	}
 	ws, err := s.upgrader.Upgrade(w, r, nil)
@@ -835,7 +888,28 @@ func (s *Server) handleAdminMetrics(w http.ResponseWriter, r *http.Request) {
 		MultiesLeftFailed:     s.metrics.MultiesLeftFailed,
 	}
 	s.metrics.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{
+	state := map[string]any{"state_store": s.store.StateStore(), "state_mode": "ready", "state_generation": int64(0), "state_epoch": int64(0), "state_last_saved_ms": int64(0), "state_save_failures": int64(0), "state_blob_chars": 0, "state_budget_refused": int64(0), "awake_hours_this_month": 0.0}
+	if rs := s.store.remote; rs != nil {
+		st := rs.status()
+		var saved int64
+		if !st.LastSaved.IsZero() {
+			saved = st.LastSaved.UnixMilli()
+		}
+		state = map[string]any{
+			"state_store":          "multies",
+			"state_mode":           st.Mode.String(),
+			"state_generation":     st.Generation,
+			"state_epoch":          st.Epoch,
+			"state_last_saved_ms":  saved,
+			"state_save_failures":  st.SaveFailures,
+			"state_blob_chars":     st.BlobChars,
+			"state_budget_refused": st.BudgetRefused,
+			// A lower bound: time between the last save and a hard stop is
+			// not counted. Reset when the UTC month changes.
+			"awake_hours_this_month": float64(st.Awake.AwakeS/36) / 100,
+		}
+	}
+	out := map[string]any{
 		"started_at":     m.StartedAt,
 		"uptime_seconds": int64(time.Since(m.StartedAt).Seconds()),
 		"joins_ok":       m.JoinsOK,
@@ -863,5 +937,9 @@ func (s *Server) handleAdminMetrics(w http.ResponseWriter, r *http.Request) {
 		"multies_check_failures":      m.MultiesChecksFailed,
 		"multies_left_notices_sent":   m.MultiesLeftSent,
 		"multies_left_notices_failed": m.MultiesLeftFailed,
-	})
+	}
+	for k, v := range state {
+		out[k] = v
+	}
+	writeJSON(w, http.StatusOK, out)
 }

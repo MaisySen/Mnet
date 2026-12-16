@@ -222,6 +222,10 @@ func (s *Server) audit(r *http.Request, event, actor, detail string, ok bool) {
 	}
 	s.auditMu.Lock()
 	defer s.auditMu.Unlock()
+	if s.auditStdout {
+		// The host keeps standard output; its files do not survive it.
+		fmt.Fprintln(os.Stdout, string(b))
+	}
 	if s.auditPath == "" {
 		return
 	}

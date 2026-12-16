@@ -11,6 +11,9 @@ import (
 // handleHealthz is the unauthenticated liveness probe for hosting platforms.
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Mnet-Revision", version.Revision)
+	if s.store != nil && s.store.remote != nil {
+		w.Header().Set("X-Mnet-State", s.store.remote.currentMode().String())
+	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	fmt.Fprintln(w, "ok")
 }

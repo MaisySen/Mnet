@@ -3,7 +3,6 @@
 package control
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -83,6 +82,17 @@ type Store struct {
 	// not a peer of anyone. The server sets it while Multies has not
 	// confirmed those devices for too long. It is not saved.
 	multiesHold bool
+	// unconfirmed holds the Multies-enrolled devices restored from the
+	// state Multies keeps that no check has confirmed since: like held
+	// ones, they get no map or relay and are nobody's peer. Not saved.
+	unconfirmed map[string]bool
+
+	// remote is set for -state-store multies, nil for the state file.
+	remote *remoteState
+	// volatileSeq counts changes to last-seen times and endpoints;
+	// savedSeq is its value when the registry was last stored. They differ
+	// while volatile changes wait for a save (Multies state only).
+	volatileSeq, savedSeq uint64
 }
 
 // Open loads or creates the store at path.
@@ -93,14 +103,7 @@ func Open(path string) (*Store, error) {
 		changedAt: map[string]int64{},
 		watchers:  map[string]map[chan struct{}]bool{},
 	}
-	s.data = storeData{
-		PendingSince: map[string]time.Time{},
-		Networks:     map[string]*netmap.Network{},
-		Nodes:        map[string]*netmap.Node{},
-		AuthKeys:     map[string]*netmap.AuthKey{},
-		NodeTokens:   map[string]string{},
-		NextIP:       map[string]int{},
-	}
+	s.data = emptyStoreData()
 	if _, err := os.Lstat(path); err == nil {
 		if err = privatefs.ProtectFile(path); err != nil {
 			return nil, fmt.Errorf("store: private state file required: %w", err)
@@ -115,21 +118,9 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	trimmed := bytes.TrimSpace(b)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return nil, fmt.Errorf("store: expected a state object; file was not changed")
-	}
-	s.data.PendingSince = nil
-	if err := json.Unmarshal(b, &s.data); err != nil {
-		return nil, fmt.Errorf("store: corrupt data file: %w", err)
-	}
-	if err := s.validateLoadedShape(); err != nil {
+	if s.data, err = loadStateData(b); err != nil {
 		return nil, err
 	}
-	if s.data.PendingSince == nil {
-		s.adoptLegacyPendingLocked()
-	}
-	s.pruneRouteApprovalsLocked()
 	return s, nil
 }
 
@@ -171,17 +162,46 @@ func (s *Store) saveLocked() error {
 	return os.Rename(tmp, s.path)
 }
 
+// changeOrigin marks a change that begins on a route with a save budget.
+type changeOrigin int
+
+// fromJoinOrLeaveRoute: the change begins on POST /api/join or /api/leave.
+const fromJoinOrLeaveRoute changeOrigin = 1
+
 // beginWrite takes the write lock for one change and returns its release.
 // Every mutator calls it before it takes mu or reads anything it will
 // change.
+//
+// With the state in Multies it also refuses while this server holds no
+// current registry, and makes the first change claim the stored state.
 func (s *Store) beginWrite() (end func(), err error) {
 	s.wmu.Lock()
+	if s.remote != nil {
+		if err := s.remote.prepareWrite(s); err != nil {
+			s.wmu.Unlock()
+			return nil, err
+		}
+	}
 	return s.wmu.Unlock, nil
 }
 
 // commitLocked makes failed persistence leave the live store unchanged.
 // Rollback closures record only changed entries, not a full-store copy.
-func (s *Store) commitLocked(rollback func()) error {
+// Caller holds the write lock and mu. For the state file it writes the
+// file under mu. For the state in Multies it releases mu while the write
+// is sent (see remoteState.commitLocked).
+func (s *Store) commitLocked(rollback func()) error { return s.commitWithLocked(rollback, false) }
+
+// commitBudgetedLocked is commitLocked for a change that begins on POST
+// /api/join or POST /api/leave: with the state in Multies its save counts
+// against the save budget, and an empty budget rolls back with
+// ErrSaveBudget.
+func (s *Store) commitBudgetedLocked(rollback func()) error { return s.commitWithLocked(rollback, true) }
+
+func (s *Store) commitWithLocked(rollback func(), budgeted bool) error {
+	if s.remote != nil {
+		return s.remote.commitLocked(s, rollback, budgeted)
+	}
 	if err := s.saveLocked(); err != nil {
 		rollback()
 		return saveError{err}
@@ -392,7 +412,10 @@ func validPubKey(pk string) bool {
 
 // Join registers (or refreshes) a node. With a valid auth key the node is
 // approved at once; otherwise it waits for admin approval.
-func (s *Store) Join(req netmap.JoinRequest) (*netmap.JoinResponse, error) {
+// from is set only by POST /api/join, whose save counts against the save
+// budget of the state kept by Multies (see commitBudgetedLocked).
+func (s *Store) Join(req netmap.JoinRequest, from ...changeOrigin) (*netmap.JoinResponse, error) {
+	budgeted := len(from) > 0 && from[0] == fromJoinOrLeaveRoute
 	if !validPubKey(req.PubKey) {
 		return nil, ErrBadPubKey
 	}
@@ -496,7 +519,7 @@ func (s *Store) Join(req netmap.JoinRequest) (*netmap.JoinResponse, error) {
 	// An approval is for a route the device offers. One it no longer offers
 	// is dropped, so offering it again later asks the owner again.
 	restoreApprovals := s.keepApprovedRoutesLocked(node)
-	if err := s.commitLocked(func() {
+	if err := s.commitWithLocked(func() {
 		restoreApprovals()
 		if existed {
 			*node = previousNode
@@ -516,7 +539,7 @@ func (s *Store) Join(req netmap.JoinRequest) (*netmap.JoinResponse, error) {
 		if usedKey != nil {
 			usedKey.Uses = previousUses
 		}
-	}); err != nil {
+	}, budgeted); err != nil {
 		return nil, err
 	}
 	s.relayIndex = nil
@@ -627,6 +650,7 @@ func (s *Store) Touch(nodeID string) {
 	defer s.mu.Unlock()
 	if n := s.data.Nodes[nodeID]; n != nil {
 		n.LastSeen = time.Now().UTC()
+		s.volatileSeq++
 	}
 }
 
@@ -848,6 +872,7 @@ func (s *Store) SetEndpointsAdmitted(nodeID string, eps []string, admit func() b
 	oldSeen, oldEndpoints := n.LastSeen, n.Endpoints
 	n.LastSeen = time.Now().UTC()
 	if slices.Equal(previous, clean) {
+		s.volatileSeq++
 		return nil
 	}
 	if admit != nil && !admit() {
@@ -914,6 +939,10 @@ func (s *Store) Map(nodeID string) (*netmap.Map, error) {
 	if self.EnrollmentID != "" && s.multiesHold {
 		s.mu.Unlock()
 		return nil, ErrMultiesHold
+	}
+	if self.EnrollmentID != "" && s.unconfirmed[self.ID] {
+		s.mu.Unlock()
+		return nil, ErrMultiesUnconfirmed
 	}
 	network := s.data.Networks[self.NetworkID]
 	if network == nil {
@@ -1087,7 +1116,11 @@ func (s *Store) DeleteNode(nodeID string) error {
 }
 
 // RemoveNode removes a node entirely and returns the record it removed.
-func (s *Store) RemoveNode(nodeID string) (netmap.Node, error) {
+func (s *Store) RemoveNode(nodeID string) (netmap.Node, error) { return s.removeNode(nodeID, false) }
+
+// removeNode is RemoveNode; budgeted is set for POST /api/leave (see
+// commitBudgetedLocked).
+func (s *Store) removeNode(nodeID string, budgeted bool) (netmap.Node, error) {
 	end, werr := s.beginWrite()
 	if werr != nil {
 		return netmap.Node{}, werr
@@ -1108,7 +1141,7 @@ func (s *Store) RemoveNode(nodeID string) (netmap.Node, error) {
 	delete(s.data.NodeTokens, nodeID)
 	delete(s.data.PendingSince, nodeID)
 	delete(s.data.ApprovedRoutes, nodeID)
-	if err := s.commitLocked(func() {
+	if err := s.commitWithLocked(func() {
 		s.data.Nodes[nodeID] = n
 		s.data.NodeTokens[nodeID] = token
 		if hadRoutes {
@@ -1120,7 +1153,7 @@ func (s *Store) RemoveNode(nodeID string) (netmap.Node, error) {
 		if hadIdentity {
 			s.data.ApprovalIdentities[nodeID] = identity
 		}
-	}); err != nil {
+	}, budgeted); err != nil {
 		return netmap.Node{}, err
 	}
 	s.relayIndex = nil
