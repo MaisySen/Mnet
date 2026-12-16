@@ -36,20 +36,33 @@ public class LayoutRenderTest {
         v.layout(0,0,width,height);
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
     }
+    // The page's scrolling part: the shell's ScrollView child, whatever is fixed above or below it.
+    static ScrollView scroll(Activity a){
+        ViewGroup shell=(ViewGroup)root(a);
+        for(int i=0;i<shell.getChildCount();i++)if(shell.getChildAt(i) instanceof ScrollView)return (ScrollView)shell.getChildAt(i);
+        throw new AssertionError("no scrolling page");
+    }
     private static void capture(Activity a,String name,int width,int height)throws Exception {
         layout(a,width,height);
         Bitmap bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
         canvas.drawColor(AppUi.CANVAS);
         ViewGroup shell=(ViewGroup)root(a);
-        ScrollView scroll=(ScrollView)shell.getChildAt(0);
-        canvas.save();
-        canvas.clipRect(0,0,scroll.getWidth(),scroll.getHeight());
-        canvas.translate(0,-scroll.getScrollY());
-        scroll.getChildAt(0).draw(canvas);
-        canvas.restore();
-        // A footer the page has hidden (Share my screen outside Home) is not drawn.
-        if(shell.getChildCount()>1&&shell.getChildAt(1).getVisibility()==View.VISIBLE){View footer=shell.getChildAt(1);canvas.save();canvas.translate(footer.getLeft(),footer.getTop());footer.draw(canvas);canvas.restore();}
+        if(shell.getBackground()!=null){shell.getBackground().setBounds(0,0,width,height);shell.getBackground().draw(canvas);}
+        // Each part of the shell where it is: a banner above, the page, the buttons at the foot.
+        for(int i=0;i<shell.getChildCount();i++){
+            View part=shell.getChildAt(i);
+            if(part.getVisibility()!=View.VISIBLE)continue;
+            canvas.save();
+            canvas.translate(part.getLeft(),part.getTop());
+            if(part instanceof ScrollView){
+                ScrollView scroll=(ScrollView)part;
+                canvas.clipRect(0,0,scroll.getWidth(),scroll.getHeight());
+                canvas.translate(0,-scroll.getScrollY());
+                scroll.getChildAt(0).draw(canvas);
+            }else part.draw(canvas);
+            canvas.restore();
+        }
         File file=new File(System.getProperty("mnet.layout.output"),name+".png");
         try(FileOutputStream out=new FileOutputStream(file)){assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,out));}
         bitmap.recycle();
@@ -77,22 +90,33 @@ public class LayoutRenderTest {
         +"{\"name\":\"sams-phone\",\"device_name\":\"Sam's phone\",\"owner_id\":\"u-sam\",\"owner_name\":\"Sam\",\"ipv4\":\"100.64.0.5\",\"online\":false,\"last_seen_ms\":"+(System.currentTimeMillis()-7_200_000L)+"},"
         +"{\"name\":\"a-device-with-quite-a-long-name-on-this-network\",\"device_name\":\"A reception desk computer with quite a long name\",\"owner_id\":\"u-ali\",\"owner_name\":\"Alexandra Featherstonehaugh\",\"ipv4\":\"100.64.0.6\",\"online\":true,\"relay\":true}]}";
     // Welcome, the explanation, Home and each state, as a new person meets them.
+    // A control in the fixed foot of the page is always within the window.
+    private static void inWindow(String what,Activity a,View v,int height){
+        android.graphics.Rect rect=new android.graphics.Rect();v.getDrawingRect(rect);((ViewGroup)root(a)).offsetDescendantRectToMyCoords(v,rect);
+        assertTrue(what+" is outside the window",rect.top>=0&&rect.bottom<=height);
+    }
+    private static View firstTagged(View v,String tag){
+        if(tag.equals(v.getTag()))return v;
+        if(v instanceof ViewGroup){ViewGroup g=(ViewGroup)v;for(int i=0;i<g.getChildCount();i++){View f=firstTagged(g.getChildAt(i),tag);if(f!=null)return f;}}
+        return null;
+    }
+    // Welcome, the explanation, Home and each state, as a new person meets them.
     private void home(String prefix,int width,int height,float fontScale)throws Exception {
         fakes(fontScale);
         try(var c=Robolectric.buildActivity(MainActivity.class).setup()){
             MainActivity a=c.get();capture(a,prefix+"-welcome",width,height);
-            ScrollView scroll=(ScrollView)((ViewGroup)root(a)).getChildAt(0);
-            android.graphics.Rect rect=new android.graphics.Rect();
             Button go=a.findViewById(R.id.continue_multies_button);
-            go.getDrawingRect(rect);scroll.offsetDescendantRectToMyCoords(go,rect);
-            assertTrue("Continue with Multies is below the fold",rect.bottom<=scroll.getHeight());
+            inWindow("Continue with Multies",a,go,height);
             go.setFocusableInTouchMode(true);assertTrue(go.requestFocus());capture(a,prefix+"-welcome-keyboard-focus",width,height);go.clearFocus();
-            assertWhole(prefix+" welcome",(View)go.getParent());
+            assertWhole(prefix+" welcome actions",(View)go.getParent());
+            a.findViewById(R.id.have_invite_button).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            capture(a,prefix+"-welcome-invite",width,height);
         }
         mobile.Mobile.configError="multies-unreachable";
         try(var c=Robolectric.buildActivity(MainActivity.class).setup()){
             MainActivity a=c.get();a.findViewById(R.id.continue_multies_button).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
             capture(a,prefix+"-welcome-cant-reach",width,height);assertWhole(prefix+" cannot reach Multies",(View)a.findViewById(R.id.welcome_note).getParent());
+            inWindow("Try again",a,a.findViewById(R.id.welcome_retry_button),height);
         }
         mobile.Mobile.configError=null;mobile.Mobile.config="{\"enabled\":false,\"multies_url\":\"\"}";
         try(var c=Robolectric.buildActivity(MainActivity.class).setup()){
@@ -103,11 +127,11 @@ public class LayoutRenderTest {
         try(var c=Robolectric.buildActivity(MainActivity.class).setup()){
             MainActivity a=c.get();capture(a,prefix+"-explanation",width,height);
             assertWhole(prefix+" explanation",(View)a.findViewById(R.id.explain_text).getParent());
-            ScrollView scroll=(ScrollView)((ViewGroup)root(a)).getChildAt(0);
-            scroll.scrollTo(0,scroll.getChildAt(0).getHeight());capture(a,prefix+"-explanation-bottom",width,height);
-            View cont=a.findViewById(R.id.explain_continue_button);android.graphics.Rect rect=new android.graphics.Rect();
-            cont.getDrawingRect(rect);scroll.offsetDescendantRectToMyCoords(cont,rect);
-            assertTrue("Continue cannot be reached",rect.bottom-scroll.getScrollY()<=scroll.getHeight());
+            inWindow("Continue",a,a.findViewById(R.id.explain_continue_button),height);
+            inWindow("Not now",a,a.findViewById(R.id.explain_not_now_button),height);
+            a.findViewById(R.id.explain_details_button).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            ScrollView scroll=scroll(a);layout(a,width,height);
+            scroll.scrollTo(0,scroll.getChildAt(0).getHeight());capture(a,prefix+"-explanation-details",width,height);
             a.findViewById(R.id.explain_not_now_button).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
             scroll.scrollTo(0,0);capture(a,prefix+"-permission-needed",width,height);
         }
@@ -118,37 +142,91 @@ public class LayoutRenderTest {
             status(a,"{\"status\":\"up\",\"ipv4\":\"100.64.0.2\",\"self\":{\"owner_id\":\"u-me\"}}",false);capture(a,prefix+"-only-this-phone",width,height);
             status(a,TEAM,false);capture(a,prefix+"-team",width,height);
             View team=a.findViewById(R.id.team_devices);assertWhole(prefix+" team",team);assertWhole(prefix+" my devices",a.findViewById(R.id.my_devices));
-            ScrollView scroll=(ScrollView)((ViewGroup)root(a)).getChildAt(0);
+            ScrollView scroll=scroll(a);
             scroll.scrollTo(0,scroll.getChildAt(0).getHeight());capture(a,prefix+"-team-bottom",width,height);scroll.scrollTo(0,0);
             Button share=a.findViewById(R.id.host_session_button);
-            share.getDrawingRect(new android.graphics.Rect());assertTrue("Share my screen is not on the page",share.isShown());
+            inWindow("Share my screen",a,share,height);
+            // A device's sheet over the page.
+            View row=firstTagged(a.findViewById(R.id.team_devices),"device-row");assertNotNull(row);row.performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            android.app.Dialog sheet=(android.app.Dialog)field(a,"sheet");captureOver(a,sheet,prefix+"-device-sheet",width,height);sheet.dismiss();
+            // Someone is viewing this screen: the banner with Stop, above everything.
+            var host=Robolectric.buildService(HostSessionService.class).create();
+            try{
+                Field running=HostSessionService.class.getDeclaredField("running");running.setAccessible(true);running.set(host.get(),true);
+                Field viewing=HostSessionService.class.getDeclaredField("viewing");viewing.setAccessible(true);viewing.set(host.get(),"Sam");
+                status(a,TEAM,false);capture(a,prefix+"-being-viewed",width,height);
+                inWindow("Stop",a,a.findViewById(R.id.banner_stop_button),height);
+                running.set(host.get(),false);
+            }finally{host.destroy();}
+            status(a,TEAM,false);
             Connection.forced=false;status(a,TEAM,false);capture(a,prefix+"-offline",width,height);Connection.forced=true;
             status(a,"{\"status\":\"down\",\"failure\":\"server-unreachable\",\"last_error\":\"fixture\"}",false);capture(a,prefix+"-try-again",width,height);
             status(a,"{\"status\":\"waiting-approval\"}",false);capture(a,prefix+"-approval",width,height);
             status(a,"{\"status\":\"up\",\"removed\":true}",false);capture(a,prefix+"-removed",width,height);
             assertWhole(prefix+" removed",(View)a.findViewById(R.id.problem_text).getParent());
+            inWindow("Join again",a,a.findViewById(R.id.problem_button),height);
         }
         RuntimeEnvironment.getApplication().getSharedPreferences("mnet",0).edit().remove(MultiesClient.REMOVED_KEY).putBoolean(MultiesClient.OFF_KEY,true).commit();
         try(var c=Robolectric.buildActivity(MainActivity.class).setup()){capture(c.get(),prefix+"-switched-off",width,height);}
         RuntimeEnvironment.getApplication().getSharedPreferences("mnet",0).edit().remove(MultiesClient.OFF_KEY).commit();
         try(var c=Robolectric.buildActivity(SettingsActivity.class).setup()){
             SettingsActivity a=c.get();capture(a,prefix+"-settings",width,height);
-            ScrollView scroll=(ScrollView)((ViewGroup)root(a)).getChildAt(0);
+            ScrollView scroll=scroll(a);
             scroll.scrollTo(0,scroll.getChildAt(0).getHeight());capture(a,prefix+"-settings-bottom",width,height);
             View signOut=a.findViewById(R.id.leave_network_button);android.graphics.Rect rect=new android.graphics.Rect();
             signOut.getDrawingRect(rect);scroll.offsetDescendantRectToMyCoords(signOut,rect);
             assertTrue("Sign out cannot be reached",rect.bottom-scroll.getScrollY()<=scroll.getHeight());
-            a.findViewById(R.id.manual_setup_button).performClick();a.findViewById(R.id.technical_details_button).performClick();
-            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();layout(a,width,height);
-            View manual=a.findViewById(R.id.server_url);manual.getDrawingRect(rect);scroll.offsetDescendantRectToMyCoords(manual,rect);
-            scroll.scrollTo(0,Math.max(0,rect.top-80));capture(a,prefix+"-settings-manual",width,height);
+            scroll.scrollTo(0,0);
+            a.findViewById(R.id.advanced_button).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            capture(a,prefix+"-advanced",width,height);
+            a.findViewById(R.id.manual_setup_button).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();layout(a,width,height);
+            capture(a,prefix+"-settings-manual",width,height);
+            a.findViewById(R.id.technical_details_button).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();layout(a,width,height);
+            capture(a,prefix+"-technical",width,height);
+            a.onBackPressed();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
             signOut.performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
             android.app.AlertDialog question=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
-            captureDialog(question,prefix+"-sign-out-question",width,height);
+            captureOver(a,question,prefix+"-sign-out-question",width,height);
             assertEquals("Sign out",question.getButton(android.app.AlertDialog.BUTTON_POSITIVE).getText().toString());
             question.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick();
         }
         RuntimeEnvironment.getApplication().getSharedPreferences("mnet",0).edit().clear().commit();
+    }
+    // A window over the page: the page dimmed, and the sheet or dialog where Android puts it.
+    static void captureOver(Activity a,android.app.Dialog d,String name,int width,int height)throws Exception {
+        layout(a,width,height);
+        Bitmap bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
+        Canvas canvas=new Canvas(bitmap);canvas.drawColor(AppUi.CANVAS);
+        ViewGroup shell=(ViewGroup)root(a);
+        for(int i=0;i<shell.getChildCount();i++){
+            View part=shell.getChildAt(i);if(part.getVisibility()!=View.VISIBLE)continue;
+            canvas.save();canvas.translate(part.getLeft(),part.getTop());
+            if(part instanceof ScrollView){ScrollView s=(ScrollView)part;canvas.clipRect(0,0,s.getWidth(),s.getHeight());canvas.translate(0,-s.getScrollY());s.getChildAt(0).draw(canvas);}else part.draw(canvas);
+            canvas.restore();
+        }
+        View decor=d.getWindow().getDecorView();
+        // A full-screen question covers the page: drawn edge to edge, nothing dimmed.
+        if(d.getWindow().getAttributes().height==ViewGroup.LayoutParams.MATCH_PARENT){
+            decor.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY));
+            decor.layout(0,0,width,height);
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            decor.draw(canvas);
+            File file=new File(System.getProperty("mnet.layout.output"),name+".png");
+            try(FileOutputStream out=new FileOutputStream(file)){assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,out));}
+            bitmap.recycle();
+            return;
+        }
+        canvas.drawColor(android.graphics.Color.argb(77,0,0,0));
+        boolean bottom=(d.getWindow().getAttributes().gravity&android.view.Gravity.BOTTOM)==android.view.Gravity.BOTTOM;
+        int w=bottom?width:width-32;
+        decor.measure(View.MeasureSpec.makeMeasureSpec(w,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(height-48,View.MeasureSpec.AT_MOST));
+        decor.layout(0,0,decor.getMeasuredWidth(),decor.getMeasuredHeight());
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        canvas.translate((width-w)/2f,bottom?height-decor.getMeasuredHeight():(height-decor.getMeasuredHeight())/2f);
+        decor.draw(canvas);
+        File file=new File(System.getProperty("mnet.layout.output"),name+".png");
+        try(FileOutputStream out=new FileOutputStream(file)){assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,out));}
+        bitmap.recycle();
     }
     // A dialog is its own window. It is drawn here over a dimmed page, at the width Android would give it.
     private static void captureDialog(android.app.AlertDialog dialog,String name,int width,int height)throws Exception {
@@ -227,17 +305,27 @@ public class LayoutRenderTest {
     }
     @Test public void standardJoin()throws Exception{joining("390",390,844,1f);}
     @Test @Config(qualifiers="w320dp-h720dp-mdpi") public void compactLargeTextJoin()throws Exception{joining("320-large",320,720,1.6f);}
+    // While the owner is asked, the other side has not answered yet: the connection waits.
+    private static java.util.concurrent.CountDownLatch waitingOwner(){
+        java.util.concurrent.CountDownLatch answer=new java.util.concurrent.CountDownLatch(1);
+        MnetVpnService.node=new mobile.Node(){@Override public mobile.SessionViewer connectSessionWithControl(String peer,mobile.ViewerCallbacks callback,mobile.ControlCallbacks control){
+            try{answer.await(5,java.util.concurrent.TimeUnit.SECONDS);}catch(InterruptedException stop){Thread.currentThread().interrupt();}
+            throw new RuntimeException("session: refused: refused");
+        }};
+        return answer;
+    }
     @Test public void viewerAsksThePersonByName()throws Exception{
-        MnetVpnService.node=null;
+        java.util.concurrent.CountDownLatch answer=waitingOwner();
         try(var c=Robolectric.buildActivity(ViewerActivity.class,new Intent().putExtra("peer_ip","100.64.0.4").putExtra("peer_name","a-device-with-quite-a-long-name-on-this-network").putExtra(ViewerActivity.EXTRA_OWNER,"Alexandra Featherstonehaugh")).setup()){
             ViewerActivity a=c.get();capture(a,"390-viewer-asking",390,844);
+            assertEquals("Asking Alexandra Featherstonehaugh\u2026",((TextView)field(a,"sessionStatus")).getText().toString());
             java.util.List<TextView> all=new java.util.ArrayList<>();texts(root(a),all);
             boolean named=false;
             for(TextView text:all)if("a-device-with-quite-a-long-name-on-this-network".contentEquals(text.getText())){
                 named=true;for(int i=0;i<text.getLayout().getLineCount();i++)assertEquals(0,text.getLayout().getEllipsisCount(i));
             }
             assertTrue(named);
-        }
+        }finally{answer.countDown();MnetVpnService.node=null;}
     }
     @Test @Config(qualifiers="w390dp-h844dp-night-mdpi")
     public void systemDarkUsesTheMultiesDarkPalette()throws Exception {
@@ -264,22 +352,40 @@ public class LayoutRenderTest {
     @Test public void standardHome()throws Exception{home("390",390,844,1f);}
     @Test @Config(qualifiers="w320dp-h720dp-mdpi") public void compactLargeTextHome()throws Exception{home("320-large",320,720,1.6f);}
     @Test @Config(qualifiers="w740dp-h360dp-land-mdpi") public void landscapeHome()throws Exception{home("740-land",740,360,1f);}
-    @Test public void hosting()throws Exception{
+    @Test public void hosting()throws Exception{hosting("390",390,844);}
+    @Test @Config(qualifiers="w390dp-h844dp-night-mdpi") public void hostingDark()throws Exception{hosting("390-dark",390,844);}
+    private void hosting(String prefix,int width,int height)throws Exception{
+        RuntimeEnvironment.getApplication().getSharedPreferences("mnet",0).edit().putString(MultiesClient.WORKSPACE_KEY,"Fintex").commit();
+        MnetVpnService.lastStatus="{\"status\":\"up\",\"peers\":[{\"name\":\"sams-phone\",\"device_name\":\"Sam's phone\",\"owner_name\":\"Sam\",\"owner_id\":\"u-sam\",\"online\":true}]}";
         try(var c=Robolectric.buildActivity(HostingActivity.class).setup()){
-            HostingActivity a=c.get();capture(a,"390-host",390,844);
-            ScrollView hostScroll=(ScrollView)((ViewGroup)root(a)).getChildAt(0);
-            hostScroll.scrollTo(0,hostScroll.getChildAt(0).getHeight());capture(a,"390-host-bottom",390,844);
+            HostingActivity a=c.get();capture(a,prefix+"-host",width,height);
+            ScrollView hostScroll=scroll(a);
+            hostScroll.scrollTo(0,hostScroll.getChildAt(0).getHeight());capture(a,prefix+"-host-bottom",width,height);
             assertTrue(a.findViewById(R.id.start_hosting_button).isEnabled());
             assertFalse(((Button)field(a,"stop")).isEnabled());
+            inWindow("Start hosting",a,a.findViewById(R.id.start_hosting_button),height);
             var service=Robolectric.buildService(HostSessionService.class).create();
+            java.util.concurrent.ExecutorService asker=java.util.concurrent.Executors.newSingleThreadExecutor();
             try{
                 Field running=HostSessionService.class.getDeclaredField("running");running.setAccessible(true);running.set(service.get(),true);
                 var refresh=HostingActivity.class.getDeclaredMethod("refreshHostingState");refresh.setAccessible(true);refresh.invoke(a);
-                ((ScrollView)((ViewGroup)root(a)).getChildAt(0)).scrollTo(0,0);
-                capture(a,"390-host-active",390,844);
+                (scroll(a)).scrollTo(0,0);
+                capture(a,prefix+"-host-active",width,height);
                 assertTrue(((Button)field(a,"stop")).isEnabled());
                 assertFalse(a.findViewById(R.id.start_hosting_button).isEnabled());
-            }finally{service.destroy();}
+                inWindow("Stop",a,(View)field(a,"stop"),height);
+                // Someone asks to see this screen: the question is a page of its own.
+                java.util.concurrent.Future<Boolean> answer=asker.submit(()->service.get().acceptSession("sams-phone"));
+                long until=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(3);
+                while(HostSessionService.pendingSessionRequest()==null&&System.nanoTime()<until)Thread.sleep(1);
+                assertNotNull(HostSessionService.pendingSessionRequest());
+                c.pause();c.resume();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                android.app.AlertDialog asked=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+                assertNotNull(asked);
+                captureOver(a,asked,prefix+"-being-asked",width,height);
+                asked.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                assertFalse(answer.get(3,java.util.concurrent.TimeUnit.SECONDS));
+            }finally{asker.shutdownNow();service.destroy();MnetVpnService.lastStatus=null;}
             assertNull(Shadows.shadowOf(a).getNextStartedService());
             assertNull(Shadows.shadowOf(a).getNextStartedActivity());
         }
@@ -288,12 +394,12 @@ public class LayoutRenderTest {
         var resources=RuntimeEnvironment.getApplication().getResources();var config=resources.getConfiguration();config.fontScale=1.6f;resources.updateConfiguration(config,null);
         try(var c=Robolectric.buildActivity(HostingActivity.class).setup()){
             HostingActivity a=c.get();capture(a,"320-large-host",320,720);
-            ScrollView hostScroll=(ScrollView)((ViewGroup)root(a)).getChildAt(0);
+            ScrollView hostScroll=scroll(a);
             hostScroll.scrollTo(0,hostScroll.getChildAt(0).getHeight());capture(a,"320-large-host-bottom",320,720);
             View stop=(View)field(a,"stop");android.graphics.Rect bounds=new android.graphics.Rect();stop.getDrawingRect(bounds);
             ((ViewGroup)root(a)).offsetDescendantRectToMyCoords(stop,bounds);
             assertTrue("stop outside viewport",bounds.top>=0&&bounds.bottom<=720);
-            ScrollView scroll=(ScrollView)((ViewGroup)root(a)).getChildAt(0);
+            ScrollView scroll=scroll(a);
             assertTrue("not actually scrollable",scroll.getChildAt(0).getHeight()>scroll.getHeight());
             assertTrue("bottom unreachable",scroll.getScrollY()>0);
             assertTrue("bottom clipped",scroll.getChildAt(0).getHeight()-scroll.getScrollY()<=scroll.getHeight());
@@ -318,12 +424,12 @@ public class LayoutRenderTest {
             capture(a,prefix+"-viewer-waiting",width,height);
             Bitmap bitmap=Bitmap.createBitmap(600,900,Bitmap.Config.ARGB_8888);Canvas canvas=new Canvas(bitmap);
             canvas.drawColor(android.graphics.Color.rgb(224,234,230));
-            android.graphics.Paint paint=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);paint.setColor(AppUi.INK);paint.setTextSize(36);
+            android.graphics.Paint paint=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);paint.setColor(android.graphics.Color.rgb(29,29,31));paint.setTextSize(36);
             canvas.drawText("LAYOUT TEST FRAME",65,360,paint);paint.setTextSize(28);canvas.drawText("Not a remote device",65,420,paint);
             java.io.ByteArrayOutputStream encoded=new java.io.ByteArrayOutputStream();bitmap.compress(Bitmap.CompressFormat.JPEG,90,encoded);bitmap.recycle();
             frames.get().onFrame(encoded.toByteArray());Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
             var apply=ViewerActivity.class.getDeclaredMethod("applyControl",String.class);apply.setAccessible(true);
-            ScrollView scroll=(ScrollView)((ViewGroup)root(a)).getChildAt(0);
+            ScrollView scroll=scroll(a);
             for(String mode:new String[]{"available","pending","allowed","paused","declined","revoked","unavailable"}){
                 apply.invoke(a,mode);layout(a,width,height);
                 scroll.scrollTo(0,scroll.getChildAt(0).getHeight());
@@ -366,7 +472,7 @@ public class LayoutRenderTest {
     }
     // The emulator journey (scripts/android-control-acceptance.py) recreates the
     // viewer on a 320 by 800 screen with text at 1.3. The page scrolls there, so
-    // the control card starts partly below the fold and must come fully into
+    // the line under the picture can start below the fold and must come fully into
     // view when asked. Ask for control sits in the fixed bar with End, always in view.
     @Test @Config(qualifiers="w320dp-h800dp-mdpi") public void viewerControlCardReachableAtJourneySize()throws Exception{
         int width=320,height=800;
@@ -375,17 +481,23 @@ public class LayoutRenderTest {
         MnetVpnService.node=new mobile.Node(){@Override public mobile.SessionViewer connectSessionWithControl(String peer,mobile.ViewerCallbacks callback,mobile.ControlCallbacks control){return viewer;}};
         try(var c=Robolectric.buildActivity(ViewerActivity.class,new Intent().putExtra("peer_ip","100.64.0.3")).setup()){
             ViewerActivity a=c.get();layout(a,width,height);
-            ScrollView scroll=(ScrollView)((ViewGroup)root(a)).getChildAt(0);
+            ScrollView scroll=scroll(a);
             View status=(View)field(a,"controlStatus"),request=(View)field(a,"controlRequest");
-            View card=(View)status.getParent();
-            card.requestRectangleOnScreen(new android.graphics.Rect(0,0,card.getWidth(),card.getHeight()),true);layout(a,width,height);
+            status.requestRectangleOnScreen(new android.graphics.Rect(0,0,status.getWidth(),status.getHeight()),true);layout(a,width,height);
             android.graphics.Rect seen=new android.graphics.Rect();status.getDrawingRect(seen);scroll.offsetDescendantRectToMyCoords(status,seen);
-            assertTrue("control card part outside the viewport",seen.top-scroll.getScrollY()>=0&&seen.bottom-scroll.getScrollY()<=scroll.getHeight());
+            assertTrue("control line part outside the viewport",seen.top-scroll.getScrollY()>=0&&seen.bottom-scroll.getScrollY()<=scroll.getHeight());
             android.graphics.Rect bar=new android.graphics.Rect();request.getDrawingRect(bar);((ViewGroup)root(a)).offsetDescendantRectToMyCoords(request,bar);
-            assertTrue("Ask for control is not in the fixed bar",bar.top>=scroll.getBottom()&&bar.bottom<=height);
+            assertTrue("Ask for control is not in the fixed bar above the page",bar.top>=0&&bar.bottom<=scroll.getTop());
         }finally{MnetVpnService.node=null;}
     }
     @Test public void viewerStandard()throws Exception{viewer("390",390,844,1f);}
+    @Test @Config(qualifiers="w390dp-h844dp-night-mdpi") public void viewerDark()throws Exception{viewer("390-dark",390,844,1f);assertTrue(AppUi.dark);}
+    @Test @Config(qualifiers="w390dp-h844dp-night-mdpi") public void viewerAsksThePersonByNameDark()throws Exception{
+        java.util.concurrent.CountDownLatch answer=waitingOwner();
+        try(var c=Robolectric.buildActivity(ViewerActivity.class,new Intent().putExtra("peer_ip","100.64.0.4").putExtra("peer_name","sams-phone").putExtra(ViewerActivity.EXTRA_OWNER,"Sam").putExtra(ViewerActivity.EXTRA_DEVICE,"Sam's phone")).setup()){
+            assertTrue(AppUi.dark);capture(c.get(),"390-dark-viewer-asking",390,844);
+        }finally{answer.countDown();MnetVpnService.node=null;}
+    }
     @Test @Config(qualifiers="w320dp-h720dp-mdpi") public void viewerLargeText()throws Exception{viewer("320-large",320,720,1.6f);}
     @Test @Config(qualifiers="w740dp-h360dp-land-mdpi") public void viewerLandscape()throws Exception{viewer("740-land",740,360,1f);}
 

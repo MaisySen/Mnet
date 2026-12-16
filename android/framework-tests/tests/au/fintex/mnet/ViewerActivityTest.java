@@ -63,11 +63,12 @@ public class ViewerActivityTest {
    android.content.res.Configuration landscape=new android.content.res.Configuration(activity.getResources().getConfiguration());
    landscape.orientation=android.content.res.Configuration.ORIENTATION_LANDSCAPE;landscape.screenWidthDp=740;landscape.screenHeightDp=360;
    activity.onConfigurationChanged(landscape);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
-   assertEquals("picture kept its portrait height in a 360dp-high window",AppUi.dp(activity,200),picture.getLayoutParams().height);
+   // The picture fills the window under the slim bar: 150dp of the height is the bar and the line under it.
+   assertEquals("picture kept its portrait height in a 360dp-high window",AppUi.dp(activity,210),picture.getLayoutParams().height);
    android.content.res.Configuration tall=new android.content.res.Configuration(landscape);
    tall.orientation=android.content.res.Configuration.ORIENTATION_PORTRAIT;tall.screenWidthDp=360;tall.screenHeightDp=800;
    activity.onConfigurationChanged(tall);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
-   assertEquals(AppUi.dp(activity,416),picture.getLayoutParams().height);
+   assertEquals(AppUi.dp(activity,650),picture.getLayoutParams().height);
    assertSame("session must survive the change",viewer,gate.current());assertFalse(viewer.closed);
   } finally {controller.pause().stop().destroy();MnetVpnService.node=null;}
  }

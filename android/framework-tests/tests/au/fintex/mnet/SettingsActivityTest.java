@@ -29,7 +29,8 @@ public class SettingsActivityTest {
  private Object field(String name)throws Exception{return Pages.field(activity,name);}
  private String text(String name)throws Exception{return ((TextView)field(name)).getText().toString();}
  private SharedPreferences prefs(){return activity.getSharedPreferences("mnet",0);}
- private Button button(int id){return activity.findViewById(id);}
+ private android.view.View button(int id){return activity.findViewById(id);}
+ private static String words(android.view.View v){StringBuilder out=new StringBuilder();collectShownText(v,out);return out.toString();}
  private void joinedTo(String network,boolean multies){
   SharedPreferences.Editor e=prefs().edit().clear().putString("server","https://control.example.com").putString("network",network).putString("authkey","fixture-saved-key")
    .putString("name","maisys-phone").putString("exitnode","").putBoolean(MnetVpnService.JOINED_KEY,true).putBoolean("needs_invite",true)
@@ -48,14 +49,14 @@ public class SettingsActivityTest {
   joinedTo("net_fixture",true);
   assertEquals("Bidur's Galaxy",((TextView)activity.findViewById(R.id.settings_device_name)).getText().toString());
   assertEquals("Fintex",((TextView)activity.findViewById(R.id.settings_workspace)).getText().toString());
-  assertTrue(visible(button(R.id.switch_workspace_button)));assertTrue(visible(button(R.id.leave_network_button)));
-  assertEquals("Sign out",button(R.id.leave_network_button).getText().toString());
+  assertTrue(button(R.id.switch_workspace_button).isClickable());assertTrue(visible(button(R.id.leave_network_button)));
+  assertEquals("Sign out\n",words(button(R.id.leave_network_button)));
   button(R.id.switch_workspace_button).performClick();
   Intent main=Shadows.shadowOf(activity).getNextStartedActivity();assertEquals(MainActivity.ACTION_SWITCH_WORKSPACE,main.getAction());
   // An invite network has no workspace to switch.
   joinedTo("home",false);
   assertEquals("home",((TextView)activity.findViewById(R.id.settings_workspace)).getText().toString());
-  assertFalse(visible(button(R.id.switch_workspace_button)));
+  assertFalse("an invite network offered to switch workspace",button(R.id.switch_workspace_button).isClickable());
  }
  // The off switch lives here. Off stops the connection; on goes back to the home page, which starts it.
  @Test public void theOffSwitchStopsAndStartsMnet()throws Exception{
@@ -88,11 +89,10 @@ public class SettingsActivityTest {
  }
  // Typing a server, a network and a key is for the few who run their own. It waits behind one quiet button.
  @Test public void manualSetupIsCollapsedBehindOneSecondaryButton()throws Exception{
-  Button open=button(R.id.manual_setup_button);
-  assertEquals("Manual setup",open.getText().toString());
+  android.view.View open=button(R.id.manual_setup_button);
+  assertTrue(words(open).startsWith("Manual setup\n"));
   for(int id:new int[]{R.id.server_url,R.id.network_name,R.id.auth_key,R.id.device_name})assertFalse(visible(activity.findViewById(id)));
   open.performClick();
-  assertEquals("Hide manual setup",open.getText().toString());
   String shown=shownText(activity);
   for(String label:new String[]{"Control server URL","Network name","Auth key","This device name","Connect with these details"})assertTrue(label+" missing",shown.contains(label));
   open.performClick();assertFalse(visible(activity.findViewById(R.id.server_url)));

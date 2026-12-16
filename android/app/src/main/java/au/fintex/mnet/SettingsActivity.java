@@ -9,6 +9,7 @@ import android.content.SharedPreferences;
 import android.graphics.Typeface;
 import android.os.Bundle;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -24,9 +25,11 @@ public class SettingsActivity extends Activity {
 
     static final String EXTRA_DETAILS = "open_details";
 
-    private TextView deviceNameValue, workspaceValue, powerHint, notificationsText, leavingNote;
-    private Button switchWorkspace, notificationsButton, signOut, inviteButton, setupToggle, detailsToggle, manualConnect;
-    private android.widget.Switch power;
+    private TextView deviceNameValue, workspaceValue, powerHint, notificationsText, leavingNote, title;
+    private View switchWorkspace, signOut, inviteButton, setupToggle, detailsToggle, advancedButton;
+    private Button manualConnect;
+    private android.widget.Switch power, notifications;
+    private LinearLayout mainPage, advancedPage, signOutGroup;
     private LinearLayout setupCard, detailsCard, batteryInDetails;
     private EditText server, network, authKey, name;
     private TextView status, technicalDetail;
@@ -50,76 +53,130 @@ public class SettingsActivity extends Activity {
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         LinearLayout root = AppUi.screen(this);
-        AppUi.heading(root, "Settings", 28);
-        AppUi.gap(root, 16);
+        // Back, and the page's name.
+        LinearLayout bar = AppUi.row(this);
+        root.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        android.widget.ImageButton back = AppUi.iconButton(this, R.drawable.ic_back, "Back");
+        back.setId(R.id.back_button);
+        back.setOnClickListener(v -> onBackPressed());
+        bar.addView(back);
+        title = new TextView(this);
+        title.setText("Settings");
+        title.setTextSize(24);
+        title.setTextColor(AppUi.INK);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        if (android.os.Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
+        LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(0, -2, 1);
+        tl.setMarginStart(dp(12));
+        bar.addView(title, tl);
+        bar.setPadding(0, 0, 0, dp(4));
 
-        LinearLayout phone = AppUi.card(root);
-        AppUi.text(phone, "Device name", 14, AppUi.MUTED, false);
-        deviceNameValue = AppUi.text(phone, "", 17, AppUi.INK, true);
+        mainPage = AppUi.column(this);
+        root.addView(mainPage, new LinearLayout.LayoutParams(-1, -2));
+        AppUi.section(mainPage, "This phone");
+        LinearLayout phone = AppUi.group(mainPage);
+        AppUi.Row nameRow = AppUi.listRow(phone, R.drawable.ic_phone, "Device name", " ", false);
+        deviceNameValue = nameRow.sub;
         deviceNameValue.setId(R.id.settings_device_name);
-        AppUi.gap(phone, 12);
-        AppUi.text(phone, "Workspace", 14, AppUi.MUTED, false);
-        workspaceValue = AppUi.text(phone, "", 17, AppUi.INK, true);
+        nameRow.view.setFocusable(true);
+        AppUi.Row wsRow = AppUi.listRow(phone, R.drawable.ic_people, "Workspace", " ", true);
+        workspaceValue = wsRow.sub;
         workspaceValue.setId(R.id.settings_workspace);
-        switchWorkspace = AppUi.button(phone, "Switch workspace", false);
+        switchWorkspace = wsRow.view;
         switchWorkspace.setId(R.id.switch_workspace_button);
-        switchWorkspace.setOnClickListener(v -> startActivity(new Intent(this, MainActivity.class)
-                .setAction(MainActivity.ACTION_SWITCH_WORKSPACE)
-                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP)));
+        AppUi.clickable(switchWorkspace, () -> {
+            if (!member() || !MultiesClient.enrolled(this) || LeaveNetwork.leaving()) return;
+            startActivity(new Intent(this, MainActivity.class).setAction(MainActivity.ACTION_SWITCH_WORKSPACE)
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        });
 
-        LinearLayout onOff = card(root);
+        AppUi.section(mainPage, "Mnet");
+        LinearLayout onOff = AppUi.group(mainPage);
+        AppUi.Row powerRow = AppUi.listRow(onOff, R.drawable.ic_power, "Mnet", " ", false);
+        powerHint = powerRow.sub;
         power = new android.widget.Switch(this);
         power.setId(R.id.power_switch);
-        power.setText("Mnet");
-        power.setTextSize(17);
-        power.setTextColor(AppUi.INK);
-        power.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        AppUi.styleSwitch(power);
+        power.setContentDescription("Mnet");
         power.setMinimumHeight(dp(48));
-        onOff.addView(power, new LinearLayout.LayoutParams(-1, -2));
-        powerHint = AppUi.text(onOff, "", 14, AppUi.MUTED, false);
+        power.setMinimumWidth(dp(48));
+        powerRow.end.addView(power, new LinearLayout.LayoutParams(-2, -2));
         power.setOnCheckedChangeListener((button, on) -> {
             if (!updatingSwitch) setOn(on);
         });
+        AppUi.Row notesRow = AppUi.listRow(onOff, R.drawable.ic_bell, "Notifications", " ", false);
+        notificationsText = notesRow.sub;
+        notifications = new android.widget.Switch(this);
+        notifications.setId(R.id.notifications_button);
+        AppUi.styleSwitch(notifications);
+        notifications.setContentDescription("Notifications");
+        notifications.setMinimumHeight(dp(48));
+        notifications.setMinimumWidth(dp(48));
+        notesRow.end.addView(notifications, new LinearLayout.LayoutParams(-2, -2));
+        notifications.setOnCheckedChangeListener((button, on) -> {
+            if (!updatingSwitch) onNotifications();
+        });
 
-        LinearLayout notes = card(root);
-        AppUi.text(notes, "Notifications", 17, AppUi.INK, true);
-        notificationsText = AppUi.text(notes, "", 14, AppUi.MUTED, false);
-        notificationsButton = AppUi.button(notes, "", false);
-        notificationsButton.setId(R.id.notifications_button);
-        notificationsButton.setOnClickListener(v -> onNotifications());
+        LinearLayout more = AppUi.group(mainPage);
+        ((LinearLayout.LayoutParams) more.getLayoutParams()).topMargin = dp(12);
+        AppUi.Row advancedRow = AppUi.listRow(more, R.drawable.ic_sliders, "Advanced", "Invite link, manual setup, technical details", true);
+        advancedButton = advancedRow.view;
+        advancedButton.setId(R.id.advanced_button);
+        advancedButton.setContentDescription("Advanced. Invite link, manual setup, technical details");
+        AppUi.clickable(advancedButton, () -> setPage(true));
+        AppUi.Row privacyRow = AppUi.listRow(more, R.drawable.ic_shield, "Privacy and support", null, true);
+        privacyRow.view.setId(R.id.privacy_support_button);
+        privacyRow.view.setContentDescription("Privacy and support");
+        AppUi.clickable(privacyRow.view, this::showPrivacySupport);
 
-        LinearLayout advanced = card(root);
-        AppUi.heading(advanced, "Advanced", 17);
-        inviteButton = AppUi.button(advanced, "Invite link", false);
-        inviteButton.setId(R.id.invite_link_button);
-        inviteButton.setOnClickListener(v -> openInviteLink());
-        setupToggle = AppUi.button(advanced, "Manual setup", false);
-        setupToggle.setId(R.id.manual_setup_button);
-        setupCard = AppUi.column(this);
-        advanced.addView(setupCard, new LinearLayout.LayoutParams(-1, -2));
-        setupCard.setVisibility(View.GONE);
-        setupToggle.setOnClickListener(v -> setSetupOpen(setupCard.getVisibility() != View.VISIBLE));
-        buildManualSetup();
-        detailsToggle = AppUi.button(advanced, "Technical details", false);
-        detailsToggle.setId(R.id.technical_details_button);
-        detailsCard = AppUi.column(this);
-        advanced.addView(detailsCard, new LinearLayout.LayoutParams(-1, -2));
-        detailsCard.setVisibility(View.GONE);
-        detailsToggle.setOnClickListener(v -> setDetailsOpen(detailsCard.getVisibility() != View.VISIBLE));
-        buildDetails();
-
-        AppUi.gap(root, 16);
-        Button privacy = AppUi.button(root, "Privacy and support", false);
-        privacy.setId(R.id.privacy_support_button);
-        privacy.setOnClickListener(v -> showPrivacySupport());
-        signOut = AppUi.button(root, "Sign out", false);
+        signOutGroup = AppUi.group(mainPage);
+        ((LinearLayout.LayoutParams) signOutGroup.getLayoutParams()).topMargin = dp(12);
+        AppUi.Row out = AppUi.listRow(signOutGroup, R.drawable.ic_signout, "Sign out", null, false);
+        ((android.graphics.drawable.GradientDrawable) out.iconBox.getBackground()).setColor(AppUi.DANGER_SOFT);
+        out.icon.setImageTintList(android.content.res.ColorStateList.valueOf(AppUi.DANGER));
+        out.title.setTextColor(AppUi.DANGER);
+        signOut = out.view;
         signOut.setId(R.id.leave_network_button);
-        signOut.setTextColor(AppUi.DANGER);
-        signOut.setOnClickListener(v -> onSignOut());
-        leavingNote = AppUi.text(root, "", 14, AppUi.MUTED, false);
+        signOut.setContentDescription("Sign out");
+        AppUi.clickable(signOut, this::onSignOut);
+        leavingNote = AppUi.text(mainPage, "", 14, AppUi.MUTED, false);
         leavingNote.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         leavingNote.setVisibility(View.GONE);
+        TextView version = AppUi.text(mainPage, versionText(), 13, AppUi.MUTED, false);
+        ((LinearLayout.LayoutParams) version.getLayoutParams()).setMargins(dp(4), dp(16), dp(4), 0);
 
+        // Advanced: only needed if an admin asks. The invite link, the manual form and the technical details.
+        advancedPage = AppUi.column(this);
+        root.addView(advancedPage, new LinearLayout.LayoutParams(-1, -2));
+        advancedPage.setVisibility(View.GONE);
+        TextView lead = AppUi.text(advancedPage, "Only needed if an admin asks you to.", 15, AppUi.MUTED, false);
+        ((LinearLayout.LayoutParams) lead.getLayoutParams()).setMargins(dp(4), dp(12), dp(4), dp(12));
+        LinearLayout tools = AppUi.group(advancedPage);
+        AppUi.Row inviteRow = AppUi.listRow(tools, R.drawable.ic_link, "Invite link", "Join with a link from an admin", true);
+        inviteButton = inviteRow.view;
+        inviteButton.setId(R.id.invite_link_button);
+        inviteButton.setContentDescription("Invite link");
+        AppUi.clickable(inviteButton, this::openInviteLink);
+        AppUi.Row manualRow = AppUi.listRow(tools, R.drawable.ic_pencil, "Manual setup", "Server, network and join key", true);
+        setupToggle = manualRow.view;
+        setupToggle.setId(R.id.manual_setup_button);
+        setupToggle.setContentDescription("Manual setup");
+        AppUi.clickable(setupToggle, () -> setSetupOpen(setupCard.getVisibility() != View.VISIBLE));
+        AppUi.Row techRow = AppUi.listRow(tools, R.drawable.ic_info, "Technical details", "Address, key and connection", true);
+        detailsToggle = techRow.view;
+        detailsToggle.setId(R.id.technical_details_button);
+        detailsToggle.setContentDescription("Technical details");
+        AppUi.clickable(detailsToggle, () -> setDetailsOpen(detailsCard.getVisibility() != View.VISIBLE));
+        setupCard = AppUi.card(advancedPage);
+        ((LinearLayout.LayoutParams) setupCard.getLayoutParams()).topMargin = dp(12);
+        setupCard.setVisibility(View.GONE);
+        buildManualSetup();
+        detailsCard = AppUi.card(advancedPage);
+        ((LinearLayout.LayoutParams) detailsCard.getLayoutParams()).topMargin = dp(12);
+        detailsCard.setVisibility(View.GONE);
+        buildDetails();
+
+        if (saved != null && saved.getBoolean(STATE_ADVANCED)) setPage(true);
         if (saved != null && saved.getBoolean(STATE_SETUP_OPEN)) setSetupOpen(true);
         if ((saved != null && saved.getBoolean(STATE_DETAILS_OPEN)) || (saved == null && getIntent().getBooleanExtra(EXTRA_DETAILS, false))) setDetailsOpen(true);
         Kept kept = (Kept) getLastNonConfigurationInstance();
@@ -128,10 +185,32 @@ public class SettingsActivity extends Activity {
         refresh();
     }
 
-    private LinearLayout card(LinearLayout root) {
-        LinearLayout c = AppUi.card(root);
-        ((LinearLayout.LayoutParams) c.getLayoutParams()).topMargin = dp(16);
-        return c;
+    private static final String STATE_ADVANCED = "advanced_open";
+
+    // The main page, or Advanced. Back from Advanced is the main page again.
+    private void setPage(boolean advanced) {
+        mainPage.setVisibility(advanced ? View.GONE : View.VISIBLE);
+        advancedPage.setVisibility(advanced ? View.VISIBLE : View.GONE);
+        title.setText(advanced ? "Advanced" : "Settings");
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (advancedPage.getVisibility() == View.VISIBLE) {
+            setPage(false);
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    private String versionText() {
+        try {
+            android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (info.versionName == null) return "Mnet";
+            return "Mnet " + info.versionName + " (" + (android.os.Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode) + ")";
+        } catch (Exception unknown) {
+            return "Mnet";
+        }
     }
 
     // ---- What this phone is -------------------------------------------------
@@ -166,7 +245,11 @@ public class SettingsActivity extends Activity {
         if (label.isEmpty()) label = member ? prefs().getString("name", "") : MultiesClient.deviceLabel(this);
         deviceNameValue.setText(label);
         workspaceValue.setText(member ? workspaceName() : "Not in a workspace yet");
-        switchWorkspace.setVisibility(member && MultiesClient.enrolled(this) && !leaving ? View.VISIBLE : View.GONE);
+        switchWorkspace.setContentDescription("Workspace, " + workspaceValue.getText());
+        // Only a Multies workspace can be switched; the chevron says the row does something.
+        boolean switchable = member && MultiesClient.enrolled(this) && !leaving;
+        switchWorkspace.setClickable(switchable);
+        ((ViewGroup) switchWorkspace).getChildAt(((ViewGroup) switchWorkspace).getChildCount() - 1).setVisibility(switchable ? View.VISIBLE : View.INVISIBLE);
         boolean off = prefs().getBoolean(MultiesClient.OFF_KEY, false);
         updatingSwitch = true;
         power.setChecked(member && !off);
@@ -174,12 +257,12 @@ public class SettingsActivity extends Activity {
         // Android Settings, not Mnet, stops an always-on connection.
         boolean held = alwaysOn && connected();
         power.setEnabled(member && !leaving && !held);
-        powerHint.setText(!member ? "Mnet turns on once this phone is in a workspace."
+        powerHint.setText(!member ? "Turns on once this phone is in a workspace."
                 : held ? "Android Settings controls this always-on connection."
-                : off ? "Mnet is off. Turn it on to reach your team's devices." : "Mnet stays connected and reconnects by itself.");
+                : off ? "Mnet is off. Turn it on to reach your team's devices." : "On. Reconnects by itself.");
         showNotifications();
         inviteButton.setEnabled(!leaving);
-        signOut.setVisibility(member ? View.VISIBLE : View.GONE);
+        signOutGroup.setVisibility(member ? View.VISIBLE : View.GONE);
         signOut.setEnabled(!leaving);
         manualConnect.setEnabled(!leaving);
         leavingNote.setVisibility(leaving ? View.VISIBLE : View.GONE);
@@ -224,9 +307,11 @@ public class SettingsActivity extends Activity {
 
     private void showNotifications() {
         boolean on = notificationsOn();
-        notificationsText.setText(on ? "On. Mnet tells you when someone asks to view your screen."
-                : "Off. Mnet cannot tell you when someone asks to view your screen while it is in the background.");
-        notificationsButton.setText(!on && mayAsk() ? "Allow notifications" : "Notification settings");
+        notificationsText.setText(on ? "Screen requests and shares"
+                : "Off. Mnet cannot tell you when someone asks to view your screen.");
+        updatingSwitch = true;
+        notifications.setChecked(on);
+        updatingSwitch = false;
     }
 
     private void onNotifications() {
@@ -304,12 +389,13 @@ public class SettingsActivity extends Activity {
         authKey.setText(prefs.getString("authkey", ""));
         name.setText(DeviceName.fit(prefs.getString("name", android.os.Build.MODEL)));
         manualConnect = AppUi.button(setupCard, "Connect with these details", true);
+        manualConnect.setId(R.id.connect_button);
         manualConnect.setOnClickListener(v -> onManualConnect());
     }
 
     private void setSetupOpen(boolean open) {
+        if (open) setPage(true);
         setupCard.setVisibility(open ? View.VISIBLE : View.GONE);
-        setupToggle.setText(open ? "Hide manual setup" : "Manual setup");
     }
 
     // A server and a network are all a connection needs to be tried.
@@ -392,8 +478,8 @@ public class SettingsActivity extends Activity {
     }
 
     private void setDetailsOpen(boolean open) {
+        if (open) setPage(true);
         detailsCard.setVisibility(open ? View.VISIBLE : View.GONE);
-        detailsToggle.setText(open ? "Hide technical details" : "Technical details");
         if (open) showDetails();
     }
 
@@ -585,6 +671,7 @@ public class SettingsActivity extends Activity {
                 .create();
         track(dialog, DIALOG_LEAVE);
         dialog.show();
+        AppUi.sheetDialog(dialog, AppUi.DANGER_BUTTON);
     }
 
     private void startLeaving() {
@@ -650,6 +737,7 @@ public class SettingsActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
+        out.putBoolean(STATE_ADVANCED, advancedPage.getVisibility() == View.VISIBLE);
         out.putBoolean(STATE_SETUP_OPEN, setupCard.getVisibility() == View.VISIBLE);
         out.putBoolean(STATE_DETAILS_OPEN, detailsCard.getVisibility() == View.VISIBLE);
         if (openDialog != null && openDialog.isShowing()) {
