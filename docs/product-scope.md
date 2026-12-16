@@ -1,6 +1,6 @@
 # Product scope and current gaps
 
-Updated 2026-11-21, Australia/Sydney. This page separates the intended consumer product from current engineering builds. [STATUS](STATUS.md) records individual commits/checks; the whole-product plan remains the design direction, not proof that these gates passed.
+Updated 2026-12-16, Australia/Sydney. This page separates the intended consumer product from current engineering builds. [STATUS](STATUS.md) records individual commits/checks; the whole-product plan remains the design direction, not proof that these gates passed.
 
 ## Three distinct tools
 
@@ -19,14 +19,14 @@ The consumer journey is:
 5. Request a session, get host view approval, and request control separately. View approval must not silently grant control, file transfer or recording.
 6. Keep a visible stop action. End, revocation or permission loss must stop the affected real resources, not merely change a UI label.
 
-These are requirements, not descriptions of the current APK. Store download visibility is a separate distribution decision; Multies-only eligibility does not by itself change who can see a store listing or authorize a wider beta.
+Steps 1 to 6 now describe the Android app, version 17 (0.10.0), as built and tested on emulators, and it passed a one-computer test that runs the real Multies and Mnet control servers with the app's engine (see [status](STATUS.md)). It has not yet run on the live Multies and the hosted control server. Other platforms still join with an invite: there is no Multies sign-in for Windows, macOS, Linux or iOS, no Windows or iOS screen app, and no viewing in a browser. Store download visibility is a separate distribution decision; Multies-only eligibility does not by itself change who can see a store listing or authorize a wider beta.
 
 ## Current capability and release gates
 
 | Journey | Current evidence | What still blocks the consumer claim |
 | --- | --- | --- |
-| Setup and devices | A clickable prototype remains simulated. Local Linux has an actual native home, a private exact-source installation/desktop-launch/removal path, authenticated read-only device/peer windows and separate missing/down/stopped setup guidance. Current network enrollment remains manual engineering setup. | Real Multies sign-in, eligible-workspace/device data, no manual-network fallback and the complete consumer failure/recovery journey. Local installed fixture acceptance is not integrated eligibility or physical-device evidence. |
-| Identity and workspace | Mnet-side exact workspace/device/capability policy and native intent binding have local tests but no production verifier or caller. | A scoped Multies authorization bridge and revocation contract. Multies source is not changed. Identity-provider login, MCP OAuth or an old enrollment key cannot substitute. |
+| Setup and devices | Android: **Continue with Multies** (approval in the browser, back through `mnet://multies/callback`) and the Multies QR code (`mnet://multies/add`) join the workspace's network with no typed details. Home lists this phone, then the team by person with names, platform pictures and honest states (offline, paused, removed, switched off, Status unavailable). Invite links and manual setup stay under Settings, Advanced. Local Linux keeps its native home, private installation and read-only device windows; computers join with an invite. | Physical-phone acceptance against the live Multies and hosted control server; Multies sign-in on other platforms; store distribution. |
+| Identity and workspace | Enrollment goes through Multies for real: `mnet-control` exchanges the one-use code with Multies' service routes, requires proof of the device key, and checks every enrolled device with Multies every 60 seconds; a device Multies no longer allows is cut off at once. See [Multies boundary](multies-boundary.md) and [operations](operations.md#joining-through-multies). | Person-scoped authorization of view and control through Multies (sessions use Mnet's own host consent); a measured revocation latency on the live services. |
 | VPN and DNS | Kernel fixtures and individual Android API34/API36 checks have passed at recorded commits. | A reliable complete Android matrix, default-network separate-app DNS, physical recovery/reconnect and supported platform lifecycle evidence. Current Android native matrix remains failed. |
 | Attended view/control | Current transport has host admission and OS capture/accessibility handling. New Android source has a separate host-side control gate, with view-only default/auto-accept and explicit grant/revoke. The Android viewer request/status negotiation is also implemented with protocol/loopback/framework evidence, not current native or physical acceptance. The Multies consent model remains inactive. | Physical/OEM verification of the Android gate, adversarial native stale-answer checks, authenticated Multies workspace/session binding, and cross-platform enforcement/cleanup. A new explicit [Linux/X11 attended engineering host](desktop-attended-host.md) adds local view/control decisions; its focused-Escape proof does not establish always-available reclaim, physical acceptance or a cross-platform rollout. Existing legacy desktop combined admission remains separate. |
 | Incoming files | Configured desktop destinations use bounded transfer, portable names, digest validation and atomic no-overwrite publication. The active receiver now also has an opt-in [local per-offer approval boundary](file-offer-approval.md) with real-mux regressions; no consumer chooser is added. | Real destination selection and approval. Empty destinations refuse; current mobile-host and viewer default file reception is unavailable. A directory setting is not per-file consent or Multies authority. |
@@ -35,7 +35,7 @@ These are requirements, not descriptions of the current APK. Store download visi
 
 The [current source summary](STATUS.md) and [Multies brand/UI checkpoint](multies-brand-alignment.md) separate implemented screen/recovery work from native/device acceptance. [Android request/status negotiation](android-control-negotiation.md) is implemented; its prior placement as wholly missing must not hide that source milestone or imply its native gates passed.
 
-The [Multies boundary](multies-boundary.md) explains the inactive foundations and required bridge. Legacy test enrollment and account administration below describe engineering capability only; they do not meet these release gates. No mock verifier or successful prototype screen may be presented as live authorization.
+The [Multies boundary](multies-boundary.md) explains what is wired (enrollment, checks, stored state) and which person-scoped parts remain inactive. Legacy test enrollment and account administration below describe engineering capability only. No mock verifier or successful prototype screen may be presented as live authorization.
 
 ## Existing engineering model and evidence
 
@@ -61,7 +61,7 @@ A desktop service reporting running means its local API is available, not that i
 
 ### Engineering boundaries
 
-Current builds remain test-only. The bounded Linux LAN fixture requires operator-enabled forwarding and permissive forwarding policy. Exit internet routing is unsupported. Account isolation, real-device validation, durable hosted storage, recovery and independent security review remain work, not implied guarantees.
+Current builds remain test-only. The bounded Linux LAN fixture requires operator-enabled forwarding and permissive forwarding policy. Exit internet routing is unsupported. Workspaces are kept apart by the control server (devices of different workspaces never see each other), and the hosted registry can be kept in Multies as a sealed copy so it survives the free host's restarts and sleep. Physical-device validation, the live services, recovery under real outages and independent security review remain work, not implied guarantees.
 
 ### Historical Android startup follow-up
 

@@ -33,13 +33,19 @@ public class HostingControlQuestionTest {
   AlertDialog asked=question();
   assertTrue("the question did not open by itself",asked.isShowing());
   assertEquals("viewer wants to control your screen",title(asked));
-  assertTrue(Shadows.shadowOf(asked).getMessage().toString().contains("Viewing continues if you decline"));
+  String said=Shadows.shadowOf(asked).getMessage().toString();
+  assertTrue(said.contains("Viewing continues if you decline"));
+  // What control allows, in the words of what the Accessibility service does: taps and scrolls, never typing.
+  assertTrue(said,said.contains("viewer will be able to tap and scroll on this phone"));assertFalse(said,said.contains("type"));
   assertEquals("Allow control",asked.getButton(AlertDialog.BUTTON_POSITIVE).getText().toString());
   assertEquals("View only",asked.getButton(AlertDialog.BUTTON_NEGATIVE).getText().toString());
   // Nothing is decided for the person.
   assertFalse(HostSessionService.controlAllowed());assertEquals("pending",engine.wireState);assertFalse(MnetAccessibilityService.hosting);
   asked.getButton(AlertDialog.BUTTON_POSITIVE).performClick();ServiceTest.settle();
   assertTrue("the person's tap did not allow control",HostSessionService.controlAllowed());
+  java.lang.reflect.Method refresh=HostingActivity.class.getDeclaredMethod("refreshHostingState");refresh.setAccessible(true);refresh.invoke(page.get());
+  assertEquals("viewer has control",((android.widget.TextView)Pages.field(page.get(),"hostStatus")).getText().toString());
+  assertEquals("viewer can see your screen and tap and scroll on it. Stop when you are done.",((android.widget.TextView)Pages.field(page.get(),"sharingHint")).getText().toString());
  }
 
  @Test public void theQuestionCannotBeTappedThrough()throws Exception{

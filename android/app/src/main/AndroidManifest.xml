@@ -3,7 +3,7 @@
     xmlns:tools="http://schemas.android.com/tools"
     package="au.fintex.mnet"
     android:versionCode="17"
-    android:versionName="0.10.0-dev">
+    android:versionName="0.10.0">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36" />
 

@@ -25,6 +25,9 @@ Latest product-source and capture-fixture matrices pass on both APIs at8def887 a
 
 ## VPN declaration draft basis
 
+For version 17 the declaration texts to enter, and the changed demonstration, are in [Google Play readiness](google-play-readiness.md#version-17-play-console-answers). The drafts below are the November 2026 basis: the separate VPN data disclosure dialog with Agree is now one explanation page with Continue for every way of joining, and the accessibility question now comes when control is allowed.
+
+
 Current source adds a separate first-connect VPN data disclosure before saving entered join details or requesting Android VPN permission. Agree is required; Not now/cancel do not save/join. Service preflight independently refuses saved configuration without the versioned acceptance flag. New selected-framework125 and VPN-service54 cases pass locally, including decline/cancel/reopen, unsolicited permission-result refusal, and service bypass refusal. Actual updated API34/36 full matrices pass as linked above; these are emulator results, not physical-phone or Play Protect approval.
 
 Purpose: private mesh networking and remote access between approved devices. VpnService establishes an IPv4 mesh route, not an unrestricted internet exit VPN. Source rejects the unsupported exit-node setting.

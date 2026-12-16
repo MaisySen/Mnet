@@ -299,6 +299,12 @@ func (d *Daemon) UpReported(server, network, nodeName, authKey string) {
 // runLocalUp is one local API Up request (`mnet up`), acknowledged while
 // the daemon was at generation.
 func (d *Daemon) runLocalUp(req localUpRequest, generation uint64) {
+	if finished := d.testLocalUpFinished; finished != nil {
+		defer finished()
+	}
+	if scheduled := d.testLocalUpScheduled; scheduled != nil {
+		scheduled()
+	}
 	d.startUntilDecided(req, generation)
 }
 

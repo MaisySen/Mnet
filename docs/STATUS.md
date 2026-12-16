@@ -1,5 +1,59 @@
 # Mnet project status
 
+## Mnet for Multies, 16 December 2026
+
+Updated 2026-12-16, Australia/Sydney. Source on `claude/mnet-for-multies`, [pull request 6](https://github.com/MaisySen/Mnet/pull/6), at `1710351`; not merged to `main`, not released and not deployed. The Multies side is in the Multies repository and is described there.
+
+**What was built.** A person in a Multies workspace can now join their phone to that workspace's private network without an invite.
+
+- **Multies** (its own repository): an approval page that the app opens in the browser, one-use add codes shown as a QR code on a new Devices page, service routes that only the Mnet control server can call with a shared secret, and a table that stores the control server's registry as a sealed blob.
+- **Control server** (`mnet-control`): routes to begin and finish an enrollment through Multies, with proof that the device holds its key; a network per workspace that takes devices only through Multies; a check of every such device with Multies every 60 seconds, which cuts off a device Multies no longer allows; a pause of those devices after 15 minutes without a successful check; notices to Multies when a device leaves; key renewal for devices in use; owners and workspaces on the dashboard; and the option to keep the whole registry in Multies (`-state-store multies`) so that it survives the free host's restarts and sleep. See [joining through Multies](operations.md#joining-through-multies) and [state held by Multies](operations.md#state-held-by-multies).
+- **App engine** (`mobile`, the daemon): sign-in and add-code enrollment, waking the sleeping control server first, a removed device told so and not retrying, a pause shown as a wait and never as a removal, owner and workspace names in the status, and a workspace map that drops its peers after `valid_for_s` without a newer one.
+- **Android app**, version 17 (0.10.0): Welcome with Continue with Multies and an invite link for other networks, one explanation page before Android's VPN prompt for every way of joining, Home with this phone and the team by person, a device sheet, asking to see a screen and being asked, a separate question for control that opens by itself, a sharing page, Settings with an off switch and Sign out, state pages for removed, paused, switched off, offline and busy, and the look of the approved design prototype in light and dark. See [Android screen layouts](android-ui-layouts.md).
+
+**Security review and its fixes.** A review of the whole change looked at what an outsider, a removed member and a failing Multies could do. Its findings were fixed and each has a test.
+
+- A device Multies denies is cut off in memory at once, whether or not its removal can be saved yet.
+- Devices that are not approved cannot grow the registry with endpoints or routes.
+- Calls to Multies that anyone can cause are capped per address and for everyone together.
+- The stored registry is bound to its generation, so an old copy stored again cannot bring back removed devices.
+- The control server refuses to use Multies with a local state file on a public address, and requires an explicit state scope.
+- Only the devices a check round allowed are confirmed after a restart.
+- A workspace map says how long it may be used without a newer one, and the device enforces that on clocks a person cannot set back.
+- The join status credential moved from the address into headers.
+- On the Multies side: separate budgets for its service routes, database failures answered as "try again" rather than "refused", unauthenticated calls that write nothing, and Android links that only Mnet's own package can receive.
+
+**What was tested, and how.**
+
+- **Go.** At `1710351` the `mobile`, `internal/controlclient`, `internal/daemon`, `internal/control` and `internal/multies` suites pass on Linux, with stand-in Multies servers for the error and outage paths, and `go vet ./...` is clean. On Windows `internal/control`'s `TestEndpointChangesFromOneDeviceAreRateLimited` fails ("8 changes were accepted but the state was saved 7 times"), as it does on `main`; it passes on Linux.
+- **Multies and Mnet together on one computer.** On 16 December 2026 `scripts/multies-rig` ([operations](operations.md#state-held-by-multies)) ran the real Multies server, the real `mnet-control` and the app's Go layer together on one Windows computer. Every listed item passed:
+  - both ways to join, two people and two separate workspaces, and roles;
+  - removals, and leaving, also during a Multies outage;
+  - restarts with an empty disk, and two control instances;
+  - Multies outages with the 15-minute pause, the wake call and the rate limits;
+  - refused state writes, a flood of made-up codes, an old registry copy offered again, and a short map lifetime.
+
+  Not covered by it: the public add page in a browser, a real phone, the live services, and a direct path between devices (it used the relay only). Multies was at `597d3d13`, which is before Multies was moved onto its live release.
+- **Android framework and pictures.**
+  - Robolectric framework suite: 724 of 724 at `235a83c`, and VPN service suite: 258 of 258.
+  - Layout renders: 18 of 18, writing 171 pictures in light and dark at three sizes. They were compared with the design prototype's pictures, and the remaining differences are in the [layouts guide](android-ui-layouts.md).
+  - Plain-JVM policy tests and every Python and shell source check of the `go` job also pass. They ran on Windows and, for the scripts that need Linux, in a fresh clone under WSL.
+- **Emulators.**
+  - On an Android 16 (API 36) emulator, the app was driven by hand against a local control server: manual setup, the explanation page, Android's prompt, Home, Settings, the off switch and dark mode. This was before the last fixes, and is described in the [layouts guide](android-ui-layouts.md).
+  - Hosted `android-emulator` run 49762712937 at `235a83c` passed at API 34 and 36, with the reworked fixture going through Settings, Advanced and Manual setup.
+  - The previous run, 49753226174, had failed at API 34 in its DNS check: one UDP reply lost a few milliseconds after the VPN came up, the same signature as run 49081433142 on 13 December. The check now asks again, as a resolver does.
+  - `android-control-acceptance` passed at both API levels on pull request 6.
+- **Device test.** On a Samsung phone, an emulator and a Windows PC. **[Result to be added: this test is still running.]**
+
+**What is not yet proven.**
+
+- **Live services and physical phones.** Nothing has run on the live Multies or the hosted control server. No physical phone has joined through Multies except as the device test above reports.
+- **Timings.** Revocation within about a minute and the 15-minute pause are design values exercised in tests, not measured on the live services.
+- **Free hosting.** The control server's free host sleeps and shares its monthly hours with another free service. How many hours a month of normal use takes is not known yet; the `awake_hours_this_month` metric will show it.
+- **Platforms.** Sign-in through Multies exists only in the Android app. Computers and the iOS source join with an invite, there is no Windows or iOS screen app, and screens cannot be viewed in a browser.
+- **Sessions.** View and control are still approved per session on the host, not through Multies. A screen session already open when a device is removed is not closed by the removal itself.
+- **Distribution.** Version 17 is a test build. The Play Console answers it needs are in [Google Play readiness](google-play-readiness.md#version-17-play-console-answers), and the release order is in the [release runbook](RELEASE-MULTIES.md).
+
 ## Closing the Android app's open items, with the phone and both emulator workflows passing, pull request 3
 
 Updated 2026-12-13, Australia/Sydney. Source on `claude/cool-mayer-55h21g`, [pull request 3](https://github.com/MaisySen/Mnet/pull/3), not merged. Commits `694e48f`, `41004f9`, `7931f3a`, `d41cd84`, `d44c618` and `3855068`. Same phone and computer as the entry below.
@@ -277,7 +331,7 @@ The [private Linux engineering installer](linux-local-installation.md) now build
 
 [Shared Desk preparation](shared-desk-engine.md#prepare-a-one-run-pair-without-hand-assembling-bindings) now turns explicitly supplied local public inspections and local identity paths into matching fresh one-run drafts in a new private directory. It reads/copies no private keys and creates no approval, listener, capture or replay reservation. Actual equal/mixed-size generated configurations pass both local reviews, native input, joined SIGTERM cleanup and consumed-run refusal. Supplied inspections are not authenticated trust; saved pairing remains open.
 
-The selected-device and first-screen-wait screens are clearer, but neither typography nor local installation closes identity/workspace eligibility. The [proposed Multies handoff contract](multies-boundary.md#proposed-production-handoff-contract-not-an-implemented-integration) records the exact missing verifier, scoped one-use exchange and revocation work without adding a fake verifier or changing Multies. Held daemon publication, original hosted failures, physical/platform gates and all signing/release/account/device/live-infrastructure boundaries remain unchanged. These independent local commits still require their own original hosted accounting; the earlier home checkpoint is not silently replaced.
+The selected-device and first-screen-wait screens are clearer, but neither typography nor local installation closes identity/workspace eligibility. The [proposed Multies handoff contract](multies-boundary.md#original-handoff-proposal) records the exact missing verifier, scoped one-use exchange and revocation work without adding a fake verifier or changing Multies. Held daemon publication, original hosted failures, physical/platform gates and all signing/release/account/device/live-infrastructure boundaries remain unchanged. These independent local commits still require their own original hosted accounting; the earlier home checkpoint is not silently replaced.
 
 ## Native entry and first-screen recovery, hosted verification pending
 

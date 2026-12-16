@@ -248,20 +248,20 @@ class Case(unittest.TestCase):
     def act(self):
         """The person at the phone, who does what the last request says, once."""
         ask, state = self.last_ask(), self.state()
-        if 'interrupt' in self.person and 'Share this screen' in ask:
+        if 'interrupt' in self.person and 'Share my screen' in ask:
             self.person.discard('interrupt')
             raise KeyboardInterrupt
         if 'Join home?' in ask and 'join' in self.person and state['opened']:
             self.person.discard('join')
             self.connect('home', 'phone-1', '100.64.0.2')
-        elif 'Share this screen' in ask and 'share' in self.person:
+        elif 'Share my screen' in ask and 'share' in self.person:
             self.person.discard('share')
             state['foreground'].append('HostSessionService')
             self.put(state)
         elif 'may view this phone' in ask and 'allow' in self.person and self.peer.viewing:
             self.person.discard('allow')
             self.peer.frame = True
-        elif 'Leave this network' in ask and 'leave' in self.person:
+        elif 'tap Sign out' in ask and 'leave' in self.person:
             self.person.discard('leave')
             self.control.by_network['net-home'] = [n for n in self.control.by_network['net-home'] if n['id'] != 'phone-1']
             self.control.leave_count += 2 if 'leave-twice' in self.person else 1

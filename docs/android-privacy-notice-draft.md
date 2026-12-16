@@ -1,6 +1,6 @@
 # Mnet Android privacy notice - archived review draft
 
-Superseded for the current internal-development test by the [published bounded policy](https://maisysen.github.io/Mnet/) (source: index.html). This earlier review remains historical preparation, not the policy URL.
+Superseded for the current internal-development test by the [published bounded policy](https://maisysen.github.io/Mnet/) (source: index.html). This earlier review remains historical preparation, not the policy URL. Its statement below that a Multies integration is only planned is out of date: version 17 joins through Multies, and the published policy's version of 16 December 2026 describes what that sends and keeps (see [Google Play readiness](google-play-readiness.md#version-17-play-console-answers)).
 
 Updated2026-11-17. **Not published or ready to use as a privacy-policy URL.** The operator verification section at the end must be completed before adoption. This text describes the current source candidate, not an older installed APK or a general public service.
 
@@ -16,7 +16,7 @@ Mnet connects approved devices on a private mesh network and supports optional, 
 - The configured control service processes device names, public keys, assigned and connection IP addresses/endpoints, enrollment credentials, device approval and network membership. Operator audit events can contain event time, client IP, actor, event detail and outcome. If an operator enables identity-provider login, that flow can also process the provider's subject identifier, email and display name. The operator must confirm which features are enabled for the test.
 - To discover a reachable device address for NAT traversal, Mnet sends STUN binding requests to public Google and Cloudflare STUN servers. These requests expose the source IP address/port and request metadata to those services; they do not contain screen images or chat content. Their retention practices must be reviewed separately.
 - When you start screen sharing and accept Android's screen-capture permission, Mnet captures and sends screen images to a viewer you approve. An approved viewer can see sensitive information displayed during sharing. Stop sharing before opening sensitive screens.
-- Optional remote-control accessibility access lets an approved connected viewer send supported taps and scrolling gestures during hosting. The accessibility service does not read window text or contents, receive accessibility events, or type text. Screen images use a separate Android screen-capture permission.
+- Optional remote-control accessibility access lets an approved connected viewer tap and scroll on the phone during hosting. The accessibility service does not read window text or contents, receive accessibility events, or type text. Screen images use a separate Android screen-capture permission.
 - Session chat and file-transfer code can process content sent between endpoints. Android file saving is not a verified supported feature in this candidate; do not depend on it for document storage. Other Mnet platforms can have different recording/storage features and are not covered by an Android-only retention statement.
 
 ## Purposes and recipients

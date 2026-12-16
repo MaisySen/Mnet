@@ -1,34 +1,54 @@
-# Android store listing draft
+# Android store text, version 17
 
-Not approved for upload or ready to paste. Mnet is a development test build, with physical-platform, privacy-disclosure and store-policy review outstanding. Do not present planned routing/session capabilities as verified store features. See [STATUS](STATUS.md) and the [current Play readiness gates](google-play-readiness.md).
+Updated 16 December 2026. Text for the Play Console store listing and the version 17 release (0.10.0, version code 17). Mnet is still a test release on the internal track; this text does not widen the audience. The answers the forms need are in [Google Play readiness](google-play-readiness.md#version-17-play-console-answers).
 
-## Candidate text for review
+Play's limits: app name 30 characters, short description 80, full description 4000, release notes 500 per language. The counts below were checked against the text as written here.
 
-App name: Mnet
+## App name
 
-Short description: A development mesh VPN for testing private connections between your devices.
+Mnet
 
-Description draft:
+## Short description (66 characters)
 
-Mnet is an experimental mesh VPN and remote-session project. Devices join an operator-managed network and use WireGuard-encrypted direct or relayed connections. Test builds include device enrollment, approval, mesh addresses and session features. Capabilities and validation differ by platform. Do not use it for sensitive traffic or important file transfers yet.
+Your team's devices, one tap away. Connect with your Multies team.
+
+## Full description
+
+Mnet connects the phones and computers of your team, so you can reach them, and see a teammate's phone screen when they share it and allow you.
+
+Sign in with Multies
+Choose Continue with Multies, allow this phone on the Multies page, and you are connected to your workspace. Or scan the QR code that Add a device shows on the Devices page in Multies. There is nothing to type: no server, no network name, no key.
+
+Your team in one list
+Your own devices come first, then your teammates' devices under their names, with who is online and when the others were last seen. Devices of other workspaces never appear.
+
+See a screen, with permission
+When a teammate shares their phone's screen with Share my screen, tap their phone and choose View screen. They are asked on their phone and decide. Viewing never gives control: control is asked for separately, and the person sharing can take it back or stop at any time. You can share your own screen the same way. Screens of computers cannot be viewed in this version.
+
+Private by design
+Traffic between your devices is encrypted with WireGuard. Mnet carries only traffic for your team's devices, plus name lookups, which it answers for your team's devices and passes on to your usual resolver for everything else. The rest of your internet is left alone. Nothing is used for advertising. Before Android asks to set up the VPN, Mnet explains in plain words what it does.
+
+When someone leaves the team
+If a person is removed from your workspace in Multies, their devices lose access within about a minute.
+
+Good to know
+- You need a Multies workspace, or an invite link from whoever runs your network.
+- Sign-in with Multies is on Android. Computers join with an invite link.
+- After a quiet spell the first connection can take up to a minute while the service wakes.
+- This is a test release. Do not use it for sensitive traffic or important files yet.
 
 Mnet is provided by Fintex Australia Pty Ltd (ABN 60 688 406 108), New South Wales, Australia. Contact: contact@fintex.au.
 
-## Required review before submission
+## Release notes, version 17 (431 characters)
 
-- Check the current Play Console policy, VPN declaration, target SDK and testing requirements against live official sources. This file does not assert current eligibility. The source manifest currently targets SDK 34; do not assume that meets submission rules.
-- Verify account/team authority, selected app record, release track and tester audience. No upload or promotion is authorized by this draft.
-- Use the existing upload-signing identity securely. Evaluate Play App Signing choices in the actual account workflow; do not change enrollment based on old draft instructions.
-- Review physical-device VPN/session behavior and all screenshots. Prior Test Lab captures include virtual-device evidence; do not call every image a physical-device capture.
-- Verify feature claims against the selected binary. Exit/subnet routing and physical capture/input are not established as ready.
-- Complete data-safety, privacy-policy and content-rating answers from an actual data-flow review, not the old blanket "no data collected" draft.
+Sign in with Multies: choose Continue with Multies, allow this phone, and you are connected to your team. Or scan the QR code from Devices in Multies.
+See your team's devices by person, with who is online.
+When a teammate shares their phone's screen, ask to see it; they allow it on their phone. Control is asked for separately.
+A new look with dark mode, and Settings for switching Mnet off or signing out.
+This is a test release.
 
-## Data-flow inventory to review
+## Before using this text
 
-The control plane handles device names, public keys, assigned/underlay IPs, endpoint addresses, node credentials, approval and network topology; OIDC may add email/subject identity. Admin/audit logs contain operational events and network metadata. A hosted operator handles that data. WireGuard payload encryption does not mean metadata is absent.
-
-Session endpoints handle screen frames, input, chat and files; optional recording and local file/audit storage need accurate disclosure. Remote sessions can carry user-created content. Determine collection/sharing/retention terminology under the current store definitions before answering forms. No finalized legal or policy conclusion is recorded here.
-
-## Artifact checkpoint
-
-The older public test artifact is Android0.8.2/code14 in v0.8.2-test.1. A recipient-restricted0.8.3-dev/code15 APK was separately delivered on2026-11-17 and blocked by Play Protect. Newer source permission/disclosure/native-alignment/inset fixes are not in that delivered APK. Do not retry it or treat local debug builds as replacement releases. AAB generation requires a freshly generated matching AAR; see [operations](operations.md#android). Store graphics and app metadata must be reviewed against the selected release, not historical screenshots alone.
+- Screenshots must come from version 17: Welcome, Home with a team, the device sheet, the request to see a screen, and Settings. The layout pictures come from `sh scripts/render-android-layouts.sh`, and the [layouts guide](android-ui-layouts.md) describes the emulator screenshots. Do not show real names, addresses or keys.
+- Every claim above is true of version 17 as built, tested on emulators and covered by the code's tests, including a one-computer test with the real Multies and control servers that passed on 16 December 2026. The live Multies and hosted control server have not run it yet; do not publish this text beyond the internal track until they have.
+- The older text (Android 0.8.2 and 0.8.3-dev, an operator-managed mesh VPN) is in the history of this file.
