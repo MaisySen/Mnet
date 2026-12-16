@@ -328,8 +328,11 @@ public class MultiesFlowTest {
   assertEquals("You're offline. Mnet will reconnect by itself.",text(R.id.status_hint));
   assertFalse(visible(button(R.id.status_button)));
   assertNotEquals("offline was shown as removed",MainActivity.REMOVED,activity.mode());
+  // This phone is not connected while it is offline, whatever the last status said.
+  assertEquals("Fixture Phone|This phone \u00b7 not connected",rows(R.id.my_devices).get(0));
   Connection.forced=true;statusJson("{\"status\":\"up\",\"workspace_name\":\"Fintex\"}");
   assertEquals("Connected · Fintex",text(R.id.status_title));
+  assertEquals("Fixture Phone|This phone",rows(R.id.my_devices).get(0));
  }
 
  // ---- Home --------------------------------------------------------------------

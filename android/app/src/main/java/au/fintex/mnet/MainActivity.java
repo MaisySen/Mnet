@@ -119,7 +119,8 @@ public class MainActivity extends Activity {
         page.onRefresh(this::refreshNow);
         buildBanner();
 
-        // Welcome keeps a quiet way to Advanced settings, top right, away from the main button.
+        // Welcome and the state pages keep a quiet way to Settings, top right, away
+        // from the main button: Advanced before joining, Sign out on a state page.
         LinearLayout top = AppUi.row(this);
         top.setGravity(android.view.Gravity.END | android.view.Gravity.CENTER_VERTICAL);
         android.widget.ImageButton advanced = AppUi.iconButton(this, R.drawable.ic_sliders, "Advanced settings");
@@ -690,7 +691,7 @@ public class MainActivity extends Activity {
         // Welcome, the explanation and the state pages sit in the middle, buttons at the foot.
         show(spaceAbove, !home);
         show(spaceBelow, !home);
-        show(settingsButton, welcome);
+        show(settingsButton, welcome || statePage);
         if (welcome) showWelcome();
         switch (mode) {
             case REMOVED:
@@ -1427,7 +1428,9 @@ public class MainActivity extends Activity {
         java.util.List<TeamList.Group> groups = TeamList.groups(all, TeamList.selfOwner(st), query);
         long now = System.currentTimeMillis();
         String label = selfLabel(st);
-        StringBuilder signature = new StringBuilder(query).append('\n').append(label).append(up).append('\n');
+        // Offline, this phone is not connected whatever the last status said.
+        boolean selfUp = up && Connection.online(this);
+        StringBuilder signature = new StringBuilder(query).append('\n').append(label).append(selfUp).append('\n');
         for (TeamList.Group g : groups) {
             signature.append('#').append(g.title).append('\n');
             for (TeamList.Device d : g.devices) signature.append(d.key()).append('|').append(d.label).append('|').append(TeamList.seen(d, now)).append('\n');
@@ -1439,7 +1442,7 @@ public class MainActivity extends Activity {
         myRows.removeAllViews();
         teamRows.removeAllViews();
         // This phone leads My devices.
-        addSelfRow(st, label, up);
+        addSelfRow(st, label, selfUp);
         for (TeamList.Group g : groups) {
             if (g.mine) {
                 for (TeamList.Device d : g.devices) addDeviceRow(myRows, d, now);

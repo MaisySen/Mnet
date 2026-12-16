@@ -430,12 +430,13 @@ public class MeshInstrumentation extends Instrumentation {
             activity = startActivitySync(launch);
             final Activity main = activity;
             // startActivitySync may return before the first display traversal.
-            // Wait for Welcome's laid-out main button, then let SurfaceFlinger
-            // present it. The manual form stays closed under Settings, Advanced.
+            // Wait for Welcome's laid-out Settings button, then let SurfaceFlinger
+            // present it. It is on Welcome whether or not the server offers
+            // Multies sign-in; the manual form stays closed under Settings, Advanced.
             await(() -> {
                 java.util.concurrent.atomic.AtomicBoolean drawn = new java.util.concurrent.atomic.AtomicBoolean();
                 runOnMainSync(() -> {
-                    android.view.View button = activity.findViewById(R.id.continue_multies_button);
+                    android.view.View button = activity.findViewById(R.id.settings_button);
                     drawn.set(button != null && button.isShown() && button.getWidth() > 0 && button.getHeight() > 0);
                 });
                 return drawn.get();
@@ -444,7 +445,7 @@ public class MeshInstrumentation extends Instrumentation {
             await(() -> {
                 AccessibilityNodeInfo root = getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).getRootInActiveWindow();
                 return root != null && "au.fintex.mnet".contentEquals(root.getPackageName() == null ? "" : root.getPackageName())
-                    && !root.findAccessibilityNodeInfosByViewId("au.fintex.mnet:id/continue_multies_button").isEmpty();
+                    && !root.findAccessibilityNodeInfosByViewId("au.fintex.mnet:id/settings_button").isEmpty();
             }, "first-visible-window");
             SystemClock.sleep(1500);
             // Capture before fixture keys enter the UI. Never export app state,

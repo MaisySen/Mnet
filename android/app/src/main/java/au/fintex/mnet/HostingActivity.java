@@ -334,6 +334,8 @@ public class HostingActivity extends Activity {
                 HostSessionService.answerControl(session,allowed);
             })
             .show();
+        // A sheet at the foot of the screen with its two answers side by side, as the prototype draws it.
+        AppUi.sheetDialog(dialog,allowed?AppUi.DANGER_BUTTON:AppUi.PRIMARY);
         dialog.setOnCancelListener(d->HostSessionService.answerControl(session,false));
         dialog.setCanceledOnTouchOutside(false);
     }
@@ -341,7 +343,7 @@ public class HostingActivity extends Activity {
     // Separate, just-in-time consent for gesture access. Declining leaves VPN,
     // viewing and screen-sharing flows available; it never opens Settings.
     void showAccessibilityDisclosure() {
-        new AlertDialog.Builder(this)
+        AlertDialog disclosure = new AlertDialog.Builder(this)
                 .setTitle("Remote-control accessibility access")
                 .setMessage("Mnet uses Android Accessibility to let a connected viewer you approve " +
                         "tap and scroll on this phone while you are hosting a session. " +
@@ -362,6 +364,7 @@ public class HostingActivity extends Activity {
                 })
                 .setNegativeButton("Not now", (d, w) -> { })
                 .show();
+        AppUi.sheetDialog(disclosure, AppUi.PRIMARY);
     }
 
     @Override
