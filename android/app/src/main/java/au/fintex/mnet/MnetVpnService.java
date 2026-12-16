@@ -31,6 +31,7 @@ public class MnetVpnService extends VpnService {
     // Pull to refresh: the engine replaces its connections to the server now,
     // which fetches a fresh list of devices.
     static final String ACTION_REFRESH = "refresh";
+    static final String ACTION_SWITCH_OFF = "switch_off";
     static final String VPN_DISCLOSURE_KEY = "vpn_disclosure_v1";
     // Set once the engine has reported a state that only a device with an
     // identity on its network can reach. A first join the server refused
@@ -109,6 +110,11 @@ public class MnetVpnService extends VpnService {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_SWITCH_OFF.equals(intent.getAction())) {
+            // The notification's Disconnect: Mnet stays off until it is turned on in Mnet.
+            if (!VpnAlwaysOn.managed(this)) getSharedPreferences("mnet", MODE_PRIVATE).edit().putBoolean("switched_off", true).apply();
+            intent.setAction("disconnect");
+        }
         if (intent != null && "disconnect".equals(intent.getAction())) {
             if (VpnAlwaysOn.managed(this)) {
                 // The system/Settings owns always-on stop, including stale actions.
@@ -212,7 +218,7 @@ public class MnetVpnService extends VpnService {
                     .addDnsServer("198.18.0.53");
             ParcelFileDescriptor pfd = b.establish();
             if (pfd == null) {
-                throw new Refusal("vpn-refused", "Android did not let Mnet start the VPN. Open Mnet and tap Connect to allow it again. "
+                throw new Refusal("vpn-refused", "Android did not let Mnet start the VPN. Open Mnet and tap Try again to allow it again. "
                         + "If another VPN is set to always-on in Android Settings, turn that off first.");
             }
             if (!WORKERS.active(run)) {
@@ -581,7 +587,7 @@ public class MnetVpnService extends VpnService {
                         android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT))
                 .setOngoing(true);
         if (!VpnAlwaysOn.managed(this)) {
-            Intent stop = new Intent(this, MnetVpnService.class).setAction("disconnect");
+            Intent stop = new Intent(this, MnetVpnService.class).setAction(ACTION_SWITCH_OFF);
             builder.addAction(new Notification.Action.Builder(
                     null, getString(R.string.disconnect),
                     android.app.PendingIntent.getService(this, 0, stop,

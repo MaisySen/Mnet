@@ -632,6 +632,7 @@ public class MainActivity extends Activity {
         if (json != null) {
             try {
                 MultiesClient.remember(this, json);
+                if (multiesUrl != null && !multiesUrl.isEmpty()) prefs().edit().putString(MultiesClient.MULTIES_URL_KEY, multiesUrl).apply();
             } catch (org.json.JSONException unreadable) {
                 setNote(CANT_REACH, RETRY_SIGN_IN);
                 return;
@@ -661,7 +662,8 @@ public class MainActivity extends Activity {
                 break;
             case "refused": {
                 addLink = null;
-                String last = prefs().getString(LAST_WORKSPACE_KEY, "");
+                String last = adding ? "" : prefs().getString(LAST_WORKSPACE_KEY, "");
+                prefs().edit().remove(LAST_WORKSPACE_KEY).apply();
                 if (!last.isEmpty()) setNote("You no longer have access to " + last + ".", RETRY_SIGN_IN);
                 else if (!sentence.isEmpty()) setNote(sentence, RETRY_SIGN_IN);
                 else setNote(adding ? "This code can no longer be used. Ask for a new one in Multies." : "Multies did not let this phone join.", RETRY_SIGN_IN);
@@ -751,13 +753,15 @@ public class MainActivity extends Activity {
             tell("Android Settings controls this always-on connection. Turn off Always-on VPN for Mnet in Android Settings, then try again.");
             return;
         }
-        prefs().edit().putString(LAST_WORKSPACE_KEY, workspaceName()).apply();
         afterLeave = AFTER_SIGN_IN;
         if (!LeaveNetwork.start(this)) return;
         refresh();
     }
 
+    // Join again: "You no longer have access to NAME." names this workspace once, if Multies refuses.
     private void joinAgain() {
+        if (LeaveNetwork.leaving()) return;
+        prefs().edit().putString(LAST_WORKSPACE_KEY, workspaceName()).apply();
         leaveThenSignIn();
     }
 
@@ -955,6 +959,8 @@ public class MainActivity extends Activity {
     private static boolean endedWithReason(String json) {
         try {
             JSONObject st = new JSONObject(json);
+            // A pause is waited out, not a reason the person has to see first.
+            if ("paused".equals(st.optString("failure"))) return false;
             return "down".equals(st.optString("status")) && !st.optString("last_error").isEmpty();
         } catch (Exception unreadable) {
             return false;
@@ -967,15 +973,16 @@ public class MainActivity extends Activity {
     // next step. Null for a code this build does not know.
     static String failureText(String code) {
         switch (code) {
-            case "server-unreachable": return "Mnet could not reach your network's server. Check this phone's internet connection, then tap Try again.";
-            case "timeout": return "The server took too long to answer. Check this phone's internet connection, then tap Try again.";
-            case "device-refused": return "The server refused this device. Ask your network administrator to check that it is still allowed, then tap Try again.";
-            case "key-rejected": return "The invite or key was not accepted. It may have been used already or have expired. Ask whoever invited you for a new invite link, then open it on this phone.";
-            case "network-not-found": return "The server has no network with that name. Check the network name in Settings, under Advanced, then tap Try again.";
-            case "approval-denied": return "The request to add this device was declined or removed. Ask your network administrator, then tap Try again to ask again.";
-            case "server-busy": return "The server is busy. Wait a minute, then tap Try again.";
-            case "server-error": return "The server had a problem. Wait a minute, then tap Try again. If it keeps happening, tell your network administrator.";
-            case "request-rejected": return "The server did not accept this device's details. Check the device name in Settings, under Advanced (lowercase letters, numbers and dashes), then tap Try again.";
+            // Shown on the main screens, so in their words: no server, key, relay, peer or address.
+            case "server-unreachable": return "Mnet could not reach your network. Check this phone's internet connection, then tap Try again.";
+            case "timeout": return "Your network took too long to answer. Check this phone's internet connection, then tap Try again.";
+            case "device-refused": return "Your network refused this phone. Ask whoever runs it to check that it is still allowed, then tap Try again.";
+            case "key-rejected": return "The invite was not accepted. It may have been used already or have expired. Ask whoever invited you for a new invite link, then open it on this phone.";
+            case "network-not-found": return "There is no network with that name. Check the network name in Settings, under Advanced, then tap Try again.";
+            case "approval-denied": return "The request to add this phone was declined or removed. Ask whoever runs your network, then tap Try again to ask again.";
+            case "server-busy": return "Your network is busy. Wait a minute, then tap Try again.";
+            case "server-error": return "Your network had a problem. Wait a minute, then tap Try again. If it keeps happening, tell whoever runs it.";
+            case "request-rejected": return "Your network did not accept this phone's details. Check the device name in Settings, under Advanced (lowercase letters, numbers and dashes), then tap Try again.";
             default: return null;
         }
     }
@@ -1009,8 +1016,14 @@ public class MainActivity extends Activity {
         if (MultiesClient.enrolled(this) && (st.optBoolean("removed") || "device-removed".equals(failureCode))) {
             prefs().edit().putBoolean(MultiesClient.REMOVED_KEY, true).apply();
         }
+        if ("paused".equals(failureCode) && MultiesClient.enrolled(this)) {
+            // The control server cannot check Multies right now (contract L.7). Wait, then start again.
+            paused = true;
+            state = "paused";
+            retryAfterPause();
+        }
         problem = "";
-        if (!raw.isEmpty() && !up && !starting && !waiting && !expired) {
+        if (!raw.isEmpty() && !up && !starting && !waiting && !expired && !paused) {
             if (writtenForThePerson(failureCode)) problem = raw;
             else {
                 String known = failureText(failureCode);
@@ -1064,12 +1077,14 @@ public class MainActivity extends Activity {
             title = "Not connected";
             hint = problem;
             button = "Try again";
-        } else if (starting || connected || awaitingService || MnetVpnService.alive()) {
+        } else if (starting || connected || awaitingService || MnetVpnService.alive() || lastJson == null) {
             dot = AppUi.WARNING;
             title = "Connecting…";
         } else {
-            dot = AppUi.WARNING;
-            title = "Connecting…";
+            // Stopped without a reason, for example by Android. Nothing is running.
+            dot = AppUi.offlineGrey();
+            title = "Not connected";
+            button = "Try again";
         }
         AppUi.dotColor(statusDot, dot);
         say(statusTitle, title);
@@ -1259,8 +1274,11 @@ public class MainActivity extends Activity {
 
     // Only this phone so far: Multies is where another device is added.
     private void addADevice() {
-        String url = MultiesClient.enrolled(this) && multiesUrl != null && !multiesUrl.isEmpty() ? multiesUrl + "/mnet/devices"
-                : MultiesClient.enrolled(this) ? "https://multies.si/mnet/devices" : prefs().getString("server", "");
+        // The Multies this phone signed in through. Its Devices page is where another device is added.
+        String multies = prefs().getString(MultiesClient.MULTIES_URL_KEY, "");
+        if (multies.isEmpty() && multiesUrl != null) multies = multiesUrl;
+        if (multies.isEmpty()) multies = "https://multies.si";
+        String url = MultiesClient.enrolled(this) ? multies + "/mnet/devices" : prefs().getString("server", "");
         if (url.isEmpty()) return;
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE));
@@ -1275,7 +1293,7 @@ public class MainActivity extends Activity {
         refreshNote.setVisibility(View.VISIBLE);
         if (MnetVpnService.alive()) startService(new Intent(this, MnetVpnService.class).setAction(MnetVpnService.ACTION_REFRESH));
         else keepRunning();
-        page.postDelayed(() -> refreshNote.setVisibility(View.GONE), 1500);
+        later.postDelayed(() -> refreshNote.setVisibility(View.GONE), 1500);
     }
 
     // ---- Share my screen ----------------------------------------------------
@@ -1288,9 +1306,19 @@ public class MainActivity extends Activity {
         if (android.os.Build.VERSION.SDK_INT >= 33 && !prefs().getBoolean(NOTIFICATIONS_ASKED_KEY, false)
                 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             prefs().edit().putBoolean(NOTIFICATIONS_ASKED_KEY, true).apply();
-            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 2);
+            // The sharing page opens once the person has answered, so the question is not hidden behind it.
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATIONS_FOR_SHARING);
+            return;
         }
         startActivity(new Intent(this, HostingActivity.class));
+    }
+
+    private static final int NOTIFICATIONS_FOR_SHARING = 2;
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        if (code == NOTIFICATIONS_FOR_SHARING) startActivity(new Intent(this, HostingActivity.class));
     }
 
     // ---- Battery ------------------------------------------------------------
@@ -1453,6 +1481,7 @@ public class MainActivity extends Activity {
         // Closing with the page is not an answer, and a window must not outlive its page.
         if (openDialog != null) openDialog.dismiss();
         if (sheet != null) sheet.dismiss();
+        later.removeCallbacksAndMessages(null);
         super.onDestroy();
     }
 
@@ -1701,6 +1730,23 @@ public class MainActivity extends Activity {
             MnetVpnService.forgetStatus();
             requestVpn(false);
         }
+    }
+
+    // How long a paused phone waits before it asks again. Tests shorten it.
+    static volatile long pauseRetryMillis = 30_000;
+    private final Runnable afterPause = () -> {
+        if (inFront && mode() == HOME && !MnetVpnService.alive()) {
+            MnetVpnService.forgetStatus();
+            requestVpn(false);
+        }
+    };
+
+    // Timed steps of this page, on the main thread whether or not the page is in a window.
+    private final android.os.Handler later = new android.os.Handler(android.os.Looper.getMainLooper());
+
+    private void retryAfterPause() {
+        later.removeCallbacks(afterPause);
+        later.postDelayed(afterPause, pauseRetryMillis);
     }
 
     private static boolean isNetworkFailure(String code) {

@@ -278,7 +278,9 @@ public class ViewerActivity extends Activity {
     private String asking() { return "Asking " + person + "\u2026"; }
 
     // No answer in time: the request ends here and the page says so.
+    private boolean askClock;
     private final Runnable noAnswer = () -> {
+        this.askClock = false;
         if (answered || this.userClosed || isFinishing()) return;
         endAttempt();
         settle("No answer from " + person + ".", "No screen to display.");
@@ -316,6 +318,7 @@ public class ViewerActivity extends Activity {
     // A decline or no answer: one sentence, and Ask again.
     private void settle(String sentence, String onPicture) {
         reconnects.removeCallbacks(noAnswer);
+        askClock = false;
         sessionStatus.setText(sentence);
         emptyScreen.setText(onPicture);
         emptyScreen.setVisibility(android.view.View.VISIBLE);
@@ -343,8 +346,11 @@ public class ViewerActivity extends Activity {
         emptyScreen.setText("Waiting for a screen\nThe host may need to approve viewing.");
         if (!answered) {
             cancelAsk.setVisibility(android.view.View.VISIBLE);
-            reconnects.removeCallbacks(noAnswer);
-            reconnects.postDelayed(noAnswer, answerWaitMillis);
+            // One clock per ask: attempts that fail fast and retry do not restart it.
+            if (!askClock) {
+                askClock = true;
+                reconnects.postDelayed(noAnswer, answerWaitMillis);
+            }
         }
         Node node=MnetVpnService.currentNode();
         if(node==null){failed(attempt,NOT_CONNECTED);return;}
@@ -369,6 +375,7 @@ public class ViewerActivity extends Activity {
                     retryMs = 1000;
                     answered = true;
                     reconnects.removeCallbacks(noAnswer);
+                    askClock = false;
                     cancelAsk.setVisibility(android.view.View.GONE);
                     sessionStatus.setText(frameW > 0 ? "Viewing screen" : "Connected. Waiting for screen...");
                     sendChat.setEnabled(!chatSending);

@@ -185,6 +185,11 @@ public class MultiesFlowTest {
   assertEquals("Choose another workspace",button(R.id.continue_multies_button).getText().toString());
   assertFalse("two buttons for one problem",visible(button(R.id.welcome_retry_button)));
   nothingSaved();
+  // Said once. A later refusal shows the server's own sentence.
+  assertFalse(prefs().contains(MainActivity.LAST_WORKSPACE_KEY));
+  tap(R.id.continue_multies_button);Shadows.shadowOf(activity).getNextStartedActivity();
+  controller.newIntent(opening(CALLBACK));idle();
+  assertEquals("You are not a member of this workspace.",text(R.id.welcome_note));
   mobile.Mobile.enrollError=null;
   tap(R.id.continue_multies_button);
   assertNotNull("Choose another workspace did not open Multies",Shadows.shadowOf(activity).getNextStartedActivity());
@@ -444,9 +449,14 @@ public class MultiesFlowTest {
   signIn();
   tap(R.id.explain_continue_button);activity.onActivityResult(1,android.app.Activity.RESULT_OK,null);idle();
   assertNull("notifications were asked for at start",Shadows.shadowOf(activity).getLastRequestedPermission());
+  while(Shadows.shadowOf(activity).getNextStartedActivity()!=null){}
   tap(R.id.host_session_button);
   assertEquals(android.Manifest.permission.POST_NOTIFICATIONS,Shadows.shadowOf(activity).getLastRequestedPermission().requestedPermissions[0]);
-  assertEquals(HostingActivity.class.getName(),Shadows.shadowOf(activity).getNextStartedActivity().getComponent().getClassName());
+  Intent asked=Shadows.shadowOf(activity).getNextStartedActivity();
+  assertTrue("the question was not asked first",asked==null||!HostingActivity.class.getName().equals(String.valueOf(asked.getComponent()==null?null:asked.getComponent().getClassName())));
+  assertNull("the sharing page opened over the question",Shadows.shadowOf(activity).getNextStartedActivity());
+  activity.onRequestPermissionsResult(2,new String[]{android.Manifest.permission.POST_NOTIFICATIONS},new int[]{android.content.pm.PackageManager.PERMISSION_DENIED});
+  assertEquals("a refusal stopped sharing",HostingActivity.class.getName(),Shadows.shadowOf(activity).getNextStartedActivity().getComponent().getClassName());
   Object first=Shadows.shadowOf(activity).getLastRequestedPermission();
   tap(R.id.host_session_button);
   assertSame("asked twice",first,Shadows.shadowOf(activity).getLastRequestedPermission());
@@ -490,5 +500,44 @@ public class MultiesFlowTest {
   assertEquals("Connecting…",text(R.id.welcome_note));assertFalse(button(R.id.continue_multies_button).isEnabled());
   MultiesClient.worker=Runnable::run;for(Runnable r:held)r.run();idle();
   assertNotNull(Shadows.shadowOf(activity).getNextStartedActivity());
+ }
+ // Contract L.7 at start: a 403 on the first map is a pause. Mnet waits and starts again by itself.
+ @Test public void aPhonePausedAtStartWaitsAndStartsAgain()throws Exception{
+  multiesHome();MainActivity.pauseRetryMillis=5_000;
+  try{
+   MnetVpnService.lastStatus="{\"status\":\"down\",\"failure\":\"paused\",\"last_error\":\"fixture\"}";
+   statusJson(MnetVpnService.lastStatus);
+   assertEquals(MainActivity.HOME,activity.mode());assertFalse(prefs().contains(MultiesClient.REMOVED_KEY));
+   assertEquals("Connecting…",text(R.id.status_title));
+   assertEquals("Mnet is checking with Multies. Your devices will be back in a moment.",text(R.id.status_hint));
+   assertFalse("Try again offered for a pause",visible(button(R.id.status_button)));
+   assertNull(Shadows.shadowOf(activity).getNextStartedService());
+   Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(6));
+   assertNotNull("a paused phone did not start again",Shadows.shadowOf(activity).getNextStartedService());
+  }finally{MainActivity.pauseRetryMillis=30_000;}
+ }
+ // Stopped without a reason (for example by Android): Home does not claim to be connecting.
+ @Test public void aStopWithoutAReasonOffersTryAgain()throws Exception{
+  multiesHome();up();
+  statusJson("{\"status\":\"down\"}");
+  assertEquals("Not connected",text(R.id.status_title));assertEquals("Try again",button(R.id.status_button).getText().toString());
+  tap(R.id.status_button);assertNotNull(Shadows.shadowOf(activity).getNextStartedService());
+ }
+ // The notification's Disconnect switches Mnet off; the home page then shows the off state, not a restart.
+ @Test public void switchedOffFromTheNotificationStaysOff()throws Exception{
+  multiesHome();
+  prefs().edit().putBoolean(MultiesClient.OFF_KEY,true).commit();
+  statusJson("{\"status\":\"down\"}");
+  controller.pause();controller.resume();idle();
+  assertEquals(MainActivity.OFF,activity.mode());assertNull(Shadows.shadowOf(activity).getNextStartedService());
+ }
+ // Every failure the main screens can show, in their words.
+ @Test public void failuresOnTheMainScreensUseNoNetworkWords()throws Exception{
+  multiesHome();
+  for(String code:new String[]{"server-unreachable","timeout","device-refused","key-rejected","network-not-found","approval-denied","server-busy","server-error","request-rejected","other","vpn-refused","setup"}){
+   String said=MainActivity.failureText(code);if(said!=null)assertNone(NETWORK_WORDS,"failure "+code,said);
+   statusJson("{\"status\":\"down\",\"failure\":\""+code+"\",\"last_error\":\"engine wording\"}");
+   assertNone(NETWORK_WORDS,"Home after "+code,shownText(activity));
+  }
  }
 }

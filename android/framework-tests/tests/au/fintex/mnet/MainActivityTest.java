@@ -266,6 +266,7 @@ public class MainActivityTest {
   statusJson("{\"status\":\"down\",\"failure\":\"key-rejected\",\"last_error\":\"join: control: fixture\"}");
   assertEquals(MainActivity.WELCOME,activity.mode());
   String note=text("welcomeNote");assertTrue(note,note.contains("new invite link"));assertFalse(note,note.contains("tap Connect"));
+  assertNone(NETWORK_WORDS,"Welcome after a refused invite",shownText(activity));
   assertTrue("the invite field is not offered again",visible(inviteField()));
   assertTrue(activity.getSharedPreferences("mnet",0).getBoolean("needs_invite",false));
   assertNull(Shadows.shadowOf(activity).getNextStartedService());
@@ -414,8 +415,8 @@ public class MainActivityTest {
  }
  @Test public void engineFailuresAreExplainedInPlainWordsWithANextStep()throws Exception{
   home();
-  String[][] cases={{"server-unreachable","could not reach"},{"timeout","too long"},{"device-refused","refused this device"},
-   {"key-rejected","invite or key was not accepted"},{"network-not-found","network with that name"},{"approval-denied","declined or removed"},
+  String[][] cases={{"server-unreachable","could not reach"},{"timeout","too long"},{"device-refused","refused this phone"},
+   {"key-rejected","invite was not accepted"},{"network-not-found","network with that name"},{"approval-denied","declined or removed"},
    {"server-busy","busy"},{"server-error","had a problem"},{"request-rejected","device name"},{"other","could not connect"},{"a-code-from-a-newer-engine","could not connect"}};
   for(String[] c:cases){
    statusJson("{\"status\":\"down\",\"failure\":\""+c[0]+"\",\"last_error\":\"join: control: fixture engine wording\"}");
@@ -423,6 +424,7 @@ public class MainActivityTest {
    assertTrue(c[0]+" is explained as: "+text("statusHint"),text("statusHint").contains(c[1]));
    assertTrue("no next step for "+c[0],text("statusHint").contains(c[0].equals("key-rejected")?"new invite link":"Try again"));
    assertFalse("engine wording shown for "+c[0],text("statusHint").contains("join:"));
+   assertNone(NETWORK_WORDS,"Home after "+c[0],shownText(activity));
    assertTrue(visible(activity.findViewById(R.id.status_button)));
   }
  }

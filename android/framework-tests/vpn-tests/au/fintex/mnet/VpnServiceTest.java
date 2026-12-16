@@ -76,7 +76,7 @@ public class VpnServiceTest {
  @Test public void missingSavedConfigFailsBeforeNodeCreationAndCanRetry()throws Exception{
   java.util.concurrent.atomic.AtomicInteger created=new java.util.concurrent.atomic.AtomicInteger();mobile.Mobile.factory=()->{created.incrementAndGet();return new mobile.Node();};
   service.getSharedPreferences("mnet",0).edit().clear().apply();
-  assertEquals(Service.START_STICKY,service.onStartCommand(null,0,1));awaitWorker();assertEquals(0,created.get());assertFalse(running());assertNull(MnetVpnService.currentNode());errorContains("configure a control server");
+  assertEquals(Service.START_STICKY,service.onStartCommand(null,0,1));awaitWorker();assertEquals(0,created.get());assertFalse(running());assertNull(MnetVpnService.currentNode());errorContains("join a network before connecting");
   configure();mobile.Node node=new mobile.Node(){@Override public String prepare(String a,String b,String c,String d){throw new IllegalStateException("retry preparation failure");}};
   mobile.Mobile.factory=()->{created.incrementAndGet();return node;};service.onStartCommand(null,0,2);awaitWorker();assertEquals(1,created.get());assertTrue(node.closed);assertFalse(running());assertNull(MnetVpnService.currentNode());errorContains("retry preparation failure");
  }
@@ -318,7 +318,7 @@ public class VpnServiceTest {
  @Test public void failuresThisServiceExplainsCarryTheirOwnCode()throws Exception{
   service.getSharedPreferences("mnet",0).edit().clear().apply();
   service.onStartCommand(null,0,1);awaitWorker();
-  assertEquals("setup",lastStatus().optString("failure"));assertTrue(lastStatus().getString("last_error").contains("configure a control server"));
+  assertEquals("setup",lastStatus().optString("failure"));assertTrue(lastStatus().getString("last_error").contains("join a network before connecting"));
   configure();FakeBuilder.refused=true;mobile.Mobile.factory=mobile.Node::new;
   service.onStartCommand(null,0,2);awaitWorker();
   assertEquals("vpn-refused",lastStatus().optString("failure"));
@@ -615,9 +615,11 @@ public class VpnServiceTest {
  }
  @Test public void manualNotificationHasDisconnectAndActionStops()throws Exception{
   Notification n=notification();assertNotNull(n.actions);assertEquals(1,n.actions.length);
-  Intent action=Shadows.shadowOf(n.actions[0].actionIntent).getSavedIntent();assertEquals("disconnect",action.getAction());
+  // Since Mnet for Multies the notification's Disconnect switches Mnet off: the home page does not start it again by itself.
+  Intent action=Shadows.shadowOf(n.actions[0].actionIntent).getSavedIntent();assertEquals(MnetVpnService.ACTION_SWITCH_OFF,action.getAction());
   mobile.Node node=new mobile.Node();node(node);
   assertEquals(Service.START_NOT_STICKY,service.onStartCommand(action,0,1));closerDone();assertTrue(node.closed);assertNull(MnetVpnService.currentNode());assertTrue(Shadows.shadowOf(service).isStoppedBySelf());
+  assertTrue("the notification's Disconnect did not switch Mnet off",service.getSharedPreferences("mnet",0).getBoolean("switched_off",false));
  }
  @Test public void managedNotificationAndStaleActionFollowApiGuard()throws Exception{
   Mode.managed=true;boolean supported=android.os.Build.VERSION.SDK_INT>=29;

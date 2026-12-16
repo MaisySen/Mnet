@@ -95,7 +95,7 @@ final class MultiesClient {
     }
 
     static final String MULTIES_KEY = "multies", WORKSPACE_KEY = "workspace", OWNER_KEY = "owner_name",
-            LABEL_KEY = "device_label", REMOVED_KEY = "removed", OFF_KEY = "switched_off";
+            LABEL_KEY = "device_label", REMOVED_KEY = "removed", OFF_KEY = "switched_off", MULTIES_URL_KEY = "multies_url";
 
     static boolean enrolled(Context c) {
         return c.getSharedPreferences("mnet", Context.MODE_PRIVATE).getBoolean(MULTIES_KEY, false);

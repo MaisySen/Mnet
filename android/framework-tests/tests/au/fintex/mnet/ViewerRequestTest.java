@@ -24,6 +24,7 @@ public class ViewerRequestTest {
   MnetVpnService.node=new mobile.Node(){@Override public mobile.SessionViewer connectSessionWithControl(String peer,mobile.ViewerCallbacks cb,mobile.ControlCallbacks control){
    asks.incrementAndGet();
    if("decline".equals(answer))throw new IllegalStateException("session: refused: refused");
+   if("unreachable".equals(answer))throw new IllegalStateException("dial: connection refused");
    if("wait".equals(answer)){try{release.await(10,java.util.concurrent.TimeUnit.SECONDS);}catch(InterruptedException e){}}
    return session;
   }};
@@ -92,5 +93,15 @@ public class ViewerRequestTest {
   Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(6));
   assertEquals("Slow",quality.getText().toString());
   assertEquals("Viewing Sam",status());
+ }
+ // The other device is not sharing: each try fails fast and is tried again. The 30 seconds run once, not per try.
+ @Test public void noAnswerAlsoEndsAskingWhenEveryTryFailsFast()throws Exception{
+  answer="unreachable";open();
+  until(()->asks.get()>=1);
+  for(int i=0;i<16;i++){Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2));Thread.sleep(5);idle();}
+  assertEquals("No answer from Sam.",status());
+  int asked=asks.get();assertTrue("it never tried again",asked>1);
+  Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(30));Thread.sleep(20);idle();
+  assertEquals("it went on asking after saying no answer",asked,asks.get());
  }
 }
