@@ -24,6 +24,8 @@ public class ViewerActivity extends Activity {
     // The name of the person whose screen this is ("Asking Sam…"), from the
     // device list. Checked like any other text handed to this page.
     static final String EXTRA_OWNER = "peer_owner";
+    // The device's own name from the list ("Sam's phone").
+    static final String EXTRA_DEVICE = "peer_device";
     // How long the owner has to answer before the page says so.
     static volatile long answerWaitMillis = 30_000;
 
@@ -54,27 +56,59 @@ public class ViewerActivity extends Activity {
 
         LinearLayout footer = AppUi.column(this);
         LinearLayout root = AppUi.screen(this, footer);
-        AppUi.heading(root, "Screen session", 26);
-        // A device chosen from the list is shown by its name. The name is
-        // checked like any other text handed to this page.
+        shell = (LinearLayout) ((android.view.View) root.getParent()).getParent();
+        root.setPadding(0, 0, 0, 0);
+        // A device chosen from the list is named by the person and the device.
+        // Both are checked like any other text handed to this page.
         String named = getIntent().getStringExtra("peer_name");
         if (named != null && named.matches("[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")) peerLabel = named;
         else peerLabel = peerIp;
+        // The device by the name the list shows, else its name from the
+        // connection's list. Only a device reached by its typed address is
+        // named by that address.
+        boolean fromList = named != null && peerLabel.equals(named);
+        String device = getIntent().getStringExtra(EXTRA_DEVICE);
+        String listed = fromList ? People.device(named) : "";
+        deviceLabel = plain(device) ? device.trim() : plain(listed) ? listed.trim() : peerLabel;
+        // The person: their name from the list, else the device's.
         String owner = getIntent().getStringExtra(EXTRA_OWNER);
-        person = owner != null && owner.trim().length() > 0 && owner.length() <= 64 && owner.codePoints().noneMatch(c -> Character.isISOControl(c)
-                || Character.getType(c) == Character.FORMAT) ? owner.trim() : peerLabel;
-        TextView peer = AppUi.text(root, peerLabel, 14, AppUi.MUTED, false);
-        if (peerLabel.equals(peerIp)) {
-            peer.setMaxLines(1);
-            peer.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-        }
-        AppUi.gap(root, 8);
-        sessionStatus = AppUi.text(root, asking(), 16, AppUi.ACCENT_TEXT, true);
+        String known = fromList ? People.name(named) : "";
+        person = plain(owner) ? owner.trim() : plain(known) ? known.trim() : deviceLabel;
+
+        // While the owner is asked, and after a decline or no answer: the person, one sentence, one button.
+        askPage = AppUi.column(this);
+        askPage.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+        int pad = AppUi.dp(this, 20);
+        askPage.setPadding(pad, pad, pad, pad);
+        root.addView(askPage, new LinearLayout.LayoutParams(-1, -1));
+        android.view.View above = new android.view.View(this);
+        askPage.addView(above, new LinearLayout.LayoutParams(1, 0, 1));
+        ring = new android.widget.FrameLayout(this);
+        android.graphics.drawable.GradientDrawable ringShape = new android.graphics.drawable.GradientDrawable();
+        ringShape.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        ringShape.setColor(android.graphics.Color.TRANSPARENT);
+        ringShape.setStroke(AppUi.dp(this, 2), AppUi.ACCENT_SOFT);
+        ring.setBackground(ringShape);
+        avatar = AppUi.avatar(this, person, person, 88);
+        avatar.setTextSize(34);
+        ring.addView(avatar, new android.widget.FrameLayout.LayoutParams(AppUi.dp(this, 88), AppUi.dp(this, 88), android.view.Gravity.CENTER));
+        ring.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(AppUi.dp(this, 124), AppUi.dp(this, 124));
+        rl.bottomMargin = AppUi.dp(this, 26);
+        askPage.addView(ring, rl);
+        sessionStatus = AppUi.text(askPage, asking(), 24, AppUi.INK, true);
+        sessionStatus.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
         sessionStatus.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        // While the owner is asked: Cancel. After a decline or no answer: Ask again.
-        cancelAsk = AppUi.button(root, "Cancel", false);
+        if (android.os.Build.VERSION.SDK_INT >= 28) sessionStatus.setAccessibilityHeading(true);
+        askSub = AppUi.text(askPage, deviceLabel, 16, AppUi.MUTED, false);
+        askSub.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+        ((LinearLayout.LayoutParams) askSub.getLayoutParams()).topMargin = AppUi.dp(this, 10);
+        android.view.View below = new android.view.View(this);
+        askPage.addView(below, new LinearLayout.LayoutParams(1, 0, 1));
+        // Within reach: Cancel while asking; Ask again after a decline or no answer.
+        cancelAsk = AppUi.button(footer, "Cancel", AppUi.SECONDARY);
         cancelAsk.setOnClickListener(v -> { stopViewing(); finish(); });
-        askAgain = AppUi.button(root, "Ask again", true);
+        askAgain = AppUi.button(footer, "Ask again", AppUi.PRIMARY);
         askAgain.setVisibility(android.view.View.GONE);
         askAgain.setOnClickListener(v -> {
             askAgain.setVisibility(android.view.View.GONE);
@@ -82,12 +116,57 @@ public class ViewerActivity extends Activity {
             retryMs = 1000;
             connectWithRetry();
         });
-        AppUi.gap(root, 16);
+
+        // Viewing: black, the picture first, and one slim bar that stays at the top
+        // while the page under it scrolls, so End is always in reach.
+        viewPage = AppUi.column(this);
+        viewPage.setBackgroundColor(android.graphics.Color.BLACK);
+        root.addView(viewPage, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout bar = AppUi.row(this);
+        viewBar = bar;
+        bar.setBackgroundColor(android.graphics.Color.BLACK);
+        bar.setMinimumHeight(AppUi.dp(this, 64));
+        bar.setPadding(AppUi.dp(this, 8), AppUi.dp(this, 8), AppUi.dp(this, 8), AppUi.dp(this, 8));
+        shell.addView(bar, 0, new LinearLayout.LayoutParams(-1, -2));
+        endViewing = pill(bar, "End", android.graphics.Color.rgb(215, 0, 21), android.graphics.Color.WHITE);
+        endViewing.setContentDescription("End viewing");
+        endViewing.setOnClickListener(v->{stopViewing();finish();});
+        LinearLayout middle = AppUi.column(this);
+        middle.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+        bar.addView(middle, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView vname = new TextView(this);
+        vname.setText(deviceLabel);
+        vname.setTextColor(android.graphics.Color.WHITE);
+        vname.setTextSize(14);
+        vname.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
+        vname.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+        middle.addView(vname, new LinearLayout.LayoutParams(-1, -2));
+        quality = new TextView(this);
+        quality.setTextSize(12);
+        quality.setTextColor(android.graphics.Color.rgb(48, 209, 88));
+        quality.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
+        quality.setGravity(android.view.Gravity.CENTER);
+        quality.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        middle.addView(quality, new LinearLayout.LayoutParams(-1, -2));
+        quality.setVisibility(android.view.View.GONE);
+        controlRequest = pill(bar, "Ask for control", android.graphics.Color.argb(36, 255, 255, 255), android.graphics.Color.WHITE);
+        controlRequest.setEnabled(false);
+        controlRequest.setOnClickListener(v->{
+            SessionViewer viewer=viewers.current();if(viewer==null)return;
+            boolean cancel=controlPending;
+            controlAllowed=false;taps.cancel();controlRequest.setEnabled(false);
+            new Thread(()->{
+                try{if(cancel)viewer.cancelControlRequest();else viewer.requestControl();}
+                catch(Exception unavailable){reconnects.post(()->{if(viewers.current()==viewer)applyControl("unavailable");});}
+            },"session-control").start();
+        });
 
         picture = new android.widget.FrameLayout(this);
         picture.setBackground(AppUi.shape(this, android.graphics.Color.rgb(29,29,31), 0));
         picture.setClipToOutline(true);
-        root.addView(picture, new LinearLayout.LayoutParams(-1, pictureHeight(getResources().getConfiguration().screenHeightDp)));
+        LinearLayout.LayoutParams pictureSize = new LinearLayout.LayoutParams(-1, pictureHeight(getResources().getConfiguration().screenHeightDp));
+        pictureSize.setMargins(AppUi.dp(this, 14), AppUi.dp(this, 8), AppUi.dp(this, 14), AppUi.dp(this, 8));
+        viewPage.addView(picture, pictureSize);
         screen = new ImageView(this);
         screen.setScaleType(ImageView.ScaleType.FIT_CENTER);
         screen.setContentDescription("Remote screen. Input requires the host's separate approval.");
@@ -99,52 +178,27 @@ public class ViewerActivity extends Activity {
         emptyScreen.setGravity(android.view.Gravity.CENTER);
         int inset=AppUi.dp(this,24);emptyScreen.setPadding(inset,inset,inset,inset);
         picture.addView(emptyScreen,new android.widget.FrameLayout.LayoutParams(-1,-1));
-        AppUi.gap(root, 16);
 
-        LinearLayout controls = AppUi.card(root);
-        AppUi.heading(controls, "Remote control", 20);
-        controlStatus = AppUi.text(controls, "View only. Control is unavailable until a compatible host responds.", 14, AppUi.MUTED, false);
+        // Under the picture: what control allows, in one quiet line, and the chat when asked for.
+        controlStatus = new TextView(this);
+        controlStatus.setText("View only. Control is unavailable until a compatible host responds.");
+        controlStatus.setTextColor(android.graphics.Color.argb(184, 255, 255, 255));
+        controlStatus.setTextSize(13);
+        controlStatus.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+        controlStatus.setPadding(AppUi.dp(this, 20), 0, AppUi.dp(this, 20), AppUi.dp(this, 4));
         controlStatus.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        // The slim bar at the foot of the page: End, Ask for control, and how the picture is arriving.
-        LinearLayout bar = AppUi.row(this);
-        footer.addView(bar, new LinearLayout.LayoutParams(-1, -2));
-        LinearLayout endSlot = AppUi.column(this), askSlot = AppUi.column(this);
-        bar.addView(endSlot, new LinearLayout.LayoutParams(0, -2, 1));
-        LinearLayout.LayoutParams askSize = new LinearLayout.LayoutParams(0, -2, 1.4f);
-        askSize.setMarginStart(AppUi.dp(this, 8));
-        bar.addView(askSlot, askSize);
-        quality = new TextView(this);
-        quality.setTextSize(14);
-        quality.setTextColor(AppUi.MUTED);
-        quality.setGravity(android.view.Gravity.CENTER);
-        quality.setMinWidth(AppUi.dp(this, 56));
-        quality.setPadding(AppUi.dp(this, 8), AppUi.dp(this, 10), 0, 0);
-        quality.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        bar.addView(quality, new LinearLayout.LayoutParams(-2, -2));
-        controlRequest = AppUi.button(askSlot, "Ask for control", false);
-        controlRequest.setEnabled(false);
-        controlRequest.setOnClickListener(v->{
-            SessionViewer viewer=viewers.current();if(viewer==null)return;
-            boolean cancel=controlPending;
-            controlAllowed=false;taps.cancel();controlRequest.setEnabled(false);
-            new Thread(()->{
-                try{if(cancel)viewer.cancelControlRequest();else viewer.requestControl();}
-                catch(Exception unavailable){reconnects.post(()->{if(viewers.current()==viewer)applyControl("unavailable");});}
-            },"session-control").start();
-        });
-        AppUi.gap(root, 16);
-
-        LinearLayout messages = AppUi.card(root);
-        Button chatToggle = AppUi.button(messages, "Open session chat", false);
-        LinearLayout chatPanel = AppUi.column(this);
-        messages.addView(chatPanel, new LinearLayout.LayoutParams(-1,-2));
+        viewPage.addView(controlStatus, new LinearLayout.LayoutParams(-1, -2));
+        Button chatToggle = pill(viewPage, "Open session chat", android.graphics.Color.TRANSPARENT, android.graphics.Color.rgb(94, 164, 255));
+        ((LinearLayout.LayoutParams) chatToggle.getLayoutParams()).gravity = android.view.Gravity.CENTER_HORIZONTAL;
+        LinearLayout chatPanel = AppUi.card(viewPage);
+        LinearLayout.LayoutParams cl = (LinearLayout.LayoutParams) chatPanel.getLayoutParams();
+        cl.setMargins(AppUi.dp(this, 14), 0, AppUi.dp(this, 14), AppUi.dp(this, 14));
         chatPanel.setVisibility(android.view.View.GONE);
         chatToggle.setOnClickListener(v -> {
             boolean open = chatPanel.getVisibility() != android.view.View.VISIBLE;
             chatPanel.setVisibility(open ? android.view.View.VISIBLE : android.view.View.GONE);
             chatToggle.setText(open ? "Hide session chat" : "Open session chat");
         });
-        AppUi.gap(chatPanel, 12);
         chat = AppUi.text(chatPanel, "", 14, AppUi.MUTED, false);
         chat.setMaxLines(6);
         chat.setTextIsSelectable(true);
@@ -160,7 +214,7 @@ public class ViewerActivity extends Activity {
         chatIn.setMaxLines(4);
         chatIn.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         chatPanel.addView(chatIn, new LinearLayout.LayoutParams(-1,-2));
-        sendChat = AppUi.button(chatPanel, "Send message", false);
+        sendChat = AppUi.button(chatPanel, "Send message", AppUi.SECONDARY);
         sendChat.setEnabled(false);
         chatFeedback = AppUi.text(chatPanel, "Messages are available while this session is connected.", 13, AppUi.MUTED, false);
         chatFeedback.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -189,9 +243,7 @@ public class ViewerActivity extends Activity {
                 });
             },"session-chat-send").start();
         });
-        endViewing = AppUi.button(endSlot, "End", false);
-        endViewing.setContentDescription("End viewing");
-        endViewing.setOnClickListener(v->{stopViewing();finish();});
+        showPage();
 
         screen.setOnTouchListener((v, ev) -> {
             SessionViewer viewer = viewers.current();
@@ -247,7 +299,9 @@ public class ViewerActivity extends Activity {
     private android.widget.FrameLayout picture;
 
     private int pictureHeight(int screenHeightDp) {
-        return AppUi.dp(this, Math.max(200, Math.min(480, Math.round(screenHeightDp * .52f))));
+        // The picture fills the page under the slim bar (64dp), with the one quiet
+        // line and the chat button under it (86dp with the margins).
+        return AppUi.dp(this, Math.max(200, screenHeightDp - 150));
     }
 
     // The manifest keeps this Activity across rotation, folding and window
@@ -267,7 +321,50 @@ public class ViewerActivity extends Activity {
     // Reconnect state: a dropped session redials with capped backoff
     // until the user leaves; the host's fresh keyframe restores the
     // picture without any viewer state.
-    private String peerIp, peerLabel, person;
+    private String peerIp, peerLabel, person, deviceLabel;
+    private LinearLayout shell, askPage, viewPage, viewBar;
+    private android.widget.FrameLayout ring;
+    private TextView avatar, askSub;
+
+    // Printable, one line, not too long: names from the list are shown as titles.
+    private static boolean plain(String s) {
+        return s != null && s.trim().length() > 0 && s.length() <= 64 && s.codePoints().noneMatch(c -> Character.isISOControl(c)
+                || Character.getType(c) == Character.FORMAT);
+    }
+
+    // A rounded pill button of the viewer's bar.
+    private Button pill(LinearLayout parent, String label, int fill, int text) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextSize(15);
+        b.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
+        b.setTextColor(new android.content.res.ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled}, new int[]{}},
+                new int[]{android.graphics.Color.argb(150, 255, 255, 255), text}));
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setColor(fill);
+        g.setCornerRadius(AppUi.dp(this, 24));
+        b.setBackground(g);
+        b.setMinHeight(AppUi.dp(this, 48)); b.setMinimumHeight(AppUi.dp(this, 48));
+        b.setMinWidth(AppUi.dp(this, 48)); b.setMinimumWidth(AppUi.dp(this, 48));
+        b.setPadding(AppUi.dp(this, 16), 0, AppUi.dp(this, 16), 0);
+        parent.addView(b, new LinearLayout.LayoutParams(-2, -2));
+        return b;
+    }
+
+    // Asking and its answers are a page with the person; viewing is the picture.
+    private void showPage() {
+        boolean viewing = answered && !userClosed;
+        askPage.setVisibility(viewing ? android.view.View.GONE : android.view.View.VISIBLE);
+        viewPage.setVisibility(viewing ? android.view.View.VISIBLE : android.view.View.GONE);
+        viewBar.setVisibility(viewing ? android.view.View.VISIBLE : android.view.View.GONE);
+        ((android.view.View) cancelAsk.getParent()).setVisibility(viewing ? android.view.View.GONE : android.view.View.VISIBLE);
+        shell.setBackgroundColor(viewing ? android.graphics.Color.BLACK : AppUi.CANVAS);
+        boolean waiting = cancelAsk.getVisibility() == android.view.View.VISIBLE;
+        // Asking shows a ring round the person; an answer that is no shows them grey.
+        ring.getBackground().setAlpha(waiting ? 255 : 0);
+        ((android.graphics.drawable.GradientDrawable) avatar.getBackground()).setColor(waiting ? AppUi.personColour(person) : AppUi.offlineGrey());
+    }
     private Button cancelAsk, askAgain;
     private TextView quality;
     // The owner has answered this page at least once.
@@ -296,6 +393,13 @@ public class ViewerActivity extends Activity {
             String words = viewing ? (slow ? "Slow" : "Good") : "";
             if (!words.contentEquals(quality.getText())) {
                 quality.setText(words);
+                quality.setVisibility(words.isEmpty() ? android.view.View.GONE : android.view.View.VISIBLE);
+                int tone = slow ? android.graphics.Color.rgb(255, 179, 64) : android.graphics.Color.rgb(48, 209, 88);
+                quality.setTextColor(tone);
+                android.graphics.drawable.Drawable bars = words.isEmpty() ? null : getDrawable(R.drawable.ic_signal).mutate();
+                if (bars != null) { bars.setTint(tone); bars.setBounds(0, 0, AppUi.dp(ViewerActivity.this, 14), AppUi.dp(ViewerActivity.this, 14)); }
+                quality.setCompoundDrawablesRelative(bars, null, null, null);
+                quality.setCompoundDrawablePadding(AppUi.dp(ViewerActivity.this, 4));
                 quality.setContentDescription(words.isEmpty() ? null : "Connection " + words.toLowerCase(java.util.Locale.ROOT));
             }
             reconnects.postDelayed(this, 2000);
@@ -319,11 +423,13 @@ public class ViewerActivity extends Activity {
     private void settle(String sentence, String onPicture) {
         reconnects.removeCallbacks(noAnswer);
         askClock = false;
+        answered = false;
         sessionStatus.setText(sentence);
         emptyScreen.setText(onPicture);
         emptyScreen.setVisibility(android.view.View.VISIBLE);
         cancelAsk.setVisibility(android.view.View.GONE);
         askAgain.setVisibility(android.view.View.VISIBLE);
+        showPage();
         appendChat(sentence);
     }
     private final android.os.Handler reconnects = new android.os.Handler(android.os.Looper.getMainLooper());
@@ -341,11 +447,12 @@ public class ViewerActivity extends Activity {
         if (userClosed || isFinishing()) return;
         ViewerGate.Ticket attempt = viewers.begin();
         if (attempt == null) return;
-        sessionStatus.setText(answered ? "Reconnecting…" : asking());
+        sessionStatus.setText(answered ? "Reconnecting\u2026" : asking());
         emptyScreen.setVisibility(android.view.View.VISIBLE);
         emptyScreen.setText("Waiting for a screen\nThe host may need to approve viewing.");
         if (!answered) {
             cancelAsk.setVisibility(android.view.View.VISIBLE);
+            showPage();
             // One clock per ask: attempts that fail fast and retry do not restart it.
             if (!askClock) {
                 askClock = true;
@@ -377,11 +484,12 @@ public class ViewerActivity extends Activity {
                     reconnects.removeCallbacks(noAnswer);
                     askClock = false;
                     cancelAsk.setVisibility(android.view.View.GONE);
+                    showPage();
                     sessionStatus.setText(frameW > 0 ? "Viewing screen" : "Connected. Waiting for screen...");
                     sendChat.setEnabled(!chatSending);
                     try{applyControl(new JSONObject(connected.controlStatus()).optString("state"));}
                     catch(Exception unavailable){applyControl("unavailable");}
-                    appendChat("connected to " + peerLabel);
+                    appendChat("connected to " + deviceLabel);
                 });
             } catch (Exception e) {
                 String why = e.getMessage() == null ? "" : e.getMessage();
@@ -416,6 +524,7 @@ public class ViewerActivity extends Activity {
         chatSending=false;
         sendChat.setEnabled(false);
         sessionStatus.setText(message.equals(NOT_CONNECTED) ? "Mnet is not connected" : answered ? "Connection interrupted" : asking());
+        if (message.equals(NOT_CONNECTED)) askSub.setText("Mnet reconnects by itself. Try again in a moment.");
         emptyScreen.setText(message.equals(NOT_CONNECTED) ? "Mnet reconnects by itself.\nTap End to go back." : "No screen to display.\nCheck that the host is ready to share.");
         emptyScreen.setVisibility(android.view.View.VISIBLE);
         closeViewer(viewers.end(attempt));
@@ -473,6 +582,16 @@ public class ViewerActivity extends Activity {
         controlPending="pending".equals(state);
         taps.cancel();
         controlRequest.setText(controlPending?"Cancel request":controlAllowed?"Control allowed":"paused".equals(state)?"Control paused":"unavailable".equals(state)?"Control unavailable":"Ask for control");
+        android.graphics.drawable.GradientDrawable pillFill = (android.graphics.drawable.GradientDrawable) controlRequest.getBackground();
+        pillFill.setColor(controlAllowed ? android.graphics.Color.WHITE : android.graphics.Color.argb(36, 255, 255, 255));
+        controlRequest.setTextColor(new android.content.res.ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled}, new int[]{}},
+                new int[]{controlAllowed ? android.graphics.Color.argb(170, 0, 0, 0) : android.graphics.Color.argb(150, 255, 255, 255), controlAllowed ? android.graphics.Color.BLACK : android.graphics.Color.WHITE}));
+        // Control on: a green edge round the picture, as in the prototype.
+        if (picture != null) {
+            android.graphics.drawable.GradientDrawable frame = AppUi.shape(this, android.graphics.Color.rgb(29,29,31), controlAllowed ? android.graphics.Color.rgb(48, 209, 88) : 0);
+            if (controlAllowed) frame.setStroke(AppUi.dp(this, 2), android.graphics.Color.rgb(48, 209, 88));
+            picture.setBackground(frame);
+        }
         controlRequest.setEnabled("available".equals(state)||controlPending||"declined".equals(state)||"revoked".equals(state));
         String message;
         switch(state){

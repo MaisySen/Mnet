@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,6 +26,9 @@ type multiesFixture struct {
 	dir   string
 	node  string
 	joins atomic.Int32
+	// tokensInAddress counts join status requests that put the device's
+	// token in the address.
+	tokensInAddress atomic.Int32
 }
 
 func newMultiesFixture(t *testing.T) *multiesFixture {
@@ -50,6 +54,17 @@ func newMultiesFixture(t *testing.T) *multiesFixture {
 	f.ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/join" {
 			f.joins.Add(1)
+		}
+		if r.URL.Path == "/api/join/status" {
+			if strings.Contains(r.URL.RawQuery, "token=") {
+				f.tokensInAddress.Add(1)
+			}
+			// Control reads the header form (contract Addendum 3, item 14).
+			// The control server on this branch predates it and reads only the
+			// address, so the fixture hands the headers over there.
+			if id := r.Header.Get("X-Node-ID"); id != "" && r.URL.Query().Get("node_id") == "" {
+				r.URL.RawQuery = url.Values{"node_id": {id}, "token": {r.Header.Get("X-Node-Token")}}.Encode()
+			}
 		}
 		server.Handler().ServeHTTP(w, r)
 	}))
@@ -90,6 +105,9 @@ func TestMultiesDeviceStartsWithItsCredentialAndNeverPostsAJoin(t *testing.T) {
 	}
 	if n := f.joins.Load(); n != 0 {
 		t.Fatalf("a Multies device posted %d join requests", n)
+	}
+	if n := f.tokensInAddress.Load(); n != 0 {
+		t.Fatalf("a Multies device put its token in the address %d times", n)
 	}
 }
 

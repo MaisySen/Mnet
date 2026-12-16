@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- From the design prototype (prototype/app.mjs ICONS). Tinted where it is used. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:pathData="M5.25,4.0H9.25A1.25,1.25 0 0 1 10.5,5.25V9.25A1.25,1.25 0 0 1 9.25,10.5H5.25A1.25,1.25 0 0 1 4.0,9.25V5.25A1.25,1.25 0 0 1 5.25,4.0z" android:strokeColor="#FF000000" android:strokeWidth="1.75" android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000"/>
+    <path android:pathData="M14.75,4.0H18.75A1.25,1.25 0 0 1 20.0,5.25V9.25A1.25,1.25 0 0 1 18.75,10.5H14.75A1.25,1.25 0 0 1 13.5,9.25V5.25A1.25,1.25 0 0 1 14.75,4.0z" android:strokeColor="#FF000000" android:strokeWidth="1.75" android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000"/>
+    <path android:pathData="M5.25,13.5H9.25A1.25,1.25 0 0 1 10.5,14.75V18.75A1.25,1.25 0 0 1 9.25,20.0H5.25A1.25,1.25 0 0 1 4.0,18.75V14.75A1.25,1.25 0 0 1 5.25,13.5z" android:strokeColor="#FF000000" android:strokeWidth="1.75" android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000"/>
+    <path android:pathData="M13.5 13.5h2.5V16M20 13.5v.01M18 18h2v2M13.5 20h2.5" android:strokeColor="#FF000000" android:strokeWidth="1.75" android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000"/>
+</vector>

@@ -44,4 +44,12 @@
     <item name="manual_setup_button" type="id" />
     <item name="technical_details_button" type="id" />
     <item name="technical_status" type="id" />
+    <item name="welcome_busy" type="id" />
+    <item name="banner_stop_button" type="id" />
+    <item name="refresh_button" type="id" />
+    <item name="home_settings_button" type="id" />
+    <item name="explain_details_button" type="id" />
+    <item name="advanced_button" type="id" />
+    <item name="back_button" type="id" />
+    <item name="sheet_handle" type="id" />
 </resources>

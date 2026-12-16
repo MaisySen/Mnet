@@ -22,6 +22,7 @@ import android.widget.TextView;
 public class HostingActivity extends Activity {
 
     private TextView log, hostStatus, sharingHint;
+    private android.widget.FrameLayout badge;
     private Button start, stop;
     private boolean starting;
     private Switch autoAccept;
@@ -55,32 +56,96 @@ public class HostingActivity extends Activity {
         sessionRequestId = requestId;
         // The person by the name they know them by, from the network map.
         String who = People.name(peer), device = People.device(peer);
-        LinearLayout face = AppUi.column(this);
-        face.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
-        int pad = AppUi.dp(this, 24);
-        face.setPadding(pad, pad, pad, 0);
-        TextView initial = new TextView(this);
-        initial.setText(who.isEmpty() ? "?" : who.substring(0, 1).toUpperCase(java.util.Locale.ROOT));
-        initial.setTextSize(28);
-        initial.setTextColor(android.graphics.Color.WHITE);
-        initial.setGravity(android.view.Gravity.CENTER);
-        android.graphics.drawable.GradientDrawable circle = new android.graphics.drawable.GradientDrawable();
-        circle.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-        circle.setColor(AppUi.ACCENT);
-        initial.setBackground(circle);
-        initial.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        face.addView(initial, new LinearLayout.LayoutParams(AppUi.dp(this, 72), AppUi.dp(this, 72)));
+        String workspace = getSharedPreferences("mnet", MODE_PRIVATE).getString(MultiesClient.WORKSPACE_KEY, "");
+        String asks = who + " wants to see your screen";
+        // A page of its own: whose app asks at the top, the person and the question in
+        // the middle, and the answers at the foot.
+        LinearLayout from = AppUi.row(this);
+        from.setGravity(android.view.Gravity.CENTER);
+        from.setPadding(0, AppUi.dp(this, 16), 0, 0);
+        from.addView(AppUi.tile(this, 24));
+        TextView app = new TextView(this);
+        app.setText("Mnet");
+        app.setTextSize(16);
+        app.setTextColor(AppUi.MUTED);
+        app.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
+        LinearLayout.LayoutParams al = new LinearLayout.LayoutParams(-2, -2);
+        al.setMarginStart(AppUi.dp(this, 10));
+        from.addView(app, al);
+        LinearLayout page = AppUi.column(this);
+        page.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+        int pad = AppUi.dp(this, 20);
+        page.setPadding(pad, pad, pad, pad);
+        android.widget.FrameLayout ring = new android.widget.FrameLayout(this);
+        android.graphics.drawable.GradientDrawable halo = new android.graphics.drawable.GradientDrawable();
+        halo.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        halo.setColor(AppUi.ACCENT_SOFT);
+        ring.setBackground(halo);
+        TextView face = AppUi.avatar(this, who, People.colourKey(peer), 112);
+        face.setTextSize(44);
+        ring.addView(face, new android.widget.FrameLayout.LayoutParams(AppUi.dp(this, 112), AppUi.dp(this, 112), android.view.Gravity.CENTER));
+        ring.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(AppUi.dp(this, 128), AppUi.dp(this, 128));
+        rl.bottomMargin = AppUi.dp(this, 24);
+        page.addView(ring, rl);
+        TextView question = AppUi.text(page, asks, 24, AppUi.INK, true);
+        question.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+        if (android.os.Build.VERSION.SDK_INT >= 28) question.setAccessibilityHeading(true);
+        TextView whence = AppUi.text(page, workspace.isEmpty() ? device : device + " \u00b7 " + workspace, 16, AppUi.MUTED, false);
+        whence.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+        ((LinearLayout.LayoutParams) whence.getLayoutParams()).topMargin = AppUi.dp(this, 8);
+        TextView only = new TextView(this);
+        only.setText(who + " can see your screen but can't control it.");
+        only.setTextSize(15);
+        only.setTextColor(AppUi.MUTED);
+        only.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+        only.setLineSpacing(AppUi.dp(this, 3), 1f);
+        only.setBackground(AppUi.shape(this, AppUi.SURFACE, 0));
+        only.setPadding(AppUi.dp(this, 16), AppUi.dp(this, 12), AppUi.dp(this, 16), AppUi.dp(this, 12));
+        LinearLayout.LayoutParams ol = new LinearLayout.LayoutParams(-2, -2);
+        ol.topMargin = AppUi.dp(this, 22);
+        page.addView(only, ol);
         sessionRequest = new AlertDialog.Builder(HostingActivity.this)
-                .setTitle(who + " wants to view your screen")
-                .setMessage("From " + device + ". Remote control stays off unless you allow it separately.")
-                .setView(face)
+                .setCustomTitle(from)
+                .setView(page)
                 .setPositiveButton("Allow", (d, w) -> HostSessionService.answerSession(requestId, true))
                 .setNegativeButton("Decline", (d, w) -> HostSessionService.answerSession(requestId, false))
                 .setOnCancelListener(d -> HostSessionService.answerSession(requestId, false))
                 .show();
+        // The window's title is what a screen reader says first; the page shows it large instead.
+        sessionRequest.setTitle(asks);
         // Full screen: nothing else on the page competes with the answer.
-        if (sessionRequest.getWindow() != null) sessionRequest.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        android.view.Window window = sessionRequest.getWindow();
+        if (window != null) {
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(AppUi.CANVAS));
+        }
+        AppUi.answers(sessionRequest, AppUi.PRIMARY);
+        fillScreen(sessionRequest);
         watchSessionRequest(sessionRequest, requestId);
+    }
+
+    // The dialog's own panels fill the screen: the answers keep their full height
+    // at the foot, and the page sits in the middle of the space above them.
+    // Where Android lays a dialog out differently, the page simply starts at the top.
+    private void fillScreen(AlertDialog dialog) {
+        android.view.View holder = dialog.findViewById(android.R.id.custom);
+        Button yes = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (holder == null || yes == null || !(holder.getParent() instanceof ViewGroup)) return;
+        ViewGroup panel = (ViewGroup) holder.getParent();
+        if (!(panel.getParent() instanceof ViewGroup) || !(yes.getParent() instanceof ViewGroup)) return;
+        ViewGroup body = (ViewGroup) panel.getParent();
+        ViewGroup bar = (ViewGroup) yes.getParent();
+        android.view.View buttons = bar.getParent() instanceof android.view.View ? (android.view.View) bar.getParent() : bar;
+        if (body.getLayoutParams() != null) body.getLayoutParams().height = ViewGroup.LayoutParams.MATCH_PARENT;
+        // The answers' full height, as they lay out across the screen.
+        bar.measure(android.view.View.MeasureSpec.makeMeasureSpec(getResources().getDisplayMetrics().widthPixels, android.view.View.MeasureSpec.AT_MOST),
+                android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED));
+        buttons.setMinimumHeight(Math.max(AppUi.dp(this, 84), bar.getMeasuredHeight() + buttons.getPaddingTop() + buttons.getPaddingBottom()));
+        if (holder.getLayoutParams() instanceof android.widget.FrameLayout.LayoutParams) {
+            ((android.widget.FrameLayout.LayoutParams) holder.getLayoutParams()).gravity = android.view.Gravity.CENTER_VERTICAL;
+        }
+        body.requestLayout();
     }
 
     // A request ends without an answer from here too: the wait runs out, the
@@ -104,29 +169,58 @@ public class HostingActivity extends Activity {
         super.onCreate(saved);
         LinearLayout footer = AppUi.column(this);
         LinearLayout root = AppUi.screen(this, footer);
-        Button back = AppUi.button(root, "Back to Mnet", false);
+        // Back, and the page's name.
+        LinearLayout bar = AppUi.row(this);
+        root.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        android.widget.ImageButton back = AppUi.iconButton(this, R.drawable.ic_back, "Back to Mnet");
         back.setOnClickListener(v -> finish());
-        AppUi.gap(root, 20);
-        AppUi.heading(root, "Share my screen", 28);
-        AppUi.text(root, "You choose who can view and control this phone.", 16, AppUi.MUTED, false);
-        AppUi.gap(root, 24);
+        bar.addView(back);
+        TextView title = new TextView(this);
+        title.setText("Share my screen");
+        title.setTextSize(24);
+        title.setTextColor(AppUi.INK);
+        title.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
+        if (android.os.Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
+        LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(0, -2, 1);
+        tl.setMarginStart(AppUi.dp(this, 12));
+        bar.addView(title, tl);
 
-        LinearLayout sharing = AppUi.card(root);
-        hostStatus = AppUi.text(sharing, "Not sharing", 20, AppUi.INK, true);
+        // What is happening now: a picture, one line, and what to know.
+        LinearLayout hero = AppUi.column(this);
+        hero.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+        hero.setPadding(0, AppUi.dp(this, 20), 0, AppUi.dp(this, 4));
+        root.addView(hero, new LinearLayout.LayoutParams(-1, -2));
+        badge = AppUi.badge(this, R.drawable.ic_cast, AppUi.TONE_ACCENT);
+        hero.addView(badge);
+        hostStatus = AppUi.text(hero, "Not sharing", 22, AppUi.INK, true);
+        hostStatus.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+        ((LinearLayout.LayoutParams) hostStatus.getLayoutParams()).topMargin = AppUi.dp(this, 16);
         // Sharing starts and stops from Android's prompt, the notification and the
         // viewer's side too. A screen reader says so when it happens.
         hostStatus.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        AppUi.gap(sharing, 8);
-        sharingHint = AppUi.text(sharing, "Android will ask which screen to share. Viewers still need your approval. Avoid opening sensitive content while sharing.", 14, AppUi.MUTED, false);
+        sharingHint = AppUi.text(hero, "Android will ask which screen to share. Viewers still need your approval. Avoid opening sensitive content while sharing.", 15, AppUi.MUTED, false);
+        sharingHint.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+        ((LinearLayout.LayoutParams) sharingHint.getLayoutParams()).topMargin = AppUi.dp(this, 8);
+
+        // The one choice before starting.
+        AppUi.section(root, "Before you start");
+        LinearLayout options = AppUi.group(root);
+        LinearLayout option = AppUi.column(this);
+        option.setPadding(AppUi.dp(this, 16), AppUi.dp(this, 6), AppUi.dp(this, 16), AppUi.dp(this, 14));
+        options.addView(option, new LinearLayout.LayoutParams(-1, -2));
         autoAccept = new Switch(this);
         autoAccept.setText("Auto-accept viewing on the next start only");
-        autoAccept.setTextSize(15); autoAccept.setTextColor(AppUi.INK);
+        autoAccept.setTextSize(16); autoAccept.setTextColor(AppUi.INK);
         autoAccept.setMinimumHeight(AppUi.dp(this, 56));
-        autoAccept.setPadding(0, AppUi.dp(this,12), 0, AppUi.dp(this,12));
-        sharing.addView(autoAccept, new LinearLayout.LayoutParams(-1,-2));
-        AppUi.text(sharing, "Optional. Remote control always needs separate approval.", 13, AppUi.MUTED, false);
-        start = AppUi.button(sharing, "Start hosting", true);
+        autoAccept.setPadding(0, AppUi.dp(this,8), 0, AppUi.dp(this,4));
+        autoAccept.setSwitchPadding(AppUi.dp(this, 12));
+        AppUi.styleSwitch(autoAccept);
+        option.addView(autoAccept, new LinearLayout.LayoutParams(-1,-2));
+        AppUi.text(option, "Optional. Remote control always needs separate approval.", 14, AppUi.MUTED, false);
+
+        start = AppUi.button(footer, "Start hosting", AppUi.PRIMARY);
         start.setId(R.id.start_hosting_button);
+        AppUi.leadIcon(start, R.drawable.ic_cast);
         start.setOnClickListener(v -> {
             if (capturePending) return;
             if (MnetVpnService.currentNode() == null) {
@@ -150,35 +244,33 @@ public class HostingActivity extends Activity {
                 sharingHint.setText("This device has no Android screen-sharing prompt for Mnet to open. A work profile or device policy can remove it.");
             }
         });
-        stop = AppUi.button(footer, "Stop", false);
+        // While sharing, the foot of the page is the way to stop.
+        stop = AppUi.button(footer, "Stop", AppUi.DANGER_BUTTON);
         stop.setContentDescription("Stop sharing");
-        stop.setTextColor(new android.content.res.ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{}},
-                new int[]{AppUi.MUTED,AppUi.DANGER}));
         stop.setOnClickListener(v -> {
             stop.setEnabled(false);
             hostStatus.setText("Stopping screen sharing...");
             startService(new Intent(this, HostSessionService.class).setAction("stop"));
         });
-        AppUi.gap(root, 16);
 
+        AppUi.section(root, "Remote control");
         LinearLayout controlCard = AppUi.card(root);
-        AppUi.text(controlCard, "Remote control (optional)", 20, AppUi.INK, true);
-        AppUi.text(controlCard, "A viewer requests control after connecting. Review that request here. You can pause or revoke control without stopping viewing.", 14, AppUi.MUTED, false);
-        Button control = AppUi.button(controlCard, "Review remote control", false);
+        AppUi.text(controlCard, "A viewer asks for control after connecting. Review that request here. You can pause or revoke control without stopping viewing.", 14, AppUi.MUTED, false);
+        Button control = AppUi.button(controlCard, "Review remote control", AppUi.SECONDARY);
         control.setOnClickListener(v -> showControlConsent());
-        AppUi.gap(controlCard, 12);
-        AppUi.text(controlCard, "To allow taps and scrolling, Android also needs Mnet Accessibility enabled. Opening settings is a separate choice.", 14, AppUi.MUTED, false);
-        Button accessibility = AppUi.button(controlCard, "Open accessibility settings", false);
+        AppUi.gap(controlCard, 14);
+        AppUi.text(controlCard, "To allow taps and scrolling, Android also needs Mnet Accessibility turned on. Opening settings is a separate choice.", 14, AppUi.MUTED, false);
+        Button accessibility = AppUi.button(controlCard, "Open accessibility settings", AppUi.SECONDARY);
         accessibility.setOnClickListener(v -> showAccessibilityDisclosure());
-        AppUi.gap(root, 16);
 
+        AppUi.section(root, "Session activity");
         LinearLayout activity = AppUi.card(root);
-        AppUi.text(activity, "Session activity", 18, AppUi.INK, true);
         log = AppUi.text(activity, "", 14, AppUi.MUTED, false);
         log.setHint("No session activity yet.");
         log.setHintTextColor(AppUi.MUTED);
-        log.setMinHeight(AppUi.dp(this, 52));
+        log.setMinHeight(AppUi.dp(this, 48));
         log.setTextIsSelectable(true);
+        AppUi.gap(root, 8);
         if (saved != null) {
             // Android's capture prompt is still open across a rotation, fold or
             // display change. Its one result must find the Start that owns it.
@@ -205,6 +297,10 @@ public class HostingActivity extends Activity {
         sharingHint.setText(active ? "Approved viewers can see your screen. Stop hosting before opening sensitive content." : "Android will ask which screen to share. Viewers still need your approval. Avoid opening sensitive content while sharing.");
         start.setEnabled(!active && !capturePending && !starting);
         stop.setEnabled(active || starting);
+        // One answer at the foot of the page: Start while not sharing, Stop while sharing.
+        start.setVisibility(active || starting ? android.view.View.GONE : android.view.View.VISIBLE);
+        stop.setVisibility(active || starting ? android.view.View.VISIBLE : android.view.View.GONE);
+        AppUi.setBadge(badge, active && viewer != null ? R.drawable.ic_eye : R.drawable.ic_cast, active ? AppUi.TONE_OK : AppUi.TONE_ACCENT);
         autoAccept.setEnabled(!active && !capturePending && !starting);
     }
 
@@ -238,6 +334,8 @@ public class HostingActivity extends Activity {
                 HostSessionService.answerControl(session,allowed);
             })
             .show();
+        // A sheet at the foot of the screen with its two answers side by side, as the prototype draws it.
+        AppUi.sheetDialog(dialog,allowed?AppUi.DANGER_BUTTON:AppUi.PRIMARY);
         dialog.setOnCancelListener(d->HostSessionService.answerControl(session,false));
         dialog.setCanceledOnTouchOutside(false);
     }
@@ -245,7 +343,7 @@ public class HostingActivity extends Activity {
     // Separate, just-in-time consent for gesture access. Declining leaves VPN,
     // viewing and screen-sharing flows available; it never opens Settings.
     void showAccessibilityDisclosure() {
-        new AlertDialog.Builder(this)
+        AlertDialog disclosure = new AlertDialog.Builder(this)
                 .setTitle("Remote-control accessibility access")
                 .setMessage("Mnet uses Android Accessibility to let a connected viewer you approve " +
                         "tap and scroll on this phone while you are hosting a session. " +
@@ -266,6 +364,7 @@ public class HostingActivity extends Activity {
                 })
                 .setNegativeButton("Not now", (d, w) -> { })
                 .show();
+        AppUi.sheetDialog(disclosure, AppUi.PRIMARY);
     }
 
     @Override

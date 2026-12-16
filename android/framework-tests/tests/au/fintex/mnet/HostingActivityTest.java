@@ -183,8 +183,10 @@ public class HostingActivityTest {
    AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();
    assertNotNull("unanswered viewing request was never shown after returning",dialog);
    // The person by name, full screen, with Decline and Allow. Without an owner in the map, the device's name.
-   assertEquals("fixture-peer wants to view your screen",Shadows.shadowOf(dialog).getTitle().toString());
-   assertTrue(Shadows.shadowOf(dialog).getMessage().toString().contains("fixture-peer"));
+   assertEquals("fixture-peer wants to see your screen",Shadows.shadowOf(dialog).getTitle().toString());
+   StringBuilder shown=new StringBuilder();Pages.collectShownText(dialog.getWindow().getDecorView(),shown);
+   assertTrue(shown.toString(),shown.toString().contains("fixture-peer wants to see your screen"));
+   assertTrue("the page does not say what the viewer can do",shown.toString().contains("fixture-peer can see your screen but can't control it."));
    assertEquals("Allow",dialog.getButton(AlertDialog.BUTTON_POSITIVE).getText().toString());
    assertEquals("Decline",dialog.getButton(AlertDialog.BUTTON_NEGATIVE).getText().toString());
    assertEquals(android.view.ViewGroup.LayoutParams.MATCH_PARENT,dialog.getWindow().getAttributes().height);

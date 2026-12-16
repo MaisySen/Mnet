@@ -45,6 +45,13 @@ final class People {
         return device(nodeName);
     }
 
+    /** What picks the person's colour: the same key the device list uses. */
+    static String colourKey(String nodeName) {
+        JSONObject p = peer(nodeName);
+        String owner = p == null ? "" : p.optString("owner_id");
+        return owner.isEmpty() ? name(nodeName) : owner;
+    }
+
     /** "Sam's laptop", or the network name of the device. */
     static String device(String nodeName) {
         JSONObject p = peer(nodeName);

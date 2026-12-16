@@ -2,6 +2,30 @@
 
 19 November 2026. Implemented application screens, not a separate web mockup.
 
+## The approved prototype's look, 16 December 2026
+
+This section is current where it disagrees with the ones below. The pages now follow the approved design prototype. The icons are the prototype's stroke icons as vector drawables, tinted in code; nothing new is bundled and no library was added.
+
+**Welcome.** The Mnet tile, "Mnet", the line "Your team's devices, one tap away" and a small sample list of three devices (Sam's phone, Office laptop, Bidur's PC). The sample is a picture: TalkBack skips it and it is never real data. **Continue with Multies** and "Have an invite link?" sit at the foot of the page within reach of a thumb. A small Advanced button at the top right opens Settings, so manual setup is still reachable before joining. With the invite open, the tile and name stay, the card is headed "Join with an invite link", and Continue with Multies becomes a secondary button.
+
+**Home.** A status pill with a dot ("Connected · Fintex", "Connecting…", "Offline · Fintex"), and Refresh and Settings as round icon buttons. My devices and Team are white rounded groups. Each device row has an icon for its platform (phone, laptop, desktop), its name, a dot with Online or "Last seen 2h ago", and a chevron; offline rows are faded. Each person in Team has a heading with their initial in a coloured circle and their device count. A device opens a sheet from the foot of the screen with View screen, Copy address and Details. "Only this phone so far." has a small picture and Add a device, which opens the Multies app's own devices page (`/app/devices`).
+
+**The explanation before Android's VPN prompt.** "One last step", the one sentence, and four short points that carry every fact of the Google Play disclosure. The full wording is one tap away under Details. Not now and Continue sit side by side at the foot.
+
+**State pages.** A picture in a soft circle, one sentence and one button at the foot: removed, switched off, the VPN permission, can't reach Multies and the rest of the states listed below. A longer sentence, such as why an invite was refused, is set smaller than a short one. The Settings button stays at the top right, so Sign out is never out of reach. Offline is a line under the status pill on Home, and this phone's row then reads "This phone · not connected".
+
+**Settings.** A back arrow and the page name, then groups: This phone (device name, workspace), Mnet (the on and off switch and notifications, drawn as the prototype's switches), Advanced and Privacy and support, and Sign out in red. Advanced holds Invite link, Manual setup and Technical details. Sign out asks in a sheet at the foot of the screen.
+
+**Viewing.** Asking is a page of its own: the person's initial in a ring, "Asking Sam…", the device's name and Cancel. While viewing, the page is black and the picture fills it under one slim bar that stays at the top: End in red, the device's name with the picture's quality ("Good" in green or "Slow" in amber), and Ask for control. With control allowed the button turns white and the picture gets a green edge. One quiet line under the picture says what control allows, and the session chat opens from a small button below it. The page names the person and the device, never a raw network name.
+
+**Being viewed.** The request is a full page: the Mnet tile at the top, the person's initial in a large circle, "Sam wants to see your screen", the device and workspace, "Sam can see your screen but can't control it.", and Decline and Allow at the foot. While someone is viewing, Home has a blue bar at the top, "Sam is viewing", with Stop. Share my screen has a back arrow, a picture of the state, the one option before starting, remote control and session activity, and Start hosting or Stop at the foot. The remote control question and the Accessibility disclosure open as sheets at the foot of the screen with their two answers side by side.
+
+**Dark mode.** Every page, the viewer and the sharing pages included, follows the system's dark mode with the Multies dark tokens.
+
+**Checked.** The framework tests and the raster tests (`sh scripts/render-android-layouts.sh`, now with dark pictures of the viewer, the sharing page and the request) pass. The app also ran on an Android 16 (API 36) emulator, built before the last fixes of the day (the request page, the sheets, Settings on state pages and the offline row were checked in the raster tests only): Welcome, Settings, Advanced with Manual setup, the VPN disclosure and Android's prompt, Home connected to a local control server, the device sheet, Share my screen in dark mode, and turning Mnet off and on again from Settings. That run found one fault the raster tests could not: a build with a Windows JDK 17 read the sources in the wrong character set and showed "Connected Â· fintex". The strings now use escapes and the build scripts read sources as UTF-8. The emulator fixtures under android/instrumentation now go through Settings, Advanced and Manual setup, and stop and start with the switch in Settings; their runner only runs on GitHub's Linux machines, so they were compiled here, not run.
+
+**Still different from the prototype.** The prototype shares a screen by picking a person and offering them the screen; the app keeps its model, where the viewer asks and the person sharing allows, because the other way needs changes to the protocol. The prototype's Device name row opens a rename page; the app shows the name only, because a Multies device is named in Multies. The manual and invite paths still ask for the VPN data disclosure in a plain Android dialog rather than the explanation page. In the prototype a request for control pops up by itself; in the app it waits behind Review remote control on Share my screen, as before. While Mnet waits (paused, or a workspace map that ran out) the list keeps showing the devices as they were last seen, as the paused state did before.
+
 ## Mnet for Multies, 15 December 2026
 
 This section is current where it disagrees with the ones below. It describes version 17 (0.10.0-dev).
@@ -22,7 +46,7 @@ This section is current where it disagrees with the ones below. It describes ver
 
 **Dark mode and access.** The pages follow the system's dark mode with the Multies dark tokens. Every control has words for TalkBack and is at least 48dp; AccessibilityTest checks each page at 360dp, at 1.3 times text and at 2 times text on a 320dp screen.
 
-These pages were checked with the Robolectric framework tests and the packaged-resource raster tests (`sh scripts/render-android-layouts.sh` writes the pictures, in light and dark, at 390dp, at 320dp with 160% text and in landscape), not on a phone or an emulator. The emulator fixtures under android/instrumentation still connect through the old home-page form and need reworking before the next emulator run.
+These pages were checked with the Robolectric framework tests and the packaged-resource raster tests (`sh scripts/render-android-layouts.sh` writes the pictures, in light and dark, at 390dp, at 320dp with 160% text and in landscape). The emulator run and the reworked fixtures are described in the section above.
 
 ## Leaving, the held invite and sharing after joining, 12 December 2026
 

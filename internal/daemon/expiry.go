@@ -73,6 +73,10 @@ func (d *Daemon) expiryLoop(ctx context.Context) {
 				d.applyMapLocked(m)
 			}
 			next = nextMapExpiry(d.currentMap(), now)
+			// A workspace map that has run out without a newer one.
+			if stale := d.freshnessLocked(now); !stale.IsZero() && (next.IsZero() || stale.Before(next)) {
+				next = stale
+			}
 		}
 		d.applyMu.Unlock()
 		var timer *time.Timer

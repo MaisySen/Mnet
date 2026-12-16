@@ -984,7 +984,7 @@ func (s *Store) Map(nodeID string) (*netmap.Map, error) {
 		// A device that has had no newer map for this long drops its peers
 		// until it gets one: Multies' decisions reach it at most this late
 		// even when it cannot hear about a removal.
-		m.ValidForS = WorkspaceMapValidFor
+		m.ValidForSeconds = WorkspaceMapValidFor
 	}
 	// Snapshot only while holding the lock. ACL evaluation, sorting and
 	// subsequent HTTP encoding work on owned values outside the store lock.

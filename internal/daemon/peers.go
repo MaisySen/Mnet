@@ -383,7 +383,9 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 	changes := d.networkChanges()
 	for {
 		var since int64
-		if m := d.currentMap(); m != nil {
+		if m := d.currentMap(); m != nil && !d.isStale() {
+			// After a map ran out the whole map is asked for, even if its
+			// version has not changed, so the peers come back at once.
 			since = m.Version
 		}
 		cc := d.client()
@@ -415,6 +417,7 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 			continue
 		}
 		d.setPaused(false)
+		d.noteMap(m)
 		if m.Self.Approved {
 			d.clearErr(rejoinError) // authorized again, with or without a re-join
 			d.applyMap(m)

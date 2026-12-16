@@ -104,7 +104,9 @@ public class MultiesFlowTest {
   assertTrue(prefs().getBoolean(MnetVpnService.JOINED_KEY,false));
   assertEquals(MainActivity.EXPLAIN,activity.mode());
   assertEquals("Android will ask to set up a VPN. That is how Mnet reaches your team's devices. Nothing else on your phone changes.",text(R.id.explain_text));
-  assertTrue("the disclosure Play requires is not on the same screen",shownText(activity).contains("STUN"));
+  for(String point:MainActivity.DISCLOSURE_POINTS)assertTrue("a disclosure point is missing",shownText(activity).contains(point));
+  assertFalse("the technical wording is not one tap away",shownText(activity).contains("STUN"));
+  tap(R.id.explain_details_button);assertTrue("the full disclosure Play requires is not on the same screen",shownText(activity).contains("STUN"));
   assertNull("the VPN started before the person agreed",Shadows.shadowOf(activity).getNextStartedService());
   assertFalse(prefs().getBoolean(MnetVpnService.VPN_DISCLOSURE_KEY,false));
   tap(R.id.explain_continue_button);
@@ -322,11 +324,15 @@ public class MultiesFlowTest {
  @Test public void offlineSaysMnetWillReconnectByItself()throws Exception{
   multiesHome();statusJson("{\"status\":\"up\",\"workspace_name\":\"Fintex\"}");
   Connection.forced=false;statusJson("{\"status\":\"up\",\"workspace_name\":\"Fintex\"}");
-  assertEquals("You're offline. Mnet will reconnect by itself.",text(R.id.status_title));
+  assertEquals("Offline · Fintex",text(R.id.status_title));
+  assertEquals("You're offline. Mnet will reconnect by itself.",text(R.id.status_hint));
   assertFalse(visible(button(R.id.status_button)));
   assertNotEquals("offline was shown as removed",MainActivity.REMOVED,activity.mode());
+  // This phone is not connected while it is offline, whatever the last status said.
+  assertEquals("Fixture Phone|This phone \u00b7 not connected",rows(R.id.my_devices).get(0));
   Connection.forced=true;statusJson("{\"status\":\"up\",\"workspace_name\":\"Fintex\"}");
   assertEquals("Connected · Fintex",text(R.id.status_title));
+  assertEquals("Fixture Phone|This phone",rows(R.id.my_devices).get(0));
  }
 
  // ---- Home --------------------------------------------------------------------
@@ -338,12 +344,25 @@ public class MultiesFlowTest {
   statusJson("{\"status\":\"up\",\"ipv4\":\"100.64.0.2\",\"workspace_name\":\"Fintex\",\"self\":{\"owner_id\":\"u-me\",\"owner_name\":\"Bidur\"},\"peers\":["+String.join(",",peers)+"]}");
  }
  private static String rowText(android.view.View row){StringBuilder out=new StringBuilder();collectShownText(row,out);return out.toString().trim().replace('\n','|');}
- private java.util.List<String> rows(int id){
-  java.util.List<String> out=new java.util.ArrayList<>();
-  android.view.ViewGroup g=activity.findViewById(id);
-  for(int i=0;i<g.getChildCount();i++){android.view.View v=g.getChildAt(i);if(v instanceof TextView||(v instanceof LinearLayout&&((LinearLayout)v).getOrientation()==LinearLayout.HORIZONTAL))out.add(rowText(v));}
-  return out;
+ // The list as a person reads it: section headings, each person's name, and each device with its line.
+ private static void listed(android.view.View v,java.util.List<String> out){
+  if(v.getVisibility()!=android.view.View.VISIBLE)return;
+  if(MainActivity.ROW_TAG.equals(v.getTag())){out.add(rowText(v));return;}
+  if(MainActivity.PERSON_TAG.equals(v.getTag())){
+   // The initial in the circle is a picture a screen reader skips; the name is what is read.
+   for(android.view.View t:all(v))if(t instanceof TextView&&t.getImportantForAccessibility()!=android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO){out.add(((TextView)t).getText().toString());return;}
+   return;
+  }
+  if(v instanceof TextView&&!(v instanceof Button)){String t=((TextView)v).getText().toString();if(t.equals("Team")||t.equals("Devices"))out.add(t);return;}
+  if(v instanceof android.view.ViewGroup){android.view.ViewGroup g=(android.view.ViewGroup)v;for(int i=0;i<g.getChildCount();i++)listed(g.getChildAt(i),out);}
  }
+ private java.util.List<String> rows(int id){java.util.List<String> out=new java.util.ArrayList<>();listed(activity.findViewById(id),out);return out;}
+ private android.view.View rowOf(String label){
+  for(int id:new int[]{R.id.my_devices,R.id.team_devices})for(android.view.View v:all(activity.findViewById(id)))
+   if(MainActivity.ROW_TAG.equals(v.getTag())&&rowText(v).startsWith(label+"|"))return v;
+  return null;
+ }
+ private static TextView titleOf(android.view.View row){for(android.view.View v:all(row))if(v instanceof TextView)return (TextView)v;return null;}
  @Test public void homeListsMyDevicesThenTheTeamByPersonOnlineFirst()throws Exception{
   multiesHome();
   long now=System.currentTimeMillis();
@@ -353,26 +372,24 @@ public class MultiesFlowTest {
      peer("alis-pc","Ali's PC","u-ali","Ali",false,now-3*86400_000L,"100.64.0.7"),
      peer("my-old-laptop","My old laptop","u-me","Bidur",false,0,"100.64.0.4"));
   assertEquals("Connected · Fintex",text(R.id.status_title));
-  assertEquals(java.util.Arrays.asList("This phone|Fixture Phone","My desktop|Online","My old laptop|Offline"),rows(R.id.my_devices));
+  assertEquals(java.util.Arrays.asList("Fixture Phone|This phone","My desktop|Online","My old laptop|Offline"),rows(R.id.my_devices));
   assertEquals(java.util.Arrays.asList("Team","Sam","Sam's phone|Online","Sam's laptop|Last seen 2h ago","Ali","Ali's PC|Last seen 3d ago"),rows(R.id.team_devices));
   // Offline is greyed.
-  android.view.ViewGroup team=activity.findViewById(R.id.team_devices);
-  for(int i=0;i<team.getChildCount();i++){android.view.View v=team.getChildAt(i);String t=rowText(v);
-   if(t.startsWith("Sam's laptop"))assertTrue("an offline device is not greyed",v.getAlpha()<1f);
-   if(t.startsWith("Sam's phone"))assertEquals(1f,v.getAlpha(),0f);}
+  assertTrue("an offline device is not greyed",titleOf(rowOf("Sam's laptop")).getAlpha()<1f);
+  assertEquals(1f,titleOf(rowOf("Sam's phone")).getAlpha(),0f);
   assertFalse(visible(activity.findViewById(R.id.device_search)));assertFalse(visible(activity.findViewById(R.id.add_device_button)));
   noConnectButton(activity);
   assertTrue(visible(button(R.id.host_session_button)));assertEquals("Share my screen",button(R.id.host_session_button).getText().toString());
   // Main screens use no network words.
   assertNone(NETWORK_WORDS,"home",shownText(activity));
   // A status that says the same again rebuilds nothing.
-  android.view.View first=((android.view.ViewGroup)activity.findViewById(R.id.my_devices)).getChildAt(2);
+  android.view.View first=rowOf("My desktop");
   up(peer("sams-laptop","Sam's laptop","u-sam","Sam",false,now-2*3600_000L,"100.64.0.5"),
      peer("my-desktop","My desktop","u-me","Bidur",true,0,"100.64.0.3"),
      peer("sams-phone","Sam's phone","u-sam","Sam",true,0,"100.64.0.6"),
      peer("alis-pc","Ali's PC","u-ali","Ali",false,now-3*86400_000L,"100.64.0.7"),
      peer("my-old-laptop","My old laptop","u-me","Bidur",false,0,"100.64.0.4"));
-  assertSame("the list was rebuilt by an unchanged status",first,((android.view.ViewGroup)activity.findViewById(R.id.my_devices)).getChildAt(2));
+  assertSame("the list was rebuilt by an unchanged status",first,rowOf("My desktop"));
  }
  // States table: no other devices yet.
  @Test public void onlyThisPhoneOffersAddADevice()throws Exception{
@@ -380,7 +397,8 @@ public class MultiesFlowTest {
   assertTrue(visible(activity.findViewById(R.id.empty_text)));assertEquals("Only this phone so far.",text(R.id.empty_text));
   tap(R.id.add_device_button);
   Intent open=Shadows.shadowOf(activity).getNextStartedActivity();assertNotNull(open);assertEquals(Intent.ACTION_VIEW,open.getAction());
-  assertTrue(open.getDataString(),open.getDataString().endsWith("/mnet/devices"));
+  // The Devices page of the Multies app shell (/app/devices), not the old approvals page.
+  assertTrue(open.getDataString(),open.getDataString().endsWith("/app/devices"));assertFalse(open.getDataString().contains("/mnet/devices"));
  }
  @Test public void searchAppearsAboveEightDevices()throws Exception{
   multiesHome();
@@ -393,11 +411,6 @@ public class MultiesFlowTest {
   ((EditText)activity.findViewById(R.id.device_search)).setText("person 3");idle();
   assertEquals(java.util.Arrays.asList("Team","Person 3","PC 3|Online"),rows(R.id.team_devices));
  }
- private android.view.View rowOf(String label){
-  for(int id:new int[]{R.id.my_devices,R.id.team_devices}){android.view.ViewGroup g=activity.findViewById(id);
-   for(int i=0;i<g.getChildCount();i++)if(rowText(g.getChildAt(i)).startsWith(label+"|"))return g.getChildAt(i);}
-  return null;
- }
  private android.app.Dialog sheet()throws Exception{return (android.app.Dialog)field("sheet");}
  @Test public void aDeviceOpensASheetWithViewScreenCopyAddressAndDetails()throws Exception{
   multiesHome();
@@ -406,8 +419,8 @@ public class MultiesFlowTest {
   assertTrue(String.valueOf(row.getContentDescription()),String.valueOf(row.getContentDescription()).startsWith("Sam's laptop, Sam, online"));
   row.performClick();idle();
   android.app.Dialog sheet=sheet();assertTrue(sheet.isShowing());
-  Button view=sheet.findViewById(R.id.sheet_view_button),copy=sheet.findViewById(R.id.sheet_copy_button),details=sheet.findViewById(R.id.sheet_details_button);
-  assertEquals("View screen",view.getText().toString());assertEquals("Copy address",copy.getText().toString());assertEquals("Details",details.getText().toString());
+  Button view=sheet.findViewById(R.id.sheet_view_button);android.view.View copy=sheet.findViewById(R.id.sheet_copy_button),details=sheet.findViewById(R.id.sheet_details_button);
+  assertEquals("View screen",view.getText().toString());assertEquals("Copy address",rowText(copy));assertEquals("Details",rowText(details));
   assertTrue(view.isEnabled());
   copy.performClick();idle();
   ClipboardManager clipboard=(ClipboardManager)activity.getSystemService(Context.CLIPBOARD_SERVICE);
@@ -421,6 +434,7 @@ public class MultiesFlowTest {
   // An offline device cannot be viewed, and still shows its details.
   rowOf("Ali's PC").performClick();idle();
   assertFalse(((Button)sheet().findViewById(R.id.sheet_view_button)).isEnabled());
+  assertTrue(rowText(rowOf("Ali's PC")).contains("Ali's PC"));
   sheet().findViewById(R.id.sheet_details_button).performClick();idle();
   String said=message(latestDialog());assertTrue(said,said.contains("Mnet address: 100.64.0.7"));assertTrue(said.contains("Owner: Ali"));
  }
@@ -464,7 +478,7 @@ public class MultiesFlowTest {
  }
  @Test public void tappingTheConnectionLineOffersToSwitchWorkspace()throws Exception{
   multiesHome();up();
-  ((android.view.View)activity.findViewById(R.id.status_title).getParent().getParent()).performClick();idle();
+  ((android.view.View)activity.findViewById(R.id.status_title).getParent()).performClick();idle();
   android.app.AlertDialog asked=latestDialog();
   assertEquals("Switch workspace?",title(asked));
   assertEquals("This phone will leave Fintex. You can then choose another workspace in Multies.",message(asked));
@@ -497,7 +511,7 @@ public class MultiesFlowTest {
   java.util.List<Runnable> held=new java.util.ArrayList<>();
   MultiesClient.worker=held::add;
   tap(R.id.continue_multies_button);
-  assertEquals("Connecting…",text(R.id.welcome_note));assertFalse(button(R.id.continue_multies_button).isEnabled());
+  assertEquals("Connecting…",text(R.id.welcome_busy));assertFalse(button(R.id.continue_multies_button).isEnabled());
   MultiesClient.worker=Runnable::run;for(Runnable r:held)r.run();idle();
   assertNotNull(Shadows.shadowOf(activity).getNextStartedActivity());
  }

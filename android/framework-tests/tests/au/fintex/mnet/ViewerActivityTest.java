@@ -63,11 +63,12 @@ public class ViewerActivityTest {
    android.content.res.Configuration landscape=new android.content.res.Configuration(activity.getResources().getConfiguration());
    landscape.orientation=android.content.res.Configuration.ORIENTATION_LANDSCAPE;landscape.screenWidthDp=740;landscape.screenHeightDp=360;
    activity.onConfigurationChanged(landscape);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
-   assertEquals("picture kept its portrait height in a 360dp-high window",AppUi.dp(activity,200),picture.getLayoutParams().height);
+   // The picture fills the window under the slim bar: 150dp of the height is the bar and the line under it.
+   assertEquals("picture kept its portrait height in a 360dp-high window",AppUi.dp(activity,210),picture.getLayoutParams().height);
    android.content.res.Configuration tall=new android.content.res.Configuration(landscape);
    tall.orientation=android.content.res.Configuration.ORIENTATION_PORTRAIT;tall.screenWidthDp=360;tall.screenHeightDp=800;
    activity.onConfigurationChanged(tall);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
-   assertEquals(AppUi.dp(activity,416),picture.getLayoutParams().height);
+   assertEquals(AppUi.dp(activity,650),picture.getLayoutParams().height);
    assertSame("session must survive the change",viewer,gate.current());assertFalse(viewer.closed);
   } finally {controller.pause().stop().destroy();MnetVpnService.node=null;}
  }
@@ -126,12 +127,13 @@ public class ViewerActivityTest {
    ImageView screen=(ImageView)field(activity,"screen");android.graphics.Rect bounds=new android.graphics.Rect();screen.getDrawingRect(bounds);root.offsetDescendantRectToMyCoords(screen,bounds);
    // Branding can move the picture below the fold. Scroll the real nested
    // viewport to its center before dispatching a user tap, never tap a footer.
-   android.widget.ScrollView viewport=(android.widget.ScrollView)root.getChildAt(0);
+   // The slim bar sits above the scrolling page; the page is the shell's ScrollView.
+   android.widget.ScrollView viewport=null;for(int i=0;i<root.getChildCount();i++)if(root.getChildAt(i) instanceof android.widget.ScrollView)viewport=(android.widget.ScrollView)root.getChildAt(i);
    viewport.scrollBy(0,Math.max(0,Math.round(bounds.exactCenterY()-viewport.getHeight()/2f)));
    Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
    screen.getDrawingRect(bounds);root.offsetDescendantRectToMyCoords(screen,bounds);
    float x=bounds.exactCenterX(),y=bounds.exactCenterY();
-   assertTrue("remote tap target must be visible inside scroll viewport",y>0&&y<viewport.getHeight());
+   assertTrue("remote tap target must be visible inside scroll viewport",y>viewport.getTop()&&y<viewport.getBottom());
    int beforeScroll=viewport.getScrollY();
    long now=android.os.SystemClock.uptimeMillis();
    for(int action:new int[]{MotionEvent.ACTION_DOWN,MotionEvent.ACTION_UP}){MotionEvent event=MotionEvent.obtain(now,now+10,action,x,y,0);root.dispatchTouchEvent(event);event.recycle();}

@@ -79,8 +79,8 @@ public class ViewerRequestTest {
   assertEquals("End",end.getText().toString());assertEquals("End viewing",String.valueOf(end.getContentDescription()));
   java.lang.reflect.Method apply=ViewerActivity.class.getDeclaredMethod("applyControl",String.class);apply.setAccessible(true);
   apply.invoke(activity,"available");assertEquals("Ask for control",ask.getText().toString());assertTrue(ask.isEnabled());
-  assertSame("End and Ask for control share one bar",end.getParent().getParent(),ask.getParent().getParent());
-  TextView quality=(TextView)field(activity,"quality");assertSame(end.getParent().getParent(),quality.getParent());
+  assertSame("End and Ask for control share one bar",end.getParent(),ask.getParent());
+  TextView quality=(TextView)field(activity,"quality");assertSame("the picture's quality sits in the same bar",end.getParent(),quality.getParent().getParent());
   // Frames arriving steadily read Good; a stall reads Slow.
   android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(40,30,android.graphics.Bitmap.Config.ARGB_8888);
   java.io.ByteArrayOutputStream jpeg=new java.io.ByteArrayOutputStream();bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG,80,jpeg);

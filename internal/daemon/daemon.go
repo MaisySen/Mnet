@@ -104,6 +104,14 @@ type Daemon struct {
 	// while it cannot check Multies (contract L.7). Not a removal: the device
 	// keeps its credential and asks again. Protected by mu.
 	paused bool
+	// stale: a workspace map ran out (valid_for_s) with no newer one, and
+	// its peers were dropped until the next map. Protected by mu.
+	stale bool
+	// mapReceived and mapValid: when this run last had a map from control,
+	// and how long that map may be used without a newer one (zero: for
+	// ever). Protected by applyMu.
+	mapReceived mapReceipt
+	mapValid    time.Duration
 
 	mapChanged  chan struct{} // wake local authorization-expiry guard
 	lastMap     *netmap.Map
@@ -347,6 +355,7 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 	d.mu.Lock()
 	d.lastMap = m
 	d.mu.Unlock()
+	d.noteMap(m)
 	if d.cfg.ManagedIface {
 		if err := ifacectl.Configure(d.actualInterfaceName(), m.Self.IPv4, MTU); err != nil {
 			d.stopDevice()
@@ -646,7 +655,9 @@ func (d *Daemon) joinLocked(ctx context.Context, authKey string) error {
 			return ctx.Err()
 		}
 		pause = approvalPoll
-		st, err := (&controlclient.Client{Base: d.state.Server}).JoinStatus(ctx, resp.NodeID, resp.NodeToken)
+		// An invite-joined device may meet a control server from before the
+		// header form; that one is asked once more the old way.
+		st, err := (&controlclient.Client{Base: d.state.Server}).InviteJoinStatus(ctx, resp.NodeID, resp.NodeToken)
 		if errors.Is(err, controlclient.ErrUnauthorized) {
 			// Deny deletes the pending request: its link is dead and no later
 			// poll can succeed. Transient failures below keep waiting.
