@@ -670,6 +670,10 @@ func (s *Store) Touch(nodeID string) {
 	}
 }
 
+// WorkspaceMapValidFor is how long, in seconds, a device in a Multies
+// workspace network may rely on its map without a newer one.
+const WorkspaceMapValidFor = 86400
+
 // DefaultKeyExpiry is how long a node key stays valid after the first
 // join. Admins re-enable an expired node by rejoining it, which issues a
 // fresh expiry.
@@ -976,6 +980,12 @@ func (s *Store) Map(nodeID string) (*netmap.Map, error) {
 		return nil, ErrNotFound
 	}
 	m := &netmap.Map{Version: s.version, Network: cloneNetwork(network), Self: cloneNode(self), Generated: time.Now().UTC(), WorkspaceName: network.WorkspaceName}
+	if network.WorkspaceID != "" {
+		// A device that has had no newer map for this long drops its peers
+		// until it gets one: Multies' decisions reach it at most this late
+		// even when it cannot hear about a removal.
+		m.ValidForS = WorkspaceMapValidFor
+	}
 	// Snapshot only while holding the lock. ACL evaluation, sorting and
 	// subsequent HTTP encoding work on owned values outside the store lock.
 	// The device's own record keeps what it advertises. Every record used

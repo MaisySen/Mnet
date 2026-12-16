@@ -379,7 +379,13 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleJoinStatus(w http.ResponseWriter, r *http.Request) {
-	st, err := s.store.JoinStatus(r.URL.Query().Get("node_id"), r.URL.Query().Get("token"))
+	// The credential comes in the headers the map route uses; the query
+	// form is still read for older apps, only when the headers are absent.
+	id, tok := r.Header.Get("X-Node-ID"), r.Header.Get("X-Node-Token")
+	if id == "" && tok == "" {
+		id, tok = r.URL.Query().Get("node_id"), r.URL.Query().Get("token")
+	}
+	st, err := s.store.JoinStatus(id, tok)
 	if err != nil {
 		writeErr(w, http.StatusUnauthorized, "unknown node or token")
 		return
