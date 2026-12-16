@@ -1,4 +1,4 @@
-import Mnet
+@preconcurrency import Mnet
 import SwiftUI
 import UIKit
 

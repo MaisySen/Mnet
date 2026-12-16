@@ -53,6 +53,7 @@ jobs:
     timeout-minutes: 60
     env:
       MNET_BUILD_NUMBER: ${{ inputs.build_number }}
+      MNET_PROJECT: ios/Mnet.xcodeproj # generated below
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -89,7 +90,7 @@ jobs:
 
       - name: Pictures of the pages in a simulator
         run: |
-          xcodebuild -project ios/Mnet.xcodeproj -scheme Mnet -configuration Debug -sdk iphonesimulator \
+          xcodebuild -project "$MNET_PROJECT" -scheme Mnet -configuration Debug -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath build/sim ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build | tail -40
           device=$(xcrun simctl list devices available -j | python3 -c "
           import json, sys
@@ -116,7 +117,7 @@ jobs:
       - name: Archive without an identity
         run: |
           xcodebuild -version
-          xcodebuild -project ios/Mnet.xcodeproj -scheme Mnet -configuration Release \
+          xcodebuild -project "$MNET_PROJECT" -scheme Mnet -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath build/Mnet.xcarchive archive \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= | tail -60

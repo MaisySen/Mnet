@@ -1,5 +1,5 @@
 import AuthenticationServices
-import Mnet
+@preconcurrency import Mnet
 import Network
 import NetworkExtension
 import SwiftUI
