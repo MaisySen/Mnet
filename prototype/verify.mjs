@@ -171,14 +171,46 @@ const PAGE_CHECK = entry => `(() => {
   return problems;
 })()`;
 
-const widths = [[320, 640, 2], [390, 844, 2], [1280, 900, 1]];
-const extraWidths = [[360, 800, 2], [412, 915, 2]];
-let checked = 0, flows = 0;
-const shots = [], failures = [];
+const DRAWER_CHECK = `(() => {
+  const d = document.getElementById('review');
+  const problems = [];
+  if (!d.open) return ['the drawer is not open'];
+  const describe = el => el.tagName.toLowerCase() + ' "' + (el.textContent || '').trim().slice(0, 24) + '"';
+  const box = d.getBoundingClientRect();
+  if (box.left < -1 || box.right > innerWidth + 1 || box.top < -1) problems.push('drawer is off screen');
+  if (d.scrollWidth > d.clientWidth + 1) problems.push('drawer scrolls sideways');
+  for (const el of d.querySelectorAll('*')) {
+    if ((el.closest('svg') && el.tagName.toLowerCase() !== 'svg') || !el.checkVisibility()) continue;
+    const b = el.getBoundingClientRect();
+    if (b.width && b.height && (b.left < box.left - 1 || b.right > box.right + 1)) { problems.push('sticks out of the drawer: ' + describe(el)); break; }
+  }
+  for (const el of d.querySelectorAll('button')) {
+    if (!el.checkVisibility()) continue;
+    const b = el.getBoundingClientRect();
+    if (b.height < 47.5 || b.width < 47.5) problems.push('small drawer control ' + Math.round(b.width) + 'x' + Math.round(b.height) + ': ' + describe(el));
+  }
+  return problems;
+})()`;
 
-async function load(url, width, height, scale, theme) {
+const widths = [[320, 640, 2], [390, 844, 2], [1280, 900, 1]];
+const extraWidths = [[360, 800, 2], [412, 915, 2], [1024, 768, 1], [1366, 768, 1]];
+const shotWidths = new Set([320, 390, 1024, 1280, 1366]);
+let checked = 0, flows = 0, drawers = 0;
+const shots = [], failures = [];
+const started = Date.now();
+
+async function shoot(name, height) {
+  if (!SHOTS) return;
+  if (height) await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: height - 1 });
+  await settle();
+  const { data } = await send('Page.captureScreenshot', { format: 'png' });
+  await writeFile(join(SHOTS, name), Buffer.from(data, 'base64'));
+  shots.push(name);
+}
+
+async function load(url, width, height, scale, theme, motion = 'reduce') {
   await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: scale, mobile: width < 720 });
-  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }, { name: 'prefers-color-scheme', value: theme }] });
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: motion }, { name: 'prefers-color-scheme', value: theme }] });
   await send('Page.navigate', { url });
   for (let n = 0; n < 100; n++) { if (await evaluate('!!(window.mnetPrototype && document.querySelector("#phone-bidur-s23 .screen"))').catch(() => false)) return; await sleep(50); }
   throw Error('prototype did not start at ' + url);
@@ -188,38 +220,51 @@ async function matrix(target, base) {
   for (const theme of ['light', 'dark']) {
     for (const [width, height, scale] of [...widths, ...(theme === 'light' ? extraWidths : [])]) {
       await load(`${base}?timers=0&theme=${theme}`, width, height, scale, theme);
+      // The same jump the drawer's buttons call; the drawer itself is checked below.
       for (const entry of CATALOG) {
         if (ONLY && !ONLY.has(entry.id)) continue;
-        await jumpTo(entry.id);
+        await evaluate(`window.mnetPrototype.jump(${JSON.stringify(entry.id)})`);
         await settle();
         const problems = await evaluate(PAGE_CHECK(entry));
         for (const p of problems) failures.push(`${target} ${width}px ${theme} ${entry.id}: ${p}`);
-        if (SHOTS && target === 'source' && widths.some(w => w[0] === width)) {
-          await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: height - 1 });
-          await settle();
-          const { data } = await send('Page.captureScreenshot', { format: 'png' });
-          const name = `${entry.id}-${width}-${theme}.png`;
-          await writeFile(join(SHOTS, name), Buffer.from(data, 'base64'));
-          shots.push(name);
-        }
+        if (target === 'source' && shotWidths.has(width)) await shoot(`${entry.id}-${width}-${theme}.png`, height);
         checked++;
       }
-      // Keyboard: Escape closes a sheet and focus lands inside it when it opens.
-      if (!ONLY) {
-        await jumpTo('home');
-        await tap('[data-surface="bidur-s23"] [data-focus-id="dev-sam-phone"]');
-        assert.equal(await evaluate('document.activeElement.closest(".sheet")!==null'), true, `${target} ${width}px: focus did not move into the device sheet`);
-        await key('Escape');
-        assert.equal(await view('bidur-s23'), 'home', `${target} ${width}px: Escape did not close the sheet`);
+      if (ONLY) continue;
+      // The drawer: open it with the review button, check it, jump through it.
+      await openDrawer();
+      await settle();
+      for (const p of await evaluate(DRAWER_CHECK)) failures.push(`${target} ${width}px ${theme} drawer: ${p}`);
+      if (target === 'source' && shotWidths.has(width)) await shoot(`drawer-${width}-${theme}.png`);
+      await tap('#review-close');
+      for (const id of ['viewing', 'multies-add']) {
+        await jumpTo(id);
+        await settle();
+        const entry = CATALOG.find(c => c.id === id);
+        for (const p of await evaluate(PAGE_CHECK(entry))) failures.push(`${target} ${width}px ${theme} ${id} through the drawer: ${p}`);
       }
+      drawers++;
+      if (width >= 720) {
+        await tap('#sample-tag');
+        const note = await evaluate(`(() => { const n = document.getElementById('sample-note'); const r = n.getBoundingClientRect(); return !n.hidden && r.left >= 0 && r.right <= innerWidth && n.textContent; })()`);
+        if (note !== 'Sample data only. No sign-in, VPN or remote-control action is real.') failures.push(`${target} ${width}px ${theme}: the Sample data note does not open on screen`);
+        if (target === 'source' && shotWidths.has(width)) await shoot(`sample-note-${width}-${theme}.png`);
+        await tap('#sample-tag');
+      }
+      // Keyboard: focus lands in a sheet when it opens and Escape closes it.
+      await jumpTo('home');
+      await tap('[data-surface="bidur-s23"] [data-focus-id="dev-sam-phone"]');
+      if (!await evaluate('document.activeElement.closest(".sheet")!==null')) failures.push(`${target} ${width}px ${theme}: focus did not move into the device sheet`);
+      await key('Escape');
+      if (await view('bidur-s23') !== 'home') failures.push(`${target} ${width}px ${theme}: Escape did not close the sheet`);
     }
   }
 }
 
 // Natural taps through the main journeys, the way a reviewer would.
-async function journeys(target, base, width, height, scale) {
+async function journeys(target, base, width, height, scale, motion = 'reduce') {
   const wide = width >= 720;
-  await load(`${base}?timers=0&theme=light`, width, height, scale, 'light');
+  await load(`${base}?timers=0&theme=light`, width, height, scale, 'light', motion);
   const B = '[data-surface="bidur-s23"]', S = '[data-surface="sam-phone"]', M = '[data-surface="multies"]';
   const onSam = async fn => { if (!wide) await show('sam-phone'); await fn(); if (!wide) await show('bidur-s23'); };
   // Path A: Continue with Multies, Allow, Continue, OK.
@@ -260,6 +305,66 @@ async function journeys(target, base, width, height, scale) {
   flows++;
 }
 
+// Full motion: sheets slide in and out and the page keeps up with quick taps.
+async function motionPass(target, base) {
+  for (const [w, h, sc] of [[390, 844, 2], [1280, 900, 1]]) {
+    await journeys(target, base, w, h, sc, 'no-preference');
+    await jumpTo('home');
+    const B = '[data-surface="bidur-s23"]';
+    await tap(`${B} [data-focus-id="dev-sam-phone"]`);
+    if (SHOTS && target === 'source') {
+      // Taken straight after the tap, while the sheet is still sliding in.
+      const { data } = await send('Page.captureScreenshot', { format: 'png' });
+      await writeFile(join(SHOTS, `motion-sheet-opening-${w}.png`), Buffer.from(data, 'base64'));
+      shots.push(`motion-sheet-opening-${w}.png`);
+    }
+    await key('Escape');
+    const reopen = await evaluate(`(() => { const b = document.querySelector('${B} [data-focus-id="dev-sam-phone"]'); b.click(); return document.querySelectorAll('${B} .layer:not(.is-leaving) .sheet').length; })()`);
+    assert.equal(reopen, 1, `${target} ${w}px: reopening a closing sheet did not leave exactly one live sheet`);
+    await tap(`${B} .layer:not(.is-leaving) [data-action="DETAILS"]`);
+    assert.equal(await view('bidur-s23'), 'details', `${target} ${w}px: the reopened sheet does not respond`);
+    await sleep(500);
+    assert.equal(await evaluate('document.querySelectorAll(".is-leaving").length'), 0, `${target} ${w}px: closing layers were left behind`);
+    if (target === 'source') { await jumpTo('device-sheet'); await shoot(`motion-sheet-${w}.png`, h); await jumpTo('viewing'); await shoot(`motion-viewing-${w}.png`, h); }
+  }
+}
+
+// Touch: a finger drags the review button without breaking the next tap, and pulls Home down to refresh.
+async function touchPass(target, base) {
+  await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+  await load(`${base}?timers=0&theme=light`, 390, 844, 2, 'light');
+  const touch = (type, x, y) => send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+  // A finger tap's click follows touchend after a short gesture delay.
+  const until = async (expr, ms = 1500) => { for (let t = 0; t < ms; t += 50) { if (await evaluate(expr)) return true; await sleep(50); } return evaluate(expr); };
+  const centre = sel => evaluate(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  await evaluate('window.mnetPrototype.jump("home")');
+  await settle();
+  let p = await centre('#review-open');
+  await touch('touchStart', p.x, p.y);
+  for (let dy = 10; dy <= 160; dy += 10) await touch('touchMove', p.x, p.y - dy);
+  await touch('touchEnd');
+  await settle();
+  assert.equal(await evaluate('document.getElementById("review").open'), false, `${target}: dragging the review button opened the drawer`);
+  const moved = await centre('#review-open');
+  assert.ok(moved.y < p.y - 100, `${target}: the review button did not follow the finger`);
+  // Chrome swallows a tap that lands within a few frames of a drag ending; a person is never that quick.
+  await sleep(400);
+  await touch('touchStart', moved.x, moved.y); await touch('touchEnd');
+  assert.equal(await until('document.getElementById("review").open'), true, `${target}: a tap after a drag did not open the drawer`);
+  await evaluate('document.getElementById("review").close()');
+  // Pull to refresh with a finger, from the top of the list.
+  p = await centre('[data-surface="bidur-s23"] .section');
+  await touch('touchStart', p.x, p.y);
+  for (let dy = 15; dy <= 240; dy += 15) await touch('touchMove', p.x, p.y + dy);
+  await touch('touchEnd');
+  assert.equal(await until('!!document.querySelector("#phone-bidur-s23 .ptr.is-on")'), true, `${target}: pulling Home down did not refresh`);
+  // A finger tap opens a device sheet.
+  p = await centre('[data-surface="bidur-s23"] [data-focus-id="dev-sam-phone"]');
+  await touch('touchStart', p.x, p.y); await touch('touchEnd');
+  assert.equal(await until('document.getElementById("phone-bidur-s23").dataset.view === "sheet-device"'), true, `${target}: a finger tap did not open the device sheet`);
+  await send('Emulation.setTouchEmulationEnabled', { enabled: false });
+}
+
 try {
   let target;
   for (let n = 0; n < 50; n++) { const { targetInfos } = await send('Target.getTargets', {}, undefined); target = targetInfos.find(t => t.type === 'page'); if (target) break; await sleep(100); }
@@ -267,10 +372,18 @@ try {
   session = (await send('Target.attachToTarget', { targetId: target.targetId, flatten: true }, undefined)).sessionId;
   for (const domain of ['Page', 'Runtime', 'Log', 'Network']) await send(`${domain}.enable`);
   if (SHOTS) await mkdir(SHOTS, { recursive: true });
-  for (const [name, base] of [['source', `${origin}/`], ['single-file', fileUrl]]) {
+  for (const [name, base, allowed] of [['source', `${origin}/`, u => u.startsWith(origin + '/')], ['single-file', fileUrl, u => u === fileUrl || u.startsWith(fileUrl + '?')]]) {
+    requests.length = 0;
     await matrix(name, base);
     assert.deepEqual(failures, [], `${failures.length} screen check failures`);
-    if (!ONLY) for (const [w, h, sc] of [[390, 844, 2], [1280, 900, 1]]) await journeys(name, base, w, h, sc);
+    if (!ONLY) {
+      for (const [w, h, sc] of [[390, 844, 2], [1280, 900, 1]]) await journeys(name, base, w, h, sc);
+      await motionPass(name, base);
+      await touchPass(name, base);
+    }
+    // Each phase may only load its own files: loopback for the source, the file itself for the single file.
+    const outside = requests.filter(u => !allowed(u) && !u.startsWith('data:') && u !== 'about:blank');
+    assert.deepEqual(outside, [], `${name}: requests outside the prototype`);
   }
   // With the clock running, a person who is not on screen answers by themselves.
   if (!ONLY) {
@@ -282,9 +395,8 @@ try {
     assert.equal(live, true, 'Sam did not answer by himself when off screen');
   }
   assert.deepEqual(errors, [], 'browser errors or policy violations');
-  const outside = requests.filter(u => !u.startsWith(origin + '/') && u !== fileUrl && !u.startsWith(fileUrl + '?') && !u.startsWith('data:') && u !== 'about:blank');
-  assert.deepEqual(outside, [], 'requests outside the prototype');
-  console.log(`PASS: ${checked} screen checks (${CATALOG.length} screens and states; 320, 390 and 1280 px in light and dark, 360 and 412 px in light; source and single file), ${flows} tapped journeys, no sideways overflow, 48 px controls, a visible heading on every screen, headings in order, no network words on main screens, no browser errors, no outside requests.${shots.length ? ` ${shots.length} screenshots written.` : ''}`);
+  console.log(`PASS in ${Math.round((Date.now() - started) / 1000)} s: ${checked} screen checks (${CATALOG.length} screens and states at 320, 390 and 1280 px in light and dark and at 360, 412, 1024 and 1366 px in light, on the source and the single file), ${drawers} drawer checks, ${flows} tapped journeys (half with full motion), touch drag, tap and pull to refresh, no sideways overflow, 48 px controls, a visible heading on every screen, headings in order, no network words on main screens, no browser errors, no outside requests.${shots.length ? ` ${shots.length} screenshots written.` : ''}`);
+
 } finally {
   try { await Promise.race([send('Browser.close', {}, undefined), sleep(2000)]); } catch {}
   try { if (WIN) chrome.kill(); else process.kill(-chrome.pid, 'SIGKILL'); } catch {}

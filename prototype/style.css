@@ -629,7 +629,8 @@ button.row:hover { background: var(--hover); }
 .dsec { padding: 10px 20px; }
 .dsec h3 { margin: 6px 0 8px; font: 600 13px/1.3 var(--font); color: var(--label-2); }
 .dsec h4 { margin: 16px 0 6px; font: 600 12px/1.2 var(--font); letter-spacing: 0.04em; text-transform: uppercase; color: var(--label-3); }
-.dsec .seg-btn { padding: 0 10px; font-size: 13px; }
+.dsec .seg { flex-wrap: wrap; }
+.dsec .seg-btn { padding: 4px 10px; font-size: 13px; white-space: normal; }
 .dlist { display: flex; flex-direction: column; gap: 6px; }
 .dlist.jumps { display: grid; grid-template-columns: 1fr 1fr; }
 .dbtn { min-height: 48px; padding: 8px 12px; border: 0; border-radius: var(--w-control); background: var(--fill); color: var(--label); font: 500 14px/1.25 var(--font); text-align: left; }

@@ -66,6 +66,8 @@ test('the wording matches the plan word for word', () => {
   assert.deepEqual([COPY.viewer.end, COPY.viewer.control, COPY.viewer.good, COPY.viewer.slow], ['End', 'Ask for control', 'Good', 'Slow']);
   assert.deepEqual([COPY.host.decline, COPY.host.allow, COPY.host.viewing('Bidur'), COPY.host.stop], ['Decline', 'Allow', 'Bidur is viewing', 'Stop']);
   assert.deepEqual([COPY.pathB.add, COPY.pathB.open, COPY.pathB.confirm('Fintex')], ['Add a device', 'Open in Mnet', 'Add this phone to Fintex?']);
+  assert.deepEqual(Object.values(COPY.settings), ['Device name', 'Workspace', 'Notifications', 'Advanced', 'Privacy and support', 'Sign out']);
+  assert.deepEqual(Object.values(COPY.advanced), ['Invite link', 'Manual setup', 'Technical details']);
 });
 
 test('no em dash anywhere in the prototype', () => {

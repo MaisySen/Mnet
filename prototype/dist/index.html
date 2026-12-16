@@ -641,7 +641,8 @@ button.row:hover { background: var(--hover); }
 .dsec { padding: 10px 20px; }
 .dsec h3 { margin: 6px 0 8px; font: 600 13px/1.3 var(--font); color: var(--label-2); }
 .dsec h4 { margin: 16px 0 6px; font: 600 12px/1.2 var(--font); letter-spacing: 0.04em; text-transform: uppercase; color: var(--label-3); }
-.dsec .seg-btn { padding: 0 10px; font-size: 13px; }
+.dsec .seg { flex-wrap: wrap; }
+.dsec .seg-btn { padding: 4px 10px; font-size: 13px; white-space: normal; }
 .dlist { display: flex; flex-direction: column; gap: 6px; }
 .dlist.jumps { display: grid; grid-template-columns: 1fr 1fr; }
 .dbtn { min-height: 48px; padding: 8px 12px; border: 0; border-radius: var(--w-control); background: var(--fill); color: var(--label); font: 500 14px/1.25 var(--font); text-align: left; }
@@ -798,8 +799,8 @@ const COPY = Object.freeze({
   asking: name => `Asking ${name}…`,
   viewer: { end: 'End', control: 'Ask for control', good: 'Good', slow: 'Slow', cancel: 'Cancel' },
   host: { decline: 'Decline', allow: 'Allow', viewing: name => `${name} is viewing`, stop: 'Stop' },
-  settings: ['Device name', 'Workspace', 'Notifications', 'Advanced', 'Privacy and support', 'Sign out'],
-  advanced: ['Invite link', 'Manual setup', 'Technical details'],
+  settings: { name: 'Device name', workspace: 'Workspace', notifications: 'Notifications', advanced: 'Advanced', support: 'Privacy and support', signOut: 'Sign out' },
+  advanced: { invite: 'Invite link', manual: 'Manual setup', technical: 'Technical details' },
   pathB: { add: 'Add a device', open: 'Open in Mnet', confirm: ws => `Add this phone to ${ws}?` },
   states: {
     offline: { text: () => "You're offline. Mnet will reconnect by itself.", button: null },
@@ -1769,31 +1770,31 @@ function settingsScreen(w, id) {
   const d = device(w, id);
   return `<div class="screen" data-key="settings">${appBar(id, 'Settings')}<div class="content">`
     + `<h3 class="section">This phone</h3><div class="card">`
-    + row({ icon: 'phone', title: 'Device name', sub: esc(d ? d.name : p.suggested), action: 'RENAME_OPEN', focus: 'rename' })
-    + row({ icon: 'people', title: 'Workspace', sub: esc(workspace(p.ws).name), action: 'OPEN_WORKSPACES', focus: 'ws' })
+    + row({ icon: 'phone', title: COPY.settings.name, sub: esc(d ? d.name : p.suggested), action: 'RENAME_OPEN', focus: 'rename' })
+    + row({ icon: 'people', title: COPY.settings.workspace, sub: esc(workspace(p.ws).name), action: 'OPEN_WORKSPACES', focus: 'ws' })
     + `</div><h3 class="section">Mnet</h3><div class="card">`
     + row({ icon: 'power', title: 'Mnet', sub: p.on ? 'On. Reconnects by itself.' : "Off. Your team can't reach this phone.", action: 'TOGGLE_ON', sw: p.on, focus: 'toggle-on' })
-    + row({ icon: 'bell', title: 'Notifications', sub: 'Screen requests and shares', action: 'TOGGLE_NOTIF', sw: p.notif === 'allowed', focus: 'toggle-notif' })
+    + row({ icon: 'bell', title: COPY.settings.notifications, sub: 'Screen requests and shares', action: 'TOGGLE_NOTIF', sw: p.notif === 'allowed', focus: 'toggle-notif' })
     + `</div><div class="card gap">`
-    + row({ icon: 'sliders', title: 'Advanced', sub: 'Invite link, manual setup, technical details', action: 'ADVANCED', focus: 'advanced', wrap: true })
-    + row({ icon: 'shield', title: 'Privacy and support', action: 'SUPPORT', focus: 'support' })
+    + row({ icon: 'sliders', title: COPY.settings.advanced, sub: 'Invite link, manual setup, technical details', action: 'ADVANCED', focus: 'advanced', wrap: true })
+    + row({ icon: 'shield', title: COPY.settings.support, action: 'SUPPORT', focus: 'support' })
     + `</div><div class="card gap">`
-    + row({ icon: 'signout', title: 'Sign out', action: 'SIGN_OUT_ASK', chevron: false, cls: 'row-danger', focus: 'signout' })
+    + row({ icon: 'signout', title: COPY.settings.signOut, action: 'SIGN_OUT_ASK', chevron: false, cls: 'row-danger', focus: 'signout' })
     + `</div><p class="footnote">Mnet 0.9.0 (17)</p></div></div>`;
 }
 
 function advancedScreen(id) {
-  return `<div class="screen" data-key="advanced">${appBar(id, 'Advanced')}<div class="content">`
+  return `<div class="screen" data-key="advanced">${appBar(id, COPY.settings.advanced)}<div class="content">`
     + `<p class="lead small">Only needed if an admin asks you to.</p><div class="card">`
-    + row({ icon: 'link', title: 'Invite link', sub: 'Join with a link from an admin', wrap: true, action: 'INVITE', focus: 'adv-invite' })
-    + row({ icon: 'pencil', title: 'Manual setup', sub: 'Server, network and join key', wrap: true, action: 'MANUAL', focus: 'adv-manual' })
-    + row({ icon: 'info', title: 'Technical details', sub: 'Address, key and connection', wrap: true, action: 'TECH', focus: 'adv-tech' })
+    + row({ icon: 'link', title: COPY.advanced.invite, sub: 'Join with a link from an admin', wrap: true, action: 'INVITE', focus: 'adv-invite' })
+    + row({ icon: 'pencil', title: COPY.advanced.manual, sub: 'Server, network and join key', wrap: true, action: 'MANUAL', focus: 'adv-manual' })
+    + row({ icon: 'info', title: COPY.advanced.technical, sub: 'Address, key and connection', wrap: true, action: 'TECH', focus: 'adv-tech' })
     + `</div></div></div>`;
 }
 
 function manualScreen(id) {
   const field = (label, name, ph) => `<label class="field"><span>${esc(label)}</span><input name="${name}" type="text" placeholder="${esc(ph)}" autocomplete="off" spellcheck="false"></label>`;
-  return `<div class="screen" data-key="manual">${appBar(id, 'Manual setup')}<div class="content" data-form>`
+  return `<div class="screen" data-key="manual">${appBar(id, COPY.advanced.manual)}<div class="content" data-form>`
     + `<p class="lead small">Use the details an admin gave you.</p>`
     + field('Server address', 'server', 'https://control.example') + field('Network', 'network', 'ws-team') + field('Join key', 'joinkey', 'Paste the key')
     + `</div><footer class="dock">${btn('Join', 'JOIN_MANUAL', { collect: true })}</footer></div>`;
@@ -1802,13 +1803,13 @@ function manualScreen(id) {
 function technicalScreen(w, id) {
   const d = info(w, id);
   const kv = list => list.map(([k, v]) => `<div class="kv"><span>${esc(k)}</span><span>${esc(v)}</span></div>`).join('');
-  return `<div class="screen" data-key="technical">${appBar(id, 'Technical details')}<div class="content">`
+  return `<div class="screen" data-key="technical">${appBar(id, COPY.advanced.technical)}<div class="content">`
     + `<div class="card mono">${kv([['Address', d.address], ['Network', 'ws-' + w.phones[id].ws], ['Server', 'control.example (sample)'], ['Device key', 'q3Zk…7fWg (sample)'], ['Connection', 'Direct'], ['Version', '0.9.0 (17)']])}</div>`
     + `<p class="footnote">These values are samples.</p></div></div>`;
 }
 
 function supportScreen(id) {
-  return `<div class="screen" data-key="support">${appBar(id, 'Privacy and support')}<div class="content"><div class="card">`
+  return `<div class="screen" data-key="support">${appBar(id, COPY.settings.support)}<div class="content"><div class="card">`
     + ['Privacy policy', 'Get help', 'Send feedback', 'Licences'].map(t => row({ icon: 'external', title: t, action: 'SUPPORT_LINK', chevron: false, focus: 'sup-' + t })).join('')
     + `</div></div></div>`;
 }
@@ -1958,7 +1959,7 @@ function inviteSheet(id) {
 
 function renameSheet(w, id) {
   const d = device(w, id);
-  return sheet('sheet-rename', 'Device name', `<div data-form><label class="field"><span>Name your team sees</span><input name="deviceName" type="text" value="${esc(d ? d.name : '')}" maxlength="40" autocomplete="off"></label><div class="pair">${btn('Cancel', 'CLOSE_SHEET', { kind: 'secondary' })}${btn('Save', 'RENAME', { collect: true })}</div></div>`, { phone: id });
+  return sheet('sheet-rename', COPY.settings.name, `<div data-form><label class="field"><span>Name your team sees</span><input name="deviceName" type="text" value="${esc(d ? d.name : '')}" maxlength="40" autocomplete="off"></label><div class="pair">${btn('Cancel', 'CLOSE_SHEET', { kind: 'secondary' })}${btn('Save', 'RENAME', { collect: true })}</div></div>`, { phone: id });
 }
 
 function signoutSheet(w, id) {
@@ -1976,7 +1977,7 @@ function addQrSheet(w, id, sh) {
   const state = codeState(w, sh.code);
   const body = state === 'live'
     ? `<p class="sheet-lead">Scan this code with the camera on your other device.</p><div class="qr-still">${qrSvg(sh.code, 'QR code for adding a device')}</div><p class="countdown">Works once. Expires in <span data-countdown="${sh.code}">${countdownText(sh.code)}</span></p>`
-    : `<p class="sheet-lead">${state === 'used' ? 'Done. Your other device was added.' : 'This code expired.'}</p>`;
+    : '<p class="sheet-lead">This code expired.</p>';
   return sheet('sheet-add-qr', COPY.pathB.add, body, { phone: id });
 }
 
@@ -2024,58 +2025,59 @@ function systemDialog(key, title, body, actions, o = {}) {
 }
 
 function layers(w, id, v) {
-  let html = '';
+  const out = [];
+  const add = h => { if (h) out.push(h); };
   const p = w.phones[id];
   const sh = v.sheet;
   if (sh) {
-    if (sh.type === 'device') html += deviceSheet(w, id, sh);
-    if (sh.type === 'workspaces') html += workspacesSheet(w, id);
-    if (sh.type === 'share') html += shareSheet(w, id);
-    if (sh.type === 'invite') html += inviteSheet(id);
-    if (sh.type === 'rename') html += renameSheet(w, id);
-    if (sh.type === 'signout') html += signoutSheet(w, id);
-    if (sh.type === 'add-qr') html += addQrSheet(w, id, sh);
+    if (sh.type === 'device') add(deviceSheet(w, id, sh));
+    if (sh.type === 'workspaces') add(workspacesSheet(w, id));
+    if (sh.type === 'share') add(shareSheet(w, id));
+    if (sh.type === 'invite') add(inviteSheet(id));
+    if (sh.type === 'rename') add(renameSheet(w, id));
+    if (sh.type === 'signout') add(signoutSheet(w, id));
+    if (sh.type === 'add-qr') add(addQrSheet(w, id, sh));
   }
-  if (v.browser) html += browserLayer(w, id);
+  if (v.browser) add(browserLayer(w, id));
   const s = v.session;
   if (v.overlay === 'incoming') {
     const viewer = info(w, s.viewer);
-    html += personOverlay(`incoming-${s.id}`, viewer.owner, `${nameOf(viewer.owner)} wants to see your screen`, `${viewer.name} · ${workspace(viewer.ws || p.ws).name}`, `${esc(nameOf(viewer.owner))} can see your screen but can't control it.`,
-      btn(COPY.host.decline, 'DECLINE_VIEW', { kind: 'secondary' }) + btn(COPY.host.allow, 'ALLOW_VIEW'));
+    add(personOverlay(`incoming-${s.id}`, viewer.owner, `${nameOf(viewer.owner)} wants to see your screen`, `${viewer.name} · ${workspace(viewer.ws || p.ws).name}`, `${esc(nameOf(viewer.owner))} can see your screen but can't control it.`,
+      btn(COPY.host.decline, 'DECLINE_VIEW', { kind: 'secondary' }) + btn(COPY.host.allow, 'ALLOW_VIEW')));
   }
   if (v.overlay === 'offer') {
     const host = info(w, s.host);
-    html += personOverlay(`offer-${s.id}`, host.owner, `${nameOf(host.owner)} wants to show you their screen`, `${host.name} · ${workspace(host.ws || p.ws).name}`, '',
-      btn('Not now', 'NOT_NOW', { kind: 'secondary' }) + btn('Watch', 'WATCH'));
+    add(personOverlay(`offer-${s.id}`, host.owner, `${nameOf(host.owner)} wants to show you their screen`, `${host.name} · ${workspace(host.ws || p.ws).name}`, '',
+      btn('Not now', 'NOT_NOW', { kind: 'secondary' }) + btn('Watch', 'WATCH')));
   }
   if (v.overlay === 'control') {
     const viewer = info(w, s.viewer);
     const who = nameOf(viewer.owner);
-    html += `<div class="layer" data-key="control-${s.id}" data-exit><div class="scrim"></div><div class="sheet" role="alertdialog" aria-modal="true" aria-labelledby="${id}-ctl-h">`
+    add(`<div class="layer" data-key="control-${s.id}" data-exit><div class="scrim"></div><div class="sheet" role="alertdialog" aria-modal="true" aria-labelledby="${id}-ctl-h">`
       + `<div class="sheet-head">${avatar(viewer.owner, 'lg')}<div><h2 id="${id}-ctl-h" class="sheet-title" tabindex="-1" data-autofocus>${esc(who)} wants to control your screen</h2><p class="sheet-sub">${esc(who)} will be able to tap and type on this phone. You can stop at any time.</p></div></div>`
-      + `<div class="pair">${btn(COPY.host.decline, 'DECLINE_CONTROL', { kind: 'secondary' })}${btn(COPY.host.allow, 'ALLOW_CONTROL')}</div></div></div>`;
+      + `<div class="pair">${btn(COPY.host.decline, 'DECLINE_CONTROL', { kind: 'secondary' })}${btn(COPY.host.allow, 'ALLOW_CONTROL')}</div></div></div>`);
   }
   if (v.overlay === 'capture') {
-    html += systemDialog(`capture-${s.id}`, 'Start recording or casting with Mnet?',
+    add(systemDialog(`capture-${s.id}`, 'Start recording or casting with Mnet?',
       '<p class="sys-body">Mnet will have access to all of the information that is visible on your screen while casting. This includes passwords, payment details, photos and messages.</p>',
-      [['Cancel', 'CAPTURE_CANCEL'], ['Start now', 'CAPTURE_START']]);
+      [['Cancel', 'CAPTURE_CANCEL'], ['Start now', 'CAPTURE_START']]));
   }
   if (v.system === 'vpn') {
-    html += systemDialog('system-vpn', 'Connection request',
+    add(systemDialog('system-vpn', 'Connection request',
       `<p class="sys-body">Mnet wants to set up a VPN connection that allows it to monitor network traffic. Only accept if you trust the source.</p><p class="sys-body"><span class="sys-key">${ico('key')}</span> appears at the top of your screen when VPN is active.</p>`,
-      [['Cancel', 'VPN_CANCEL'], ['OK', 'VPN_OK']]);
+      [['Cancel', 'VPN_CANCEL'], ['OK', 'VPN_OK']]));
   }
   if (v.system === 'notif') {
-    html += systemDialog('system-notif', 'Allow Mnet to send you notifications?', '', [['Allow', 'NOTIF_ALLOW'], ["Don't allow", 'NOTIF_DENY']], { icon: 'bell', stack: true });
+    add(systemDialog('system-notif', 'Allow Mnet to send you notifications?', '', [['Allow', 'NOTIF_ALLOW'], ["Don't allow", 'NOTIF_DENY']], { icon: 'bell', stack: true }));
   }
-  return html;
+  return out;
 }
 
 function toastText(w, id, key) {
   const last = [...w.sessions].reverse().find(x => x.viewer === id || x.host === id);
   const other = last ? nameOf(ownerOf(w, last.viewer === id ? last.host : last.viewer)) : 'They';
   return {
-    copied: 'Address copied', viewEnded: 'Viewing ended', shareEnded: 'Sharing ended',
+    copied: 'Copied', viewEnded: 'Viewing ended', shareEnded: 'Sharing ended',
     shareStopped: `${other} stopped sharing`, viewerLeft: `${other} stopped viewing`,
     controlDeclined: `${other} kept control`, notNow: `${other} said not now`,
     noAnswerShare: COPY.states.noAnswer.text(other), stillDown: "Still can't reach Multies", browser: 'Opens in your browser',
@@ -2096,11 +2098,17 @@ function bannerFor(w, id, v) {
   return '';
 }
 
+// Only the top layer of a phone can be reached; everything under it is inert.
+const inertAll = (html, from) => html.replace(from, m => m.replace('<div ', '<div inert '));
+
 function renderPhone(id) {
   const w = ui.world;
   const v = phoneView(w, id);
+  const parts = layers(w, id, v);
+  const screen = parts.length ? inertAll(screenFor(w, id, v), /^<div class="screen/) : screenFor(w, id, v);
+  const stacked = parts.map((h, i) => i < parts.length - 1 ? inertAll(h, /^<div class="layer/) : h).join('');
   return bannerFor(w, id, v)
-    + `<div class="viewport" data-key="viewport">${screenFor(w, id, v)}${layers(w, id, v)}</div>`
+    + `<div class="viewport" data-key="viewport">${screen}${stacked}</div>`
     + (v.toast ? `<div class="toast" data-key="toast-${v.toast}" role="status">${esc(toastText(w, id, v.toast))}</div>` : '');
 }
 
@@ -2166,7 +2174,9 @@ function renderMulties() {
       : `<div class="mx-empty-state"><div class="mx-art" aria-hidden="true"><span>${ico('phone')}</span><i></i><span>${ico('laptop')}</span></div><h3>Reach your devices from anywhere</h3><p>Add a phone or computer to Fintex. Your team sees each other's devices, and screens are shared only when their owner says yes.</p>${btn(COPY.pathB.add, 'OPEN_ADD', { icon: 'plus', cls: 'wbtn', block: false, focus: 'mx-add' })}</div>`;
     main = head + body;
   }
-  return `<div class="mx">${side}<div class="mx-main">${top}${main}</div>${multiesDialog(w)}</div>`;
+  const dialog = multiesDialog(w);
+  const under = dialog ? ' inert' : '';
+  return `<div class="mx">${side.replace('<aside ', `<aside${under} `)}<div${under} class="mx-main">${top}${main}</div>${dialog}</div>`;
 }
 
 // ---------- review drawer ----------
@@ -2314,10 +2324,11 @@ function moveFocus(id) {
   if (document.getElementById('review').open) return;
   // Never pull focus out of another surface the person is using.
   if (active && active !== document.body && active.closest('[data-surface]') && !el.contains(active)) return;
-  const layers = [...el.querySelectorAll('[data-autofocus]')].filter(n => !n.closest('.is-leaving'));
+  const usable = n => !n.closest('.is-leaving') && !n.closest('[inert]');
+  const layers = [...el.querySelectorAll('[data-autofocus]')].filter(usable);
   let target = layers[layers.length - 1];
   if (!target && ui.lastTrigger[id]) target = el.querySelector(`[data-focus-id="${ui.lastTrigger[id]}"]`);
-  if (!target) target = el.querySelector('.viewport > .screen:not(.is-leaving) [data-heading], [data-heading]');
+  if (!target) target = [...el.querySelectorAll('[data-heading]')].find(usable);
   if (target) target.focus({ preventScroll: true });
 }
 
@@ -2514,6 +2525,7 @@ function jump(id) {
   ui.sig = null;
   render();
   schedule();
+  if (!NARROW.matches) surfaceEl(scene.show === 'multies' ? 'multies' : scene.show).scrollIntoView({ block: 'nearest' });
 }
 
 function reset() {
@@ -2563,6 +2575,7 @@ document.getElementById('review-body').addEventListener('click', e => {
 const fab = document.getElementById('review-open');
 let fabDrag = null;
 fab.addEventListener('pointerdown', e => {
+  delete fab.dataset.dragged;
   if (!NARROW.matches) return;
   fabDrag = { id: e.pointerId, y: e.clientY, top: fab.getBoundingClientRect().top, moved: false };
   fab.setPointerCapture(e.pointerId);
@@ -2570,7 +2583,7 @@ fab.addEventListener('pointerdown', e => {
 fab.addEventListener('pointermove', e => {
   if (!fabDrag || e.pointerId !== fabDrag.id) return;
   const dy = e.clientY - fabDrag.y;
-  if (Math.abs(dy) > 6) { fabDrag.moved = true; fab.classList.add('is-dragging'); }
+  if (Math.abs(dy) > 10) { fabDrag.moved = true; fab.classList.add('is-dragging'); }
   if (fabDrag.moved) fab.style.setProperty('--fab-y', `${Math.min(innerHeight - 56, Math.max(8, fabDrag.top + dy))}px`);
 });
 const fabUp = () => { if (!fabDrag) return; if (fabDrag.moved) fab.dataset.dragged = '1'; fabDrag = null; fab.classList.remove('is-dragging'); };

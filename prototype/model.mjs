@@ -65,8 +65,8 @@ export const COPY = Object.freeze({
   asking: name => `Asking ${name}…`,
   viewer: { end: 'End', control: 'Ask for control', good: 'Good', slow: 'Slow', cancel: 'Cancel' },
   host: { decline: 'Decline', allow: 'Allow', viewing: name => `${name} is viewing`, stop: 'Stop' },
-  settings: ['Device name', 'Workspace', 'Notifications', 'Advanced', 'Privacy and support', 'Sign out'],
-  advanced: ['Invite link', 'Manual setup', 'Technical details'],
+  settings: { name: 'Device name', workspace: 'Workspace', notifications: 'Notifications', advanced: 'Advanced', support: 'Privacy and support', signOut: 'Sign out' },
+  advanced: { invite: 'Invite link', manual: 'Manual setup', technical: 'Technical details' },
   pathB: { add: 'Add a device', open: 'Open in Mnet', confirm: ws => `Add this phone to ${ws}?` },
   states: {
     offline: { text: () => "You're offline. Mnet will reconnect by itself.", button: null },
