@@ -1,7 +1,9 @@
 package mobile
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"testing"
 	"time"
@@ -99,8 +101,10 @@ func TestTheViewerHearsThatTheHostMustTurnOnASettingFirst(t *testing.T) {
 	if v.SendInputJSON(`{"kind":"pointer","action":"click"}`) == nil {
 		t.Fatal("input was accepted after control ended")
 	}
-	if v.EndedByHost() {
+	select {
+	case <-v.mux.Closed():
 		t.Fatal("ending control ended the session")
+	default:
 	}
 
 	// An ordinary decline carries no reason.
@@ -114,36 +118,27 @@ func TestTheViewerHearsThatTheHostMustTurnOnASettingFirst(t *testing.T) {
 	}
 }
 
-// When the host stops sharing, the viewer can tell that the host ended the
-// session, and says so instead of trying to reconnect to a screen that is
-// no longer shared.
-func TestTheViewerCanTellTheHostStoppedSharing(t *testing.T) {
-	owner, v, checks, _ := hostAndViewer(t)
-	if v.EndedByHost() {
-		t.Fatal("a running session counts as ended by the host")
+// A viewer whose session ended asks again by itself. When the host's device
+// answers but nothing there accepts sessions, its owner has stopped sharing:
+// the viewer says so and stops asking. Any other failure, and a host that
+// closed one session but still shares, is tried again as before.
+func TestADialRefusedByTheHostsDeviceMeansItStoppedSharing(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
-	owner.StopSessionHost()
-	until := time.Now().Add(2 * time.Second)
-	for checks.closed.Load() == 0 && time.Now().Before(until) {
-		time.Sleep(time.Millisecond)
+	addr := ln.Addr().String()
+	ln.Close() // the device is there, nothing listens
+	_, err = net.DialTimeout("tcp", addr, 2*time.Second)
+	if err == nil {
+		t.Skip("this system accepted a connection on a closed port")
 	}
-	if checks.closed.Load() == 0 {
-		t.Fatal("the viewer never heard the session close")
+	got := sessionDialError(err)
+	if !errors.Is(got, errNotSharing) || got.Error() != "session: not sharing" {
+		t.Fatalf("a refused dial became %v", got)
 	}
-	if !v.EndedByHost() {
-		t.Fatal("the viewer cannot tell that the host stopped sharing")
-	}
-}
-
-// The viewer's own End is not the host stopping.
-func TestTheViewersOwnEndIsNotTheHostStopping(t *testing.T) {
-	_, v, checks, _ := hostAndViewer(t)
-	v.Close()
-	until := time.Now().Add(2 * time.Second)
-	for checks.closed.Load() == 0 && time.Now().Before(until) {
-		time.Sleep(time.Millisecond)
-	}
-	if v.EndedByHost() {
-		t.Fatal("the viewer's own End counts as the host stopping")
+	timeout := &net.OpError{Op: "dial", Net: "tcp", Err: context.DeadlineExceeded}
+	if errors.Is(sessionDialError(timeout), errNotSharing) {
+		t.Fatal("a dial that timed out was taken for a host that stopped sharing")
 	}
 }

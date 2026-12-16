@@ -477,7 +477,7 @@ func (n *Node) connectSessionControlAttempt(peerIP string, cb ViewerCallbacks, c
 	}
 	conn, err := dialMeshTCPContext(attempt.ctx, state.IPv4, net.JoinHostPort(peerIP, fmt.Sprint(SessionPort)), 10*time.Second)
 	if err != nil {
-		return nil, err
+		return nil, sessionDialError(err)
 	}
 	if err := attempt.attach(conn); err != nil {
 		return nil, err
@@ -688,11 +688,6 @@ func (v *SessionViewer) SendFile(path string) error {
 // Close ends the session.
 func (v *SessionViewer) Close() { v.mux.Close() }
 
-// EndedByHost reports whether the session ended because the host closed it,
-// as it does when its owner stops sharing, rather than this viewer closing it
-// or the connection being lost. Read it after OnClosed: a viewer that the
-// host ended says so and offers to ask again instead of reconnecting.
-func (v *SessionViewer) EndedByHost() bool { return v.mux.ClosedByPeer() }
 
 // activeSessionAccess rechecks only the current standalone mesh authorization.
 // Once observed invalid it cannot revive, even if a later map restores the key.
@@ -839,4 +834,19 @@ func dialMeshTCPContext(ctx context.Context, self, target string, timeout time.D
 // alone must never choose who the host sees in a consent prompt.
 func verifiedSessionPeer(peers []daemon.SessionPeer, claim string, from net.Addr) (string, string, bool) {
 	return daemon.MatchSessionPeer(peers, claim, from)
+}
+
+// errNotSharing ends a dial that the host's device refused: it is on the
+// network and answered, but nothing there accepts sessions, so its owner is
+// not sharing. A viewer that was watching says "Sam stopped sharing." and
+// stops asking by itself. Its text is fixed: the app matches it.
+var errNotSharing = errors.New("session: not sharing")
+
+// sessionDialError tells a refused dial apart from one that timed out or
+// found no route, which are tried again.
+func sessionDialError(err error) error {
+	if connectionRefused(err) {
+		return errNotSharing
+	}
+	return err
 }

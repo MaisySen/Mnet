@@ -268,7 +268,7 @@ public class ControlAcceptance extends Instrumentation {
   // Same peer reconnect creates a different host session and no carried grant.
   JSONObject old=peer().getJSONObject("control");command("close");require(command("host").getBoolean("ok"));viewerState("Ask the host");require(command("stale").getBoolean("ok"));require(peer().getBoolean("stale_refused"));require(!old.getString("session").equals(peer().getJSONObject("control").getString("session")));screenTap();require(peer().getInt("inputs")==0);
   runOnMainSync(()->activity.finish());waitForIdleSync();command("close");require(command("unsupported").getBoolean("ok"));activity=startActivitySync(new Intent(getTargetContext(),au.fintex.mnet.ViewerActivity.class).putExtra("peer_ip",options.getString("peer")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-  await(()->(int)field(activity,"frameW")>0,"unsupported-viewing-frame");viewerState("unavailable");shot("viewer-unsupported");screenTap();require(peer().getInt("inputs")==0);
+  await(()->(int)field(activity,"frameW")>0,"unsupported-viewing-frame");viewerState("not available right now");shot("viewer-unsupported");screenTap();require(peer().getInt("inputs")==0);
   Activity beforeFont=activity;
   // The font configuration recreates the viewer and closes its old connection.
   // Arm exactly one fresh unsupported session on the retained listener first.

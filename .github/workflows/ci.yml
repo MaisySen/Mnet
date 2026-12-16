@@ -123,6 +123,8 @@ jobs:
         run: python3 scripts/test-android-accessibility-lifecycle.py
       - name: Android viewer lifecycle wiring (source only)
         run: python3 scripts/check-android-viewer-lifecycle.py
+      - name: Android emulator fixtures wait only for words the app has (source only)
+        run: python3 scripts/check-android-fixture-text.py
       - name: Android VPN fixed-log policy (source checks only)
         run: python3 scripts/check-android-vpn-logs.py
       - name: source gate regression tests

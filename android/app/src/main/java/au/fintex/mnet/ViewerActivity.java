@@ -500,7 +500,17 @@ public class ViewerActivity extends Activity {
                 String why = e.getMessage() == null ? "" : e.getMessage();
                 // The owner said no. That is an answer, not a failure to retry.
                 boolean declined = why.endsWith("session: refused: refused");
+                // The owner's device answered and nothing there shares any more
+                // (mobile/session.go errNotSharing). After viewing, that is the
+                // owner having stopped sharing: an answer too. A host that only
+                // closed the session, or a lost connection, is tried again.
+                boolean notSharing = why.endsWith("session: not sharing");
                 reconnects.post(() -> {
+                    if (notSharing && answered && viewers.active(attempt)) {
+                        if(pendingConnect==connecting)pendingConnect=null;
+                        stoppedSharing(attempt);
+                        return;
+                    }
                     if (declined && viewers.active(attempt)) {
                         if(pendingConnect==connecting)pendingConnect=null;
                         closeViewer(viewers.end(attempt));
@@ -577,15 +587,7 @@ public class ViewerActivity extends Activity {
             }
             @Override
             public void onClosed() {
-                reconnects.post(() -> {
-                    // The host ended the session: its owner stopped sharing. That is
-                    // an answer, like a decline, not a lost connection to retry.
-                    SessionViewer viewer = viewers.active(attempt) ? viewers.current() : null;
-                    boolean stopped = false;
-                    try { stopped = viewer != null && viewer.endedByHost(); } catch (RuntimeException unreadable) { }
-                    if (stopped) { stoppedSharing(attempt); return; }
-                    failed(attempt, "connection lost");
-                });
+                reconnects.post(() -> failed(attempt, "connection lost"));
             }
         };
     }

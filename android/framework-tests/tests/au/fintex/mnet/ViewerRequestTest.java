@@ -26,6 +26,8 @@ public class ViewerRequestTest {
    asks.incrementAndGet();heard=cb;ViewerRequestTest.this.control=control;
    if("decline".equals(answer))throw new IllegalStateException("session: refused: refused");
    if("unreachable".equals(answer))throw new IllegalStateException("dial: connection refused");
+   // mobile/session.go errNotSharing: the host's device answered and nothing there shares.
+   if("not sharing".equals(answer))throw new IllegalStateException("session: not sharing");
    if("wait".equals(answer)){try{release.await(10,java.util.concurrent.TimeUnit.SECONDS);}catch(InterruptedException e){}}
    return session;
   }};
@@ -100,21 +102,26 @@ public class ViewerRequestTest {
   until(()->{try{return ((ViewerGate<?>)field(activity,"viewers")).current()==session;}catch(Exception e){return false;}});
  }
  private String controlLine()throws Exception{return ((TextView)field(activity,"controlStatus")).getText().toString();}
- // The host stopped sharing: the page says so in plain words, with Ask again, and does not try again by itself.
+ // The host stopped sharing: the session closes, and asking again finds Sam's phone with nothing shared.
+ // The page says so in plain words, with Ask again, and does not try again by itself.
  @Test public void whenTheHostStopsSharingThePageSaysSoWithAskAgain()throws Exception{
-  viewing();int asked=asks.get();
-  session.endedByHost=true;heard.onClosed();idle();
-  assertEquals("Sam stopped sharing.",status());
+  viewing();
+  answer="not sharing";heard.onClosed();idle();
+  int closedAt=asks.get();
+  Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2));
+  until(()->{try{return status().equals("Sam stopped sharing.");}catch(Exception e){return false;}});
+  int asked=asks.get();assertEquals("it asked once to find out",closedAt+1,asked);
   Button again=(Button)field(activity,"askAgain");assertTrue(visible(again));
   assertFalse("the page went on viewing",visible((android.view.View)field(activity,"viewPage")));
   Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(20));Thread.sleep(50);idle();
   assertEquals("a stopped host was asked again without the viewer",asked,asks.get());
-  session.endedByHost=false;again.performClick();
+  answer="accept";again.performClick();
   until(()->{try{return ((ViewerGate<?>)field(activity,"viewers")).current()==session;}catch(Exception e){return false;}});
   assertEquals(asked+1,asks.get());
  }
- // A connection that was lost is not the host stopping: Mnet tries again by itself, without technical words.
- @Test public void aLostConnectionIsTriedAgainByItself()throws Exception{
+ // A session the host closed while still sharing, or a lost connection, is not the host stopping:
+ // Mnet asks again by itself, without technical words, and viewing goes on.
+ @Test public void aClosedOrLostSessionIsAskedAgainByItself()throws Exception{
   viewing();int asked=asks.get();
   heard.onClosed();idle();
   assertEquals("Connection interrupted",status());
@@ -122,6 +129,16 @@ public class ViewerRequestTest {
   assertFalse(picture,picture.contains("ready to share"));
   Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2));
   until(()->asks.get()>asked);
+  until(()->{try{return ((ViewerGate<?>)field(activity,"viewers")).current()==session&&!status().contains("stopped sharing");}catch(Exception e){return false;}});
+ }
+ // Before any viewing, a phone with nothing shared yet is asked again until the 30 seconds end:
+ // Sam may be about to start sharing.
+ @Test public void beforeViewingAPhoneThatIsNotSharingIsAskedUntilNoAnswer()throws Exception{
+  answer="not sharing";open();
+  until(()->asks.get()>=1);
+  for(int i=0;i<16;i++){Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2));Thread.sleep(5);idle();}
+  assertEquals("No answer from Sam.",status());
+  assertTrue("it never tried again",asks.get()>1);
  }
  // Control cannot start, or ends, until the host turns on a setting on their phone: the viewer is told so, plainly.
  @Test public void controlThatWaitsForTheHostsSettingSaysSo()throws Exception{
