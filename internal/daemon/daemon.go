@@ -63,6 +63,12 @@ type Daemon struct {
 	interfaceName  string // actual kernel TUN name; protected by mu
 	closed         bool   // permanent disposal boundary; protected by mu
 	stopGeneration uint64 // Down retires queued local Up workers; protected by mu
+
+	// Test hooks that force the order of a local Up worker against Down;
+	// nil outside tests. Scheduled runs in the worker before it does
+	// anything, finished when it is done.
+	testLocalUpScheduled func()
+	testLocalUpFinished  func()
 	// joinMu serializes join and rejoin: the control-plane identity
 	// (node id, token, auth key, control client) swaps as one step,
 	// never concurrently from two loops.
