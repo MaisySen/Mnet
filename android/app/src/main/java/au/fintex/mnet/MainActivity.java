@@ -370,7 +370,7 @@ public class MainActivity extends Activity {
     // the full disclosure is here; its exact wording is one tap away.
     static final String[] DISCLOSURE_POINTS = {
             "Only traffic for your team's devices goes through Mnet, encrypted. The rest of your internet is left alone, and nothing is used for advertising.",
-            "The Mnet service and your team's devices receive this phone's identity and connection details, so they can reach it safely.",
+            "The Mnet service and your team's devices receive this phone's identity and connection details, including its address on your Wi-Fi, so they can reach it safely.",
             "To find a direct route, Google and Cloudflare see where this phone connects from.",
             "Names outside .mnet, including ones other apps look up, go to your usual resolver or Cloudflare 1.1.1.1, which see those names."};
 
@@ -452,7 +452,7 @@ public class MainActivity extends Activity {
 
     static final String DISCLOSURE_DETAILS = "Mnet uses Android's VPN service for encrypted private-network traffic and remote access. " +
             "It processes private-network traffic and DNS queries. " +
-            "The control service and approved devices on your network receive public device identity and connection metadata to establish and secure connections. " +
+            "The control service and approved devices on your network receive public device identity and connection metadata, including this phone's addresses on its own networks such as Wi-Fi, to establish and secure connections. " +
             "Google and Cloudflare STUN receive source IP/port metadata for NAT discovery. " +
             "DNS names outside .mnet, including queries from other apps, go to the configured resolver or Cloudflare 1.1.1.1, which sees those names and connection metadata. " +
             "Mnet does not tunnel all internet traffic or use traffic for advertising.";

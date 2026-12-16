@@ -511,6 +511,15 @@ final class AppUi {
                 View child = bar.getChildAt(i);
                 if (!(child instanceof Button)) child.setVisibility(View.GONE);
             }
+            // Android lays the answers out in a scrolling panel. Under a long
+            // message it made that panel shorter than the answers, which were
+            // cut off at the top. The panel keeps their full height.
+            if (bar.getParent() instanceof View) {
+                bar.measure(View.MeasureSpec.makeMeasureSpec(c.getResources().getDisplayMetrics().widthPixels, View.MeasureSpec.AT_MOST),
+                        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+                View panel = (View) bar.getParent();
+                panel.setMinimumHeight(bar.getMeasuredHeight() + panel.getPaddingTop() + panel.getPaddingBottom());
+            }
         }
     }
     static TextView text(LinearLayout parent, String text, int sp, int color, boolean bold) {

@@ -29,6 +29,9 @@ public class HostingActivityTest {
   for(String p:paragraphs)assertTrue("a long paragraph: "+p,p.length()<=170&&!p.contains("\n"));
   android.widget.TextView message=dialog.findViewById(android.R.id.message);
   assertTrue("no room above the answers",message.getPaddingBottom()>=AppUi.dp(activity,16));
+  // The answers' panel keeps their full height under the long message.
+  Button agree=dialog.getButton(AlertDialog.BUTTON_POSITIVE);android.view.View panel=(android.view.View)agree.getParent().getParent();
+  assertTrue("the answers can be cut off",panel.getMinimumHeight()>=AppUi.dp(activity,52+8+8+12));
  }
  private AlertDialog disclosure(){Button access=accessButton(activity.findViewById(android.R.id.content));assertNotNull(access);access.performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();assertNotNull(dialog);assertTrue(dialog.isShowing());assertNull(Shadows.shadowOf(activity).getNextStartedActivity());String text=Shadows.shadowOf(dialog).getMessage().toString();assertTrue(text.contains("tap and scroll"));assertTrue(text.contains("does not read text or window contents"));assertTrue(text.contains("VPN and viewing remain available"));return dialog;}
  // While sharing (prototype share-live): who is viewing, one sentence with their name, and Stop.

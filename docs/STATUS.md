@@ -44,6 +44,10 @@ Updated 2026-12-16, Australia/Sydney. Source on `claude/mnet-for-multies`, [pull
   - The previous run, 49753226174, had failed at API 34 in its DNS check: one UDP reply lost a few milliseconds after the VPN came up, the same signature as run 49081433142 on 13 December. The check now asks again, as a resolver does.
   - `android-control-acceptance` passed at both API levels on pull request 6.
 - **Device test.** On a Samsung phone, an emulator and a Windows PC. **[Result to be added: this test is still running.]**
+- **Fixes after the device test**, on `claude/mnet-device-fixes` (not merged). Each has a test; the phone has not been tested again.
+  - Direct connection on the same Wi-Fi. Android 11 and later refuse an app the netlink socket that Go's interface list reads (an API 36 emulator logs the refused `bind` on `netlink_route_socket` for Mnet), so the phone offered only its public address and stayed on the relay. The app now gives the engine its own IPv4 addresses from Android's network information; on the emulator the control server then listed its Wi-Fi address. Whether the Samsung phone and the PC now connect directly needs the phone again; the PC's firewall, which refuses unsolicited packets, is the other half of that path.
+  - Control no longer ends when a tool reads the host's screen. Reading the screen with UiAutomation makes Android stop every accessibility service for about a second; control now ends only when Mnet's service is switched off ([control negotiation](android-control-negotiation.md)).
+  - The viewer says "Sam needs to turn on a setting first." and "Sam stopped sharing." with Ask again. An unanswered request closes on the sharing phone after the same 30 seconds as on the viewer. Welcome's samples name no real person. The battery card follows Android's own Restricted setting. The Accessibility explanation is in short paragraphs with its answers drawn in full, and TalkBack reads the Advanced rows and the Mnet switch.
 
 **What is not yet proven.**
 
