@@ -29,17 +29,19 @@ var ErrUnavailable = errors.New("Multies cannot be reached right now")
 // on for the workspace (an operator turns it on per workspace).
 var ErrWorkspaceOff = errors.New("Mnet is not turned on for this workspace")
 
-// Platforms that may enroll. Android returns through its app link; the
+// Platforms that may enroll. The phones return through the app link; the
 // desktop platforms return through a loopback listener.
 const (
 	PlatformAndroid = "android"
+	PlatformIOS     = "ios"
 	PlatformWindows = "windows"
 	PlatformMacOS   = "macos"
 	PlatformLinux   = "linux"
 )
 
-// AndroidRedirect is the only return address an Android handoff may use.
-const AndroidRedirect = "mnet://multies/callback"
+// PhoneRedirect is the only return address a phone's handoff may use. The
+// iPhone app receives it inside Apple's sign-in session, Android by its link.
+const PhoneRedirect = "mnet://multies/callback"
 
 // MaxDeviceName is the longest device name, in characters, Multies accepts.
 const MaxDeviceName = 40
@@ -115,17 +117,17 @@ func validCode(s string) bool {
 // ValidPlatform reports whether platform may enroll.
 func ValidPlatform(platform string) bool {
 	switch platform {
-	case PlatformAndroid, PlatformWindows, PlatformMacOS, PlatformLinux:
+	case PlatformAndroid, PlatformIOS, PlatformWindows, PlatformMacOS, PlatformLinux:
 		return true
 	}
 	return false
 }
 
-// validRedirect accepts the Android app link for Android, and for a desktop
+// validRedirect accepts the app link for a phone, and for a desktop
 // platform only its own loopback listener: http://127.0.0.1:<port>/mnet/callback.
 func validRedirect(platform, uri string) bool {
-	if platform == PlatformAndroid {
-		return uri == AndroidRedirect
+	if platform == PlatformAndroid || platform == PlatformIOS {
+		return uri == PhoneRedirect
 	}
 	rest, ok := strings.CutPrefix(uri, "http://127.0.0.1:")
 	if !ok {

@@ -65,6 +65,11 @@ func LoadState(dir string) (*State, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ParseState(b)
+}
+
+// ParseState reads and checks the contents of a state file.
+func ParseState(b []byte) (*State, error) {
 	trimmed := bytes.TrimSpace(b)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return nil, fmt.Errorf("identity state must be an object; file was not changed")

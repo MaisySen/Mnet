@@ -29,7 +29,7 @@ func handoffRequest() EnrollmentRequest {
 		Platform:   PlatformAndroid,
 		Handoff: &Handoff{
 			Code: "fixture-code-0123456789", Verifier: fixtureVerifier, WorkspaceID: "ws_fixture",
-			State: "fixture-state-0123456789", Challenge: fixtureChallenge(fixtureVerifier), RedirectURI: AndroidRedirect,
+			State: "fixture-state-0123456789", Challenge: fixtureChallenge(fixtureVerifier), RedirectURI: PhoneRedirect,
 		},
 	}
 }
@@ -73,7 +73,7 @@ func TestEnrollmentDeniesEveryMalformedRequestBeforeAskingMulties(t *testing.T) 
 		{"neither handoff nor add code", func(r *EnrollmentRequest) { r.Handoff = nil }},
 		{"both handoff and add code", func(r *EnrollmentRequest) { r.AddCode = "fixture-add-code-0123456789" }},
 		{"bad device key", func(r *EnrollmentRequest) { r.DeviceKey = "short" }},
-		{"unknown platform", func(r *EnrollmentRequest) { r.Platform = "ios" }},
+		{"unknown platform", func(r *EnrollmentRequest) { r.Platform = "tv" }},
 		{"empty device name", func(r *EnrollmentRequest) { r.DeviceName = "  " }},
 		{"long device name", func(r *EnrollmentRequest) { r.DeviceName = strings.Repeat("a", 41) }},
 		{"control character in name", func(r *EnrollmentRequest) { r.DeviceName = "a\nb" }},
@@ -175,13 +175,16 @@ func TestDesktopRedirectIsOnlyTheLoopbackListener(t *testing.T) {
 		"http://localhost:53111/mnet/callback":  false,
 		"http://127.0.0.1:53111/other":          false,
 		"https://127.0.0.1:53111/mnet/callback": false,
-		AndroidRedirect:                         false,
+		PhoneRedirect:                         false,
 	} {
 		if got := validRedirect(PlatformWindows, uri); got != want {
 			t.Errorf("%s: %v, want %v", uri, got, want)
 		}
 	}
-	if !validRedirect(PlatformAndroid, AndroidRedirect) || validRedirect(PlatformAndroid, AndroidRedirect+"/") {
+	if !ValidPlatform(PlatformIOS) || !validRedirect(PlatformIOS, PhoneRedirect) || validRedirect(PlatformIOS, "http://127.0.0.1:4000/mnet/callback") {
+		t.Fatal("an iPhone enrolls only through the app link")
+	}
+	if !validRedirect(PlatformAndroid, PhoneRedirect) || validRedirect(PlatformAndroid, PhoneRedirect+"/") {
 		t.Fatal("android redirect must be exact")
 	}
 }

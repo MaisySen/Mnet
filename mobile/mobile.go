@@ -29,6 +29,9 @@ type Node struct {
 	sessionClosed   bool                         // guarded by sessMu
 	sessionConnects map[*SessionConnect]struct{} // pending dial/hello handles, guarded by sessMu
 	viewers         map[net.Conn]struct{}        // pending and active, guarded by sessMu
+	// meshView is set only on the node inside a MeshViewer, which has no
+	// engine of its own (d is nil) and is told about the network instead.
+	meshView *meshView
 }
 
 // NewNode makes a node that stores keys and join state in stateDir.

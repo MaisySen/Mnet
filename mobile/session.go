@@ -454,8 +454,8 @@ func (n *Node) connectSessionControlAttempt(peerIP string, cb ViewerCallbacks, c
 	if cb == nil {
 		return nil, errors.New("viewer callbacks required")
 	}
-	state := n.d.Status()
-	if state.Status != "up" {
+	self, up := n.sessionSelf()
+	if !up {
 		return nil, errors.New("mesh is not up")
 	}
 	requestedIP, err := netip.ParseAddr(peerIP)
@@ -463,26 +463,26 @@ func (n *Node) connectSessionControlAttempt(peerIP string, cb ViewerCallbacks, c
 		return nil, errors.New("session destination must be a mesh IPv4 address")
 	}
 	source := &net.TCPAddr{IP: net.IP(requestedIP.AsSlice()), Port: SessionPort}
-	expectedName, expectedKey, ok := verifiedSessionDestination(n.d.SessionPeers(), source)
+	expectedName, expectedKey, ok := verifiedSessionDestination(n.sessionPeers(), source)
 	if !ok {
 		return nil, errors.New("session destination is not an authorized peer")
 	}
 	lookup := func() []daemon.SessionPeer {
-		peers := n.d.SessionPeers()
+		peers := n.sessionPeers()
 		name, key, current := verifiedSessionPeer(peers, expectedName, source)
 		if !current || name != expectedName || key != expectedKey {
 			return nil
 		}
 		return peers
 	}
-	conn, err := dialMeshTCPContext(attempt.ctx, state.IPv4, net.JoinHostPort(peerIP, fmt.Sprint(SessionPort)), 10*time.Second)
+	conn, err := dialMeshTCPContext(attempt.ctx, self.IPv4, net.JoinHostPort(peerIP, fmt.Sprint(SessionPort)), 10*time.Second)
 	if err != nil {
 		return nil, sessionDialError(err)
 	}
 	if err := attempt.attach(conn); err != nil {
 		return nil, err
 	}
-	return n.connectAuthorizedSessionControl(conn, state.NodeName, cb, 70*time.Second, lookup, controlCB)
+	return n.connectAuthorizedSessionControl(conn, self.Name, cb, 70*time.Second, lookup, controlCB)
 }
 
 // connectAuthorizedSession binds an outgoing viewer to the current mesh peer,

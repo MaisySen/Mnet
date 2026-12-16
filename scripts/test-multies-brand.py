@@ -53,8 +53,8 @@ class BrandTests(unittest.TestCase):
   android=(ROOT/'android/app/src/main/java/au/fintex/mnet/AppUi.java').read_text()
   for token in ['Color.rgb(29, 29, 31)','Color.rgb(0, 102, 204)','Color.rgb(242, 242, 247)','g.setCornerRadius(dp(c, 12))','R.drawable.multies_mark']:
    self.assertIn(token,android)
-  swift=(ROOT/'ios/MnetConnectionPanel.swift').read_text()
-  self.assertIn('MultiesBrandMark().frame(width: 40, height: 40)',swift)
+  swift=(ROOT/'ios/Style.swift').read_text(encoding='utf-8')
+  self.assertIn('pair(0x0066CC, 0x0071E3)',swift)
   self.assertIn('StrokeStyle(lineWidth: 21, lineCap: .round, lineJoin: .round)',swift)
   self.assertNotIn('UserDefaults',swift)
 if __name__=='__main__':unittest.main()

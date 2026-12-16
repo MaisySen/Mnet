@@ -10,30 +10,40 @@ options:
 settings:
   base:
     CURRENT_PROJECT_VERSION: $(MNET_BUILD_NUMBER)
-    MARKETING_VERSION: 0.5.0
+    MARKETING_VERSION: 0.10.0
     SWIFT_VERSION: "5.0"
     GENERATE_INFOPLIST_FILE: NO
+    TARGETED_DEVICE_FAMILY: "1"
 targets:
   Mnet:
     type: application
     platform: iOS
     sources:
-      - path: ContentView.swift
-      - path: MnetConnectionPanel.swift
       - path: MnetApp.swift
-      - path: TunnelManagerPolicy.swift
-      - path: EnrollmentPreferences.swift
+      - path: Mesh.swift
+      - path: Team.swift
+      - path: Pages.swift
+      - path: Viewer.swift
+      - path: Style.swift
       - path: Invite.swift
-      - path: StatusReadGate.swift
+      - path: TunnelManagerPolicy.swift
+      - path: Assets.xcassets
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - target: MnetTunnel
         embed: true
         codeSign: false
+      - framework: Mnet.xcframework
+        embed: false
+      - sdk: libresolv.tbd
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: au.fintex.mnet
         PRODUCT_MODULE_NAME: MnetApp
         INFOPLIST_FILE: Mnet-Info.plist
+        CODE_SIGN_ENTITLEMENTS: Mnet.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
   MnetTunnel:
     type: app-extension
     platform: iOS
@@ -42,9 +52,12 @@ targets:
       - path: TunnelLifecycle.swift
       - path: PacketFlowBuffer.swift
       - path: Flow.swift
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - framework: Mnet.xcframework
         embed: false
+      - sdk: libresolv.tbd
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: au.fintex.mnet.tunnel

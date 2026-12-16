@@ -30,6 +30,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -78,7 +79,7 @@ const (
 	MultiesFailed = "failed"
 )
 
-// MultiesRedirect is the only return address the Android approval page uses.
+// MultiesRedirect is the only return address the phone apps use.
 const MultiesRedirect = "mnet://multies/callback"
 
 const (
@@ -87,6 +88,16 @@ const (
 	maxLinkLength   = 4096
 	maxDeviceName   = 40
 )
+
+// phonePlatform is the kind of phone Multies is told about.
+var phonePlatform = platformOf(runtime.GOOS)
+
+func platformOf(goos string) string {
+	if goos == "ios" {
+		return "ios"
+	}
+	return "android"
+}
 
 // multiesMu makes the sign-in and add calls one at a time, so the same answer
 // arriving twice cannot be used twice.
@@ -417,7 +428,7 @@ func MultiesBeginSignIn(stateDir, controlURL, multiesURL, deviceName string) (st
 		"deviceKey=" + url.QueryEscape(key),
 		"challenge=" + url.QueryEscape(challenge),
 		"state=" + url.QueryEscape(state),
-		"platform=android",
+		"platform=" + phonePlatform,
 		"capability=enroll",
 		"deviceName=" + url.QueryEscape(shown),
 	}
@@ -669,7 +680,7 @@ func enroll(stateDir string, st *daemon.State, control, name, shown string, hand
 		return "", err
 	}
 	enrolled, err := cc.MultiesEnroll(ctx, controlclient.MultiesEnroll{PubKey: st.PublicKey, Name: name, DeviceName: shown,
-		Platform: "android", Nonce: begin.Nonce, Proof: signed, Handoff: handoff, AddCode: addCode})
+		Platform: phonePlatform, Nonce: begin.Nonce, Proof: signed, Handoff: handoff, AddCode: addCode})
 	if err != nil {
 		return "", classify(err)
 	}

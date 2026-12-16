@@ -5,30 +5,42 @@ other platform, wrapped in a NetworkExtension packet tunnel.
 
 ## What is here
 
-- `MnetApp.swift`: SwiftUI app entry point.
-- `ContentView.swift`: live VPN status and joining. It opens
-  `mnet://invite` links (the app registers the `mnet` scheme) and reads a
-  pasted invite, asks "Join NETWORK?" once, and only then saves and
-  connects. The manual form (control server, network, auth key, device
-  name) is under "Advanced: set up manually".
+- `MnetApp.swift`, `Pages.swift`, `Style.swift`: Welcome, the VPN explanation, Home, the device sheet and Settings.
+- `Mesh.swift`: the one owner of joining, the VPN profile and the status.
+  **Continue with Multies** uses Apple's sign-in sheet; an `mnet://multies/add`
+  link (a Multies QR code) and an `mnet://invite` link each ask first.
+- `Viewer.swift`: viewing another device's screen, with a request for control.
+- `Team.swift`: the device list and the sentences, with the rules of the Android app.
 - `Invite.swift`: the invite rules, a Swift copy of
   `internal/invite/invite.go` with the same test cases
   (`ios-tests/InviteTest.swift`; `scripts/test-ios-invite.py` fails if a
   Go case is missing).
-- `PacketTunnelProvider.swift`: the `NEPacketTunnelProvider` extension.
-  It joins the mesh first to learn the assigned address, configures the
-  tunnel settings (100.64.0.0/10 mesh route, explicit 198.18.0.53/32
-  tunnel-local userspace DNS route, `.mnet` match domain), then hands `NEPacketTunnelFlow` to the
-  Go engine through the `MobilePacketFlow` protocol (`StartFlow`).
+- `PacketTunnelProvider.swift`: the `NEPacketTunnelProvider` extension, which
+  runs the Go engine.
 - `build-go.sh`: builds `Mnet.xcframework` with gomobile.
+
+## How the two parts share the work
+
+The app and the extension have separate private folders, and no app group.
+
+- **Joining happens in the app**, where a problem can be shown. The joined
+  identity goes to the extension in the start request (`mobile/handover.go`),
+  which keeps its own copy so iOS can start it after a restart. Neither copy is
+  backed up.
+- **Pictures are received in the app**, because iOS ends an extension that uses
+  about 50 MB. The app's connections to other devices go through the tunnel, and
+  the extension tells it who is on the network (`mobile/meshviewer.go`).
 
 ## Status
 
-Source integration only. The invite flow has not been run on a simulator or a device: the hosted macOS job compiles it and runs the invite table. Leaving a network is not built for iOS, so an invite for a different network replaces the saved details and the engine refuses the join if this device already belongs to another one. No signed Mnet iOS release, TestFlight delivery or physical-device VPN/session test is established. The shared Go tests do not replace NetworkExtension entitlement, signing, consent and on-device validation. The XcodeGen spec still has an older marketing version; align it with a selected release before distribution. See [project status](../docs/STATUS.md).
+Not released. Joining needs a Multies release and a control server that accept
+the `ios` platform. Not yet tested on an iPhone: the VPN, joining, viewing, the
+extension's memory use and reconnecting. Showing the iPhone's own screen to
+others is not built; it needs a broadcast extension. Nothing can control an
+iPhone, because iOS does not allow it.
 
-The app source now selects an exact Mnet tunnel provider, refuses duplicate matching profiles and keeps refresh/disconnect lookup read-only. Preference load/save errors no longer become an assumed missing configuration. Only explicit Connect may save/enable a profile. See [profile ownership](../docs/ios-vpn-profile-ownership.md) for source/Swift-check scope and limits. This is not physical-device profile or VPN acceptance.
-
-Packet-flow cancellation and full provider run ownership now have source/host-test/SDK checks, with exact results collected in CI. See [packet cancellation](../docs/ios-packet-flow-cancellation.md) and [provider ownership](../docs/ios-tunnel-run-ownership.md). These do not establish a linked, signed or physically accepted extension.
+The app is native, so a change reaches people as a new build, not as an
+over-the-air update.
 
 ## Build
 
@@ -42,13 +54,16 @@ gomobile init
 sh ios/build-go.sh
 ```
 
-The repository includes `ios/project.yml` for XcodeGen. Its source paths are relative to ios/; the app embeds the MnetTunnel target, which links the generated static Go framework. The [unsigned simulator linked-build check](../docs/ios-unsigned-linked-build.md) validates packaging without signing, provisioning, account access or launch. It does not authorize later signing; validate that separately for a selected delivery. The intended targets are app `au.fintex.mnet` and packet-tunnel extension `au.fintex.mnet.tunnel`, embedding the generated framework. The extension needs the packet-tunnel NetworkExtension entitlement. State is kept in the extension container; shared app-group behavior is not established by this guide.
+`ios/project.yml` is the XcodeGen spec; its paths are relative to `ios/`. The [unsigned simulator linked-build check](../docs/ios-unsigned-linked-build.md) validates packaging without signing.
 
-## Remaining Apple steps
+## Release
 
-- Build the xcframework with the macOS/Xcode toolchain and verify the generated project and current marketing/build versions.
-- Verify the selected developer team's bundle IDs, entitlement/provisioning access and signing. Account or paid-plan changes require separate authorization; this guide does not authorize them.
-- Produce and validate a signed test build before any upload. No successful TestFlight result is claimed here.
-- Test real device VPN creation, join, DNS, session viewing, reconnect, backgrounding and cleanup. Hosting through ReplayKit is not implemented.
+Start the `iOS TestFlight` workflow by hand:
 
-Shared Go `PacketFlow` tests exercise the bridge in isolation, not Apple's production NetworkExtension lifecycle.
+- `check_only`: lists what App Store Connect holds for Mnet. Builds nothing.
+- neither box: builds, signs and checks the app. Uploads nothing.
+- `upload`: the same, then sends the build to TestFlight. Give a new build number.
+
+The archive is built unsigned and Apple's cloud signing signs the export, so a run does not add a development certificate to the account.
+
+App Store Connect asks the account holder about encryption for each build, on purpose: the answer is a declaration about export rules. Mnet uses WireGuard encryption of its own, so it is not exempt by using only Apple's.

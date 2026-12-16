@@ -86,6 +86,15 @@ final class TunnelLifecycle<Resource: AnyObject, Settings> {
         }
     }
 
+    // The running resource, or nil when none is usable. The body runs off the
+    // state queue, because asking the engine may wait for its locks.
+    func withCurrent(_ body: @escaping (Resource?) -> Void) {
+        queue.async {
+            let resource = self.current.flatMap { $0.terminal ? nil : $0.resource }
+            DispatchQueue.global(qos: .userInitiated).async { body(resource) }
+        }
+    }
+
     private func drained(_ run: Run) { run.inFlight = false; retire(run) }
 
     private func end(_ run: Run, _ error: Error) {
