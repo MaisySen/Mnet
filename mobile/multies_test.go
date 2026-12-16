@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -38,6 +37,7 @@ type fakeControl struct {
 	enrollStatus int    // non-zero: answer enroll with this status
 	enrollReason string // and this sentence
 	mapFails     int    // answer this many map requests with 500 first
+	selfName     string // the device name the map gives this device, as Multies recorded it
 	asleep       int    // answer this many config requests with 503 first
 	configCalls  int
 
@@ -153,7 +153,11 @@ func (f *fakeControl) serve(w http.ResponseWriter, r *http.Request) {
 			fail(500, "busy")
 			return
 		}
-		io.WriteString(w, `{"version":3,"network":{"id":"net_abc","name":"ws-ws-1","workspace_id":"ws_1","workspace_name":"Fintex"},"self":{"ipv4":"100.64.0.2"},"workspace_name":"Fintex"}`)
+		self := `{"ipv4":"100.64.0.2"}`
+		if f.selfName != "" {
+			self = fmt.Sprintf(`{"ipv4":"100.64.0.2","device_name":%q}`, f.selfName)
+		}
+		fmt.Fprintf(w, `{"version":3,"network":{"id":"net_abc","name":"ws-ws-1","workspace_id":"ws_1","workspace_name":"Fintex"},"self":%s,"workspace_name":"Fintex"}`, self)
 	default:
 		f.t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 		w.WriteHeader(404)
@@ -315,6 +319,30 @@ func TestSignInCompletesAndSavesTheCredentialWhereAnInviteJoinWould(t *testing.T
 	// A phone on a network does not start another sign-in.
 	if _, err := MultiesBeginSignIn(dir, f.srv.URL, "https://multies.example", "x"); kind(err) != MultiesAlreadyJoined {
 		t.Fatalf("begin on a joined phone err = %v", err)
+	}
+}
+
+// The person who allows the device may rename it on the Multies Allow page.
+// Multies records that name, control puts it in every map and the other
+// devices show it, so the name the app keeps for this phone is that one too,
+// not the one the phone suggested.
+func TestTheNameChosenOnTheAllowPageIsTheOneThePhoneKeeps(t *testing.T) {
+	f := newFakeControl(t)
+	f.selfName = "Bidur's work phone"
+	dir := t.TempDir()
+	q := signIn(t, f, dir)
+	out, err := MultiesCompleteSignIn(dir, callback(q.Get("state"), "code-1-0123456789"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result map[string]string
+	json.Unmarshal([]byte(out), &result)
+	if result["device_name"] != "Bidur's work phone" {
+		t.Fatalf("device_name = %q, want the name Multies recorded", result["device_name"])
+	}
+	// The network name the phone asked for does not change with it.
+	if result["name"] != "bidur-s-galaxy-s23" {
+		t.Fatalf("name = %q", result["name"])
 	}
 }
 

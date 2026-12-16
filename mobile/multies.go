@@ -690,6 +690,12 @@ func enroll(stateDir string, st *daemon.State, control, name, shown string, hand
 			if workspace == "" {
 				workspace = m.WorkspaceName
 			}
+			// The person who allowed it may have renamed the device on the
+			// Allow page. Multies keeps that name and every other device
+			// shows it, so this phone keeps it too.
+			if strings.TrimSpace(m.Self.DeviceName) != "" {
+				shown = cleanDeviceName(m.Self.DeviceName)
+			}
 		}
 	}
 	if network == "" && handoff != nil {
