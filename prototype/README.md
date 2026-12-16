@@ -1,40 +1,77 @@
-# Consumer journey prototype
+# Mnet for Multies: clickable prototype
 
-This is an isolated **simulation**, not a connected Mnet client. It uses sample people, a sample workspace and sample devices. It makes no external requests, collects no credentials, uses no device APIs and stores no state. Nothing here proves a working Multies integration, VPN, screen capture or input control.
+A design simulation of the new Mnet experience: the Android app on Bidur's phone, a second phone (Sam's) for the other side of a screen request, and the Devices page in Multies on a computer. It exists so the experience in the product plan can be tapped through and approved before the build starts.
 
-## Run locally
+Nothing here is real. The people (Bidur, Sam, Maya), the workspace (Fintex) and every device are samples. The prototype does not sign in, join a network, ask Android for anything, capture or control a screen, or store anything. Its Android dialogs are drawings. Its QR code is a picture that does not scan. No request leaves the page, and reloading starts again.
 
-From the repository root:
+## Open it
 
-```sh
-python3 -m http.server 8080 --directory prototype --bind 127.0.0.1
-```
+- **One file, for sharing:** open `prototype/dist/index.html` from disk, on a phone or a computer. Everything is inside it. Its Content-Security-Policy allows only its own inline code and styles and `data:` pictures, so it cannot fetch, send or frame anything.
+- **From the source files:** browsers do not load modules from `file://`, so serve the folder on this computer only:
 
-Open `http://127.0.0.1:8080`. Stop the server when finished. Do not expose it on a public interface.
+  ```sh
+  python3 -m http.server 8080 --directory prototype --bind 127.0.0.1
+  ```
 
-## Review
+  Then open `http://127.0.0.1:8080`. Stop the server when you are done.
 
-The scenario picker covers owner setup, existing devices, ineligible login, denied permission, failed connection, offline target, declined session and revoked membership. All real-looking actions are simulated. The first complete journey is sign-in handoff, workspace choice, VPN explanation, separate connection checks, device details, attended viewing, separate control consent, interruption, safe stop and removal. File transfer, recording, unattended access and a real OS permission dialog are outside this prototype.
+## What you see
 
-Normal setup has no server/network/key fields. A local Up status does not complete setup: identity, private DNS and actual peer traffic must all pass. Session viewing and input control are separate permissions. A cancelled request cannot accept a late response; membership removal ends the simulated session; reconnect does not silently restore control. Removing a device and signing out are distinct actions. An enrolled phone shown as Disconnected cannot request a session until it is connected again and the checks pass; Disconnect only reports ownership as kept for a phone that was enrolled and connected.
+- **On a phone** (narrower than 720 px) the prototype is the app, full screen. The round button at the right edge opens the review controls; drag it up or down if it covers something.
+- **On a computer** Bidur's phone sits in a frame. Beside it is either **Multies on a computer** or **Sam's phone**; it switches to Sam's phone by itself when Sam has something to answer.
+- **Review controls** (the Review button, or the round button on a phone) jump to any screen or state, and change the sample: light or dark, one or several workspaces, the team (usual, no devices, 10 devices so search appears), Bidur as admin or member in Multies, signed in to Multies on the phone or not, a good or slow connection, and how someone who is not on screen answers (allows, declines, no answer). "Things that happen" covers going offline, Multies being unreachable, battery saver, Sam asking to see this phone and Bidur losing access to Fintex. "Start again" resets everything.
 
-The frame shows a proposed Multies Devices entry point using simple responsive controls. It is not a copy of the complete Multies shell and does not modify that repository. Real integration must use the existing account/workspace authority and shared navigation model. A valid upstream identity-provider subject alone is insufficient. An authorized, narrowly scoped Multies-to-Mnet bridge is still required before production integration.
+## Journeys to try
 
-## Verify
+- **From the phone (path A):** Continue with Multies, Allow, Continue, OK.
+- **From Multies (path B):** Add a device, click the QR code (that stands in for the phone's camera), Open in Mnet, Add phone, OK.
+- **Viewing:** on Home tap Sam's phone, then View screen. Answer on Sam's phone, or wait two seconds on a phone-sized screen and Sam answers by himself. Then Ask for control, which is a separate request.
+- **Being viewed:** "Sam asks to see this phone" in the review controls, then Allow, Android's capture prompt, and the "Sam is viewing" banner with Stop.
+- **Removal:** in Multies, Remove next to Bidur's Galaxy S23. The phone says it was removed and offers Join again.
+
+## Every state in the plan
+
+| Situation | How to get there |
+| --- | --- |
+| No internet | Things that happen: Go offline |
+| Multies cannot be reached | Things that happen: Multies can't be reached, then Continue with Multies |
+| Sign-in cancelled | Close the Multies page (X) or Decline |
+| No other devices yet | Team: No devices, then join |
+| Device is offline | Sam's laptop or Maya's phone on Home |
+| Owner declined | Decline on Sam's phone, or "They decline" |
+| No answer in 30 s | "No answer" (a few seconds here), or wait 30 s with Sam's phone on screen |
+| Removed from the workspace | Things that happen: Bidur loses access to Fintex |
+| Device removed by an admin | Remove in Multies |
+| VPN permission refused | Cancel on Android's VPN prompt |
+| Battery saver stopping Mnet | Things that happen: Battery saver stops Mnet |
+
+All of them are also under "Jump to a screen".
+
+## How it is built
+
+- `model.mjs` is the state model: pure functions over plain data, with two simulated phones, the Multies device list, view sessions and one-use add codes. Its catalog lists every screen and state as a path of ordinary actions from the start, so the review controls, the tests and the browser check all reach a screen the way a person would. Its copy table holds every sentence the plan fixes.
+- `app.mjs` draws every surface from the model and patches the page in place, so typing, focus and scrolling survive updates. It also runs the shortened clocks: answers from people who are not on screen, messages that fade, and the five-minute code.
+- `qr.mjs` draws the QR-shaped picture. `style.css` takes its colours, type, corners and motion from `brand/multies/tokens.json`: native values on the phone, web values in Multies, light and dark.
+- `bundle.mjs` writes `dist/index.html`.
+
+## Check it
 
 ```sh
 node --test prototype/model.test.mjs
 node prototype/verify.mjs
-# Optional private screenshots outside the repository:
-SCREENSHOT_DIR=/tmp/mnet-prototype-screens node prototype/verify.mjs
 ```
 
-Node22+ and Chrome are needed for browser verification; `CHROME_BIN` can select the Chrome binary. The browser runs against an ephemeral loopback server with a fresh disposable profile, not the user's browser. Verification clicks35states at320,390and1280pixels, asserts expected headings, no horizontal overflow,44px minimum button height, separated review controls, heading focus and no browser exceptions. It then repeats the disconnected-phone, disconnect and unavailable-navigation paths at emulated360x800and412x915touch viewports as well as320and1280pixels, asserting that each unavailable control states its reason in visible text. State-model tests explore all reachable fixture states and assert permission invariants. These are prototype tests, not server-security or physical-device proof.
+The model tests walk every catalog entry, check the plan's sentences word for word, and run seeded random walks over the whole model. Those walks hold the rules that matter: viewing never grants control, a cancelled or unanswered request cannot be approved late, removal ends sessions and blocks new requests, nothing shows Connected without enrolment and the VPN permission, and a code works once.
 
-Visual inspection found a320px scenario-picker overlap and corrected it before reporting. Mobile flow screenshots were inspected for wording, clipping, hierarchy and separation of view/control consent. Desktop welcome/session views were also inspected. The entire final width/state matrix is captured by the browser verifier; only representative widths/states have a separate human pixel review.
+The browser check needs Node 22 or later and Chrome; `CHROME_BIN` selects the browser. It runs a throwaway headless Chrome profile against a loopback server and against the single file opened from disk. It opens every screen and state through the same jump the review controls use, at 320, 390 and 1280 px in light and dark and at 360, 412, 1024 and 1366 px in light. Each one must have no sideways overflow inside any visible surface, controls at least 48 px, a visible heading, headings in order, no network words on main screens and no em dash. At each size it also opens the review drawer with its button and checks it the same way, jumps through it, opens the Sample data note and checks keyboard focus and Escape. It then taps through the main journeys at 390 and 1280 px, once with reduced motion and once with full motion. A touch pass drags the review button, taps and pulls Home down to refresh, and a last pass checks the shortened clocks. The source may only load its own files and the single file only itself, and the whole run must have no browser errors or policy violations. It also fails if `dist/index.html` is older than the source, so run `node prototype/bundle.mjs` after editing. `SCREENSHOT_DIR=<folder>` saves a picture of every screen; `ONLY=home,viewing` limits the run; `CPU_SLOWDOWN=4` runs the page four times slower, like a busy CI runner.
 
-## Source-brand follow-through, 19 November 2026
+These checks cover the prototype only. They say nothing about the real app, Multies or the network.
 
-The isolated prototype now uses the same pinned Multies mark, neutral light palette, blue primary/hover, neutral secondary buttons and focus treatment as the actual Mnet screen correction. Its proposed sidebar is still not a copy of the full Multies shell. Sample-only warnings stay above every screen and in the footer; no model transition, network/sign-in integration or device capability was added. All84 screen/width checks and15 state-model tests pass after the style change. Representative390px welcome,320px separate control consent and1280px active-view pixels were inspected; source-palette and supported-light/forced-colors checks are included. This is prototype design evidence, never product authorization or native consent proof. Existing dark canvas is a simulated screen, not a new Multies dark theme.
+## Where the prototype differs from the plan
 
-Scrolled-action review found the next focused heading could stay outside the viewport after a long form/action. Transitions now reveal that heading. Verification scrolls each action into view before clicking and asserts heading visibility for all84 cases, with declined-permission and ended-session viewport pixels separately inspected. Full-page export follows the viewport capture because it can change capture scroll state. These are simulated navigation checks, not native permission behavior.
+- **Taps from the phone:** the plan's target is 3 taps (Continue, Allow, OK), but its own screen list adds the explanation before Android's VPN prompt. As drawn, path A takes 4 taps.
+- **"Add this phone to Fintex?"** needs the workspace name before the code is redeemed. Redeeming is one step in the current contract, so the app would need a read-only look at the code first, or the question has to move after redeeming.
+- **Screen capture:** Android asks for capture permission every time a phone shares its screen, so being viewed is Allow, then Android's Start now.
+- **Notifications:** Android's notifications prompt appears at the first Share my screen, or right after the first incoming request has been answered, so the request itself is never held up.
+- **Sentences the plan does not fix** were written for the prototype. Examples are the battery card ("Battery saver is stopping Mnet."), the used or expired code ("This code no longer works."), the control request ("Bidur wants to control your screen"), "Take control" for your own computer, "One last step", "Allow Mnet on this phone?", the share sheet, the Settings sub-pages and the short messages that fade.
+- **Time is shortened:** someone off screen answers after about two seconds, and "No answer" arrives after a few seconds instead of 30.

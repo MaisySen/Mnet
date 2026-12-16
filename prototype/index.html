@@ -1,5 +1,65 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light"><title>Mnet | consumer journey prototype</title><link rel="stylesheet" href="style.css"></head><body>
-<div class="review"><strong>Interactive prototype</strong><span>Sample data only. No sign-in, VPN or remote-control action is real.</span></div>
-<div class="shell"><aside><div class="brand"><svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><g transform="translate(0 0.75)"><polyline points="20,79 20,39 50,67 80,39 80,79" fill="none" stroke="#1D1D1F" stroke-width="21" stroke-linecap="round" stroke-linejoin="round"/><circle cx="50" cy="20" r="11" fill="#FF6A1A"/></g></svg><div class="brand-name">Mnet <span>Multies companion</span></div></div><p class="workspace">Sample workspace</p><nav aria-label="Prototype navigation"><button data-global="devices">Devices</button><button data-global="settings">Connection settings</button></nav><p class="reason" id="navReason" hidden></p><p class="aside-note">Proposed Multies entry point. Other workspace tools are outside this prototype.</p></aside><main id="main"><div class="review-controls"><label>Review scenario<select id="scenario"></select></label><button id="reset" class="quiet">Restart scenario</button></div><div id="app"></div></main></div>
-<script type="module" src="app.mjs"></script></body></html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f2f2f7">
+<title>Mnet for Multies · Prototype</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22.5' fill='%231d1d1f'/%3E%3Cg transform='translate(50 50) scale(0.62) translate(-50 -50)'%3E%3Cpolyline points='20,79 20,39 50,67 80,39 80,79' fill='none' stroke='%23fff' stroke-width='21' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='50' cy='20' r='11' fill='%23FF6A1A'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<h1 class="sr-only">Mnet for Multies, a clickable design prototype</h1>
+<header class="topbar">
+  <div class="brand">
+    <span class="app-tile app-tile-sm" aria-hidden="true"><svg class="mark" viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g transform="translate(0 0.75)"><polyline points="20,79 20,39 50,67 80,39 80,79" fill="none" stroke="currentColor" stroke-width="21" stroke-linecap="round" stroke-linejoin="round"/><circle cx="50" cy="20" r="11" fill="#FF6A1A"/></g></svg></span>
+    <p class="brand-text"><strong>Mnet for Multies</strong><span>Design prototype</span></p>
+  </div>
+  <div class="sample">
+    <button type="button" class="tag" id="sample-tag" aria-expanded="false" aria-controls="sample-note">Sample data</button>
+    <p class="sample-note" id="sample-note" hidden>Sample data only. No sign-in, VPN or remote-control action is real.</p>
+  </div>
+</header>
+<main class="stage">
+  <section class="surface surface-phone" data-surface="bidur-s23" aria-label="Bidur's phone">
+    <p class="surface-label">Bidur's phone</p>
+    <div class="frame"><div class="glass">
+      <div class="statusbar" id="status-bidur-s23" aria-hidden="true"></div>
+      <div class="phone" id="phone-bidur-s23"></div>
+      <div class="navbar" aria-hidden="true"><span></span></div>
+    </div></div>
+  </section>
+  <div class="companion">
+    <div class="companion-tabs" role="group" aria-label="Beside the phone">
+      <button type="button" class="seg-btn" data-companion="multies" aria-pressed="true">Multies on a computer</button>
+      <button type="button" class="seg-btn" data-companion="sam" aria-pressed="false">Sam's phone</button>
+    </div>
+    <section class="surface surface-phone" data-surface="sam-phone" aria-label="Sam's phone" hidden>
+      <div class="frame"><div class="glass">
+        <div class="statusbar" id="status-sam-phone" aria-hidden="true"></div>
+        <div class="phone" id="phone-sam-phone"></div>
+        <div class="navbar" aria-hidden="true"><span></span></div>
+      </div></div>
+    </section>
+    <section class="surface surface-web" data-surface="multies" aria-label="Multies on a computer">
+      <div class="window">
+        <div class="window-bar" aria-hidden="true"><span class="lights"><i></i><i></i><i></i></span><span class="address"><svg class="ico" viewBox="0 0 24 24" focusable="false"><rect x="5.25" y="10.5" width="13.5" height="9.75" rx="2"/><path d="M8.5 10.5V7.75a3.5 3.5 0 0 1 7 0v2.75"/></svg>Multies</span></div>
+        <div class="web" id="multies"></div>
+      </div>
+    </section>
+  </div>
+</main>
+<button type="button" class="fab" id="review-open" aria-haspopup="dialog" aria-controls="review" aria-label="Review controls"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4.5 7.5h9M18.5 7.5h1M4.5 16.5h3M12.5 16.5h7"/><circle cx="16" cy="7.5" r="2.25"/><circle cx="10" cy="16.5" r="2.25"/></svg><span class="fab-label">Review</span></button>
+<dialog class="drawer" id="review" aria-labelledby="review-title">
+  <div class="drawer-head">
+    <h2 id="review-title">Review</h2>
+    <button type="button" class="icon-btn" id="review-close" aria-label="Close review controls"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg></button>
+  </div>
+  <p class="drawer-note">Sample data only. No sign-in, VPN or remote-control action is real. Jump to any screen, change the sample, or start again.</p>
+  <div id="review-body"></div>
+</dialog>
+<script type="module" src="app.mjs"></script>
+</body>
+</html>
