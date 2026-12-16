@@ -4,19 +4,19 @@ Updated 2026-12-16 (version 17 section); the rest as of 2026-11-17. This is an e
 
 ## Version 17: Play Console answers
 
-Added 16 December 2026 for version 17 (0.10.0, version code 17), the first release with sign-in through Multies. Each form below says what changes from the version 15 and 16 internal releases and gives the answer to enter. Internal-only testing is exempt from the Data safety section today, but the answers are given in full so that they are ready when the audience widens; enter them now if Play Console asks. Where Play's definitions leave a choice, the answer discloses more rather than less.
+Added 16 December 2026 for version 17 (0.10.0-dev, version code 17), the first release with sign-in through Multies. Each form below says what changes from the version 15 and 16 internal releases and gives the answer to enter. Internal-only testing is exempt from the Data safety section today, and no Data safety form was completed for the earlier internal releases. The answers are given in full so that they are ready when the audience widens; enter them now if Play Console asks. Where Play's definitions leave a choice, the answer discloses more rather than less. Answers this repository has no record of are marked "confirm in Play Console".
 
 **What version 17 does with data that earlier versions did not**, read from the code:
 
 - **Device name.** The phone's name comes from Android's device-name setting (`Settings.Global.DEVICE_NAME`), else its model, at most 40 characters (`MultiesClient.deviceLabel`). It goes to the Multies approval page in the browser (`deviceName`), to the Mnet control service at enrollment (`device_name`), into the control registry, onto the Multies Devices page of that workspace, and into the network map of the other devices of the workspace. It can contain the person's own name ("Sam's phone").
 - **The person's name and workspace.** Multies answers each enrollment with the user's ID and name, the workspace's ID and name and an enrollment ID. The control service keeps them with the device. The other devices of the same workspace receive the owner's ID and name, the device name and the platform in their map and show them on Home. The phone saves its own workspace name, owner name, device name and the Multies address in app-private settings. Devices of other workspaces never receive them.
-- **Sign-in through Multies.** The approval page opens in the browser; Mnet never receives a Multies password, cookie or token. The page gets the device name, a SHA-256 fingerprint of the device's public key, a PKCE challenge, a random state and `platform=android`. The browser returns a one-use code to `mnet://multies/callback`; the app sends it to the control service with its public key, device name, platform and a proof that it holds the private key, and the control service exchanges it with Multies. A QR add code takes the same route. A sign-in record (state, verifier, challenge, public key, device name) stays in app-private files for at most 15 minutes. Every 60 seconds the control service asks Multies whether each enrolled device is still allowed, and tells Multies when one leaves or is removed.
+- **Sign-in through Multies.** The approval page opens in the browser; Mnet never receives a Multies password, cookie or token. The page gets the device name, a SHA-256 fingerprint of the device's public key, a PKCE challenge, a random state and `platform=android`. The browser returns a one-use code to `mnet://multies/callback`; the app sends it to the control service with its public key, device name, platform and a proof that it holds the private key, and the control service exchanges it with Multies. A QR add code takes the same route. A sign-in record (state, verifier, challenge, public key, device name and, after Allow, the one-use code) stays in app-private files for at most 15 minutes; it is removed at once when the sign-in finishes, is refused or is cancelled, and kept for Try again when a server cannot be reached. Every 60 seconds the control service asks Multies whether each enrolled device is still allowed, and tells Multies when one leaves or is removed.
 - **The encrypted copy of the registry kept in Multies.** With `-state-store multies` the control service stores its whole registry (everything except connection endpoints: networks, devices and their credentials, names, owners, workspaces, keys, approvals and last-seen times) in Multies' database as one blob sealed with AES-256-GCM under `MNET_STATE_KEY`, which only the control host holds and which is never sent to Multies. Multies keeps the newest 5 generations and the newest of each of the last 7 days. Multies cannot read it.
 - Unchanged: STUN to Google and Cloudflare, DNS forwarding to the system resolver or 1.1.1.1, screen frames, gestures, chat and files sent device to device over WireGuard, no advertising or analytics SDK, Android backup off (`allowBackup="false"` with exclusion rules).
 
 ### Data safety
 
-Changed in version 17: the three data types marked **new**. The rest restates the answers for the same app so the form is complete.
+The full set of proposed answers. What version 17 adds is marked **new** or **changed**; the other rows are true of earlier versions as well.
 
 | Question | Answer |
 | --- | --- |
@@ -43,7 +43,7 @@ Changed. Version 17 opens on Welcome and needs a Multies workspace or an invite 
 
 ### Store listing and release notes
 
-Changed: the short description, the full description and the release notes in [the store text](PLAY-LISTING.md). App name and category (Productivity) unchanged. New screenshots from version 17.
+Changed: the short description, the full description and the release notes in [the store text](PLAY-LISTING.md), and new screenshots from version 17. App name unchanged (Mnet). Category: confirm in Play Console; this repository has no record of the one chosen.
 
 ### Privacy policy
 
@@ -55,7 +55,7 @@ Changed only in the description; the answers are the same.
 
 - Does the app use the VpnService API? **Yes.**
 - Is VPN the core functionality of the app? **Yes.**
-- Description to enter: "Mnet uses VpnService to connect the devices of one team on a private network. A person joins their team's network by signing in with Multies or with an invite link. VpnService sets up a route to the team's private addresses only (100.64.0.0/10) and a DNS resolver for the team's device names; other traffic is left alone. Traffic between devices is encrypted with WireGuard, directly or through Mnet's relay, and includes screen sessions the person allows. Mnet does not redirect, inspect or modify other apps' traffic for advertising or monetisation, and does not collect browsing data. Before Android's VPN prompt the app shows a page explaining this, with Not now and Continue."
+- Description to enter: "Mnet uses VpnService to connect the devices of one team on a private network. A person joins their team's network by signing in with Multies or with an invite link. The VPN routes only the team's private addresses (100.64.0.0/10) and the address of Mnet's own DNS resolver, which it sets as the phone's DNS server while connected. That resolver answers the team's device names and passes every other name lookup, including other apps' lookups, to the phone's usual resolver, or to Cloudflare 1.1.1.1 when there is none, which then sees those names. All other traffic of other apps is not routed through Mnet. Traffic between the team's devices is encrypted with WireGuard, directly or through Mnet's relay, and includes screen sessions the person allows. Mnet does not use any traffic or lookups for advertising or monetisation and does not store browsing data. Before Android's VPN prompt the app shows a page explaining this, with Not now and Continue."
 
 ### Accessibility API declaration
 
@@ -71,7 +71,7 @@ No change. `FOREGROUND_SERVICE_SPECIAL_USE` for the VPN service (`MnetVpnService
 
 ### Forms that do not change
 
-Ads: **No ads.** Advertising ID: **not used** (no `AD_ID` permission). Target audience: unchanged (adults). Content rating: unchanged; the questionnaire's answer on users interacting or exchanging content stays as before, since chat and screen sharing between devices existed in earlier versions. News, government, financial features and health apps: **No.** Account deletion: no in-app account creation; Mnet signs in with an existing Multies account, which is created and deleted in Multies. If Play Console asks for a deletion link, use the privacy policy's deletion section.
+Ads: **No ads.** Advertising ID: **not used** (no `AD_ID` permission). Target audience and content rating: version 17 changes nothing they ask about except that people in a workspace now see each other's names; confirm the current answers in Play Console, as this repository has no record of them, and if the content rating questionnaire asks whether users can exchange content or see each other's personal information, answer yes (chat, screen sharing and names within a workspace). News, government, financial features and health apps: **No.** Account deletion: no in-app account creation; Mnet signs in with an existing Multies account, which is created and deleted in Multies. If Play Console asks for a deletion link, use the privacy policy's deletion section.
 
 ## Intended route
 

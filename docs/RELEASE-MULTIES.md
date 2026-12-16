@@ -1,6 +1,6 @@
 # Releasing Mnet for Multies
 
-Written 16 December 2026 for the first release of Mnet for Multies: the control server with joining through Multies and its registry kept in Multies, and the Android app version 17 (0.10.0). This page names settings, never their values. Keep values in the owner's secret store and in the hosts' secret settings only, never in a ticket, a chat or this repository.
+Written 16 December 2026 for the first release of Mnet for Multies: the control server with joining through Multies and its registry kept in Multies, and the Android app version 17 (0.10.0-dev). This page names settings, never their values. Keep values in the owner's secret store and in the hosts' secret settings only, never in a ticket, a chat or this repository.
 
 Do the steps in this order. Each leaves a working service on its own, so the release can stop after any step.
 
@@ -18,7 +18,9 @@ Follow the "Release" section of `docs/mnet-enrollment.md` in the Multies reposit
 
 **Check.** The checks in that section: no migration left to apply, the release number on the version page, the service check route answering 401 (not 404) without the secret, and a signed-in member's configuration answering `mnetEnroll: true` with Devices in the menu. Until step 3, Multies shows the workspace's devices without their online state and new joins are refused by the control server, which does not offer them yet. That is expected.
 
-**Undo.** Delete Multies' two settings as that section describes. Its service routes then answer 404, Devices and Add a device disappear, and no device can join. Its new tables stay and do no harm. A full code rollback follows Multies' own rollback runbook.
+**Undo.** Before step 3: delete Multies' two settings as that section describes. Its service routes then answer 404, Devices and Add a device disappear, and no device can join. Its new tables stay and do no harm. A full code rollback follows Multies' own rollback runbook.
+
+After step 3 the control server keeps its registry in Multies through those same service routes, so never delete them first: undo step 3, then this step. With the routes gone, the control server could not save any change, and after its next sleep or restart it would stay loading and answer 503 to every device, those joined with an invite included.
 
 ## 2. The two secrets on the control host
 
@@ -62,10 +64,7 @@ What happens on the first start: Multies holds no state yet, so the server impor
 - In Multies, Add a device on the Devices page shows a QR code, and the Devices page shows online states.
 - The host sleeps after 15 minutes without requests; Multies wakes it when someone starts adding a device. `awake_hours_this_month` in the metrics shows how much of the free monthly hours it uses.
 
-**Undo.** Two ways, depending on how far back to go.
-
-- To stop new joins but keep every device: switch Mnet enrollment off in Multies (step 1's undo). Devices that joined through Multies keep working for 15 minutes and are then paused until it is on again. The control server keeps running as it is.
-- To return to the previous server: redeploy the previous package with its previous command line. Devices that joined through Multies are then unknown to it: their app says "This phone was removed" and offers Join again. The registry stays in Multies; deploying this step again later with the same scope and key loads it, and those devices join again with Join again.
+**Undo.** Redeploy the previous package with its previous command line (the state file on the host's temporary disk). The server then holds no registry from Multies. Devices that joined through Multies are unknown to it: their app says "This phone was removed" and offers Join again, which works again only once this step is redone. Devices that joined with an invite join again with a new invite, as after any restart of the free host. The registry stays in Multies, untouched; deploying this step again later with the same scope and the same key loads it. There is no way back that keeps the Multies devices connected, because only this server can read their registry. Undo step 1 only after this.
 
 ## 4. The trusted-proxy check on the first start
 
@@ -79,7 +78,7 @@ Behind the host's proxy every request seems to come from the proxy unless `-trus
 
 ## 5. The Android app
 
-1. On the release commit, check that `server_default` in `android/app/src/main/res/values/strings.xml` is the hosted control server's address from step 3, and that `AndroidManifest.xml` says version code 17 and version name 0.10.0.
+1. On the release commit, check that `server_default` in `android/app/src/main/res/values/strings.xml` is the hosted control server's address from step 3, and that `AndroidManifest.xml` says version code 17 and version name 0.10.0-dev. Dropping `-dev` from the name is a code change to make, and test, before this step, not during it.
 2. Build the signed bundle with `android/build-aab.sh`, with `MNET_RELEASE_KEYSTORE` and `MNET_RELEASE_PASS_FILE` naming the upload key and its password file outside the repository. Without them the script signs with the debug key, which is not the upload key Play expects.
 3. Publish the updated privacy policy (`docs/index.html`, dated 16 December 2026) before the release reaches testers.
 4. In Play Console, upload the bundle to the internal track, enter the release notes from [the store text](PLAY-LISTING.md), and change the forms listed in [Google Play readiness](google-play-readiness.md#version-17-play-console-answers): store listing, data safety, app access (with a review invite and a review Multies account created for it, entered only in Play Console), the VPN and Accessibility declarations.
