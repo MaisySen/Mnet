@@ -71,14 +71,14 @@ func TestEndpointsAreLiteralAddressesAndAtMostSixteen(t *testing.T) {
 		t.Fatal(err)
 	}
 	reported := []string{
-		"host.example:41641",                  // a name, not an address
-		"[fe80::1%eth0]:41641",                // an interface zone
-		"192.0.2.1:0",                         // no port
-		"192.0.2.1",                           // no port at all
-		"192.0.2.1:41641:1",                   // not an address and port
-		"[2001:db8::1]:41641",                 // kept
-		strings.Repeat("1", 200) + ":1",       // garbage
-		"192.0.2.2:41641",                     // kept
+		"host.example:41641",            // a name, not an address
+		"[fe80::1%eth0]:41641",          // an interface zone
+		"192.0.2.1:0",                   // no port
+		"192.0.2.1",                     // no port at all
+		"192.0.2.1:41641:1",             // not an address and port
+		"[2001:db8::1]:41641",           // kept
+		strings.Repeat("1", 200) + ":1", // garbage
+		"192.0.2.2:41641",               // kept
 	}
 	for i := 0; i < 30; i++ {
 		reported = append(reported, fmt.Sprintf("198.51.100.%d:%d", i+1, 40000+i))
