@@ -236,7 +236,7 @@ public class MainActivity extends Activity {
         LinearLayout card = AppUi.group(into);
         ((LinearLayout.LayoutParams) card.getLayoutParams()).topMargin = dp(28);
         card.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        String[][] sample = {{"S", "Sam's phone", "teal"}, {"M", "Office laptop", "purple"}, {"B", "Bidur's PC", "blue"}};
+        String[][] sample = {{"S", "Sam's phone", "teal"}, {"M", "Office laptop", "purple"}, {"P", "Priya's PC", "blue"}};
         for (int i = 0; i < sample.length; i++) {
             if (i > 0) AppUi.line(card);
             LinearLayout r = AppUi.row(this);
@@ -1750,9 +1750,14 @@ public class MainActivity extends Activity {
     private boolean batteryDismissed;
     static final String BATTERY_SHOWN_KEY = "battery_card_shown";
 
+    // Android's own Restricted battery setting for Mnet (Android 9 and later),
+    // which stops its background work. "Optimized", the default for every app,
+    // is not a restriction: a run that ended there (a Force stop, for one) is
+    // not explained as one. Below Android 9 there is no such setting.
     private boolean batteryRestricted() {
-        android.os.PowerManager power = (android.os.PowerManager) getSystemService(POWER_SERVICE);
-        return power != null && !power.isIgnoringBatteryOptimizations(getPackageName());
+        if (android.os.Build.VERSION.SDK_INT < 28) return false;
+        android.app.ActivityManager activities = (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
+        return activities != null && activities.isBackgroundRestricted();
     }
 
     static String batteryAdvice() {

@@ -10,7 +10,7 @@ public class Mobile {
  static{reset();}
  public static void reset(){calls.clear();config="{\"enabled\":true,\"multies_url\":\"https://multies.example\"}";configError=null;
   beginLink="https://multies.example/mnet/authorize?redirectUri=mnet%3A%2F%2Fmulties%2Fcallback&state=fixture-state";beginError=null;
-  result="{\"server\":\"https://control.example\",\"network\":\"net_fixture\",\"name\":\"fixture-phone\",\"device_name\":\"Fixture Phone\",\"workspace_name\":\"Fintex\",\"owner_name\":\"Bidur\"}";
+  result="{\"server\":\"https://control.example\",\"network\":\"net_fixture\",\"name\":\"fixture-phone\",\"device_name\":\"Fixture Phone\",\"workspace_name\":\"Fintex\",\"owner_name\":\"Priya\"}";
   enrollError=null;pending=false;}
  public static String multiesConfig(String control)throws Exception{calls.add("config");if(configError!=null)throw new Exception(configError);return config;}
  public static String multiesBeginSignIn(String dir,String control,String multies,String label)throws Exception{calls.add("begin "+multies+" "+label);if(beginError!=null)throw new Exception(beginError);pending=true;return beginLink;}

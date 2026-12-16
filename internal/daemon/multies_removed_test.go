@@ -197,7 +197,7 @@ func TestStatusNamesOwnersDevicesAndTheWorkspace(t *testing.T) {
 	m := &netmap.Map{
 		Network:       netmap.Network{Name: "ws-fixture", WorkspaceName: "From network"},
 		WorkspaceName: "Fintex",
-		Self:          netmap.Node{IPv4: "100.64.0.2", OwnerID: "u1", OwnerName: "Bidur", DeviceName: "Bidur's Galaxy", Platform: "android"},
+		Self:          netmap.Node{IPv4: "100.64.0.2", OwnerID: "u1", OwnerName: "Priya", DeviceName: "Priya's Galaxy", Platform: "android"},
 		Peers: []netmap.Node{{
 			Name: "sams-laptop", IPv4: "100.64.0.3", PubKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
 			OwnerID: "u2", OwnerName: "Sam", DeviceName: "Sam's laptop", Platform: "windows", LastSeen: seen,
@@ -208,7 +208,7 @@ func TestStatusNamesOwnersDevicesAndTheWorkspace(t *testing.T) {
 	if st.WorkspaceName != "Fintex" {
 		t.Fatalf("workspace = %q", st.WorkspaceName)
 	}
-	if st.Self == nil || st.Self.OwnerID != "u1" || st.Self.OwnerName != "Bidur" || st.Self.DeviceName != "Bidur's Galaxy" || st.Self.Platform != "android" {
+	if st.Self == nil || st.Self.OwnerID != "u1" || st.Self.OwnerName != "Priya" || st.Self.DeviceName != "Priya's Galaxy" || st.Self.Platform != "android" {
 		t.Fatalf("self = %+v", st.Self)
 	}
 	if len(st.Peers) != 1 {

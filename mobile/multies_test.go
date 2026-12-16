@@ -142,7 +142,7 @@ func (f *fakeControl) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.nodes++
-		fmt.Fprintf(w, `{"node_id":"node-%d","node_token":"token-%d","approved":true,"workspace_name":"Fintex","owner_name":"Bidur"}`, f.nodes, f.nodes)
+		fmt.Fprintf(w, `{"node_id":"node-%d","node_token":"token-%d","approved":true,"workspace_name":"Fintex","owner_name":"Priya"}`, f.nodes, f.nodes)
 	case "/api/map":
 		if r.Header.Get("X-Node-ID") == "" || r.Header.Get("X-Node-Token") == "" {
 			fail(401, "unknown node or token")
@@ -167,7 +167,7 @@ func (f *fakeControl) serve(w http.ResponseWriter, r *http.Request) {
 // signIn begins a sign-in and returns its link's query.
 func signIn(t *testing.T, f *fakeControl, dir string) url.Values {
 	t.Helper()
-	link, err := MultiesBeginSignIn(dir, f.srv.URL, "https://multies.example", "  Bidur's\tGalaxy S23 \x07 ")
+	link, err := MultiesBeginSignIn(dir, f.srv.URL, "https://multies.example", "  Priya's\tGalaxy S23 \x07 ")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +241,7 @@ func TestSignInLinkCarriesTheContractFieldsAndSavesTheAttemptPrivately(t *testin
 	verifierSum := sha256.Sum256([]byte(a.Verifier))
 	want := map[string]string{
 		"redirectUri": "mnet://multies/callback", "deviceKey": b64url(sum[:]), "challenge": b64url(verifierSum[:]),
-		"state": a.State, "platform": "android", "capability": "enroll", "deviceName": "Bidur's Galaxy S23",
+		"state": a.State, "platform": "android", "capability": "enroll", "deviceName": "Priya's Galaxy S23",
 	}
 	for key, value := range want {
 		if q.Get(key) != value {
@@ -257,7 +257,7 @@ func TestSignInLinkCarriesTheContractFieldsAndSavesTheAttemptPrivately(t *testin
 	if strings.Contains(q.Encode(), a.Verifier) {
 		t.Error("the verifier is in the link")
 	}
-	if a.Name != "bidur-s-galaxy-s23" || a.PubKey != st.PublicKey {
+	if a.Name != "priya-s-galaxy-s23" || a.PubKey != st.PublicKey {
 		t.Errorf("attempt = %+v", a)
 	}
 	if !MultiesPendingSignIn(dir) {
@@ -283,8 +283,8 @@ func TestSignInCompletesAndSavesTheCredentialWhereAnInviteJoinWould(t *testing.T
 	}
 	var result map[string]string
 	json.Unmarshal([]byte(out), &result)
-	want := map[string]string{"server": f.srv.URL, "network": "net_abc", "name": "bidur-s-galaxy-s23",
-		"device_name": "Bidur's Galaxy S23", "workspace_name": "Fintex", "owner_name": "Bidur"}
+	want := map[string]string{"server": f.srv.URL, "network": "net_abc", "name": "priya-s-galaxy-s23",
+		"device_name": "Priya's Galaxy S23", "workspace_name": "Fintex", "owner_name": "Priya"}
 	for key, value := range want {
 		if result[key] != value {
 			t.Errorf("result %s = %q, want %q", key, result[key], value)
@@ -295,7 +295,7 @@ func TestSignInCompletesAndSavesTheCredentialWhereAnInviteJoinWould(t *testing.T
 		t.Fatal(err)
 	}
 	if st.NodeID != "node-1" || st.NodeToken != "token-1" || st.Server != f.srv.URL || st.Network != "net_abc" ||
-		st.NodeName != "bidur-s-galaxy-s23" || st.AuthKey != "" || st.Enrollment != daemon.EnrollmentMulties {
+		st.NodeName != "priya-s-galaxy-s23" || st.AuthKey != "" || st.Enrollment != daemon.EnrollmentMulties {
 		t.Fatalf("saved state = %+v", st)
 	}
 	if MultiesPendingSignIn(dir) {
@@ -305,7 +305,7 @@ func TestSignInCompletesAndSavesTheCredentialWhereAnInviteJoinWould(t *testing.T
 		t.Error("the finished attempt file is still there")
 	}
 	sent := f.enrolled[0]
-	if sent["platform"] != "android" || sent["name"] != "bidur-s-galaxy-s23" || sent["device_name"] != "Bidur's Galaxy S23" || sent["add_code"] != nil {
+	if sent["platform"] != "android" || sent["name"] != "priya-s-galaxy-s23" || sent["device_name"] != "Priya's Galaxy S23" || sent["add_code"] != nil {
 		t.Errorf("enrollment body = %v", sent)
 	}
 
@@ -328,7 +328,7 @@ func TestSignInCompletesAndSavesTheCredentialWhereAnInviteJoinWould(t *testing.T
 // not the one the phone suggested.
 func TestTheNameChosenOnTheAllowPageIsTheOneThePhoneKeeps(t *testing.T) {
 	f := newFakeControl(t)
-	f.selfName = "Bidur's work phone"
+	f.selfName = "Priya's work phone"
 	dir := t.TempDir()
 	q := signIn(t, f, dir)
 	out, err := MultiesCompleteSignIn(dir, callback(q.Get("state"), "code-1-0123456789"))
@@ -337,11 +337,11 @@ func TestTheNameChosenOnTheAllowPageIsTheOneThePhoneKeeps(t *testing.T) {
 	}
 	var result map[string]string
 	json.Unmarshal([]byte(out), &result)
-	if result["device_name"] != "Bidur's work phone" {
+	if result["device_name"] != "Priya's work phone" {
 		t.Fatalf("device_name = %q, want the name Multies recorded", result["device_name"])
 	}
 	// The network name the phone asked for does not change with it.
-	if result["name"] != "bidur-s-galaxy-s23" {
+	if result["name"] != "priya-s-galaxy-s23" {
 		t.Fatalf("name = %q", result["name"])
 	}
 }
@@ -608,7 +608,7 @@ func TestProofIsHMACOfTheNonceUnderTheSharedKey(t *testing.T) {
 
 func TestDeviceNamesAreCleanedForMultiesAndTheNetwork(t *testing.T) {
 	for raw, want := range map[string][2]string{
-		"Bidur's Galaxy S23":     {"Bidur's Galaxy S23", "bidur-s-galaxy-s23"},
+		"Priya's Galaxy S23":     {"Priya's Galaxy S23", "priya-s-galaxy-s23"},
 		"  \t\n ":                {"Android phone", "android-phone"},
 		strings.Repeat("Ab", 30): {strings.Repeat("Ab", 20), strings.Repeat("ab", 16)},
 		"Phone\u0000‮ name":      {"Phone name", "phone-name"},
