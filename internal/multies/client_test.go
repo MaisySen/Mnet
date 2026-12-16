@@ -140,18 +140,113 @@ func TestServiceStatusesAreClassifiedNeverLeakingTheBody(t *testing.T) {
 func TestBrokenAnswersAreUnreachableNotDecisions(t *testing.T) {
 	valid, _ := json.Marshal(answerFor(handoffRequest()))
 	for name, body := range map[string]string{
-		"not json":      "<html>",
-		"unknown field": strings.Replace(string(valid), `"role"`, `"extra":1,"role"`, 1),
-		"duplicate key": strings.Replace(string(valid), `"role"`, `"userId":"user_other","role"`, 1),
-		"other case":    strings.Replace(string(valid), `"userId"`, `"UserID"`, 1),
-		"wrong type":    strings.Replace(string(valid), `"role":"member"`, `"role":7`, 1),
-		"trailing":      string(valid) + "{}",
-		"too large":     `{"enrollmentId":"` + strings.Repeat("a", maxEnrollBody) + `"}`,
+		"not json":                        "<html>",
+		"duplicate key":                   strings.Replace(string(valid), `"role"`, `"userId":"user_other","role"`, 1),
+		"other case":                      strings.Replace(string(valid), `"userId"`, `"UserID"`, 1),
+		"case alias added":                strings.Replace(string(valid), `"role"`, `"UserID":"user_other","role"`, 1),
+		"wrong type":                      strings.Replace(string(valid), `"role":"member"`, `"role":7`, 1),
+		"missing id":                      strings.Replace(string(valid), `"enrollmentId":"enr_fixture",`, ``, 1),
+		"missing role":                    strings.Replace(string(valid), `,"role":"member"`, ``, 1),
+		"duplicate inside an added field": strings.Replace(string(valid), `"role"`, `"extra":{"a":1,"a":2},"role"`, 1),
+		"broken added field":              strings.Replace(string(valid), `"role"`, `"extra":[1,,2],"role"`, 1),
+		"trailing":                        string(valid) + "{}",
+		"too large":                       `{"enrollmentId":"` + strings.Repeat("a", maxEnrollBody) + `"}`,
 	} {
+		if body == string(valid) {
+			t.Fatalf("%s: fixture did not change the answer", name)
+		}
 		c, _ := fakeService(t, 200, body)
 		if _, err := c.Enroll(context.Background(), handoffRequest()); !errors.Is(err, ErrUnavailable) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// Multies may add a field to an answer before Mnet knows it. That must not
+// turn every answer into "unreachable", which would pause every device after
+// 15 minutes. An added field is ignored, at any depth and of any type.
+func TestAnswersIgnoreFieldsMultiesAdds(t *testing.T) {
+	valid, _ := json.Marshal(answerFor(handoffRequest()))
+	for name, body := range map[string]string{
+		"number":       strings.Replace(string(valid), `"role"`, `"extra":1,"role"`, 1),
+		"nested":       strings.Replace(string(valid), `"role"`, `"extra":{"list":[{"a":[1,2,{"b":null}]}],"flag":true},"role"`, 1),
+		"string first": `{"note":"added later",` + string(valid)[1:],
+		"null":         strings.Replace(string(valid), `"role"`, `"extra":null,"role"`, 1),
+	} {
+		c, _ := fakeService(t, 200, body)
+		enr, err := c.Enroll(context.Background(), handoffRequest())
+		if err != nil || enr.EnrollmentID != "enr_fixture" || enr.UserID != "user_fixture" || enr.Role != "member" {
+			t.Errorf("%s: %+v / %v", name, enr, err)
+		}
+	}
+	c, _ := fakeService(t, 200, `{"results":[{"id":"enr_a","allowed":true,"userId":"user_a","userName":"A","workspaceId":"ws_fixture","role":"member","since":1700000000000},{"id":"enr_b","allowed":false,"reason":{"code":"removed"}}],"checkedAt":"now"}`)
+	got, err := c.Check(context.Background(), []string{"enr_a", "enr_b"})
+	if err != nil || !got["enr_a"].Allowed || got["enr_a"].UserID != "user_a" || got["enr_b"].Allowed {
+		t.Fatalf("check with added fields: %+v / %v", got, err)
+	}
+	c, _ = fakeService(t, 200, `{"removed":1,"audit":"enr_a"}`)
+	if n, err := c.Left(context.Background(), []string{"enr_a"}); err != nil || n != 1 {
+		t.Fatalf("left with an added field: %d / %v", n, err)
+	}
+	// Still refused in a check: a result without its id or allowed value.
+	for name, body := range map[string]string{
+		"id missing":    `{"results":[{"allowed":false},{"id":"enr_b","allowed":false}]}`,
+		"wrong type":    `{"results":[{"id":"enr_a","allowed":"false"},{"id":"enr_b","allowed":false}]}`,
+		"duplicate key": `{"results":[{"id":"enr_a","allowed":true,"allowed":false},{"id":"enr_b","allowed":false}]}`,
+		"no results":    `{"other":[]}`,
+	} {
+		c, _ := fakeService(t, 200, body)
+		if _, err := c.Check(context.Background(), []string{"enr_a", "enr_b"}); !errors.Is(err, ErrUnavailable) {
+			t.Errorf("check %s: %v", name, err)
+		}
+	}
+	c, _ = fakeService(t, 200, `{"count":1}`)
+	if _, err := c.Left(context.Background(), []string{"enr_a"}); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("left without removed: %v", err)
+	}
+}
+
+func TestDecodeAnswerSkipsAdditionsAndKeepsTheRules(t *testing.T) {
+	type inner struct {
+		A string `json:"a" mnet:"required"`
+	}
+	type body struct {
+		Name  string   `json:"name" mnet:"required"`
+		Inner *inner   `json:"inner"`
+		Count int      `json:"count"`
+		List  []string `json:"list"`
+	}
+	var b body
+	if err := DecodeAnswer([]byte(`{"name":"x","new":{"deep":[1,{"k":"v"}]},"inner":{"a":"y","more":2},"count":2,"list":["p"],"tail":"t"}`), &b); err != nil || b.Name != "x" || b.Inner.A != "y" || b.Count != 2 || len(b.List) != 1 {
+		t.Fatalf("answer with additions: %+v / %v", b, err)
+	}
+	// A key that differs from a known one only in letter case is not an
+	// addition: encoding/json would fold it into the known field.
+	b = body{}
+	if err := DecodeAnswer([]byte(`{"name":"x","NAME":"y"}`), &b); err == nil {
+		t.Fatalf("case alias accepted: %+v", b)
+	}
+	for _, raw := range []string{
+		`{"inner":{"a":"y"}}`,              // required name missing
+		`{"name":"x","inner":{}}`,          // required a missing inside
+		`{"name":"x","name":"y"}`,          // duplicate known key
+		`{"name":"x","new":1,"new":2}`,     // duplicate added key
+		`{"name":"x","new":{"k":1,"k":2}}`, // duplicate inside an addition
+		`{"name":"x","count":"2"}`,         // wrong type
+		`{"name":"x","count":null}`,        // null for a number
+		`{"name":"x","list":[1]}`,          // wrong element type
+		`{"name":"x"} {}`,                  // trailing value
+		`{"name":"x","new":[1,2}`,          // broken addition
+		`[]`,                               // not an object
+		``,                                 // empty
+	} {
+		if DecodeAnswer([]byte(raw), &body{}) == nil {
+			t.Errorf("%s accepted", raw)
+		}
+	}
+	deep := strings.Repeat(`{"x":`, 40) + `1` + strings.Repeat(`}`, 40)
+	if DecodeAnswer([]byte(`{"name":"x","new":`+deep+`}`), &body{}) == nil {
+		t.Error("an addition nested past the depth limit was accepted")
 	}
 }
 

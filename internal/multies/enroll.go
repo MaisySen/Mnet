@@ -67,16 +67,20 @@ type EnrollmentRequest struct {
 // Enrollment is what Multies recorded for an enrolled device. UserID, not a
 // name or an email address, identifies the owner. The names are labels for
 // display only.
+//
+// In Multies' answer the identifiers, the device key, the platform and the
+// role must be present (mnet:"required"); the names are labels and may be
+// missing. A field Multies adds later is ignored.
 type Enrollment struct {
-	EnrollmentID  string `json:"enrollmentId"`
-	UserID        string `json:"userId"`
+	EnrollmentID  string `json:"enrollmentId" mnet:"required"`
+	UserID        string `json:"userId" mnet:"required"`
 	UserName      string `json:"userName"`
-	WorkspaceID   string `json:"workspaceId"`
+	WorkspaceID   string `json:"workspaceId" mnet:"required"`
 	WorkspaceName string `json:"workspaceName"`
-	DeviceKey     string `json:"deviceKey"`
+	DeviceKey     string `json:"deviceKey" mnet:"required"`
 	DeviceName    string `json:"deviceName"`
-	Platform      string `json:"platform"`
-	Role          string `json:"role"`
+	Platform      string `json:"platform" mnet:"required"`
+	Role          string `json:"role" mnet:"required"`
 	// CheckedAt is when the request that produced this answer started.
 	CheckedAt time.Time `json:"-"`
 }

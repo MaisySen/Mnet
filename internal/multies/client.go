@@ -115,9 +115,11 @@ func (e *Unreachable) Error() string {
 
 func (e *Unreachable) Is(target error) bool { return target == ErrUnavailable }
 
-// call posts body to path and strictly decodes a 2xx answer into out.
-// HTTP 401, 404, 408, 429, every 5xx, redirects and broken answers are
-// Unreachable: they say nothing about the device. Other 4xx are Refused.
+// call posts body to path and decodes a 2xx answer into out with
+// DecodeAnswer: a field Multies added is ignored, a missing required field,
+// a wrong type or a duplicate key is not. HTTP 401, 404, 408, 429, every
+// 5xx, redirects and broken answers are Unreachable: they say nothing about
+// the device. Other 4xx are Refused.
 func (c *Client) call(ctx context.Context, op, path string, body, out any, limit int64) error {
 	if c == nil || c.http == nil || ctx == nil {
 		return &Unreachable{Op: op, Reason: "not configured"}
@@ -159,7 +161,7 @@ func (c *Client) call(ctx context.Context, op, path string, body, out any, limit
 	if err != nil || int64(len(data)) > limit {
 		return &Unreachable{Op: op, Reason: "answer unreadable or too large"}
 	}
-	if DecodeStrict(data, out) != nil {
+	if DecodeAnswer(data, out) != nil {
 		return &Unreachable{Op: op, Reason: "answer not in the agreed shape"}
 	}
 	return nil
@@ -195,13 +197,13 @@ type CheckResult struct {
 
 type checkAnswer struct {
 	Results []struct {
-		ID          string `json:"id"`
-		Allowed     *bool  `json:"allowed"`
+		ID          string `json:"id" mnet:"required"`
+		Allowed     *bool  `json:"allowed" mnet:"required"`
 		UserID      string `json:"userId"`
 		UserName    string `json:"userName"`
 		WorkspaceID string `json:"workspaceId"`
 		Role        string `json:"role"`
-	} `json:"results"`
+	} `json:"results" mnet:"required"`
 }
 
 // Check asks Multies whether each enrollment is still allowed. It returns
@@ -244,7 +246,7 @@ func (c *Client) Left(ctx context.Context, ids []string) (int, error) {
 		return 0, &Unreachable{Op: "left", Reason: "batch size out of range"}
 	}
 	var answer struct {
-		Removed *int `json:"removed"`
+		Removed *int `json:"removed" mnet:"required"`
 	}
 	if err := c.call(ctx, "left", "/api/mnet/service/left", map[string][]string{"enrollmentIds": ids}, &answer, maxEnrollBody); err != nil {
 		return 0, err
