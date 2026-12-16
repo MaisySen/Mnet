@@ -131,6 +131,8 @@ func TestEnrollmentSeparatesUnreachableFromDeniedWithoutDetail(t *testing.T) {
 		{&Unreachable{Op: "exchange", Status: 503}, ErrUnavailable},
 		{&Unreachable{Op: "exchange", Status: 429}, ErrUnavailable},
 		{&Refused{Op: "exchange", Status: 403}, ErrDenied},
+		{&Refused{Op: "redeem", Status: 403, Code: "mnet_workspace_off"}, ErrWorkspaceOff},
+		{&Refused{Op: "redeem", Status: 403, Code: "forbidden"}, ErrDenied},
 		{errors.New("private upstream detail"), ErrDenied},
 	} {
 		p := Policy{Enroller: enrollFunc(func(context.Context, EnrollmentRequest) (Enrollment, error) { return Enrollment{}, tc.err })}

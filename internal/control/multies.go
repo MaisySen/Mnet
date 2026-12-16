@@ -341,9 +341,11 @@ const (
 	enrollNotProven   = "This device could not be confirmed. Start again."
 	enrollNotApproved = "Multies did not approve this device. Start again."
 	enrollCodeRefused = "This code no longer works. Make a new one in Multies."
-	enrollUnreachable = "Can't reach Multies right now. Try again."
-	enrollNotSaved    = "The device could not be saved. Try again later."
-	enrollBusy        = "Too many devices are joining right now. Try again in a minute."
+	// Multies answered that an operator has not turned Mnet on for the workspace.
+	enrollWorkspaceOff = "Mnet is not turned on for this workspace."
+	enrollUnreachable  = "Can't reach Multies right now. Try again."
+	enrollNotSaved     = "The device could not be saved. Try again later."
+	enrollBusy         = "Too many devices are joining right now. Try again in a minute."
 )
 
 func (s *Server) handleMultiesEnroll(w http.ResponseWriter, r *http.Request) {
@@ -409,6 +411,10 @@ func (s *Server) handleMultiesEnroll(w http.ResponseWriter, r *http.Request) {
 	cancel()
 	if errors.Is(err, multies.ErrUnavailable) {
 		refuse(http.StatusServiceUnavailable, "Multies unreachable", enrollUnreachable)
+		return
+	}
+	if errors.Is(err, multies.ErrWorkspaceOff) {
+		refuse(http.StatusForbidden, "Mnet not turned on for the workspace", enrollWorkspaceOff)
 		return
 	}
 	if err != nil {

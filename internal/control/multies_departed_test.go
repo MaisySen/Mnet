@@ -283,3 +283,28 @@ func TestRefusedAddCodeHasItsOwnSentence(t *testing.T) {
 		t.Fatalf("refused sign-in: %d %s", rec.Code, rec.Body)
 	}
 }
+
+// A workspace that does not have Mnet turned on in Multies is named as such,
+// for an add code and for a sign-in, instead of a code that "no longer works".
+func TestWorkspaceWithoutMnetIsSaidPlainly(t *testing.T) {
+	fake := newFakeMulties(t)
+	s, st, _ := multiesServer(t, fake)
+	const off = `{"error":{"code":"mnet_workspace_off","message":"Mnet is not turned on for this workspace."}}`
+	fake.setAnswer("redeem", http.StatusForbidden, off)
+	fake.setAnswer("exchange", http.StatusForbidden, off)
+	tablet := newFixtureDevice(t)
+	nonce, proof := tablet.begin(t, s)
+	rec := serve(s, http.MethodPost, "/api/multies/enroll", tablet.addCodeBody(nonce, proof, "fixture-code-off-0000001"), nil)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), enrollWorkspaceOff) {
+		t.Fatalf("add code in a workspace without Mnet: %d %s", rec.Code, rec.Body)
+	}
+	phone := newFixtureDevice(t)
+	nonce, proof = phone.begin(t, s)
+	rec = serve(s, http.MethodPost, "/api/multies/enroll", phone.handoffBody(nonce, proof, "fixture-code-off-0000002", teamA.workspaceID), nil)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), enrollWorkspaceOff) {
+		t.Fatalf("sign-in in a workspace without Mnet: %d %s", rec.Code, rec.Body)
+	}
+	if len(enrollmentIDs(st)) != 0 {
+		t.Fatalf("a refused join enrolled a device")
+	}
+}
