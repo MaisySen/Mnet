@@ -41,6 +41,9 @@ public class MainActivity extends Activity {
     static final String ONLY_THIS_PHONE = "Only this phone so far.";
     static final String EXPLANATION = "Android will ask to set up a VPN. That is how Mnet reaches your team's devices. Nothing else on your phone changes.";
     static final String SWITCHED_OFF = "Mnet is switched off.";
+    static final String BUSY = "Mnet is busy. Try again in a moment.";
+    // While the control server cannot check Multies it pauses devices (403). Not removed: wait.
+    static final String CHECKING = "Mnet is checking with Multies. Your devices will be back in a moment.";
 
     private LinearLayout body;
     private PullScroll page;
@@ -76,6 +79,7 @@ public class MainActivity extends Activity {
     private boolean alwaysOn;
     private String lastJson;
     private String problem = "", failureCode = "";
+    private boolean paused;
     private String state = "";
 
     private final BroadcastReceiver statusReceiver = new BroadcastReceiver() {
@@ -535,7 +539,7 @@ public class MainActivity extends Activity {
                 }
                 setBusy(false, "");
                 if (config == CONFIG_FAILED) {
-                    setNote(unreachable(kind), RETRY_CONFIG);
+                    setNote("busy".equals(kind) ? BUSY : unreachable(kind), RETRY_CONFIG);
                     return;
                 }
             }
@@ -553,12 +557,13 @@ public class MainActivity extends Activity {
             return;
         }
         signInWanted = true;
-        setBusy(true, "Opening Multies…");
+        // The control server may be asleep and take a minute to wake. That is not a problem to show.
+        setBusy(true, "Connecting…");
         if (config != CONFIG_ASKING) askConfig();
     }
 
     private void openMulties() {
-        setBusy(true, "Opening Multies…");
+        setBusy(true, "Connecting…");
         String dir = MultiesClient.stateDir(this), control = MultiesClient.control(this), url = multiesUrl, label = MultiesClient.deviceLabel(this);
         MultiesClient.run(() -> mobile.Mobile.multiesBeginSignIn(dir, control, url, label), (link, kind, sentence) -> {
             if (isFinishing() || isDestroyed()) return;
@@ -597,13 +602,13 @@ public class MainActivity extends Activity {
         if (mode() != WELCOME) return;
         note = null;
         noteAction = RETRY_NONE;
-        setBusy(true, "Adding this phone to your workspace…");
+        setBusy(true, "Connecting…");
         String dir = MultiesClient.stateDir(this);
         MultiesClient.run(() -> mobile.Mobile.multiesCompleteSignIn(dir, link), this::onEnrolled);
     }
 
     private void finishSignInAgain() {
-        setBusy(true, "Adding this phone to your workspace…");
+        setBusy(true, "Connecting…");
         String dir = MultiesClient.stateDir(this);
         MultiesClient.run(() -> {
             if (!mobile.Mobile.multiesPendingSignIn(dir)) throw new Exception("no-attempt");
@@ -650,6 +655,9 @@ public class MainActivity extends Activity {
                 break;
             case "multies-unreachable":
                 setNote(CANT_REACH, adding ? RETRY_ADD : RETRY_FINISH);
+                break;
+            case "busy":
+                setNote(BUSY, adding ? RETRY_ADD : RETRY_FINISH);
                 break;
             case "refused": {
                 addLink = null;
@@ -716,7 +724,7 @@ public class MainActivity extends Activity {
         addLink = link;
         note = null;
         noteAction = RETRY_NONE;
-        setBusy(true, "Adding this phone to your workspace…");
+        setBusy(true, "Connecting…");
         String dir = MultiesClient.stateDir(this), control = MultiesClient.control(this), label = MultiesClient.deviceLabel(this);
         MultiesClient.run(() -> mobile.Mobile.multiesAddDevice(dir, control, link, label), this::onEnrolled);
     }
@@ -986,11 +994,13 @@ public class MainActivity extends Activity {
             // Never print a status this page could not read: it is engine data.
             return;
         }
-        lastJson = json;
-        state = st.optString("status");
+        paused = st.optBoolean("paused", false) && MultiesClient.enrolled(this);
+        // A pause keeps the last list: the person's place stays where it was.
+        if (!paused) lastJson = json;
+        state = paused ? "paused" : st.optString("status");
         boolean starting = "joining".equals(state) || "preparing".equals(state);
         boolean up = "up".equals(state);
-        boolean waiting = "waiting-approval".equals(state);
+        boolean waiting = "waiting-approval".equals(state) || paused;
         boolean expired = "key-expired".equals(state);
         String raw = st.optString("last_error");
         failureCode = st.optString("failure");
@@ -1032,6 +1042,10 @@ public class MainActivity extends Activity {
         if (!online) {
             dot = AppUi.offlineGrey();
             title = OFFLINE;
+        } else if (paused) {
+            dot = AppUi.WARNING;
+            title = "Connecting…";
+            hint = CHECKING;
         } else if (up) {
             dot = AppUi.SUCCESS;
             title = "Connected · " + workspaceName();

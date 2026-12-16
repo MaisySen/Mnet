@@ -41,15 +41,16 @@ final class MultiesLink {
             int eq = part.indexOf('=');
             if (eq <= 0) return false;
             String key = part.substring(0, eq), value = part.substring(eq + 1);
-            int max;
+            // The control server takes codes and states of 16 to 512 such characters.
+            int min = 1, max;
             switch (key) {
-                case "state": max = 256; break;
-                case "code": max = 512; break;
+                case "state": min = 16; max = 512; break;
+                case "code": min = 16; max = 512; break;
                 case "workspaceId": max = 128; break;
                 case "error": max = 64; break;
                 default: return false;
             }
-            if (!seen.add(key) || !token(value, 1, max)) return false;
+            if (!seen.add(key) || !token(value, min, max)) return false;
         }
         return seen.contains("state") && (seen.contains("error") || (seen.contains("code") && seen.contains("workspaceId")));
     }
@@ -60,7 +61,7 @@ final class MultiesLink {
         String q = query(link, "mnet://multies/add?");
         if (q == null || !q.startsWith("c=") || q.indexOf('&') >= 0) return null;
         String code = q.substring(2);
-        return token(code, 8, 256) ? code : null;
+        return token(code, 16, 512) ? code : null;
     }
 
     static boolean token(String s, int min, int max) {

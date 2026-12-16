@@ -28,9 +28,10 @@ import static org.junit.Assert.*;
 public class AccessibilityTest {
  private static final int TOUCH=48; // dp, and px at mdpi
  private final List<ActivityController<?>> open=new ArrayList<>();
+ @Before public void fakes(){Pages.prepareFakes();}
  @After public void close(){
   for(ActivityController<?> c:open)c.pause().stop().destroy();
-  MnetVpnService.node=null;MnetVpnService.lastStatus=null;
+  Pages.resetFakes();
  }
  private static Object field(Object o,String name)throws Exception{Field f=o.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(o);}
  private static void idle(){Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();}
@@ -106,40 +107,52 @@ public class AccessibilityTest {
  }
  private void everyPage(String size,int width,int height)throws Exception{
   MainActivity home=start(MainActivity.class,null);
-  check(size+" home, first run",home,width,height);
-  home.findViewById(R.id.connect_button).performClick();idle();check(size+" home, invite field open",home,width,height);
+  check(size+" welcome",home,width,height);
+  home.findViewById(R.id.have_invite_button).performClick();idle();check(size+" welcome, invite field open",home,width,height);
   assertEquals("the invite field has no lasting label for a screen reader",R.id.invite_link,labelOf(home,"Invite link"));
   ((EditText)home.findViewById(R.id.invite_link)).setText("https://example.invalid/not-an-invite");
-  home.findViewById(R.id.invite_continue_button).performClick();idle();check(size+" home, invite refused",home,width,height);
+  home.findViewById(R.id.invite_continue_button).performClick();idle();check(size+" welcome, invite refused",home,width,height);
   assertNotNull(((EditText)home.findViewById(R.id.invite_link)).getError());
-  ((Button)field(home,"setupToggle")).performClick();check(size+" home, manual setup open",home,width,height);
-  ((Button)field(home,"setupToggle")).performClick();
-  status(home,"{\"status\":\"up\",\"ipv4\":\"100.64.0.2\"}");check(size+" home, connected with no other devices",home,width,height);
-  assertEquals(0,count(home,"View screen"));assertEquals(1,count(home,"No other devices yet. Add one from your network's dashboard."));
-  status(home,"{\"status\":\"up\",\"ipv4\":\"100.64.0.2\",\"peers\":[{\"name\":\"office-laptop\",\"ipv4\":\"100.64.0.3\",\"online\":true},{\"name\":\"a-device-with-quite-a-long-name-on-this-network\",\"ipv4\":\"100.127.255.254\",\"online\":true,\"relay\":true},{\"name\":\"old-phone\",\"ipv4\":\"100.64.0.9\",\"online\":false}]}");
-  check(size+" home, connected with a device list",home,width,height);
-  assertEquals("one View screen button for each device that is online",2,count(home,"View screen"));assertEquals(1,count(home,"Offline"));
-  for(View v:shown(home))if(v instanceof Button&&"View screen".contentEquals(((Button)v).getText()))
-   assertTrue("a screen reader hears the same words for every device",String.valueOf(v.getContentDescription()).startsWith("View the screen of "));
+  mobile.Mobile.configError="multies-unreachable";
+  MainActivity unreachable=start(MainActivity.class,null);
+  unreachable.findViewById(R.id.continue_multies_button).performClick();idle();check(size+" welcome, Multies cannot be reached",unreachable,width,height);
+  mobile.Mobile.configError=null;
 
-  ((Button)field(home,"detailsAction")).performClick();idle();check(size+" home, connected with details",home,width,height);
-  status(home,"{\"status\":\"down\",\"failure\":\"key-rejected\",\"last_error\":\"join: control: fixture engine wording\"}");
-  ((Button)field(home,"detailsAction")).performClick();idle();check(size+" home, failed with details",home,width,height);
-  status(home,"{\"status\":\"waiting-approval\",\"approval_url\":\"https://example.invalid/device/fixture\"}");check(size+" home, approval needed",home,width,height);
-
-  // A device that has joined: sharing is offered, and the details hold the way out of the network.
-  home.getSharedPreferences("mnet",0).edit().putString("server","https://control.example.com").putString("network","home").putBoolean(MnetVpnService.JOINED_KEY,true).commit();
+  // A phone that joined through Multies: the explanation, then Home.
+  home.getSharedPreferences("mnet",0).edit().putString("server","https://control.example.com").putString("network","net_fixture").putString("name","fixture-phone")
+   .putBoolean(MultiesClient.MULTIES_KEY,true).putString(MultiesClient.WORKSPACE_KEY,"A workspace with quite a long name").putString(MultiesClient.LABEL_KEY,"Bidur's Galaxy S23")
+   .putBoolean(MnetVpnService.JOINED_KEY,true).commit();
+  MainActivity explain=start(MainActivity.class,null);
+  check(size+" explanation before Android's prompt",explain,width,height);
+  home.getSharedPreferences("mnet",0).edit().putBoolean(MnetVpnService.VPN_DISCLOSURE_KEY,true).commit();
+  org.robolectric.shadows.ShadowVpnService.setPrepareResult(null);
   MainActivity joined=start(MainActivity.class,null);
-  assertEquals(1,count(joined,"Share this screen"));assertEquals(0,count(joined,"Leave this network"));
-  ((Button)field(joined,"detailsAction")).performClick();idle();
-  assertEquals(1,count(joined,"Leave this network"));check(size+" home, joined with details and Leave this network",joined,width,height);
+  status(joined,"{\"status\":\"up\",\"ipv4\":\"100.64.0.2\",\"self\":{\"owner_id\":\"u1\"}}");
+  check(size+" home, connected with only this phone",joined,width,height);
+  assertEquals(1,count(joined,"Only this phone so far."));
+  status(joined,"{\"status\":\"up\",\"ipv4\":\"100.64.0.2\",\"self\":{\"owner_id\":\"u1\"},\"peers\":["
+   +"{\"name\":\"office-laptop\",\"device_name\":\"Office laptop\",\"owner_id\":\"u1\",\"ipv4\":\"100.64.0.3\",\"online\":true},"
+   +"{\"name\":\"a-device-with-quite-a-long-name-on-this-network\",\"device_name\":\"A device with quite a long name on this network\",\"owner_id\":\"u2\",\"owner_name\":\"Someone with a long name\",\"ipv4\":\"100.127.255.254\",\"online\":true,\"relay\":true},"
+   +"{\"name\":\"old-phone\",\"owner_id\":\"u2\",\"owner_name\":\"Someone with a long name\",\"ipv4\":\"100.64.0.9\",\"online\":false}]}");
+  check(size+" home, connected with a device list",joined,width,height);
+  for(View v:shown(joined))if(v.isClickable()&&v instanceof android.widget.LinearLayout)
+   assertTrue("a device row has nothing for a screen reader to say",v.getContentDescription()!=null&&v.getContentDescription().length()>0);
+  status(joined,"{\"status\":\"down\",\"failure\":\"server-error\",\"last_error\":\"fixture engine wording\"}");check(size+" home, failed with Try again",joined,width,height);
+  status(joined,"{\"status\":\"up\",\"removed\":true}");check(size+" removed, Join again",joined,width,height);
+  home.getSharedPreferences("mnet",0).edit().remove(MultiesClient.REMOVED_KEY).putBoolean(MultiesClient.OFF_KEY,true).commit();
+  check(size+" switched off",start(MainActivity.class,null),width,height);
+
+  SettingsActivity settings=start(SettingsActivity.class,null);
+  check(size+" settings",settings,width,height);
+  settings.findViewById(R.id.manual_setup_button).performClick();settings.findViewById(R.id.technical_details_button).performClick();idle();
+  check(size+" settings, manual setup and details open",settings,width,height);
+  home.getSharedPreferences("mnet",0).edit().clear().commit();
   // The invite field once it holds an invite: a summary, with the same lasting label.
-  joined.getSharedPreferences("mnet",0).edit().clear().commit();
   MainActivity fresh=start(MainActivity.class,null);
-  fresh.findViewById(R.id.connect_button).performClick();idle();
+  fresh.findViewById(R.id.have_invite_button).performClick();idle();
   ((EditText)fresh.findViewById(R.id.invite_link)).setText("https://control.example.com/invite#n=home&k=mnet_AbC-123_xyzAbC-123_xyzAbC-123_x");
   assertEquals("home on control.example.com",((EditText)fresh.findViewById(R.id.invite_link)).getText().toString());
-  check(size+" home, invite field holding an invite",fresh,width,height);assertEquals(R.id.invite_link,labelOf(fresh,"Invite link"));
+  check(size+" welcome, invite field holding an invite",fresh,width,height);assertEquals(R.id.invite_link,labelOf(fresh,"Invite link"));
 
   check(size+" hosting",start(HostingActivity.class,null),width,height);
 
@@ -177,9 +190,11 @@ public class AccessibilityTest {
  // A screen reader says a change only if the view that changed asks for it.
  @Test public void connectionAndSharingStateChangesAreAnnounced()throws Exception{
   MainActivity home=start(MainActivity.class,null);
-  assertEquals("Connected, Not connected, Approval needed and Access expired are not announced",
-   View.ACCESSIBILITY_LIVE_REGION_POLITE,((View)field(home,"connectionTitle")).getAccessibilityLiveRegion());
-  assertEquals("what to do next is not announced",View.ACCESSIBILITY_LIVE_REGION_POLITE,((View)field(home,"connectionHint")).getAccessibilityLiveRegion());
+  assertEquals("Connected, Connecting and the offline sentence are not announced",
+   View.ACCESSIBILITY_LIVE_REGION_POLITE,((View)field(home,"statusTitle")).getAccessibilityLiveRegion());
+  assertEquals("what to do next is not announced",View.ACCESSIBILITY_LIVE_REGION_POLITE,((View)field(home,"statusHint")).getAccessibilityLiveRegion());
+  assertEquals("a problem on Welcome is not announced",View.ACCESSIBILITY_LIVE_REGION_POLITE,((View)field(home,"welcomeNote")).getAccessibilityLiveRegion());
+  assertEquals("a state such as removed is not announced",View.ACCESSIBILITY_LIVE_REGION_POLITE,((View)field(home,"problemText")).getAccessibilityLiveRegion());
   HostingActivity hosting=start(HostingActivity.class,null);
   assertEquals("sharing started or stopped is not announced",View.ACCESSIBILITY_LIVE_REGION_POLITE,((View)field(hosting,"hostStatus")).getAccessibilityLiveRegion());
   ViewerActivity viewer=start(ViewerActivity.class,new Intent().putExtra("peer_ip","100.64.0.3"));

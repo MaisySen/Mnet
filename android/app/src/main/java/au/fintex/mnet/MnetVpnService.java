@@ -552,7 +552,7 @@ public class MnetVpnService extends VpnService {
         try {
             // The notification says what the engine reports, not more.
             String text = "up".equals(state) ? getString(R.string.notification_title) + ": " + st.optString("ipv4")
-                    : "waiting-approval".equals(state) ? "Waiting for approval. Open Mnet for the link."
+                    : "waiting-approval".equals(state) && !st.optBoolean("paused", false) ? "Waiting for approval. Open Mnet for the link."
                     : "key-expired".equals(state) ? "Access expired. Open Mnet."
                     : "down".equals(state) ? null : CONNECTING;
             if (text != null && !text.equals(notificationText)) {

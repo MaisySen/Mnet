@@ -48,7 +48,7 @@ public class ControlUiTest {
    @SuppressWarnings("unchecked") ViewerGate<mobile.SessionViewer> gate=(ViewerGate<mobile.SessionViewer>)field(activity,"viewers");
    while(gate.current()==null&&System.nanoTime()<until){idle();Thread.sleep(1);}assertSame(viewer,gate.current());
    Button button=(Button)field(activity,"controlRequest");TextView status=(TextView)field(activity,"controlStatus");
-   Button end=(Button)field(activity,"endViewing");assertEquals("End viewing",end.getText().toString());assertTrue(end.isEnabled());
+   Button end=(Button)field(activity,"endViewing");assertEquals("End",end.getText().toString());assertTrue(end.isEnabled());
    assertFalse(button.isEnabled());assertFalse((boolean)field(activity,"controlAllowed"));
    View root=((ViewGroup)activity.findViewById(android.R.id.content)).getChildAt(0);
    // Placeholder comes only from this isolated fixture, not a real peer.

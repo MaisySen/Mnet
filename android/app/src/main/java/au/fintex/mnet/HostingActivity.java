@@ -153,7 +153,7 @@ public class HostingActivity extends Activity {
         stop = AppUi.button(footer, "Stop", false);
         stop.setContentDescription("Stop sharing");
         stop.setTextColor(new android.content.res.ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{}},
-                new int[]{AppUi.MUTED,android.graphics.Color.rgb(176,0,23)}));
+                new int[]{AppUi.MUTED,AppUi.DANGER}));
         stop.setOnClickListener(v -> {
             stop.setEnabled(false);
             hostStatus.setText("Stopping screen sharing...");
