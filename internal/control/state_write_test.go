@@ -627,3 +627,78 @@ func TestRemoteFailedClaimFailsFastForTheNextRequests(t *testing.T) {
 		t.Fatalf("claim not stored: epoch %d", row.epoch)
 	}
 }
+
+// The changes the route tests do not reach with a failing store: removing
+// an empty network, expiring waiting requests, removing expired Multies
+// devices and renewing Multies keys. Each is undone when Multies does not
+// store it, and stored when it does.
+func TestRemoteBackgroundChangesAreUndoneWhenNotStored(t *testing.T) {
+	fake := newFakeMulties(t)
+	f := newRemote(t, fake, newStateKeyText(t))
+	if !f.boot(t) {
+		t.Fatal("not ready")
+	}
+	spare, err := f.st.CreateNetwork("spare")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.SetPendingPolicy(PendingPolicy{MaxPerNetwork: 100, MaxAge: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	waiting, err := f.st.Join(netmap.JoinRequest{Network: "home", Name: "waiting", PubKey: fixturePubKey(1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	phone := newFixtureDevice(t).enrollVia(t, f.s, fake, "fixture-code-0000000001", teamA)
+	old := newFixtureDevice(t).enrollVia(t, f.s, fake, "fixture-code-0000000002", teamA)
+	soon := time.Now().UTC().Add(30 * 24 * time.Hour)
+	setKeyExpiry(f.st, phone.NodeID, soon)
+	setKeyExpiry(f.st, old.NodeID, time.Now().UTC().Add(-time.Minute))
+	before := f.durableHash()
+
+	fake.state.set(func(s *fakeStateStore) { s.putStatus = http.StatusInternalServerError })
+	later := time.Now().Add(2 * time.Hour)
+	if _, err := f.st.DeleteNetwork(spare.ID); !errors.Is(err, ErrNotSaved) {
+		t.Fatalf("remove network: %v", err)
+	}
+	if _, err := f.st.ExpirePending(later); !errors.Is(err, ErrNotSaved) {
+		t.Fatalf("expire waiting requests: %v", err)
+	}
+	if _, err := f.st.RemoveExpiredMulties(); !errors.Is(err, ErrNotSaved) {
+		t.Fatalf("remove expired Multies devices: %v", err)
+	}
+	if _, err := f.st.RenewMultiesExpiry(f.st.MultiesTargets()); !errors.Is(err, ErrNotSaved) {
+		t.Fatalf("renew Multies keys: %v", err)
+	}
+	if f.durableHash() != before {
+		t.Fatal("a change that was not stored is still in the registry")
+	}
+	if f.st.Network(spare.ID) == nil || !keyExpiry(t, f.st, phone.NodeID).Equal(soon) {
+		t.Fatal("a change that was not stored is visible")
+	}
+	if _, err := f.st.AuthorizeNode(waiting.NodeID, waiting.NodeToken); err != nil {
+		t.Fatal("a waiting request was removed without being stored")
+	}
+
+	fake.state.set(func(s *fakeStateStore) { s.putStatus = 0 })
+	f.clock.Advance(stateFailFast + time.Second)
+	if _, err := f.st.DeleteNetwork(spare.ID); err != nil {
+		t.Fatal(err)
+	}
+	if expired, err := f.st.ExpirePending(later); err != nil || len(expired) != 1 {
+		t.Fatalf("expire waiting requests: %v %v", expired, err)
+	}
+	if removed, err := f.st.RemoveExpiredMulties(); err != nil || len(removed) != 1 {
+		t.Fatalf("remove expired Multies devices: %v %v", removed, err)
+	}
+	if renewed, err := f.st.RenewMultiesExpiry(f.st.MultiesTargets()); err != nil || renewed != 1 {
+		t.Fatalf("renew Multies keys: %d %v", renewed, err)
+	}
+	data, _ := f.stored(t)
+	if data.Networks[spare.ID] != nil || data.Nodes[waiting.NodeID] != nil || data.Nodes[old.NodeID] != nil {
+		t.Fatal("a stored change is missing from the stored state")
+	}
+	if got := data.Nodes[phone.NodeID].KeyExpiry; got == nil || got.Before(time.Now().Add(DefaultKeyExpiry-time.Hour)) {
+		t.Fatalf("renewal not stored: %v", got)
+	}
+}
