@@ -473,6 +473,12 @@ func (s *Server) handleEndpoints(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "unknown node or token")
 		return
 	}
+	// A device nobody has admitted yet has no peers to reach it, and its
+	// endpoints would only grow the registry.
+	if !node.Approved {
+		writeErr(w, http.StatusForbidden, "node not approved yet")
+		return
+	}
 	var up netmap.EndpointsUpdate
 	if !readJSON(w, r, &up) {
 		return

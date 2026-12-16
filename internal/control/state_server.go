@@ -252,9 +252,9 @@ func (s *Server) bootStateOnce(ctx context.Context) bool {
 			log.Printf("state: %v; staying in loading", err)
 			return false
 		}
-		s.store.loadState(data, read.generation, read.epoch, usage)
+		s.store.loadState(data, read.generation, read.epoch, usage, len(read.blob))
 	} else {
-		s.store.loadState(rs.initialData(), 0, 0, stateUsage{})
+		s.store.loadState(rs.initialData(), 0, 0, stateUsage{}, 0)
 		// Generation 1 is written by a claim before the server is ready.
 		if err := s.store.ensureClaimed(); err != nil {
 			log.Printf("state: the first save to Multies failed, staying in loading: %v", err)

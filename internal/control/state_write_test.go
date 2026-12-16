@@ -232,8 +232,9 @@ func TestRemoteVolatileChangesWaitForAFlush(t *testing.T) {
 		t.Fatalf("flush wrote %d times", got-puts)
 	}
 	data, _ := f.stored(t)
-	if eps := data.Nodes[member.NodeID].Endpoints; len(eps) != 2 {
-		t.Fatalf("flushed endpoints %v", eps)
+	// The flush stores last-seen times; endpoints are never stored.
+	if n := data.Nodes[member.NodeID]; n.LastSeen.IsZero() || len(n.Endpoints) != 0 {
+		t.Fatalf("flushed device %+v", n)
 	}
 	if err := f.st.FlushState(false); err != nil || f.fake.state.putCount() != puts+1 {
 		t.Fatal("a flush with nothing new wrote")

@@ -30,6 +30,10 @@ func TestDeviceRoutesHidePersistenceFailureDetail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Only an approved device may report endpoints.
+	if err := st.ApproveNode(joined.NodeID); err != nil {
+		t.Fatal(err)
+	}
 	s, _, err := NewServer(st, nil, "https://control.example.test", "pw")
 	if err != nil {
 		t.Fatal(err)

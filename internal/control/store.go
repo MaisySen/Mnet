@@ -524,6 +524,9 @@ func (s *Store) Join(req netmap.JoinRequest, from ...changeOrigin) (*netmap.Join
 	}
 	node.ExitNode = req.ExitNode
 	node.Routes = cleanRoutes(req.Routes)
+	if !node.Approved && len(node.Routes) > maxPendingRoutes {
+		node.Routes = node.Routes[:maxPendingRoutes]
+	}
 	// An approval is for a route the device offers. One it no longer offers
 	// is dropped, so offering it again later asks the owner again.
 	restoreApprovals := s.keepApprovedRoutesLocked(node)
@@ -697,11 +700,14 @@ func (s *Store) ExpireNode(nodeID string) error {
 
 // Bounds on what one device may self-report. Both lists are copied into
 // every peer's map; the reference client serves at most 256 routes and
-// reports a handful of endpoints.
+// reports a handful of endpoints. A device still waiting for approval,
+// which anyone can create on an invite network, keeps at most
+// maxPendingRoutes until it is approved and joins again.
 const (
 	maxNodeRoutes    = 256
-	maxNodeEndpoints = 64
+	maxNodeEndpoints = 16
 	maxEndpointBytes = 128
+	maxPendingRoutes = 8
 )
 
 // meshMapped is the mesh range written as IPv4-mapped IPv6. Every route is
@@ -868,11 +874,18 @@ func (s *Store) SetEndpointsAdmitted(nodeID string, eps []string, admit func() b
 		return ErrNotFound
 	}
 
+	// An endpoint is a literal address and a port, written the one way
+	// netip writes it: no names, no interface zones, no port 0.
 	clean := make([]string, 0, len(eps))
 	for _, endpoint := range eps {
-		if _, _, err := net.SplitHostPort(endpoint); err == nil && len(endpoint) <= maxEndpointBytes {
-			clean = append(clean, endpoint)
+		if len(endpoint) > maxEndpointBytes {
+			continue
 		}
+		ap, err := netip.ParseAddrPort(endpoint)
+		if err != nil || ap.Port() == 0 || ap.Addr().Zone() != "" {
+			continue
+		}
+		clean = append(clean, ap.String())
 	}
 	sort.Strings(clean)
 	clean = slices.Compact(clean)
