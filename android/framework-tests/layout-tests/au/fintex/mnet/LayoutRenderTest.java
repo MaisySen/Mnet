@@ -48,7 +48,8 @@ public class LayoutRenderTest {
         canvas.translate(0,-scroll.getScrollY());
         scroll.getChildAt(0).draw(canvas);
         canvas.restore();
-        if(shell.getChildCount()>1){View footer=shell.getChildAt(1);canvas.save();canvas.translate(footer.getLeft(),footer.getTop());footer.draw(canvas);canvas.restore();}
+        // A footer the page has hidden (Share my screen outside Home) is not drawn.
+        if(shell.getChildCount()>1&&shell.getChildAt(1).getVisibility()==View.VISIBLE){View footer=shell.getChildAt(1);canvas.save();canvas.translate(footer.getLeft(),footer.getTop());footer.draw(canvas);canvas.restore();}
         File file=new File(System.getProperty("mnet.layout.output"),name+".png");
         try(FileOutputStream out=new FileOutputStream(file)){assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,out));}
         bitmap.recycle();
@@ -357,7 +358,8 @@ public class LayoutRenderTest {
         MnetVpnService.node=null;
         try(var c=Robolectric.buildActivity(ViewerActivity.class,new Intent().putExtra("peer_ip","100.64.0.3")).setup()){
             ViewerActivity a=c.get();capture(a,"390-viewer-no-network",390,844);
-            assertEquals("Network connection needed",((TextView)field(a,"sessionStatus")).getText().toString());
+            // There is no Connect button any more: Mnet reconnects by itself, and the page says so.
+            assertEquals("Mnet is not connected",((TextView)field(a,"sessionStatus")).getText().toString());
             assertFalse(((Button)field(a,"sendChat")).isEnabled());
             ((Button)field(a,"endViewing")).performClick();assertTrue(a.isFinishing());
         }
@@ -365,7 +367,7 @@ public class LayoutRenderTest {
     // The emulator journey (scripts/android-control-acceptance.py) recreates the
     // viewer on a 320 by 800 screen with text at 1.3. The page scrolls there, so
     // the control card starts partly below the fold and must come fully into
-    // view when asked, above the fixed End viewing button.
+    // view when asked. Ask for control sits in the fixed bar with End, always in view.
     @Test @Config(qualifiers="w320dp-h800dp-mdpi") public void viewerControlCardReachableAtJourneySize()throws Exception{
         int width=320,height=800;
         var resources=RuntimeEnvironment.getApplication().getResources();var config=resources.getConfiguration();config.fontScale=1.3f;resources.updateConfiguration(config,null);
@@ -375,12 +377,12 @@ public class LayoutRenderTest {
             ViewerActivity a=c.get();layout(a,width,height);
             ScrollView scroll=(ScrollView)((ViewGroup)root(a)).getChildAt(0);
             View status=(View)field(a,"controlStatus"),request=(View)field(a,"controlRequest");
-            View card=(View)request.getParent();
+            View card=(View)status.getParent();
             card.requestRectangleOnScreen(new android.graphics.Rect(0,0,card.getWidth(),card.getHeight()),true);layout(a,width,height);
-            for(View part:new View[]{status,request}){
-                android.graphics.Rect seen=new android.graphics.Rect();part.getDrawingRect(seen);scroll.offsetDescendantRectToMyCoords(part,seen);
-                assertTrue("control card part outside the viewport",seen.top-scroll.getScrollY()>=0&&seen.bottom-scroll.getScrollY()<=scroll.getHeight());
-            }
+            android.graphics.Rect seen=new android.graphics.Rect();status.getDrawingRect(seen);scroll.offsetDescendantRectToMyCoords(status,seen);
+            assertTrue("control card part outside the viewport",seen.top-scroll.getScrollY()>=0&&seen.bottom-scroll.getScrollY()<=scroll.getHeight());
+            android.graphics.Rect bar=new android.graphics.Rect();request.getDrawingRect(bar);((ViewGroup)root(a)).offsetDescendantRectToMyCoords(request,bar);
+            assertTrue("Ask for control is not in the fixed bar",bar.top>=scroll.getBottom()&&bar.bottom<=height);
         }finally{MnetVpnService.node=null;}
     }
     @Test public void viewerStandard()throws Exception{viewer("390",390,844,1f);}
