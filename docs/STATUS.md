@@ -2,7 +2,7 @@
 
 ## Mnet for Multies, 16 December 2026
 
-Updated 2026-12-16, Australia/Sydney. Source on `claude/mnet-for-multies`, [pull request 6](https://github.com/MaisySen/Mnet/pull/6), at `1710351`; not merged to `main`, not released and not deployed. The Multies side is in the Multies repository and is described there.
+Updated 2026-12-16, Australia/Sydney. Source on `claude/mnet-for-multies`, [pull request 6](https://github.com/MaisySen/Mnet/pull/6), app release build from `2406a71`; not released and not deployed. The Multies side is in the Multies repository and is described there.
 
 **What was built.** A person in a Multies workspace can now join their phone to that workspace's private network without an invite.
 
@@ -43,9 +43,13 @@ Updated 2026-12-16, Australia/Sydney. Source on `claude/mnet-for-multies`, [pull
   - Hosted `android-emulator` run 49762712937 at `235a83c` passed at API 34 and 36, with the reworked fixture going through Settings, Advanced and Manual setup.
   - The previous run, 49753226174, had failed at API 34 in its DNS check: one UDP reply lost a few milliseconds after the VPN came up, the same signature as run 49081433142 on 13 December. The check now asks again, as a resolver does.
   - `android-control-acceptance` passed at both API levels on pull request 6.
-- **Device test.** On a Samsung phone, an emulator and a Windows PC. **[Result to be added: this test is still running.]**
-- **Fixes after the device test**, on `claude/mnet-device-fixes` (not merged). Each has a test; the phone has not been tested again.
-  - Direct connection on the same Wi-Fi. Android 11 and later refuse an app the netlink socket that Go's interface list reads (an API 36 emulator logs the refused `bind` on `netlink_route_socket` for Mnet), so the phone offered only its public address and stayed on the relay. The app now gives the engine its own IPv4 addresses from Android's network information; on the emulator the control server then listed its Wi-Fi address. Whether the Samsung phone and the PC now connect directly needs the phone again; the PC's firewall, which refuses unsolicited packets, is the other half of that path.
+- **Device test.** On a Samsung phone, an emulator and a Windows PC. The last build tried on all three was `69a9366`, against a local copy of Multies and a local control server.
+  - Passed: joining, seeing a screen (picture 2.6 to 3.0 seconds after approval), control, removal, and a direct connection on the same Wi-Fi.
+  - With the phone on mobile data and the relay refused, it reached the PC and the emulator directly: 8 of 8 pings, about 600 ms, and 2.72 MB moved.
+  - Not proven: the relay over mobile data.
+  - App changes after `69a9366` ran on emulators and hosted checks only, not on the Samsung phone.
+- **Fixes after the device test**, now part of pull request 6. Each has a test.
+  - Direct connection on the same Wi-Fi. Android 11 and later refuse an app the netlink socket that Go's interface list reads (an API 36 emulator logs the refused `bind` on `netlink_route_socket` for Mnet), so the phone offered only its public address and stayed on the relay. The app now gives the engine its own IPv4 addresses from Android's network information; on the emulator the control server then listed its Wi-Fi address. The Samsung phone and the PC then connected directly, as reported above.
   - Control no longer ends when a tool reads the host's screen. Reading the screen with UiAutomation makes Android stop every accessibility service for about a second; control now ends only when Mnet's service is switched off ([control negotiation](android-control-negotiation.md)).
   - Checked with two API 36 emulators joined to a local control server over the relay: an untouched request closed on the sharing one after 30 seconds while the viewer said "No answer from" the other; Allow control with Accessibility off gave "needs to turn on a setting first"; three screen reads with control on left it on; switching Mnet off in Accessibility ended it with the same sentence; Stop sharing gave "stopped sharing." with Ask again. That last check was of an earlier way of telling, which also stopped reconnecting when a host closed a session but went on sharing (the control acceptance workflow caught it); the viewer now asks again and says "stopped sharing" only when Sam's phone refuses the new connection.
   - Two devices that asked for the same name could not view each other. The control server names the second one "phone-2", but each device still gave the name it asked for, so a sharing phone refused the viewer as an identity it could not check (found with two emulators of one model). Status now names a device as its network map does.
@@ -56,7 +60,7 @@ Updated 2026-12-16, Australia/Sydney. Source on `claude/mnet-for-multies`, [pull
 
 **What is not yet proven.**
 
-- **Live services and physical phones.** Nothing has run on the live Multies or the hosted control server. No physical phone has joined through Multies except as the device test above reports.
+- **Live services and physical phones.** Nothing has run on the live Multies or the hosted control server. The one physical phone that joined through Multies used local test copies, as the device test above reports.
 - **Timings.** Revocation within about a minute and the 15-minute pause are design values exercised in tests, not measured on the live services.
 - **Free hosting.** The control server's free host sleeps and shares its monthly hours with another free service. How many hours a month of normal use takes is not known yet; the `awake_hours_this_month` metric will show it.
 - **Platforms.** Sign-in through Multies exists only in the Android app. Computers and the iOS source join with an invite, there is no Windows or iOS screen app, and screens cannot be viewed in a browser.
