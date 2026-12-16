@@ -110,7 +110,9 @@ func (d *Daemon) Status() *Status {
 		}
 	}
 	st.Removed = d.removed
-	st.Paused = d.paused && d.status != "down"
+	// A map that ran out shows the same waiting state as a refusal: the
+	// device keeps its place and its peers come back with the next map.
+	st.Paused = (d.paused || d.stale) && d.status != "down"
 	d.mu.Unlock()
 	st.DNSReady = d.dns != nil && d.dns.Ready()
 	if d.localDNS != nil {
