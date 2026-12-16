@@ -11,6 +11,10 @@ on:
       build_number:
         description: Build number (must be higher than every previous upload)
         required: true
+      check_only:
+        description: Only list what Apple already holds for Mnet (read only, builds nothing)
+        type: boolean
+        default: false
 
 # The only workflow that reads secrets. It can only be started by hand.
 permissions:
@@ -26,7 +30,21 @@ defaults:
     shell: bash
 
 jobs:
+  check:
+    if: inputs.check_only
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Read Mnet's App Store Connect entries
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 }}
+        run: python3 scripts/appstore-check.py
+
   build:
+    if: ${{ !inputs.check_only }}
     runs-on: macos-14
     timeout-minutes: 45
     env:
