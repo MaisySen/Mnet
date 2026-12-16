@@ -44,6 +44,7 @@ func newRemote(t *testing.T, fake *fakeMultiesService, key string, opts ...remot
 	}
 	clock := &fakeClock{now: time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)}
 	st.remote.now = clock.Now
+	st.remote.usage = usageMeter{since: clock.Now()}
 	st.remote.backoff = []time.Duration{5 * time.Millisecond}
 	st.remote.client.readTimeout = 2 * time.Second
 	st.remote.client.writeTimeout = 2 * time.Second
