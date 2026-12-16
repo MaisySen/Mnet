@@ -445,7 +445,7 @@ public class ServiceTest{
     ending.end(service,id);
     assertEquals(ending==allowed,answer.get(10,java.util.concurrent.TimeUnit.SECONDS));
     assertNull("a finished request left its notification up",requestNotification());
-   }finally{HostSessionService.consentWaitMillis=60000;worker.shutdownNow();c.destroy();}
+   }finally{HostSessionService.consentWaitMillis=30000;worker.shutdownNow();c.destroy();}
   }
  }
  @Test public void noRequestNotificationWhileTheHostingPageIsInFrontUntilItIsLeft() throws Exception {

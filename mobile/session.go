@@ -207,7 +207,7 @@ func (r *sessionHostRun) serve(name string, cb HostCallbacks) {
 			if !ok {
 				return false, "identity check failed"
 			}
-			// Android's consent UI waits up to60 seconds. Give its reply a
+			// Android's consent UI waits up to 30 seconds. Give its reply a
 			// separate bounded write window after the initial hello deadline.
 			sessMu.Lock()
 			conn := r.pending

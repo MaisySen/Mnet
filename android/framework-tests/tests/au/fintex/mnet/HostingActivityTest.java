@@ -221,6 +221,39 @@ public class HostingActivityTest {
   }finally{worker.shutdownNow();service.destroy();}
  }
 
+ // The viewer gives up after 30 seconds with "No answer from Sam." (ViewerRequestTest). The question on
+ // this phone closes after the same 30 seconds, with its notification, and an Allow that comes later,
+ // from the closed question, lets nobody view.
+ @Test public void anUntouchedQuestionClosesWhenTheViewerStopsWaitingAndALateAllowDoesNothing()throws Exception{
+  assertEquals("the host and the viewer wait different times",ViewerActivity.answerWaitMillis,HostSessionService.consentWaitMillis);
+  assertEquals(30_000,HostSessionService.consentWaitMillis);
+  org.robolectric.android.controller.ServiceController<HostSessionService> service=Robolectric.buildService(HostSessionService.class).create();
+  java.lang.reflect.Field running=HostSessionService.class.getDeclaredField("running");running.setAccessible(true);running.set(service.get(),true);
+  java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newSingleThreadExecutor();
+  long wait=HostSessionService.consentWaitMillis;HostSessionService.consentWaitMillis=1500;
+  android.app.NotificationManager nm=(android.app.NotificationManager)RuntimeEnvironment.getApplication().getSystemService(android.content.Context.NOTIFICATION_SERVICE);
+  try{
+   java.util.concurrent.Future<Boolean> answer=worker.submit(()->service.get().acceptSession("fixture-peer"));
+   long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(1);
+   while(System.nanoTime()<deadline&&HostSessionService.pendingSessionRequest()==null)Thread.sleep(1);
+   String[] asked=HostSessionService.pendingSessionRequest();assertNotNull(asked);
+   // Away from the page: the notification asks. Back on it: the question.
+   controller.pause();Thread.sleep(20);assertNotNull("no notification while the page was away",Shadows.shadowOf(nm).getNotification(3));
+   controller.resume();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();assertTrue(dialog.isShowing());
+   assertFalse("the wait ran out, so nobody may view",answer.get(5,java.util.concurrent.TimeUnit.SECONDS));
+   Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2));
+   assertFalse("the untouched question stayed on screen",dialog.isShowing());
+   assertNull("the notification outlived the question",Shadows.shadowOf(nm).getNotification(3));
+   // Allow on the closed question, and the same answer by its request.
+   dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();HostSessionService.answerSession(asked[1],true);
+   Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertFalse(HostSessionService.consentPending(asked[1]));
+   String who=HostSessionService.viewing();assertTrue("a late Allow let "+who+" view",who==null||who.isEmpty());
+   assertFalse("a late Allow was taken as approval",logText().contains("viewing approved"));
+  }finally{HostSessionService.consentWaitMillis=wait;worker.shutdownNow();service.destroy();}
+ }
+
  // A question nobody waits for any more must not stay up: answering it would do nothing.
  @Test public void aViewingQuestionGoesAwayWhenItsRequestEnds()throws Exception{
   org.robolectric.android.controller.ServiceController<HostSessionService> service=Robolectric.buildService(HostSessionService.class).create();
@@ -247,7 +280,7 @@ public class HostingActivityTest {
    controller.pause();controller.resume();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
    assertSame("an ended request was offered again",dialog,ShadowAlertDialog.getLatestAlertDialog());
    assertFalse(dialog.isShowing());
-  }finally{HostSessionService.consentWaitMillis=60000;worker.shutdownNow();service.destroy();}
+  }finally{HostSessionService.consentWaitMillis=30000;worker.shutdownNow();service.destroy();}
  }
 
  // The service raises a notification for a viewing request only while this page cannot show its dialog.

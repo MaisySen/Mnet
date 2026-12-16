@@ -215,8 +215,13 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         return ask != null && CONSENT.pending(ask[1]) ? ask : null;
     }
 
-    // How long a viewer waits for this phone's answer. Tests shorten it.
-    static volatile long consentWaitMillis = 60_000;
+    // How long a viewing request waits for this phone's answer: the same 30
+    // seconds the viewer waits before it says "No answer from Sam." and stops
+    // asking (ViewerActivity.answerWaitMillis). The viewer's clock starts first,
+    // so it gives up first and the question here closes right after; a longer
+    // wait here would leave a question up that nobody is waiting for. Tests
+    // shorten it.
+    static volatile long consentWaitMillis = 30_000;
     // Set by the hosting page: only a page in front can show its request dialog.
     private static volatile boolean pageInFront;
     static void pageInFront(boolean inFront) {
