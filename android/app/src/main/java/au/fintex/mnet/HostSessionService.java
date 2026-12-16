@@ -41,6 +41,8 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     public static final String ACTION_LOG = "au.fintex.mnet.SESSION_LOG";
     public static final String EXTRA_LOG = "log";
     public static final String ACTION_ASK = "au.fintex.mnet.SESSION_ASK";
+    // A viewer asks for control: the hosting page opens its question by itself.
+    public static final String ACTION_CONTROL_ASK = "au.fintex.mnet.CONTROL_ASK";
     public static final String EXTRA_PEER = "peer";
     public static final String EXTRA_REQUEST = "consent_request";
 
@@ -118,6 +120,11 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         }
     }
     public static boolean controlAllowed(){HostSessionService host=currentHost;return host!=null&&host.control.allowed();}
+    // A viewer has asked for control and nobody has answered yet.
+    private volatile boolean controlAsked;
+    static boolean controlAsked(){HostSessionService host=currentHost;return host!=null&&host.running&&host.controlAsked;}
+    // The question with this decision is still the one to answer.
+    static boolean decisionOpen(String id){HostSessionService host=currentHost;return id!=null&&host!=null&&host.running&&id.equals(host.control.current());}
     // True when this was the open decision. Input is off from here on; the
     // engine is told on its worker, for the request the person saw. An allow
     // turns input on only after the engine has taken it.
@@ -127,6 +134,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         Node engine;String session,request,next;boolean unavailable;
         synchronized(host.hostLifecycle){
             if(!host.running||!host.control.decide(id,false))return false;
+            host.controlAsked=false;host.clearControlNotification();
             MnetAccessibilityService.setHosting(false);
             engine=host.node;session=host.wireSession;request=host.wireRequest;next=host.control.current();
             unavailable=allowed&&(host.inputGeometryInvalid||MnetAccessibilityService.instance()==null);
@@ -564,8 +572,38 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                 if(!"pending".equals(mode)&&!(session.equals(wireSession)&&request.equals(wireRequest)))return;
                 control.begin();MnetAccessibilityService.setHosting(false);
                 wireSession=session;wireRequest=request;wireRevision=revision;
-                log("pending".equals(mode)?"Viewer requested control. Open Remote control to review; input remains off.":"Control request canceled; viewing continues.");
-            }catch(Exception invalid){control.end();MnetAccessibilityService.setHosting(false);}
+                controlAsked="pending".equals(mode);
+                log(controlAsked?"Viewer requested control; input remains off until you allow it.":"Control request canceled; viewing continues.");
+            }catch(Exception invalid){control.end();MnetAccessibilityService.setHosting(false);controlAsked=false;}
+        }
+        // The question opens by itself on the hosting page; elsewhere, the notification leads there.
+        // A cancelled request closes an open question (publishHostingState).
+        if(controlAsked){
+            sendBroadcast(new Intent(ACTION_CONTROL_ASK).setPackage(getPackageName()));
+            if(!pageInFront)notifyControlRequest();
+        }else clearControlNotification();
+        publishHostingState();
+    }
+
+    private static final int CONTROL_NOTIF_ID = 4;
+    // Like a viewing request: the notification only opens the hosting page,
+    // where the person answers. Nothing here can allow control.
+    private void notifyControlRequest(){
+        synchronized(requestNotice){
+            String who=viewing();if(who==null||who.isEmpty())who="A viewer";
+            Notification.Builder builder=VpnPlatform.notification(this,REQUEST_CHANNEL,"Viewing requests",true)
+                    .setContentTitle("Control request")
+                    .setContentText(who+" wants to control your screen. Open Mnet to allow or decline.")
+                    .setSmallIcon(R.drawable.multies_notification)
+                    .setAutoCancel(true)
+                    .setContentIntent(openHostingPage());
+            getSystemService(android.app.NotificationManager.class).notify(CONTROL_NOTIF_ID,builder.build());
+        }
+    }
+    private void clearControlNotification(){
+        synchronized(requestNotice){
+            android.app.NotificationManager nm=getSystemService(android.app.NotificationManager.class);
+            if(nm!=null)nm.cancel(CONTROL_NOTIF_ID);
         }
     }
 
@@ -587,7 +625,8 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
 
     @Override
     public void onSessionEnd() {
-        synchronized(hostLifecycle){control.end();clearWireControl();MnetAccessibilityService.setHosting(false);}
+        synchronized(hostLifecycle){control.end();clearWireControl();MnetAccessibilityService.setHosting(false);controlAsked=false;}
+        clearControlNotification();
         setViewing(null);
         log("session ended");
     }
