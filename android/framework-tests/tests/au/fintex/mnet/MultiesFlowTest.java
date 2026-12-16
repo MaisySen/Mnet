@@ -241,7 +241,7 @@ public class MultiesFlowTest {
  @Test public void anExpiredAddCodeSaysSoAndKeepsWelcome()throws Exception{
   mobile.Mobile.enrollError="refused";
   controller.newIntent(opening(ADD));idle();click(latestDialog(),android.app.AlertDialog.BUTTON_POSITIVE);
-  assertEquals("This code can no longer be used. Ask for a new one in Multies.",text(R.id.welcome_note));nothingSaved();
+  assertEquals("This code no longer works. Make a new one in Multies.",text(R.id.welcome_note));nothingSaved();
   mobile.Mobile.enrollError="multies-unreachable";
   controller.newIntent(opening(ADD));idle();click(latestDialog(),android.app.AlertDialog.BUTTON_POSITIVE);
   assertEquals("Can't reach Multies right now.",text(R.id.welcome_note));
