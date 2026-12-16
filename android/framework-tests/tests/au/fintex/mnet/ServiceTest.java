@@ -36,6 +36,30 @@ public class ServiceTest{
    setField(service,"captureRotation",-1);service.inject("{\"kind\":\"pointer\",\"action\":\"click\"}");assertEquals("old frame after rotation",1,sink.injections);
   } finally {controller.destroy();MnetAccessibilityService.current=null;}
  }
+ // A testing tool that reads the screen makes Android stop every accessibility service for a
+ // moment while Mnet's stays switched on. A tap in that moment is dropped and control goes on.
+ // Once Mnet is switched off, the next tap ends control and the viewer is told why.
+ @Test public void aTapWhileAndroidHasTheServiceStoppedIsDroppedAndControlGoesOn() throws Exception {
+  ServiceController<HostSessionService> controller=Robolectric.buildService(HostSessionService.class).create();
+  MnetAccessibilityService sink=new MnetAccessibilityService();MnetAccessibilityService.current=sink;
+  try {
+   HostSessionService service=controller.get();android.util.DisplayMetrics metrics=new android.util.DisplayMetrics();
+   android.view.Display display=((android.view.WindowManager)service.getSystemService(Context.WINDOW_SERVICE)).getDefaultDisplay();display.getRealMetrics(metrics);
+   setField(service,"running",true);setField(service,"frameW",metrics.widthPixels);setField(service,"frameH",metrics.heightPixels);
+   setField(service,"captureDisplayW",metrics.widthPixels);setField(service,"captureDisplayH",metrics.heightPixels);setField(service,"captureRotation",display.getRotation());
+   approveControl(service);
+   String tap="{\"kind\":\"pointer\",\"action\":\"click\"}";
+   MnetAccessibilityService.current=null;MnetAccessibilityService.on=true;
+   service.inject(tap);settle();
+   assertTrue("a tap while Android had the service stopped ended control",HostSessionService.controlAllowed());
+   mobile.Node wire=(mobile.Node)readField(service,"node");assertTrue(wire.sessionControlStatus(),wire.sessionControlStatus().contains("allowed"));
+   MnetAccessibilityService.current=sink;service.inject(tap);assertEquals("control did not resume when the service was back",1,sink.injections);
+   MnetAccessibilityService.current=null;MnetAccessibilityService.on=false;
+   service.inject(tap);settle();
+   assertFalse("control went on after Mnet was switched off",HostSessionService.controlAllowed());
+   assertTrue(wire.sessionControlStatus(),wire.sessionControlStatus().contains("revoked"));assertEquals("host-setting",wire.wireReason);
+  } finally {controller.destroy();MnetAccessibilityService.current=null;MnetAccessibilityService.on=true;}
+ }
  @Test public void hostRefusesMalformedUnsupportedAndOutsidePointerInput() throws Exception {
   ServiceController<HostSessionService> controller=Robolectric.buildService(HostSessionService.class).create();
   MnetAccessibilityService sink=new MnetAccessibilityService();MnetAccessibilityService.current=sink;
@@ -203,6 +227,7 @@ public class ServiceTest{
   @Override public void decideSessionControl(String session,String request,boolean allow){note(allow?"allow":"decline");super.decideSessionControl(session,request,allow);}
   @Override public void pauseSessionControl(String session,String request){note("pause");super.pauseSessionControl(session,request);}
   @Override public void revokeSessionControl(String session,String request){note("revoke");super.revokeSessionControl(session,request);}
+  @Override public void refuseSessionControlForSetting(String session,String request){note("refuse");super.refuseSessionControlForSetting(session,request);}
   @Override public void stopSessionHost(){note("stop");super.stopSessionHost();}
   @Override public void startSessionHostWithControl(mobile.HostCallbacks host,mobile.ControlCallbacks control){note("start");}
   int count(String call){int n=0;for(String made:calls)if(made.equals(call))n++;return n;}
@@ -226,10 +251,11 @@ public class ServiceTest{
    assertTrue("the answer waited for the engine",engine.busy());
    assertFalse("control was on before the engine had taken the answer",HostSessionService.controlAllowed());
    // Android takes Accessibility away while the engine is still working on the answer.
-   MnetAccessibilityService.current=null;HostSessionService.controlUnavailable();
+   MnetAccessibilityService.current=null;HostSessionService.accessibilityLost();
    assertTrue("something waited for the engine",engine.finish());settle();
    assertFalse("a late allow turned control back on",HostSessionService.controlAllowed());assertFalse(MnetAccessibilityService.hosting);
    assertEquals("the viewer was left believing it has control","revoked",engine.wireState);
+   assertEquals("the viewer was not told the setting is off","host-setting",engine.wireReason);
    assertEquals("engine calls on the main thread",java.util.Collections.emptyList(),engine.onMain);
   }finally{engine.release.countDown();controller.destroy();MnetAccessibilityService.current=null;}
  }

@@ -474,7 +474,7 @@ public class ViewerActivity extends Activity {
                 SessionViewer connected = connecting.connectWithControl(peerIp, callbacks(attempt),stateJson->{
                     reconnects.post(()->{
                         if(!viewers.active(attempt))return;
-                        try{applyControl(new JSONObject(stateJson).optString("state"));}
+                        try{JSONObject state=new JSONObject(stateJson);applyControl(state.optString("state"),state.optString("reason"));}
                         catch(Exception invalid){applyControl("unavailable");}
                     });
                 });
@@ -492,7 +492,7 @@ public class ViewerActivity extends Activity {
                     showPage();
                     sessionStatus.setText(frameW > 0 ? "Viewing screen" : "Connected. Waiting for screen...");
                     sendChat.setEnabled(!chatSending);
-                    try{applyControl(new JSONObject(connected.controlStatus()).optString("state"));}
+                    try{JSONObject state=new JSONObject(connected.controlStatus());applyControl(state.optString("state"),state.optString("reason"));}
                     catch(Exception unavailable){applyControl("unavailable");}
                     appendChat("connected to " + deviceLabel);
                 });
@@ -530,7 +530,7 @@ public class ViewerActivity extends Activity {
         sendChat.setEnabled(false);
         sessionStatus.setText(message.equals(NOT_CONNECTED) ? "Mnet is not connected" : answered ? "Connection interrupted" : asking());
         if (message.equals(NOT_CONNECTED)) askSub.setText("Mnet reconnects by itself. Try again in a moment.");
-        emptyScreen.setText(message.equals(NOT_CONNECTED) ? "Mnet reconnects by itself.\nTap End to go back." : "No screen to display.\nCheck that the host is ready to share.");
+        emptyScreen.setText(message.equals(NOT_CONNECTED) ? "Mnet reconnects by itself.\nTap End to go back." : "Reconnecting to " + person + "\u2026");
         emptyScreen.setVisibility(android.view.View.VISIBLE);
         closeViewer(viewers.end(attempt));
         appendChat(message);
@@ -577,12 +577,39 @@ public class ViewerActivity extends Activity {
             }
             @Override
             public void onClosed() {
-                reconnects.post(() -> failed(attempt, "connection lost"));
+                reconnects.post(() -> {
+                    // The host ended the session: its owner stopped sharing. That is
+                    // an answer, like a decline, not a lost connection to retry.
+                    SessionViewer viewer = viewers.active(attempt) ? viewers.current() : null;
+                    boolean stopped = false;
+                    try { stopped = viewer != null && viewer.endedByHost(); } catch (RuntimeException unreadable) { }
+                    if (stopped) { stoppedSharing(attempt); return; }
+                    failed(attempt, "connection lost");
+                });
             }
         };
     }
 
-    private void applyControl(String state){
+    // The host stopped sharing. The page says so, with Ask again; nothing is tried by itself.
+    private void stoppedSharing(ViewerGate.Ticket attempt){
+        if(!viewers.active(attempt))return;
+        reconnects.removeCallbacks(retryTask);
+        retryPending=false;
+        taps.cancel();
+        applyControl("unavailable");
+        chatSendVersion++;
+        if(chatSending)chatFeedback.setText("Sharing ended. Draft kept; send is unconfirmed.");
+        chatSending=false;
+        sendChat.setEnabled(false);
+        frameW = frameH = 0;
+        screen.setImageDrawable(null);
+        closeViewer(viewers.end(attempt));
+        settle(person + " stopped sharing.", "No screen to display.");
+    }
+
+    private void applyControl(String state){applyControl(state,"");}
+    // A reason from the host is a code from a fixed list; its sentence is this page's own.
+    private void applyControl(String state,String reason){
         controlAllowed="allowed".equals(state);
         controlPending="pending".equals(state);
         taps.cancel();
@@ -599,14 +626,16 @@ public class ViewerActivity extends Activity {
         }
         controlRequest.setEnabled("available".equals(state)||controlPending||"declined".equals(state)||"revoked".equals(state));
         String message;
-        switch(state){
+        boolean setting="host-setting".equals(reason)&&("declined".equals(state)||"revoked".equals(state));
+        if(setting)message=person+" needs to turn on a setting first. Viewing continues.";
+        else switch(state){
             case "available":message="View only. Ask the host before controlling this device.";break;
             case "pending":message="Control requested. Waiting for the host's separate approval.";break;
             case "allowed":message="Control allowed for this session. The host can revoke it at any time.";break;
             case "paused":message="Control paused while the host reviews permission. Viewing continues.";break;
             case "declined":message="Control declined or canceled. Viewing continues.";break;
             case "revoked":message="Control revoked by the host. Viewing continues.";break;
-            default:message="View only. Control is unavailable with this connection.";
+            default:message="View only. Control is not available right now.";
         }
         controlStatus.setText(message);
     }

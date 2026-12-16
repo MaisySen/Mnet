@@ -5,5 +5,8 @@ public class MnetAccessibilityService {
  public int injections;
  public static void setHosting(boolean value){hosting=value;}
  public static MnetAccessibilityService instance(){return current;}
+ // Switched on in Android's Accessibility settings, whatever Android is doing with the service right now.
+ public static boolean on=true;
+ static boolean switchedOn(android.content.Context context){return on;}
  public void inject(String json,float scale){injections++;}
 }

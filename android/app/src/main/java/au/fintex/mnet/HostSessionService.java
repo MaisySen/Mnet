@@ -146,7 +146,11 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     // On the engine worker.
     private void decide(Node engine,String session,String request,String next,boolean allow,boolean unavailable){
         if(unavailable){
-            try{engine.decideSessionControl(session,request,false);}catch(Exception ignored){}
+            // The viewer is told that a setting on this phone must be turned on first.
+            try{
+                if(inputGeometryInvalid)engine.decideSessionControl(session,request,false);
+                else engine.refuseSessionControlForSetting(session,request);
+            }catch(Exception ignored){}
             log("Control unavailable. Enable Accessibility, then ask the viewer to request again.");return;
         }
         // An allow is for what the person saw. Once anything newer has taken its place the engine is not asked.
@@ -165,7 +169,10 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             }
             if(!on){
                 // The viewer must not go on believing in an approval this phone no longer honors.
-                try{engine.revokeSessionControl(session,request);}catch(Exception ignored){}
+                try{
+                    if(!inputGeometryInvalid&&MnetAccessibilityService.instance()==null)engine.refuseSessionControlForSetting(session,request);
+                    else engine.revokeSessionControl(session,request);
+                }catch(Exception ignored){}
                 log("control request ended; viewing continues");return;
             }
         }
@@ -174,7 +181,11 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
 
     // OS permission/geometry loss never leaves a remote allowed status live.
     // Input stops here at once; the engine hears of it on its worker.
-    static void controlUnavailable(){
+    static void controlUnavailable(){endControl(false);}
+    // Mnet's Accessibility service is off or gone: the same, and the viewer is
+    // told that a setting on this phone must be turned on first.
+    static void accessibilityLost(){endControl(true);}
+    private static void endControl(boolean setting){
         HostSessionService host=currentHost;if(host==null)return;
         Node engine;String session,request;
         synchronized(host.hostLifecycle){
@@ -182,7 +193,12 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             engine=host.node;session=host.wireSession;request=host.wireRequest;
         }
         if(engine==null||session==null||request==null)return;
-        engine(()->{try{engine.revokeSessionControl(session,request);}catch(Exception ignored){}});
+        engine(()->{
+            try{
+                if(setting)engine.refuseSessionControlForSetting(session,request);
+                else engine.revokeSessionControl(session,request);
+            }catch(Exception ignored){}
+        });
     }
 
     public static void answerSession(String requestId, boolean accept) {
@@ -513,7 +529,9 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                 }
                 float scale = (float) dm.widthPixels / frameW;
                 svc.inject(evJson, scale);
-            }else{controlUnavailable();}
+            }else if(!MnetAccessibilityService.switchedOn(this)){accessibilityLost();}
+            // Otherwise Android has the service stopped for a moment while it stays
+            // switched on (MnetAccessibilityService.onUnbind): this tap is dropped.
         }
     }
 

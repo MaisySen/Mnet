@@ -418,6 +418,19 @@ func (n *Node) RevokeSessionControl(sessionID, request string) error {
 	return c.Revoke(sessionID, request)
 }
 
+// RefuseSessionControlForSetting ends the request because this phone cannot
+// give control until its owner turns on a setting (Mnet's Accessibility
+// service): a pending or paused request is declined, an allowed one revoked.
+// The viewer is told that reason and shows its own sentence for it. Viewing
+// goes on.
+func (n *Node) RefuseSessionControlForSetting(sessionID, request string) error {
+	c, err := n.hostControlFor(sessionID, request)
+	if err != nil {
+		return err
+	}
+	return c.Refuse(sessionID, request, session.ControlReasonHostSetting)
+}
+
 // ConnectSession dials a peer's session host by mesh IP.
 func (n *Node) ConnectSession(peerIP string, cb ViewerCallbacks) (*SessionViewer, error) {
 	return n.ConnectSessionWithControl(peerIP, cb, nil)
@@ -674,6 +687,12 @@ func (v *SessionViewer) SendFile(path string) error {
 
 // Close ends the session.
 func (v *SessionViewer) Close() { v.mux.Close() }
+
+// EndedByHost reports whether the session ended because the host closed it,
+// as it does when its owner stops sharing, rather than this viewer closing it
+// or the connection being lost. Read it after OnClosed: a viewer that the
+// host ended says so and offers to ask again instead of reconnecting.
+func (v *SessionViewer) EndedByHost() bool { return v.mux.ClosedByPeer() }
 
 // activeSessionAccess rechecks only the current standalone mesh authorization.
 // Once observed invalid it cannot revive, even if a later map restores the key.

@@ -10,4 +10,7 @@ public class SessionViewer {
  public void requestControl(){requests++;controlState="pending";}
  public void cancelControlRequest(){cancels++;controlState="declined";}
  public void close(){closed=true;}
+ // mobile/session.go: the host closed the session (its owner stopped sharing), read after onClosed.
+ public volatile boolean endedByHost;
+ public boolean endedByHost(){return endedByHost;}
 }

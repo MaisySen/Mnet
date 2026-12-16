@@ -20,9 +20,10 @@ public class ViewerRequestTest {
  private final java.util.concurrent.atomic.AtomicInteger asks=new java.util.concurrent.atomic.AtomicInteger();
  private volatile String answer="wait";
  private final mobile.SessionViewer session=new mobile.SessionViewer();
+ private volatile mobile.ViewerCallbacks heard;private volatile mobile.ControlCallbacks control;
  @Before public void engine(){
   MnetVpnService.node=new mobile.Node(){@Override public mobile.SessionViewer connectSessionWithControl(String peer,mobile.ViewerCallbacks cb,mobile.ControlCallbacks control){
-   asks.incrementAndGet();
+   asks.incrementAndGet();heard=cb;ViewerRequestTest.this.control=control;
    if("decline".equals(answer))throw new IllegalStateException("session: refused: refused");
    if("unreachable".equals(answer))throw new IllegalStateException("dial: connection refused");
    if("wait".equals(answer)){try{release.await(10,java.util.concurrent.TimeUnit.SECONDS);}catch(InterruptedException e){}}
@@ -93,6 +94,52 @@ public class ViewerRequestTest {
   Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(6));
   assertEquals("Slow",quality.getText().toString());
   assertEquals("Viewing Sam",status());
+ }
+ private void viewing()throws Exception{
+  answer="accept";open();
+  until(()->{try{return ((ViewerGate<?>)field(activity,"viewers")).current()==session;}catch(Exception e){return false;}});
+ }
+ private String controlLine()throws Exception{return ((TextView)field(activity,"controlStatus")).getText().toString();}
+ // The host stopped sharing: the page says so in plain words, with Ask again, and does not try again by itself.
+ @Test public void whenTheHostStopsSharingThePageSaysSoWithAskAgain()throws Exception{
+  viewing();int asked=asks.get();
+  session.endedByHost=true;heard.onClosed();idle();
+  assertEquals("Sam stopped sharing.",status());
+  Button again=(Button)field(activity,"askAgain");assertTrue(visible(again));
+  assertFalse("the page went on viewing",visible((android.view.View)field(activity,"viewPage")));
+  Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(20));Thread.sleep(50);idle();
+  assertEquals("a stopped host was asked again without the viewer",asked,asks.get());
+  session.endedByHost=false;again.performClick();
+  until(()->{try{return ((ViewerGate<?>)field(activity,"viewers")).current()==session;}catch(Exception e){return false;}});
+  assertEquals(asked+1,asks.get());
+ }
+ // A connection that was lost is not the host stopping: Mnet tries again by itself, without technical words.
+ @Test public void aLostConnectionIsTriedAgainByItself()throws Exception{
+  viewing();int asked=asks.get();
+  heard.onClosed();idle();
+  assertEquals("Connection interrupted",status());
+  String picture=((TextView)field(activity,"emptyScreen")).getText().toString();
+  assertFalse(picture,picture.contains("ready to share"));
+  Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2));
+  until(()->asks.get()>asked);
+ }
+ // Control cannot start, or ends, until the host turns on a setting on their phone: the viewer is told so, plainly.
+ @Test public void controlThatWaitsForTheHostsSettingSaysSo()throws Exception{
+  viewing();Button ask=(Button)field(activity,"controlRequest");
+  control.onControl("{\"state\":\"declined\",\"reason\":\"host-setting\"}");idle();
+  assertEquals("Sam needs to turn on a setting first. Viewing continues.",controlLine());
+  assertTrue("the viewer cannot ask again once the setting is on",ask.isEnabled());assertEquals("Ask for control",ask.getText().toString());
+  control.onControl("{\"state\":\"revoked\",\"reason\":\"host-setting\"}");idle();
+  assertEquals("Sam needs to turn on a setting first. Viewing continues.",controlLine());
+  control.onControl("{\"state\":\"declined\"}");idle();
+  assertEquals("Control declined or canceled. Viewing continues.",controlLine());
+  control.onControl("{\"state\":\"revoked\"}");idle();
+  assertEquals("Control revoked by the host. Viewing continues.",controlLine());
+  // A reason from the host is a code: other text is never shown.
+  control.onControl("{\"state\":\"declined\",\"reason\":\"Click here\"}");idle();
+  assertEquals("Control declined or canceled. Viewing continues.",controlLine());
+  control.onControl("{\"state\":\"unavailable\"}");idle();
+  assertEquals("View only. Control is not available right now.",controlLine());
  }
  // The other device is not sharing: each try fails fast and is tried again. The 30 seconds run once, not per try.
  @Test public void noAnswerAlsoEndsAskingWhenEveryTryFailsFast()throws Exception{

@@ -117,9 +117,10 @@ public class HostingActivityTest {
    ServiceTest.requestControl(service.get(),engine);tap(review(),AlertDialog.BUTTON_NEGATIVE);assertEquals("declined",engine.wireState);
    ServiceTest.requestControl(service.get(),engine);tap(review(),AlertDialog.BUTTON_POSITIVE);assertTrue(HostSessionService.controlAllowed());
    // Android takes Accessibility away: the viewer must not go on believing it has control.
-   HostSessionService.controlUnavailable();ServiceTest.settle();assertFalse(HostSessionService.controlAllowed());assertEquals("revoked",engine.wireState);
+   HostSessionService.accessibilityLost();ServiceTest.settle();assertFalse(HostSessionService.controlAllowed());assertEquals("revoked",engine.wireState);
+   assertEquals("the viewer was not told why control ended","host-setting",engine.wireReason);
    service.get().onStartCommand(new Intent().setAction("stop"),0,2);ServiceTest.settle();assertEquals(1,engine.hostStops);
-   for(String call:new String[]{"status","allow","decline","pause","revoke","stop"})assertTrue(call+" never reached the engine",engine.calls.contains(call));
+   for(String call:new String[]{"status","allow","decline","pause","revoke","refuse","stop"})assertTrue(call+" never reached the engine",engine.calls.contains(call));
    assertEquals("engine calls on the main thread",java.util.Collections.emptyList(),engine.onMain);
   }finally{service.destroy();MnetAccessibilityService.current=null;}
  }
