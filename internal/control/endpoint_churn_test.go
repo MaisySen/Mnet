@@ -42,6 +42,9 @@ func TestEndpointChangesFromOneDeviceAreRateLimited(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := st.ApproveNode(quiet.NodeID); err != nil {
+		t.Fatal(err)
+	}
 
 	// Count state-file replacements: every save renames a new file into place.
 	saves, last := 0, os.FileInfo(nil)

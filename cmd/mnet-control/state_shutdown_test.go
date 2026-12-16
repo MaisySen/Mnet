@@ -59,13 +59,15 @@ func TestTerminationFlushesTheStateKeptByMulties(t *testing.T) {
 	var joined netmap.JoinResponse
 	json.NewDecoder(resp.Body).Decode(&joined)
 	resp.Body.Close()
-	req, _ := http.NewRequest("POST", base+"/api/endpoints", strings.NewReader(`{"endpoints":["192.0.2.1:41641"]}`))
+	// The device joins again with its credential: only its last-seen time
+	// changes, which waits for a flush.
+	req, _ := http.NewRequest("POST", base+"/api/join", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Node-ID", joined.NodeID)
 	req.Header.Set("X-Node-Token", joined.NodeToken)
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil || resp.StatusCode != 200 {
-		t.Fatalf("endpoints: %v %v", err, resp)
+		t.Fatalf("repeat join: %v %v", err, resp)
 	}
 	resp.Body.Close()
 	before := len(m.writes())
