@@ -20,6 +20,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -93,8 +94,9 @@ type multiesBridge struct {
 	checking sync.Mutex // one check round at a time
 	kick     chan struct{}
 
-	leftDelays []time.Duration // before each try of a left notice
-	leftWG     sync.WaitGroup
+	leftDelays  []time.Duration // before each try of a left notice
+	leftWG      sync.WaitGroup
+	leftPending map[string]bool // enrollments Multies has not yet accepted a left notice for; under mu
 }
 
 func newMultiesBridge(url, secret string, service multiesService, now func() time.Time) *multiesBridge {
@@ -102,17 +104,18 @@ func newMultiesBridge(url, secret string, service multiesService, now func() tim
 		now = time.Now
 	}
 	return &multiesBridge{
-		url:        url,
-		secret:     secret,
-		service:    service,
-		policy:     multies.Policy{Enroller: service, Now: now},
-		now:        now,
-		attempts:   map[[32]byte]enrollAttempt{},
-		lastOK:     now(), // the outage clock starts when the server does
-		kick:       make(chan struct{}, 1),
-		leftDelays: []time.Duration{0, 20 * time.Second, 40 * time.Second},
-		calls:      rate.NewLimiter(rate.Every(time.Minute/multiesCallsPerMinute), multiesCallBurst),
-		addrCalls:  newIPLimiters(multiesCallsPerAddress, multiesCallsPerAddress),
+		url:         url,
+		secret:      secret,
+		service:     service,
+		policy:      multies.Policy{Enroller: service, Now: now},
+		now:         now,
+		attempts:    map[[32]byte]enrollAttempt{},
+		lastOK:      now(), // the outage clock starts when the server does
+		kick:        make(chan struct{}, 1),
+		leftDelays:  []time.Duration{0, 20 * time.Second, 40 * time.Second},
+		leftPending: map[string]bool{},
+		calls:       rate.NewLimiter(rate.Every(time.Minute/multiesCallsPerMinute), multiesCallBurst),
+		addrCalls:   newIPLimiters(multiesCallsPerAddress, multiesCallsPerAddress),
 	}
 }
 
@@ -337,6 +340,7 @@ const (
 	enrollOneWay      = "Send either the Multies sign-in or the code from Multies, not both."
 	enrollNotProven   = "This device could not be confirmed. Start again."
 	enrollNotApproved = "Multies did not approve this device. Start again."
+	enrollCodeRefused = "This code no longer works. Make a new one in Multies."
 	enrollUnreachable = "Can't reach Multies right now. Try again."
 	enrollNotSaved    = "The device could not be saved. Try again later."
 	enrollBusy        = "Too many devices are joining right now. Try again in a minute."
@@ -408,6 +412,10 @@ func (s *Server) handleMultiesEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		if body.AddCode != "" {
+			refuse(http.StatusForbidden, "Multies refused the add code", enrollCodeRefused)
+			return
+		}
 		refuse(http.StatusForbidden, "Multies did not approve", enrollNotApproved)
 		return
 	}
@@ -655,6 +663,15 @@ func (s *Server) multiesRecheck(ctx context.Context) {
 		// Multies decided this, so it is not told back that they left.
 		s.dropRemoved(nil, "multies_recheck_remove", removed, &s.metrics.MultiesRecheckRemoved)
 	}
+	// Devices that left while their removal could not be stored, and the
+	// left notices Multies has not accepted: tried again every round, also
+	// when Multies did not answer the checks.
+	if removed, err := s.store.RemoveDepartedMulties(); err != nil {
+		log.Printf("multies check: the removal of devices that left is not saved; tried again next round: %v", err)
+	} else if len(removed) > 0 {
+		log.Printf("multies check: stored the removal of %d devices that left", len(removed))
+	}
+	s.retryLeft(ctx)
 	if len(renew) > 0 && ctx.Err() == nil {
 		// Multies keeps deciding about these devices, so their keys do not
 		// run out by age. Saved only when one is in its last half.
@@ -714,9 +731,10 @@ func (s *Server) sweepExpiredMulties(r *http.Request) {
 }
 
 // multiesLeft tells Multies, in the background, that these enrollments
-// ended on the Mnet side. Each batch is tried up to len(leftDelays) times;
-// a refusal is not retried. Failure only costs a stale row in Multies,
-// which its own presence check later prunes.
+// ended on the Mnet side. Each batch is tried up to len(leftDelays) times
+// at once; one Multies did not answer stays pending and every check round
+// tries it again (retryLeft) until Multies accepts it. A refusal is not
+// retried.
 func (s *Server) multiesLeft(ids []string) {
 	b := s.multies
 	if b == nil || len(ids) == 0 {
@@ -742,11 +760,56 @@ func (s *Server) multiesLeft(ids []string) {
 			}
 			if err != nil {
 				s.metrics.bump(&s.metrics.MultiesLeftFailed)
-				log.Printf("multies left: %v", err)
 				s.audit(nil, "multies_left_notify", "", strings.Join(batch, ","), false)
+				if errors.Is(err, multies.ErrUnavailable) {
+					log.Printf("multies left: %v; tried again every check round", err)
+					b.mu.Lock()
+					for _, id := range batch {
+						b.leftPending[id] = true
+					}
+					b.mu.Unlock()
+					continue
+				}
+				log.Printf("multies left: %v", err)
 				continue
 			}
 			s.metrics.bump(&s.metrics.MultiesLeftSent)
 		}
 	}()
+}
+
+func (b *multiesBridge) forgetLeft(ids []string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, id := range ids {
+		delete(b.leftPending, id)
+	}
+}
+
+// retryLeft sends every left notice whose first tries Multies did not
+// answer, once, in batches. A check round calls it, so a notice is tried
+// until Multies accepts it, not only for the first minute.
+func (s *Server) retryLeft(ctx context.Context) {
+	b := s.multies
+	b.mu.Lock()
+	pending := make([]string, 0, len(b.leftPending))
+	for id := range b.leftPending {
+		pending = append(pending, id)
+	}
+	b.mu.Unlock()
+	sort.Strings(pending)
+	for start := 0; start < len(pending); start += multies.MaxCheckBatch {
+		batch := pending[start:min(start+multies.MaxCheckBatch, len(pending))]
+		_, err := b.service.Left(ctx, batch)
+		if err != nil && errors.Is(err, multies.ErrUnavailable) {
+			log.Printf("multies left: %d notices still not accepted; tried again next round: %v", len(pending), err)
+			return
+		}
+		if err != nil {
+			log.Printf("multies left: %v", err)
+		} else {
+			s.metrics.bump(&s.metrics.MultiesLeftSent)
+		}
+		b.forgetLeft(batch)
+	}
 }

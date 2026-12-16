@@ -531,6 +531,20 @@ func (s *Server) handleLeave(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusTooManyRequests, "too many devices left from this address; this device is still in the network, retry later")
 		return
 	}
+	// A device enrolled through Multies is gone at once, saved or not: the
+	// app discards its identity after this answer, so a refusal would leave
+	// a device nobody can remove from its side. A removal that is not saved
+	// is tried again every check round, and Multies is told it left.
+	if enrollment := s.store.DepartMulties(node.ID); enrollment != "" {
+		if _, err := s.store.removeNode(node.ID, true); err != nil && !errors.Is(err, ErrNotFound) {
+			log.Printf("leave: the removal is not saved yet; the device is gone and the removal is tried again every check round: %v", err)
+		}
+		s.audit(r, "node_leave", node.Name, node.ID, true)
+		s.hub.Detach(node.ID)
+		s.multiesLeft([]string{enrollment})
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		return
+	}
 	removed, err := s.store.removeNode(node.ID, true)
 	if errors.Is(err, ErrSaveBudget) {
 		s.metrics.bump(&s.metrics.RateLimited)
@@ -832,6 +846,19 @@ func (s *Server) handleAdminNodeDelete(w http.ResponseWriter, r *http.Request) {
 		NodeID string `json:"node_id"`
 	}
 	if !readJSON(w, r, &body) {
+		return
+	}
+	// A device enrolled through Multies is gone at once, as when it leaves
+	// by itself (see handleLeave); its removal is stored now or by a later
+	// check round, and Multies is told.
+	if enrollment := s.store.DepartMulties(body.NodeID); enrollment != "" {
+		if _, err := s.store.RemoveNode(body.NodeID); err != nil && !errors.Is(err, ErrNotFound) {
+			log.Printf("remove device: the removal is not saved yet; the device is gone and the removal is tried again every check round: %v", err)
+		}
+		s.audit(r, "node_delete", "admin", body.NodeID, true)
+		s.hub.Detach(body.NodeID)
+		s.multiesLeft([]string{enrollment})
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		return
 	}
 	removed, err := s.store.RemoveNode(body.NodeID)

@@ -242,6 +242,12 @@ func (s *Store) EnrollMulties(e MultiesEnrollment) (*MultiesEnrolled, error) {
 	}
 	// Multies confirmed this device just now.
 	delete(s.unconfirmed, node.ID)
+	if existed && previousNode.EnrollmentID != "" && previousNode.EnrollmentID != node.EnrollmentID {
+		// Enrolled again under a new enrollment: whatever was pending for
+		// the old one (a departure, a denial) no longer concerns it.
+		delete(s.departed, previousNode.EnrollmentID)
+		delete(s.denied, previousNode.EnrollmentID)
+	}
 	s.relayIndex = nil
 	s.bumpLocked(network.ID)
 	return &MultiesEnrolled{
@@ -308,8 +314,9 @@ func (s *Store) removeNodesLocked(match func(*netmap.Node) bool) ([]RemovedNode,
 	s.relayIndex = nil
 	removed := make([]RemovedNode, 0, len(gone))
 	for _, k := range gone {
-		// The removal is stored: the denial has done its work.
+		// The removal is stored: the denial or departure has done its work.
 		delete(s.denied, k.node.EnrollmentID)
+		delete(s.departed, k.node.EnrollmentID)
 	}
 	woken := map[string]bool{}
 	for _, k := range gone {
@@ -384,6 +391,13 @@ func (s *Store) RenewMultiesExpiry(targets []MultiesTarget) (int, error) {
 		if n == nil || n.EnrollmentID == "" || n.EnrollmentID != t.EnrollmentID || n.KeyExpiry == nil || n.KeyExpired() {
 			continue
 		}
+		// Only a device in use is kept from running out: one that has not
+		// asked for a map within the renewal window (for example one whose
+		// app discarded its credential when it left) is not renewed, so it
+		// runs out and is removed, and Multies is told it left.
+		if n.LastSeen.IsZero() || now.Sub(n.LastSeen) >= MultiesRenewWithin {
+			continue
+		}
 		if _, done := previous[n.ID]; done || n.KeyExpiry.Sub(now) >= MultiesRenewWithin {
 			continue
 		}
@@ -426,7 +440,9 @@ func (s *Store) MultiesTargets() []MultiesTarget {
 	defer s.mu.Unlock()
 	var out []MultiesTarget
 	for _, n := range s.data.Nodes {
-		if n.EnrollmentID == "" {
+		// A device that left is not asked about: Multies allows it until it
+		// hears that it left, and that must not bring it back.
+		if n.EnrollmentID == "" || s.departed[n.EnrollmentID] {
 			continue
 		}
 		t := MultiesTarget{NodeID: n.ID, EnrollmentID: n.EnrollmentID, OwnerID: n.OwnerID}
@@ -464,7 +480,7 @@ func (s *Store) MultiesDevices(workspaceID string) []MultiesDevice {
 		return out
 	}
 	for _, n := range s.data.Nodes {
-		if n.NetworkID == networkID && n.EnrollmentID != "" && !s.deniedLocked(n) {
+		if n.NetworkID == networkID && n.EnrollmentID != "" && !s.goneLocked(n) {
 			out = append(out, MultiesDevice{NodeID: n.ID, EnrollmentID: n.EnrollmentID, IPv4: n.IPv4, LastSeen: n.LastSeen})
 		}
 	}
@@ -476,12 +492,55 @@ func (s *Store) MultiesDevices(workspaceID string) []MultiesDevice {
 // restored from the stored state and not confirmed by a check yet, or
 // denied by Multies.
 func (s *Store) heldLocked(n *netmap.Node) bool {
-	return n.EnrollmentID != "" && (s.multiesHold || s.unconfirmed[n.ID] || s.denied[n.EnrollmentID])
+	return n.EnrollmentID != "" && (s.multiesHold || s.unconfirmed[n.ID] || s.denied[n.EnrollmentID] || s.departed[n.EnrollmentID])
 }
 
-// deniedLocked reports whether Multies no longer allows n.
-func (s *Store) deniedLocked(n *netmap.Node) bool {
-	return n.EnrollmentID != "" && s.denied[n.EnrollmentID]
+// goneLocked reports whether n is gone though its removal is not stored
+// yet: Multies denied it, or it left.
+func (s *Store) goneLocked(n *netmap.Node) bool {
+	return n.EnrollmentID != "" && (s.denied[n.EnrollmentID] || s.departed[n.EnrollmentID])
+}
+
+// DepartMulties takes a device enrolled through Multies away at once, in
+// memory, because it is leaving or an operator removes it: no map, no
+// relay, in nobody's map, not in presence, not on the dashboard. The
+// caller then tries to store the removal; until that succeeds, every
+// check round tries again (RemoveDepartedMulties). It returns the
+// device's enrollment ID, or "" when it is not one enrolled through
+// Multies (those keep today's behaviour).
+func (s *Store) DepartMulties(nodeID string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := s.data.Nodes[nodeID]
+	if n == nil || n.EnrollmentID == "" {
+		return ""
+	}
+	if s.departed == nil {
+		s.departed = map[string]bool{}
+	}
+	s.departed[n.EnrollmentID] = true
+	s.relayIndex = nil
+	s.bumpLocked(n.NetworkID)
+	return n.EnrollmentID
+}
+
+// RemoveDepartedMulties stores the removal of every device that left
+// while its removal could not be stored.
+func (s *Store) RemoveDepartedMulties() ([]RemovedNode, error) {
+	s.mu.Lock()
+	pending := len(s.departed) > 0
+	s.mu.Unlock()
+	if !pending {
+		return nil, nil
+	}
+	end, werr := s.beginWrite()
+	if werr != nil {
+		return nil, werr
+	}
+	defer end()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.removeNodesLocked(func(n *netmap.Node) bool { return n.EnrollmentID != "" && s.departed[n.EnrollmentID] })
 }
 
 // DenyMulties takes away, at once and in memory, every device whose
@@ -540,12 +599,23 @@ func (s *Store) AllowMulties(ids []string) {
 }
 
 // DeniedMulties lists the denied enrollments whose removal is not stored
-// yet, for the next check round to try again.
+// yet, for the next check round to try again. A denial no device holds
+// any more (it enrolled again) is dropped.
 func (s *Store) DeniedMulties() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	held := map[string]bool{}
+	for _, n := range s.data.Nodes {
+		if n.EnrollmentID != "" {
+			held[n.EnrollmentID] = true
+		}
+	}
 	out := make([]string, 0, len(s.denied))
 	for id := range s.denied {
+		if !held[id] {
+			delete(s.denied, id)
+			continue
+		}
 		out = append(out, id)
 	}
 	sort.Strings(out)
