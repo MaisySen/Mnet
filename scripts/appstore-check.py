@@ -85,14 +85,16 @@ def main():
         for a in mine:
             print('  app', a['attributes']['bundleId'], '|', a['attributes']['name'])
             builds = look('  builds', lambda: rows(bearer, '/v1/builds', **{
-                'filter[app]': a['id'], 'fields[builds]': 'version,processingState,usesNonExemptEncryption,expired', 'limit': 200}))
+                'filter[app]': a['id'], 'fields[builds]': 'version,processingState,usesNonExemptEncryption,expired,minOsVersion,uploadedDate', 'limit': 200}))
             for b in builds or []:
                 at = b['attributes']
                 # TestFlight's own state: an internal tester sees the build only when READY or IN_BETA_TESTING.
                 detail = look('    beta state', lambda: rows(bearer, '/v1/buildBetaDetails', **{'filter[build]': b['id']}))
                 state = detail[0]['attributes'].get('internalBuildState', '-') if detail else '-'
                 outside = detail[0]['attributes'].get('externalBuildState', '-') if detail else '-'
-                print('    build', at['version'], at['processingState'], 'encryption', at.get('usesNonExemptEncryption'), 'expired', at.get('expired'), 'internal', state, 'external', outside)
+                notify = detail[0]['attributes'].get('autoNotifyEnabled', '-') if detail else '-'
+                print('    build', at['version'], at['processingState'], 'encryption', at.get('usesNonExemptEncryption'), 'expired', at.get('expired'),
+                      'min iOS', at.get('minOsVersion'), 'uploaded', (at.get('uploadedDate') or '')[:16], 'internal', state, 'external', outside, 'notify', notify)
             groups = look('  beta groups', lambda: rows(bearer, '/v1/betaGroups', **{
                 'filter[app]': a['id'], 'fields[betaGroups]': 'name,isInternalGroup,hasAccessToAllBuilds', 'limit': 50}))
             for g in groups or []:
