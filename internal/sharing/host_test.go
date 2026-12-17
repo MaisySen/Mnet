@@ -869,3 +869,17 @@ func TestALateAnswerDoesNotReplaceANewerView(t *testing.T) {
 		t.Fatal(r.h.View())
 	}
 }
+
+// Told to wait, the sender waits that long and no longer, however many more
+// reports come in meanwhile.
+func TestReportsWaitAsLongAsTheServerSays(t *testing.T) {
+	r := newRig(t)
+	r.h.reports.delays = []time.Duration{50 * time.Millisecond, time.Hour}
+	r.s.set(func() { r.s.status = 429 })
+	for i := 0; i < 5; i++ {
+		r.h.SessionStarted(fmt.Sprintf("ses_%d", i), sams.Key, access.View, false)
+		time.Sleep(20 * time.Millisecond)
+	}
+	r.s.set(func() { r.s.status = 0 })
+	eventually(t, "the sender waits far longer", func() bool { return len(r.s.sent("session_start")) == 5 })
+}
