@@ -91,11 +91,20 @@ jobs:
 
       - name: Use the newest Xcode on this Mac
         run: |
-          # The newest Xcode here, release candidates included (Apple accepts
-          # uploads built with them), betas never.
-          newest=$(ls -d /Applications/Xcode_[0-9]*.app | grep -v -i beta | sort -V | tail -1)
+          # The newest fully released Xcode here. Release candidates and betas
+          # are left out: TestFlight did not hand out build 20, made with the
+          # Xcode 27.3 release candidate, to the group that gets every build.
+          # Xcode_27.3.app can be a link to Xcode_27.3_Release_Candidate.app,
+          # so each is judged by what it points to.
+          # Each is ranked by the version it reports, not by its folder name.
+          newest=$(for app in /Applications/Xcode_[0-9]*.app; do
+            real=$(cd "$app" && pwd -P)
+            case "$real" in *[Bb]eta*|*[Rr]elease_[Cc]andidate*|*_RC*) continue ;; esac
+            echo "$(defaults read "$real/Contents/Info" CFBundleShortVersionString) $real"
+          done | sort -V | tail -1 | cut -d' ' -f2-)
+          [ -n "$newest" ] || { echo 'no fully released Xcode on this Mac' >&2; exit 1; }
           sudo xcode-select -s "$newest/Contents/Developer"
-          echo "Xcode chosen: $(readlink "$newest" || echo "$newest")"
+          echo "Xcode chosen: $newest ($(cd "$newest" && pwd -P))"
           xcodebuild -version
           sdk=$(xcrun --sdk iphoneos --show-sdk-version)
           echo "iOS SDK $sdk"
