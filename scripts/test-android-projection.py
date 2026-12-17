@@ -15,7 +15,7 @@ assert service.index('new ProjectionGuard(') < service.index('projection.createV
 assert service.index('reader.setOnImageAvailableListener(') < service.index('projection.createVirtualDisplay('), \
     'listen to the image reader before creating the virtual display'
 # The reader is closed on the capture thread, behind any image it is encoding.
-assert 'capture.post(() -> { closing.setOnImageAvailableListener(null, null); closing.close(); })' in service
+assert 'capture.post(() -> { closing.setOnImageAvailableListener(null, null); if (ending != null) ending.close(); closing.close(); })' in service
 assert service.index('capture.post(() -> { closing') < service.index('captureThread.quitSafely()')
 assert 'START_STICKY' not in service, 'capture consent must not be replayed'
 assert service.index('if (running) return') < service.index('startCapture(resultCode, data)')

@@ -495,6 +495,21 @@ public class ServiceTest{
    assertNotNull(decoded);assertEquals(width,decoded.getWidth());assertEquals(height,decoded.getHeight());decoded.recycle();
   }
  }
+ @Test public void sharedPictureKeepsTheScreensOwnSizeUpToTheLimit() {
+  int[][] cases={{720,1600,720,1600},{1600,720,1600,720},{1080,2400,720,1600},{1080,2340,738,1599},{2560,1600,1600,1000},{480,800,480,800}};
+  for(int[] c:cases){
+   int[] size=CaptureEncoder.size(c[0],c[1]);
+   assertEquals(c[0]+"x"+c[1],c[2],size[0]);assertEquals(c[0]+"x"+c[1],c[3],size[1]);
+  }
+  // Input is scaled by the widths: the last point of the picture stays on the screen.
+  for(int width=240;width<=3200;width+=37)for(int height=240;height<=3200;height+=41){
+   int[] size=CaptureEncoder.size(width,height);float scale=(float)width/size[0];
+   assertTrue(Math.max(size[0],size[1])<=CaptureEncoder.LONGEST);
+   assertTrue(width+"x"+height,(size[0]-1)*scale<width&&(size[1]-1)*scale<height);
+   assertTrue(width+"x"+height,height-size[1]*scale<=scale+0.01f);
+  }
+  try{CaptureEncoder.size(0,100);fail("empty screen accepted");}catch(IllegalArgumentException expected){}
+ }
  @Test public void captureLastRowNeedsNoTrailingPadding() {
   int width=16,height=8,stride=72;
   java.nio.ByteBuffer pixels=java.nio.ByteBuffer.allocateDirect(stride*(height-1)+width*4);

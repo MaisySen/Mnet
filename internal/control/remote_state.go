@@ -501,6 +501,11 @@ func (s *Store) storedViewLocked(keepSeen bool) storeData {
 		c.Endpoints = nil
 		view.Nodes[id] = &c
 	}
+	view.RelayUse = nil
+	if keepSeen {
+		use, _, _ := s.relay.status()
+		view.RelayUse = &use
+	}
 	return view
 }
 
@@ -539,6 +544,8 @@ func (s *Store) bumpAllLocked() {
 // through Multies in it start unconfirmed. Caller holds the write lock and
 // mu.
 func (s *Store) replaceLocked(data storeData) {
+	s.relay.adopt(data.RelayUse)
+	data.RelayUse = nil
 	s.data = data
 	s.relayIndex = nil
 	s.unconfirmed = map[string]bool{}

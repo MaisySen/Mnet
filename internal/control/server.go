@@ -603,7 +603,7 @@ func (s *Server) handleRelayWS(w http.ResponseWriter, r *http.Request) {
 	// between cannot leave an idle socket that reads as a connected device.
 	admitted := func() bool { return s.store.RelayAdmitted(node.ID, node.NetworkID, node.PubKey) }
 	s.hub.AttachScopedChecked(node.ID, node.NetworkID, node.PubKey, ws, admitted, func(src, dst string, payload []byte) {
-		if s.store.RelayAllowed(node.ID, dst) {
+		if s.store.RelayAllowed(node.ID, dst) && s.store.ChargeRelay(node.ID, len(payload)+relay.KeyLen) {
 			s.hub.ForwardScopedChecked(node.NetworkID, src, dst, payload, func() bool { return s.store.RelayAllowed(node.ID, dst) })
 		}
 	})
@@ -950,7 +950,14 @@ func (s *Server) handleAdminMetrics(w http.ResponseWriter, r *http.Request) {
 			"awake_hours_this_month": float64(st.Awake.AwakeS/36) / 100,
 		}
 	}
+	use, allowance, saving := s.store.relay.status()
 	out := map[string]any{
+		// What the relay sent in this UTC month, a lower bound like
+		// awake_hours_this_month, and the allowance set for it (0: none).
+		"relay_month_bytes":     use.Bytes,
+		"relay_allowance_bytes": allowance,
+		"relay_saving":          saving,
+
 		"started_at":     m.StartedAt,
 		"uptime_seconds": int64(time.Since(m.StartedAt).Seconds()),
 		"joins_ok":       m.JoinsOK,
