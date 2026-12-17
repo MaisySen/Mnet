@@ -192,7 +192,7 @@ func (r *reporter) send(ctx context.Context, h *Host) {
 			}
 			r.mu.Unlock()
 			continue
-		case errors.Is(err, controlclient.ErrNoSharing), errors.Is(err, controlclient.ErrUnauthorized), errors.Is(err, errNotJoined):
+		case errors.Is(err, controlclient.ErrNoSharing), errors.Is(err, controlclient.ErrUnauthorized):
 			// Kept for when there is a server to take it; the next map, or
 			// the next report, starts again.
 			r.mu.Lock()

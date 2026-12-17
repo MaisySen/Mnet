@@ -479,12 +479,7 @@ func TestNoWayBackAfterSharingStarts(t *testing.T) {
 	r.host.StopSessionHost()
 	r.told("away gone end")
 	for _, old := range []bool{false, true} {
-		var ln net.Listener
-		r.eventually("the port stays taken", 5*time.Second, func() bool {
-			got, err := r.host.net.ListenTCPAddrPort(netip.AddrPortFrom(r.host.ip, SessionPort))
-			ln = got
-			return err == nil
-		})
+		ln := r.listen()
 		// Started anew, and once with the call that never gives tickets.
 		var sharing SharingCallbacks = r.app
 		if old {

@@ -8,13 +8,13 @@ Source on `claude/permissions-engine`; not merged, not released and not deployed
 
 - **Control server**: one pairing rule for the map, endpoints and the relay; what each device shares, taken from the minute check and from `/api/multies/sharing`, in force before it is saved; `/api/sharing` for a device's own questions and changes; devices that may only be seen, without key, address or endpoints. See [device permissions](operations.md#device-permissions).
 - **Engine, every platform**: an inbound filter for workspace networks; sessions admitted, kept and controlled only as far as the other device's access goes; the Always allow list on the host; reports of sessions with a small queue on disk.
-- **Go API for the apps**: `StartSharing`, `PauseAlways`, `EndActiveSession`, `Sharing` and `ConnectSessionVerified`. The app screens do not use it yet.
+- **Go API for the apps**: `StartSharing`, `PauseAlways`, `EndActiveSession`, `Sharing`, `ConnectSessionVerified` and `ResumeSession`. The app screens do not use it yet.
 
 **Tested, on Windows and, where named, Linux.** The pairing rule over 16,384 combinations, and 1,500 random changes after each of which the map and the relay had to agree with it. Raw packets between two real engines over the relay: sessions of a permitted device get in; other ports, UDP, ping, fragments and forged sources do not; an invite network is not filtered. Six ways of taking access away, each during a session with taps over the relay: the last tap and the session ended in under 0.2 seconds. Always allow through restarts, rollback, malformed and older lists, a clock set back and forward, pause, a person's new device, and leaving. The map and the session greeting read by the structures of version 0.10.0. A registry of 3,000 devices with lists: 85 percent of what Multies accepts.
 
 **Not tested.** Any phone, the packaged apps, the live servers and the real Multies: every test uses a stand-in that follows the contract. A session over a direct path was ended once, by one way of taking access away, on one computer. Packets through the Android, iOS, Windows and Linux system tunnels rather than in-process ones. Memory in the iPhone's packet tunnel.
 
-**Open.** An iPhone app from before permissions is not connected to its owner's other devices once this server runs, although the plan says an old app's own devices keep working. The owner of the plan has to choose.
+**Coming back to a session.** A viewer whose app went to the background or whose network was lost returns to the same session for ten minutes without anyone being asked. Tested between real engines, over the relay and once over a direct path: a lost connection, an old one that still looks alive, a wrong, used, late or someone else's ticket, an attempt that fails before the viewer has its new ticket, access lowered or lost, Stop, Always allow paused or cleared, another viewer, sharing started anew, control, pictures, a button held down, 40 rounds of Stop against a return, and an app from before on either side. Not tested: a phone that really freezes the app.
 
 ## Mnet for Multies, 16 December 2026
 

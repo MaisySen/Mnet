@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -283,6 +284,7 @@ type workspaceRig struct {
 	host, viewer *rigNode
 	app          *hostApp
 	sharing      *Sharing
+	arrivals     chan net.Conn
 	direct       bool // the devices may reach each other without the relay
 }
 
@@ -295,7 +297,7 @@ func newWorkspaceRigWith(t *testing.T, direct bool) *workspaceRig {
 	servers := stun.DefaultServers
 	stun.DefaultServers = nil
 	t.Cleanup(func() { stun.DefaultServers = servers })
-	r := &workspaceRig{t: t, direct: direct, multies: newFakeMultiesWorkspace(t), app: &hostApp{answer: true}}
+	r := &workspaceRig{t: t, direct: direct, arrivals: make(chan net.Conn), multies: newFakeMultiesWorkspace(t), app: &hostApp{answer: true}}
 	var err error
 	if r.store, err = control.Open(t.TempDir() + "/control.json"); err != nil {
 		t.Fatal(err)
@@ -320,16 +322,55 @@ func newWorkspaceRigWith(t *testing.T, direct bool) *workspaceRig {
 		t.Fatal(err)
 	}
 	r.app.node = r.host.Node
-	ln, err := r.host.net.ListenTCPAddrPort(netip.AddrPortFrom(r.host.ip, SessionPort))
+	port, err := r.host.net.ListenTCPAddrPort(netip.AddrPortFrom(r.host.ip, SessionPort))
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { port.Close() })
+	go func() {
+		for {
+			conn, err := port.Accept()
+			if err != nil {
+				return
+			}
+			select {
+			case r.arrivals <- conn:
+			case <-time.After(time.Second):
+				conn.Close() // nobody shares
+			}
+		}
+	}()
+	ln := r.listen()
 	if err := r.host.startSessionHostSharing(ln, r.host.d.Status().NodeName, r.app, 15*time.Second, r.host.d.SessionPeers, r.app, r.app); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(r.host.StopSessionHost)
 	return r
 }
+
+// listen is the session port for one run of a host. The port itself stays
+// open: the userspace network keeps one taken for a minute after use.
+func (r *workspaceRig) listen() net.Listener {
+	return &sharedPort{arrivals: r.arrivals, addr: net.TCPAddrFromAddrPort(netip.AddrPortFrom(r.host.ip, SessionPort)), closed: make(chan struct{})}
+}
+
+type sharedPort struct {
+	arrivals chan net.Conn
+	addr     net.Addr
+	closed   chan struct{}
+	once     sync.Once
+}
+
+func (p *sharedPort) Accept() (net.Conn, error) {
+	select {
+	case conn := <-p.arrivals:
+		return conn, nil
+	case <-p.closed:
+		return nil, net.ErrClosed
+	}
+}
+func (p *sharedPort) Close() error   { p.once.Do(func() { close(p.closed) }); return nil }
+func (p *sharedPort) Addr() net.Addr { return p.addr }
 
 func (r *workspaceRig) join(url, enrollment string) *rigNode {
 	r.t.Helper()
@@ -348,7 +389,7 @@ func (r *workspaceRig) join(url, enrollment string) *rigNode {
 		r.t.Fatal(err)
 	}
 	ip := netip.MustParseAddr(done.Node.IPv4)
-	tun, net, err := proofnet.CreateNetTUN([]netip.Addr{ip}, nil, 1280)
+	tun, stack, err := proofnet.CreateNetTUN([]netip.Addr{ip}, nil, 1280)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -356,7 +397,7 @@ func (r *workspaceRig) join(url, enrollment string) *rigNode {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	n := &rigNode{Node: &Node{d: d}, dir: dir, net: net, ip: ip}
+	n := &rigNode{Node: &Node{d: d}, dir: dir, net: stack, ip: ip}
 	r.t.Cleanup(func() { n.Close(); d.Sharing().Close() })
 	if !r.direct {
 		d.SetLocalAddresses(nil) // the relay is the only way
@@ -708,10 +749,7 @@ func TestOldHostCallAlwaysAsks(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.host.StopSessionHost()
-	ln, err := r.host.net.ListenTCPAddrPort(netip.AddrPortFrom(r.host.ip, SessionPort))
-	if err != nil {
-		t.Fatal(err)
-	}
+	ln := r.listen()
 	r.app.with(func() { r.app.answer = false })
 	if err := r.host.startSessionHostWithControlLookup(ln, r.host.d.Status().NodeName, r.app, 15*time.Second, r.host.d.SessionPeers, r.app); err != nil {
 		t.Fatal(err)

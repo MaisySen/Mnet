@@ -102,6 +102,18 @@ The greeting (`Hello`) has a field `user_verified`: the viewer's app confirmed i
 
 `StartSessionHost` and `StartSessionHostWithControl` never let anyone in without asking. The desktop host's `-session-auto-accept` admits nobody in a workspace network.
 
+**Coming back.** A viewer that disappears without a goodbye, because its app is in the background or its network was lost, may return to the same session for ten minutes, and for at most eight hours after the session was admitted. Nobody is asked.
+
+- A viewer offers this in its hello (`resume_v1`). The host answers with a ticket of 256 random bits, kept in memory only on both sides. `ResumeTicket` gives it to the app.
+- A returning viewer sends the ticket in its hello (`resume`). The host takes it only from the same WireGuard key, for the session it belongs to, while the viewer may still view and, for a session that began without asking, while Always allow still covers it. Any refusal reads "session ended", asks nobody, and leaves a connection that still lives alone.
+- A return gives a new ticket. The one shown is used up when the viewer says it has the new one; until then it works again, from the same device. A connection that fails on the way back therefore does not lock the viewer out.
+- When the old connection still looks alive the new one replaces it at once.
+- Control that was on comes back, as far as access still reaches. Control that was declined, revoked or paused, also while the viewer was away, stays off.
+- While the viewer is away no picture is sent and no input counts, and what it held down is let go. On return the host sends its latest picture again even if the screen has not changed.
+- Stop, a goodbye (`Close`), access lost, sharing stopped, Always allow paused or over, and another admitted viewer end the session and the way back together. The app hears of the end once, and the history has one entry.
+- On a connection that lives on, `Away` and `Back` do the same over a small presence channel that the host opens.
+- A returning hello also asks for attended viewing, which a phone host from before refuses without asking. Hosts that give no tickets refuse it as well.
+
 **Reports.** The host tells Multies when a session starts, first reaches control and ends, and who ended it: the viewer, the host, a permission that ended, or a lost connection. Reports wait in order in a queue on disk and never hold up a session.
 
 ## Pieces
