@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import {
   B, S, PHONES, COPY, CATALOG, OPTIONS, FIXTURES, initial, step, replay, phoneView, viewKey, phoneStatus,
   homeGroups, multiesGroups, allowChoices, canRemove, device, connected, online, activeSession, codeState,
+  START, access, canAlways, canWiden, visibleTo, controlChoice, grantFor, grantsOf, noticesFor, historyOf, endOf, endText, rank,
 } from './model.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -60,7 +61,9 @@ test('the wording matches the plan word for word', () => {
   assert.equal(COPY.vpn.text, "Android will ask to set up a VPN. That is how Mnet reaches your team's devices. Nothing else on your phone changes.");
   assert.equal(COPY.vpn.button, 'Continue');
   assert.equal(COPY.connected('Fintex'), 'Connected · Fintex');
-  assert.deepEqual([COPY.myDevices, COPY.team, COPY.share], ['My devices', 'Team', 'Share my screen']);
+  assert.deepEqual([COPY.myDevices, COPY.shared, COPY.share], ['My devices', 'Shared with me', 'Share my screen']);
+  assert.deepEqual(Object.values(COPY.levels), ['See', 'View', 'Control']);
+  assert.deepEqual([COPY.askMe, COPY.always, COPY.turnBackOn, COPY.notMe], ['Ask me', 'Always allow', 'Turn back on', "It wasn't me"]);
   assert.deepEqual(Object.values(COPY.sheet), ['View screen', 'Copy address', 'Details']);
   assert.equal(COPY.asking('Sam'), 'Asking Sam…');
   assert.deepEqual([COPY.viewer.end, COPY.viewer.control, COPY.viewer.good, COPY.viewer.slow], ['End', 'Ask for control', 'Good', 'Slow']);
@@ -126,7 +129,7 @@ test('one workspace has no chooser; several list the last used first', () => {
   assert.deepEqual(allowChoices(several, B), ['fintex', 'harbour', 'northwind']);
   const w = walk(several, b('ALLOW', { ws: 'harbour' }), b('CONTINUE_VPN'), b('VPN_OK'));
   assert.equal(w.phones[B].ws, 'harbour');
-  assert.ok(homeGroups(w, B).team.some(g => g.devices.some(d => d.id === 'studio-imac')));
+  assert.ok(homeGroups(w, B).shared.some(g => g.devices.some(d => d.id === 'studio-imac')));
   // A workspace you are not in cannot be picked by forging the form.
   const forged = walk(initial(), b('CONTINUE'), b('ALLOW', { ws: 'harbour' }));
   assert.equal(forged.phones[B].ws, 'fintex');
@@ -153,16 +156,19 @@ test('VPN permission refused: the phone is never shown as connected, Allow asks 
   assert.equal(phoneStatus(w, B), 'connected');
 });
 
-test('Home: My devices first, Team grouped by person with someone online first, search above 8 devices', () => {
+test('Home: My devices first, then only what was shared with me, by person, search above 8 devices', () => {
   const w = joined();
   const g = homeGroups(w, B);
-  assert.deepEqual(g.mine.map(d => d.id), [B, 'bidur-pc']);
-  assert.deepEqual(g.team.map(t => t.who), ['maya', 'sam']);
-  assert.deepEqual(g.team.find(t => t.who === 'sam').devices.map(d => d.id), [S, 'sam-laptop'], 'online devices first');
+  assert.deepEqual(g.mine.map(d => d.id), [B, 'bidur-iphone', 'bidur-pc']);
+  assert.deepEqual(g.shared.map(t => t.who), ['maya', 'sam']);
+  assert.deepEqual(g.shared.find(t => t.who === 'maya').devices.map(d => d.id), ['office-laptop'], "Maya's phone is not shared, so it is not listed");
+  assert.deepEqual(g.shared.find(t => t.who === 'sam').devices.map(d => d.id), [S, 'sam-laptop'], 'online devices first');
   assert.ok(g.count <= 8);
   assert.ok(homeGroups(joined({ team: 'large' }), B).count > 8);
   const empty = joined({ team: 'empty' });
-  assert.deepEqual(homeGroups(empty, B).team, []);
+  assert.deepEqual(homeGroups(empty, B).shared, []);
+  assert.deepEqual(homeGroups(joined({ team: 'unshared' }), B).shared, []);
+  assert.equal(homeGroups(joined({ team: 'unshared' }), B).mine.length, 3);
   assert.deepEqual(homeGroups(empty, B).mine.map(d => d.id), [B]);
 });
 
@@ -261,7 +267,10 @@ test('only owners and admins can remove a device in Multies', () => {
   assert.ok(canRemove(member, 'bidur-pc'));
   assert.ok(!canRemove(member, S));
   assert.equal(step(member, m('REMOVE_ASK', { id: S })), member);
-  assert.ok(multiesGroups(member).find(g => g.who === 'sam'), 'members still see the whole team');
+  const listed = w => multiesGroups(w).flatMap(g => g.devices.map(d => d.id));
+  assert.ok(listed(admin).includes('maya-phone'), 'an admin sees that every device exists');
+  assert.ok(listed(member).includes(S), 'a member sees what was shared with them');
+  assert.ok(!listed(member).includes('maya-phone'), 'and nothing that was not');
 });
 
 test('path B: the QR code works once and for five minutes', () => {
@@ -340,22 +349,27 @@ test('Share my screen asks for notifications the first time only, then Android c
 });
 
 test('the first incoming request is followed by the notifications prompt, once', () => {
-  let w = walk(joined(), ev('ASK', { viewer: S, host: B }));
+  const shared = walk(joined(), ...shareWith(SAM));
+  let w = walk(shared, ev('ASK', { viewer: S, host: B }));
   assert.equal(viewKey(w, B), 'incoming', 'the request itself is never blocked by the prompt');
   w = walk(w, b('ALLOW_VIEW'), b('CAPTURE_START'));
   assert.equal(viewKey(w, B), 'system-notif');
   assert.equal(phoneView(w, B).banner, 'live', 'the banner is already up behind the prompt');
   w = walk(w, b('NOTIF_ALLOW'), b('STOP'), ev('ASK', { viewer: S, host: B }), b('DECLINE_VIEW'));
   assert.equal(viewKey(w, B), 'home', 'asked only once');
-  const declined = walk(joined(), ev('ASK', { viewer: S, host: B }), b('DECLINE_VIEW'));
+  const declined = walk(shared, ev('ASK', { viewer: S, host: B }), b('DECLINE_VIEW'));
   assert.equal(viewKey(declined, B), 'system-notif');
 });
 
-test('your own computer opens without asking; phones always ask', () => {
-  const w = walk(joined(), b('OPEN_DEVICE', { id: 'bidur-pc' }), b('VIEW'));
-  assert.equal(activeSession(w, B).status, 'live');
-  assert.equal(activeSession(w, B).control, 'off', 'still view only until you take control');
-  assert.equal(activeSession(step(w, b('ASK_CONTROL')), B).control, 'on', 'nobody to ask on your own computer');
+test('your own computer asks too, until Always allow is turned on there', () => {
+  const asks = walk(joined(), b('OPEN_DEVICE', { id: 'bidur-pc' }), b('VIEW'));
+  assert.equal(activeSession(asks, B).status, 'asking');
+  const w = walk(joined(), pcAlways(), b('OPEN_DEVICE', { id: 'bidur-pc' }), b('VIEW'));
+  assert.equal(activeSession(w, B), null, 'this phone first checks that it is you');
+  const open = step(w, b('UNLOCK_OK'));
+  assert.equal(activeSession(open, B).status, 'live');
+  assert.equal(activeSession(open, B).control, 'off', 'still view only until you take control');
+  assert.equal(activeSession(step(open, b('ASK_CONTROL')), B).control, 'on', 'nobody is there to ask');
   const other = walk(joined(), b('OPEN_DEVICE', { id: 'office-laptop' }), b('VIEW'));
   assert.equal(activeSession(other, B).status, 'asking');
 });
@@ -377,6 +391,350 @@ test('unknown, malformed and out-of-place actions change nothing', () => {
   assert.throws(() => initial({ team: 'huge' }));
 });
 
+// ---------- permissions ----------
+
+const PC = 'bidur-pc', IPHONE = 'bidur-iphone', SAM = 'person:sam';
+const myPhone = [b('OPEN_DEVICE', { id: B })];
+const shareWith = (to, level) => [...myPhone, b('SHARE_ACCESS'), b('PICK', { to }), ...(level ? [b('PICK_LEVEL', { level })] : []), b('GRANT'), b('BACK')];
+const always = (to, until = 'off', level) => [...myPhone, b('ALWAYS_OPEN'), b('PICK', { to }), b('UNTIL', { until }), ...(level ? [b('PICK_LEVEL', { level })] : []), b('TURN_ON'), b('UNLOCK_OK'), b('CAPTURE_START'), b('BACK')];
+const samOpens = [s('OPEN_DEVICE', { id: B }), s('VIEW'), s('UNLOCK_OK')];
+const pcAlways = (extra) => ev('AT_DEVICE', { id: PC, to: 'device:' + B, ...extra });
+const openPc = [b('OPEN_DEVICE', { id: PC }), b('VIEW'), b('UNLOCK_OK')];
+const levels = (w, id) => Object.fromEntries(grantsOf(w, id).map(g => [g.to, g.level + (g.always ? '+always' : '')]));
+
+test('defaults: my devices can Control and must ask, teammates have nothing', () => {
+  const w = joined();
+  assert.deepEqual(levels(w, B), { mine: 'control' });
+  assert.deepEqual(access(w, PC, B), { level: 'control', always: 'none', until: null, blocked: null });
+  for (const other of [S, 'sam-laptop', 'office-laptop', 'maya-phone']) {
+    assert.equal(access(w, other, B).level, 'none', other);
+    assert.equal(visibleTo(w, other, B), false, other);
+  }
+  // Sam cannot find the phone, open its sheet, or ask to see it.
+  assert.ok(!homeGroups(w, S).shared.length);
+  assert.equal(step(w, s('OPEN_DEVICE', { id: B })), w);
+  assert.equal(step(w, s('VIEW', { target: B })), w);
+  assert.equal(step(w, ev('ASK', { viewer: S, host: B })), w);
+  // And a device of Maya's that she has not shared is nowhere in Bidur's app.
+  assert.equal(step(w, b('OPEN_DEVICE', { id: 'maya-phone' })), w);
+  assert.equal(step(w, b('VIEW', { target: 'maya-phone' })), w);
+});
+
+test('sharing works one way only', () => {
+  const given = walk(joined({ team: 'unshared' }), ...shareWith(SAM, 'control'));
+  assert.equal(access(given, S, B).level, 'control');
+  assert.equal(access(given, B, S).level, 'none', 'sharing my phone does not open theirs');
+  assert.equal(step(given, b('VIEW', { target: S })), given);
+  assert.equal(access(joined(), B, S).level, 'control');
+  assert.equal(access(joined(), S, B).level, 'none', "Sam's sharing does not open mine");
+});
+
+test('share with someone: three taps, View and Ask me unless chosen otherwise', () => {
+  const w = walk(joined(), ...myPhone, b('SHARE_ACCESS'), b('PICK', { to: SAM }), b('GRANT'));
+  assert.deepEqual(grantFor(w, B, SAM), { device: B, to: SAM, level: 'view', always: null });
+  assert.equal(viewKey(walk(w, s('OPEN_DEVICE', { id: B }), s('VIEW')), B), 'incoming', 'Sam still has to be allowed');
+  assert.equal(grantFor(walk(joined(), ...shareWith('everyone', 'see')), B, 'everyone').level, 'see');
+  // Picking someone already on the list opens what they have.
+  assert.deepEqual(walk(w, b('SHARE_ACCESS'), b('PICK', { to: SAM })).phones[B].sheet, { type: 'grant', to: SAM });
+  // Not to yourself, a stranger, another person's device, or nonsense.
+  const open = walk(joined(), ...myPhone, b('SHARE_ACCESS'));
+  for (const to of ['person:bidur', 'person:nobody', 'device:' + S, 'device:' + B, 'device:studio-imac', 'all', '', undefined]) assert.equal(step(open, b('PICK', { to })), open, String(to));
+});
+
+test('each level allows what it says and no more', () => {
+  const at = level => walk(joined(), ...shareWith(SAM, level));
+  const see = walk(at('see'), s('OPEN_DEVICE', { id: B }));
+  assert.equal(viewKey(see, S), 'sheet-device', 'See: it is in the list');
+  assert.equal(step(see, s('VIEW')), see, 'See: its screen cannot be asked for');
+  const view = walk(at('view'), s('OPEN_DEVICE', { id: B }), s('VIEW'), b('ALLOW_VIEW'), b('CAPTURE_START'), b('NOTIF_ALLOW'));
+  assert.equal(activeSession(view, S).status, 'live');
+  assert.equal(controlChoice(view, activeSession(view, S)), 'no');
+  assert.equal(step(view, s('ASK_CONTROL')), view, 'View: control cannot even be asked for');
+  const control = walk(at('control'), s('OPEN_DEVICE', { id: B }), s('VIEW'), b('ALLOW_VIEW'), b('CAPTURE_START'), b('NOTIF_ALLOW'), s('ASK_CONTROL'));
+  assert.equal(activeSession(control, S).control, 'asking', 'Control: still asked for');
+});
+
+test('Always allow is never for "all my devices" or "everyone"', () => {
+  let w = walk(joined(), ...shareWith('everyone', 'control'), ...myPhone);
+  for (const to of ['mine', 'everyone']) {
+    assert.equal(canAlways(w, B, to, 'control'), false);
+    const sheet = step(w, b('GRANT_OPEN', { to }));
+    assert.equal(step(sheet, b('ALWAYS_FOR')), sheet);
+    const pick = step(w, b('ALWAYS_OPEN'));
+    assert.equal(step(pick, b('PICK', { to })), pick);
+    assert.equal(step(w, ev('AT_DEVICE', { id: PC, to })), w);
+    // Even a forged grant opens nothing by itself.
+    const forged = { ...w, grants: w.grants.map(g => g.to === to ? { ...g, always: { ends: null } } : g), devices: w.devices.map(d => d.id === B ? { ...d, sharing: true } : d) };
+    assert.equal(access(forged, S, B).always, 'none');
+    assert.equal(access(forged, PC, B).always, 'none');
+  }
+});
+
+test('Always allow needs the device itself, its fingerprint or PIN, and Android sharing', () => {
+  const ready = walk(joined(), ...myPhone, b('ALWAYS_OPEN'), b('PICK', { to: SAM }));
+  assert.deepEqual([ready.phones[B].arg.level, ready.phones[B].arg.until], ['view', 'today'], 'a person gets View until tonight unless you choose more');
+  const on = w => !!(grantFor(w, B, SAM) || {}).always;
+  const asked = step(ready, b('TURN_ON'));
+  assert.equal(viewKey(asked, B), 'system-unlock');
+  assert.ok(!on(asked));
+  assert.ok(!on(step(asked, b('UNLOCK_CANCEL'))));
+  const unlocked = step(asked, b('UNLOCK_OK'));
+  assert.equal(viewKey(unlocked, B), 'system-capture');
+  assert.ok(!on(unlocked));
+  const refused = step(unlocked, b('CAPTURE_CANCEL'));
+  assert.ok(!on(refused));
+  assert.equal(refused.phones[B].toast, 'alwaysOff');
+  assert.ok(on(step(unlocked, b('CAPTURE_START'))));
+  // The PIN is the other way in: four keys, none of them kept.
+  const pin = walk(asked, b('USE_PIN'), b('PIN_KEY'), b('PIN_KEY'), b('PIN_BACK'), b('PIN_KEY'), b('PIN_KEY'));
+  assert.equal(viewKey(pin, B), 'system-pin');
+  assert.equal(viewKey(step(pin, b('PIN_KEY')), B), 'system-capture');
+  // Another phone, another of my devices, or Multies cannot turn it on.
+  for (const a of [s('TURN_ON'), s('UNLOCK_OK'), m('TURN_ON'), m('STOP_ALWAYS', { to: SAM }), ev('AT_DEVICE', { id: B, to: SAM })]) assert.ok(!on(step(asked, a)), JSON.stringify(a));
+  const pcPage = walk(joined(), b('OPEN_DEVICE', { id: PC }), b('WHO_CAN'));
+  for (const type of ['ALWAYS_OPEN', 'SHARE_ACCESS', 'GRANT_OPEN']) assert.equal(step(pcPage, b(type, { to: 'mine' })), pcPage, type);
+  // A device is left on until you turn it off, with Control, unless you choose less.
+  const device = walk(joined(), ...myPhone, b('ALWAYS_OPEN'), b('PICK', { to: 'device:' + IPHONE }));
+  assert.deepEqual([device.phones[B].arg.level, device.phones[B].arg.until], ['control', 'off']);
+});
+
+test('connecting with Always allow: prove it is you, then straight to the picture', () => {
+  const w = walk(joined(), ...always(SAM));
+  const asked = walk(w, s('OPEN_DEVICE', { id: B }), s('VIEW'));
+  assert.equal(viewKey(asked, S), 'system-unlock');
+  assert.equal(activeSession(asked, B), null, 'nothing is open before the fingerprint');
+  assert.equal(activeSession(step(asked, s('UNLOCK_CANCEL')), B), null);
+  const live = step(asked, s('UNLOCK_OK'));
+  assert.equal(activeSession(live, B).status, 'live');
+  assert.equal(activeSession(live, B).always, true);
+  assert.equal(phoneView(live, B).banner, 'live', 'the phone says so the whole time');
+  // It was turned off while Sam held the fingerprint prompt open: back to asking.
+  const late = walk(asked, ...myPhone, b('GRANT_OPEN', { to: SAM }), b('SET_ASK'), s('UNLOCK_OK'));
+  assert.equal(activeSession(late, B).status, 'asking');
+});
+
+test('Always allow for View still has to ask for control', () => {
+  const view = walk(joined(), ...shareWith(SAM, 'view'), ...always(SAM, 'off', 'view'), ...samOpens);
+  assert.equal(step(view, s('ASK_CONTROL')), view);
+  const control = walk(joined(), ...always(SAM, 'off', 'control'), ...samOpens, s('ASK_CONTROL'));
+  assert.equal(activeSession(control, B).control, 'on');
+  // My devices can Control with Ask me, this iPhone-like device can View always: control asks.
+  const mixed = walk(joined(), pcAlways({ level: 'view' }), ...openPc, b('ASK_CONTROL'));
+  assert.equal(activeSession(mixed, B).control, 'asking');
+});
+
+test('ends: 1 hour, today, a date, until I turn it off', () => {
+  const now = START;
+  assert.equal(endOf(now, 'hour'), now + 60);
+  assert.equal(endOf(now, 'today'), 1440);
+  assert.equal(endOf(now, 'date', '2026-12-18'), 4 * 1440);
+  assert.equal(endOf(now, 'off'), null);
+  for (const bad of ['2026-12-14', '2028-01-01', '2026-02-30', 'soon', '', undefined]) assert.equal(endOf(now, 'date', bad), undefined, String(bad));
+  assert.equal(endOf(now, 'forever'), undefined);
+  assert.equal(endText(now, now + 60), 'until 10:41 am');
+  assert.equal(endText(now, 1440), 'until midnight');
+  assert.equal(endText(now, 4 * 1440), 'until the end of 18 December');
+  assert.equal(endText(now, null), 'until you turn it off');
+});
+
+test('expiry: it goes back to Ask me and an open session closes', () => {
+  for (const [until, minutes] of [['hour', 60], ['today', 1440 - START]]) {
+    const w = walk(joined(), ...always(SAM, until), ...samOpens);
+    const before = step(w, ev('TIME', { minutes: minutes - 1 }));
+    assert.equal(activeSession(before, B).status, 'live', until);
+    const after = step(before, ev('TIME', { minutes: 1 }));
+    assert.equal(activeSession(after, B), null, until);
+    assert.equal(after.sessions.at(-1).reason, 'time');
+    assert.equal(viewKey(after, S), 'view-result');
+    assert.deepEqual([grantFor(after, B, SAM).level, grantFor(after, B, SAM).always], ['view', null]);
+    const again = walk(after, s('ASK_AGAIN'));
+    assert.equal(viewKey(again, B), 'incoming', 'asking still works');
+  }
+  // Long after the end, history still says when it really ended.
+  const late = walk(joined(), ...always(SAM, 'hour'), ...samOpens, ev('TIME', { minutes: 900 }));
+  assert.equal(late.sessions.at(-1).ended, START + 60);
+  const kept = walk(joined(), ...always(SAM, 'off'), ...samOpens, ev('TIME', { minutes: 99 * 1440 }));
+  assert.equal(activeSession(kept, B).status, 'live');
+});
+
+test('Stop pauses Always allow on that device, and only a fingerprint there turns it back on', () => {
+  let w = walk(joined(), ...always(SAM), ...samOpens, b('STOP'));
+  assert.equal(activeSession(w, B), null);
+  assert.equal(viewKey(w, B), 'sheet-stopped');
+  assert.deepEqual(noticesFor(w, B), [], 'whoever pressed Stop was there');
+  assert.deepEqual([access(w, S, B).always, access(w, S, B).blocked, access(w, S, B).level], ['none', 'paused', 'view']);
+  const asks = walk(w, s('OPEN_DEVICE', { id: B }), s('VIEW'));
+  assert.equal(viewKey(asks, S), 'viewing');
+  assert.equal(activeSession(asks, B).status, 'asking', 'while paused Sam has to ask');
+  w = step(w, b('RESUME_ALWAYS'));
+  assert.equal(viewKey(w, B), 'system-unlock');
+  assert.equal(access(w, S, B).always, 'none');
+  assert.equal(access(step(w, b('UNLOCK_OK')), S, B).always, 'view');
+  // Stopping a session that was asked for pauses it too; with none on, nothing is paused.
+  const plain = walk(joined(), ...shareWith(SAM), s('OPEN_DEVICE', { id: B }), s('VIEW'), b('ALLOW_VIEW'), b('CAPTURE_START'), b('NOTIF_ALLOW'), b('STOP'));
+  assert.equal(viewKey(plain, B), 'home');
+  assert.ok(!device(plain, B).paused);
+});
+
+test('a restart stops Android sharing until someone starts it again', () => {
+  const w = walk(joined(), ...always(SAM), ev('RESTART'));
+  assert.equal(access(w, S, B).blocked, 'sharing');
+  const asks = walk(w, s('OPEN_DEVICE', { id: B }), s('VIEW'));
+  assert.equal(activeSession(asks, B).status, 'asking');
+  const on = walk(w, b('START_SHARING'), b('CAPTURE_START'));
+  assert.equal(access(on, S, B).always, 'view');
+});
+
+test('what each device can do: Windows yes, Android while sharing is on, iPhone never', () => {
+  const w = walk(joined(), pcAlways());
+  assert.equal(access(w, B, PC).always, 'control');
+  assert.equal(canAlways(w, IPHONE, 'device:' + B), false);
+  assert.equal(access(w, B, IPHONE).level, 'see');
+  assert.equal(step(w, b('VIEW', { target: IPHONE })), w);
+  const dialog = step(w, m('OPEN_OWN', { id: IPHONE }));
+  for (const a of [m('SHARE_OPEN'), m('SET_LEVEL', { to: 'mine', level: 'control' })]) assert.equal(step(dialog, a), dialog);
+  // An iPhone can still be the one that opens the others.
+  assert.equal(access(walk(joined(), ...always('device:' + IPHONE)), IPHONE, B).always, 'control');
+});
+
+test('taking away ends an open session; giving less ends only what is gone', () => {
+  const live = walk(joined(), ...always(SAM, 'off', 'control'), ...samOpens, s('ASK_CONTROL'));
+  const sheet = walk(live, ...myPhone, b('GRANT_OPEN', { to: SAM }));
+  const view = step(sheet, b('SET_LEVEL', { level: 'view' }));
+  assert.deepEqual([activeSession(view, B).status, activeSession(view, B).control], ['live', 'off']);
+  for (const a of [b('SET_LEVEL', { level: 'see' }), b('REMOVE_GRANT')]) {
+    const w = step(sheet, a);
+    assert.equal(activeSession(w, B), null, a.type);
+    assert.equal(viewKey(w, S), 'view-result');
+  }
+  assert.equal(step(sheet, b('SET_ASK')).sessions.at(-1).reason, 'off', 'it was open only because of Always allow');
+  // Raising an Always allow needs the fingerprint again.
+  const raise = walk(view, b('SET_LEVEL', { level: 'control' }));
+  assert.equal(viewKey(raise, B), 'system-unlock');
+  assert.equal(grantFor(raise, B, SAM).level, 'view');
+  assert.equal(grantFor(step(raise, b('UNLOCK_OK')), B, SAM).level, 'control');
+});
+
+test('removal and leaving end the permission for good', () => {
+  // The device that was given access is removed and joins again: nothing is left.
+  let w = walk(joined(), pcAlways(), ...openPc, m('REMOVE_ASK', { id: B }), m('REMOVE_CONFIRM'));
+  assert.equal(activeSession(w, PC), null);
+  assert.equal(grantFor(w, PC, 'device:' + B), null);
+  w = walk(w, b('JOIN_AGAIN'), b('ALLOW'));
+  assert.deepEqual(access(w, B, PC), { level: 'control', always: 'none', until: null, blocked: null });
+  // The device that gave access is removed and joins again: back to the defaults.
+  w = walk(joined(), ...always(SAM), m('REMOVE_ASK', { id: B }), m('REMOVE_CONFIRM'), b('JOIN_AGAIN'), b('ALLOW'));
+  assert.deepEqual(levels(w, B), { mine: 'control' });
+  // Sam leaves: the session closes, the permission is gone, Bidur is told.
+  w = walk(joined(), ...always(SAM), ...samOpens, ev('MEMBER_REMOVED', { person: 'sam', ws: 'fintex' }));
+  assert.equal(activeSession(w, B), null);
+  assert.deepEqual(levels(w, B), { mine: 'control' });
+  assert.ok(noticesFor(w, B).some(n => n.type === 'left' && n.who === 'sam'));
+  // Leaving one workspace for another leaves its permissions behind too.
+  w = walk(joined({ workspaces: 'several' }), ...shareWith(SAM), b('OPEN_WORKSPACES'), b('SWITCH_TO', { ws: 'harbour' }), b('ALLOW'));
+  assert.equal(w.phones[B].ws, 'harbour');
+  assert.deepEqual(levels(w, B), { mine: 'control' });
+});
+
+test('an admin never gains access, and can only tighten', () => {
+  const w = walk(joined({ role: 'admin' }), m('OPEN_OWN', { id: B }));
+  assert.ok(multiesGroups(w).some(g => g.devices.some(d => d.id === 'maya-phone')), 'an admin sees that it exists');
+  assert.equal(access(w, B, 'maya-phone').level, 'none', 'and cannot use it');
+  assert.ok(!homeGroups(w, B).shared.some(g => g.devices.some(d => d.id === 'maya-phone')));
+  for (const id of ['maya-phone', S]) assert.equal(step(w, m('OPEN_OWN', { id })), w, 'no dialog for a device of somebody else');
+  // The same person sees the same devices in the app as admin or member.
+  const ids = role => { const g = homeGroups(joined({ role }), B); return [...g.mine, ...g.shared.flatMap(x => x.devices)].map(d => d.id); };
+  assert.deepEqual(ids('admin'), ids('member'));
+  // Forbidding ends it everywhere; permitting again brings nothing back.
+  let x = walk(joined(), ...always(SAM), ...samOpens, m('POLICY_ALWAYS'));
+  assert.equal(viewKey(x, 'multies'), 'dialog-forbid');
+  x = step(x, m('POLICY_FORBID'));
+  assert.equal(activeSession(x, B), null);
+  assert.equal(x.sessions.at(-1).reason, 'workspace');
+  assert.equal(grantFor(x, B, SAM).always, null);
+  assert.ok(noticesFor(x, B).some(n => n.type === 'forbidden'));
+  const page = walk(x, ...myPhone);
+  assert.equal(step(page, b('ALWAYS_OPEN')), page, 'cannot be turned on while forbidden');
+  assert.equal(step(x, ev('AT_DEVICE', { id: PC, to: 'device:' + B })), x);
+  const back = step(x, m('POLICY_ALWAYS'));
+  assert.deepEqual(back.grants, x.grants);
+  // The default for new devices changes new devices only, and is at most See.
+  const see = step(joined(), m('POLICY_FRESH', { value: 'see' }));
+  assert.deepEqual(levels(see, B), { mine: 'control' });
+  assert.equal(step(see, m('POLICY_FRESH', { value: 'view' })), see);
+  assert.deepEqual(levels(walk(see, ev('NEW_DEVICE')), 'new-phone'), { mine: 'control', everyone: 'see' });
+  // A member has none of these.
+  const member = joined({ role: 'member' });
+  for (const a of [m('POLICY_ALWAYS'), m('POLICY_FRESH', { value: 'see' })]) assert.equal(step(member, a), member);
+});
+
+test('Multies changes Ask me sharing, and can only stop or lower Always allow', () => {
+  let w = walk(joined(), ...shareWith(SAM), m('OPEN_OWN', { id: B }));
+  assert.equal(grantFor(step(w, m('SET_LEVEL', { to: SAM, level: 'control' })), B, SAM).level, 'control');
+  w = step(w, m('RENAME_DEVICE', { name: '  Desk phone ' }));
+  assert.equal(device(w, B).name, 'Desk phone');
+  assert.equal(step(w, m('RENAME_DEVICE', { name: '' })), w);
+  const on = walk(joined(), ...always(SAM), m('OPEN_OWN', { id: B }));
+  assert.equal(step(on, m('SET_LEVEL', { to: SAM, level: 'control' })), on, 'more without asking is not given from here');
+  assert.equal(grantFor(step(on, m('STOP_ALWAYS', { to: SAM })), B, SAM).always, null);
+  for (const type of ['ALWAYS_FOR', 'TURN_ON', 'RESUME_ALWAYS']) assert.equal(step(w, m(type, { to: SAM })), w);
+  const shared = walk(joined(), m('OPEN_OWN', { id: PC }), m('SHARE_OPEN'), m('SHARE_PICK', { to: 'person:maya' }), m('SHARE_DONE'));
+  assert.deepEqual(grantFor(shared, PC, 'person:maya'), { device: PC, to: 'person:maya', level: 'view', always: null });
+});
+
+test('offline or without Multies, access can be taken away but never widened', () => {
+  for (const cut of ['GO_OFFLINE', 'MULTIES_DOWN']) {
+    const sheet = walk(joined(), ...shareWith(SAM), ...myPhone, b('GRANT_OPEN', { to: SAM }), ev(cut));
+    assert.equal(canWiden(sheet, B), false);
+    assert.equal(step(sheet, b('SET_LEVEL', { level: 'control' })), sheet, cut);
+    assert.equal(grantFor(step(sheet, b('SET_LEVEL', { level: 'see' })), B, SAM).level, 'see', cut);
+    assert.equal(grantFor(step(sheet, b('REMOVE_GRANT')), B, SAM), null, cut);
+    const adding = walk(joined(), ...myPhone, b('SHARE_ACCESS'), b('PICK', { to: SAM }), ev(cut));
+    assert.equal(step(adding, b('GRANT')), adding, cut);
+    const turning = walk(joined(), ...myPhone, b('ALWAYS_OPEN'), b('PICK', { to: SAM }), b('TURN_ON'), ev(cut), b('UNLOCK_OK'));
+    assert.ok(!(grantFor(turning, B, SAM) || {}).always, cut);
+  }
+});
+
+test('notices: every visit nobody approved, and every new device on the account', () => {
+  let w = walk(joined(), ...always(SAM), ...samOpens);
+  assert.deepEqual(noticesFor(w, B), [], 'while it is going the banner says it');
+  w = walk(w, ev('TIME', { minutes: 12 }), s('END'));
+  assert.equal(noticesFor(w, B)[0].type, 'used');
+  assert.equal(noticesFor(w, S).length, 0, 'only the owner is told');
+  const open = step(w, b('NOTICE_HISTORY', { notice: noticesFor(w, B)[0].id }));
+  assert.equal(viewKey(open, B), 'history');
+  // The phone that opened the PC does not tell itself.
+  assert.deepEqual(noticesFor(walk(joined(), pcAlways(), ...openPc, b('END')), B), []);
+  // A visit somebody allowed is in the history without a notice.
+  const asked = walk(joined(), ...shareWith(SAM), s('OPEN_DEVICE', { id: B }), s('VIEW'), b('ALLOW_VIEW'), b('CAPTURE_START'), b('NOTIF_ALLOW'), s('END'));
+  assert.deepEqual(noticesFor(asked, B), []);
+  // A new device can only ask, and "It wasn't me" removes it.
+  let n = step(joined(), ev('NEW_DEVICE'));
+  assert.deepEqual([access(n, 'new-phone', B).level, access(n, 'new-phone', B).always], ['control', 'none']);
+  n = walk(n, b('NOTICE_NOT_ME', { notice: noticesFor(n, B)[0].id }), b('REMOVE_DEVICE'));
+  assert.equal(device(n, 'new-phone'), undefined);
+  assert.deepEqual(noticesFor(n, B), []);
+});
+
+test('history: who, when, how long, viewed or controlled, and whether nobody was there', () => {
+  const w = replay(CATALOG.find(c => c.id === 'history').actions);
+  const h = historyOf(w, B).map(x => [x.who, x.ended - x.at, !!x.controlled, x.always]);
+  assert.deepEqual(h, [['sam', 25, true, false], ['sam', 3, false, true], ['sam', 12, false, true]]);
+  assert.ok(historyOf(w, B).every((x, i, all) => i === 0 || all[i - 1].at >= x.at), 'newest first');
+  // A request that was refused is not a visit.
+  assert.deepEqual(historyOf(walk(joined(), ...shareWith(SAM), s('OPEN_DEVICE', { id: B }), s('VIEW'), b('DECLINE_VIEW')), B), []);
+});
+
+test('Share my screen is a one-time offer: it gives View, and leaves no permission behind', () => {
+  const w = walk(joined(), b('SHARE'), b('NOTIF_ALLOW'), b('SHARE_WITH', { target: S }), b('CAPTURE_START'), s('WATCH'));
+  assert.equal(activeSession(w, S).status, 'live');
+  assert.equal(step(w, s('ASK_CONTROL')), w);
+  assert.deepEqual(levels(w, B), { mine: 'control' });
+  const strangers = walk(joined({ team: 'unshared' }), b('SHARE'), b('NOTIF_ALLOW'));
+  assert.equal(step(strangers, b('SHARE_WITH', { target: S })), strangers, 'not to someone this phone has no tie to');
+});
+
 // ---------- invariants over random walks ----------
 
 function deepFreeze(o) { if (o && typeof o === 'object' && !Object.isFrozen(o)) { Object.freeze(o); Object.values(o).forEach(deepFreeze); } return o; }
@@ -388,22 +746,69 @@ const PHONE_ACTIONS = ['CONTINUE', 'SIGN_IN', 'ALLOW', 'DECLINE', 'CLOSE_BROWSER
   'SHARE', 'NOTIF_ALLOW', 'NOTIF_DENY', 'SHARE_WITH', 'CAPTURE_START', 'CAPTURE_CANCEL', 'ALLOW_VIEW', 'DECLINE_VIEW', 'WATCH', 'NOT_NOW', 'STOP', 'END', 'CANCEL_ASK',
   'ASK_CONTROL', 'ALLOW_CONTROL', 'DECLINE_CONTROL', 'RELEASE_CONTROL', 'ASK_AGAIN', 'DISMISS_RESULT', 'JOIN_AGAIN', 'CHOOSE_WORKSPACE', 'SCAN', 'OPEN_IN_MNET', 'ADD_PHONE',
   'CANCEL_ADD', 'CLOSE_WEB', 'ADD_DEVICE', 'BATTERY_OPEN', 'BATTERY_DISMISS', 'BATTERY_PICK', 'RENAME_OPEN', 'RENAME', 'ADVANCED', 'MANUAL', 'TECH', 'JOIN_MANUAL', 'SUPPORT',
-  'SUPPORT_LINK', 'SIGN_OUT_ASK', 'SIGN_OUT', 'TOAST_DONE'];
-const WORLD_ACTIONS = ['GO_OFFLINE', 'GO_ONLINE', 'MULTIES_DOWN', 'MULTIES_UP', 'BATTERY_SAVER', 'MEMBER_REMOVED', 'CODE_EXPIRED', 'NO_ANSWER', 'HOST_ANSWER', 'VIEWER_ANSWER', 'CONTROL_ANSWER', 'ASK'];
-const MULTIES_ACTIONS = ['OPEN_ADD', 'NEW_CODE', 'CLOSE_DIALOG', 'REMOVE_ASK', 'REMOVE_CONFIRM'];
-const DEVICE_IDS = [B, S, ...FIXTURES.devices.map(d => d.id)];
+  'SUPPORT_LINK', 'SIGN_OUT_ASK', 'SIGN_OUT', 'TOAST_DONE',
+  'WHO_CAN', 'HISTORY', 'SHARE_ACCESS', 'GRANT_OPEN', 'REMOVE_DEVICE', 'NOTICE_DISMISS', 'NOTICE_HISTORY', 'NOTICE_NOT_ME', 'UNTIL_DATE', 'USE_PIN', 'PIN_BACK', 'UNLOCK_CANCEL',
+  'RESUME_ALWAYS', 'START_SHARING', 'SET_ASK', 'REMOVE_GRANT'];
+// Tried more often, so that the walks spend most of their time with sharing on.
+const SHARING_ACTIONS = ['PICK', 'PICK_LEVEL', 'GRANT', 'SET_LEVEL', 'ALWAYS_OPEN', 'ALWAYS_FOR', 'UNTIL', 'TURN_ON', 'UNLOCK_OK', 'PIN_KEY', 'CAPTURE_START', 'VIEW', 'OPEN_DEVICE', 'ASK_CONTROL', 'SHARE_ACCESS', 'GRANT_OPEN', 'STOP', 'BACK'];
+const WORLD_ACTIONS = ['GO_OFFLINE', 'GO_ONLINE', 'MULTIES_DOWN', 'MULTIES_UP', 'BATTERY_SAVER', 'MEMBER_REMOVED', 'CODE_EXPIRED', 'NO_ANSWER', 'HOST_ANSWER', 'VIEWER_ANSWER', 'CONTROL_ANSWER', 'ASK', 'TIME', 'RESTART', 'SLEEP', 'WAKE', 'AT_DEVICE', 'NEW_DEVICE'];
+const MULTIES_ACTIONS = ['OPEN_ADD', 'NEW_CODE', 'CLOSE_DIALOG', 'REMOVE_ASK', 'REMOVE_CONFIRM', 'OPEN_OWN', 'RENAME_DEVICE', 'SHARE_OPEN', 'SHARE_BACK', 'SHARE_PICK', 'PICK_LEVEL', 'SHARE_DONE', 'SET_LEVEL', 'STOP_ALWAYS', 'REMOVE_GRANT', 'POLICY_FRESH', 'POLICY_ALWAYS', 'POLICY_FORBID'];
+const DEVICE_IDS = [B, S, FIXTURES.newcomer.id, ...FIXTURES.devices.map(d => d.id)];
+const TOS = ['mine', 'everyone', 'person:sam', 'person:sam', 'person:bidur', 'person:maya', ...['bidur-iphone', 'bidur-pc', 'sam-laptop', B, S].map(id => 'device:' + id)];
+
+const SCRIPTS = [samOpens, openPc, always(SAM), always('device:' + IPHONE, 'hour', 'view'), shareWith(SAM, 'control'), [pcAlways({ until: 'today' })], [b('CLOSE_SHEET'), b('BACK'), b('BACK')], [s('CLOSE_SHEET'), s('BACK'), s('BACK')],
+  [b('SHARE'), b('NOTIF_ALLOW'), b('SHARE_WITH', { target: S }), b('CAPTURE_START'), s('WATCH')]];
 
 function randomAction(w, r) {
   const pick = list => list[Math.floor(r() * list.length)];
   const sessionId = () => (w.sessions.length && r() < 0.8 ? pick(w.sessions).id : 's' + Math.floor(r() * 9));
   const codeId = () => (w.codes.length && r() < 0.8 ? pick(w.codes).id : 'c' + Math.floor(r() * 9));
   const roll = r();
-  if (roll < 0.62) {
-    const type = pick(PHONE_ACTIONS);
-    return { on: pick(PHONES), type, id: pick(DEVICE_IDS), target: pick(DEVICE_IDS), ws: pick(['fintex', 'harbour', 'northwind', 'nowhere']), code: codeId(), name: pick(["Bidur's Galaxy S23", 'Work phone', '', 'x'.repeat(50)]) };
+  const sharing = { to: pick(TOS), level: pick(['none', 'see', 'view', 'control', 'root']), until: pick(['hour', 'today', 'date', 'off', 'never']), value: pick(['2026-12-20', '2020-01-01', 'see', 'none', 'view']), notice: pick(w.notices.map(n => n.id).concat('n0')) };
+  if (roll < 0.7) {
+    const type = pick(roll < 0.4 ? SHARING_ACTIONS : PHONE_ACTIONS);
+    return { on: pick(PHONES), type, ...sharing, id: pick(DEVICE_IDS), target: pick(DEVICE_IDS), ws: pick(['fintex', 'harbour', 'northwind', 'nowhere']), code: codeId(), name: pick(["Bidur's Galaxy S23", 'Work phone', '', 'x'.repeat(50)]) };
   }
-  if (roll < 0.82) return { on: 'multies', type: pick(MULTIES_ACTIONS), id: pick(DEVICE_IDS) };
-  return { on: 'world', type: pick(WORLD_ACTIONS), phone: pick(PHONES), session: sessionId(), code: codeId(), answer: pick(['allow', 'decline']), person: pick(['bidur', 'sam', 'maya']), ws: pick(['fintex', 'harbour']), viewer: pick(PHONES), host: pick(DEVICE_IDS) };
+  if (roll < 0.84) return { on: 'multies', type: pick(MULTIES_ACTIONS), ...sharing, id: pick(DEVICE_IDS), name: pick(['Desk phone', '']) };
+  return { on: 'world', type: pick(WORLD_ACTIONS), ...sharing, minutes: pick([1, 30, 60, 1440]), id: pick(DEVICE_IDS), phone: pick(PHONES), session: sessionId(), code: codeId(), answer: pick(['allow', 'decline']), person: pick(['bidur', 'sam', 'maya']), ws: pick(['fintex', 'harbour']), viewer: pick(PHONES), host: pick(DEVICE_IDS) };
+}
+
+// A second, deliberately plain reading of the rules, so the model is not
+// checked against itself: what a list gives one device, and what it gives
+// with nobody there.
+function given(w, viewer, host) {
+  const v = device(w, viewer), h = device(w, host);
+  const fits = g => g.device === host && ({ mine: v.owner === h.owner, everyone: true, ['person:' + v.owner]: true, ['device:' + viewer]: true })[g.to] === true;
+  const best = list => Math.max(0, ...list.map(g => ['none', 'see', 'view', 'control'].indexOf(g.level)));
+  const mine = w.grants.filter(fits);
+  const open = h.paused || !w.policy[h.ws].always || (h.platform.startsWith('Android') && !h.sharing) ? [] : mine.filter(g => g.always && g.to !== 'mine' && g.to !== 'everyone' && (g.always.ends === null || g.always.ends > w.now));
+  return { level: best(mine), always: best(open) };
+}
+
+// What one action may never do, whoever sent it.
+function checkStep(before, a, after, where) {
+  const key = g => g.device + ' ' + g.to;
+  const old = new Map(before.grants.map(g => [key(g), g]));
+  const ownerOf = id => (device(before, id) || device(after, id) || {}).owner;
+  for (const g of after.grants) {
+    const was = old.get(key(g));
+    const more = !was || rank(g.level) > rank(was.level);
+    const on = g.always && !(was && was.always && was.level === g.level && was.always.ends === g.always.ends);
+    const lowered = g.always && was && was.always && rank(g.level) < rank(was.level);
+    const joining = !before.devices.some(d => d.id === g.device && d.ws === device(after, g.device).ws);
+    // Always allow is turned on or raised only on the device itself, after its unlock step.
+    if (on && !lowered) assert.ok((a.on === g.device && ['UNLOCK_OK', 'PIN_KEY', 'CAPTURE_START'].includes(a.type)) || (a.type === 'AT_DEVICE' && a.id === g.device), `${where}: Always allow turned on from elsewhere`);
+    if (!more || joining) continue;
+    // Only the device itself, or its owner in Multies, ever gives more.
+    assert.ok(a.on === g.device || (a.on === 'multies' && ownerOf(g.device) === 'bidur') || a.type === 'AT_DEVICE', `${where}: ${a.on} widened ${key(g)}`);
+    if (PHONES.includes(a.on)) assert.ok(connected(before, a.on) && !before.multiesDown, `${where}: access widened while cut off`);
+  }
+  for (const x of after.sessions) {
+    const was = before.sessions.find(y => y.id === x.id);
+    if (x.status !== 'live' || (was && was.status === 'live')) continue;
+    if (x.always) assert.ok(a.on === x.viewer && ['UNLOCK_OK', 'PIN_KEY'].includes(a.type), `${where}: opened without proving who it is`);
+    else if (x.by === 'viewer') assert.ok((a.on === x.host && ['ALLOW_VIEW', 'CAPTURE_START'].includes(a.type)) || a.type === 'HOST_ANSWER', `${where}: opened without anyone allowing it`);
+  }
 }
 
 function checkInvariants(w, where) {
@@ -417,6 +822,11 @@ function checkInvariants(w, where) {
     const v = device(w, x.viewer), h = device(w, x.host);
     assert.ok(v && h, `${where}: a session involves a removed device`);
     assert.equal(v.ws, h.ws, `${where}: a session crosses workspaces`);
+    const may = given(w, x.viewer, x.host);
+    if (x.by === 'viewer') assert.ok(may.level >= 2, `${where}: a session without permission`);
+    if (x.always) assert.ok(may.always >= 2, `${where}: an unattended session without Always allow`);
+    if (x.control !== 'off') assert.ok(may.level === 3, `${where}: control without permission`);
+    assert.notEqual(h.platform, 'iPhone', `${where}: an iPhone was opened`);
     for (const id of [x.viewer, x.host]) if (w.phones[id]) assert.ok(connected(w, id), `${where}: ${id} is in a session while not connected`);
   }
   for (const id of PHONES) {
@@ -431,6 +841,16 @@ function checkInvariants(w, where) {
     assert.ok(['live', 'used', 'expired'].includes(c.status));
     assert.equal(c.usedBy !== null, c.status === 'used', `${where}: code ${c.id} usedBy and status disagree`);
   }
+  for (const g of w.grants) {
+    const d = device(w, g.device);
+    assert.ok(d, `${where}: a list without a device`);
+    assert.ok(['see', 'view', 'control'].includes(g.level));
+    if (g.always) assert.ok(/^(person|device):/.test(g.to) && g.level !== 'see' && w.policy[d.ws].always && d.platform !== 'iPhone', `${where}: Always allow where it may not be (${g.to})`);
+    if (g.to.startsWith('person:')) assert.ok(w.roles[d.ws][g.to.slice(7)], `${where}: shared with somebody who left`);
+    if (g.to.startsWith('device:')) assert.equal((device(w, g.to.slice(7)) || {}).owner, d.owner, `${where}: shared with a removed device`);
+  }
+  assert.equal(new Set(w.grants.map(g => g.device + g.to)).size, w.grants.length, `${where}: the same name is on a list twice`);
+  for (const id of PHONES) for (const d of homeGroups(w, id).shared.flatMap(g => g.devices)) assert.ok(given(w, id, d.id).level >= 1, `${where}: ${d.id} is listed without being shared`);
   // A phone can only be in a workspace it belongs to.
   for (const d of w.devices) assert.ok(w.roles[d.ws] && w.roles[d.ws][d.owner], `${where}: ${d.id} in a workspace its owner left`);
   assert.equal(typeof viewKey(w, 'multies'), 'string');
@@ -438,16 +858,24 @@ function checkInvariants(w, where) {
 
 test('random walks keep every invariant and never mutate the state they start from', () => {
   let steps = 0;
+  const seen = new Set();
   const optionSets = [{}, { workspaces: 'several' }, { team: 'empty' }, { team: 'large', role: 'member' }, { signedIn: 'no', quality: 'slow' }];
   for (let seed = 1; seed <= 300; seed++) {
     const r = rng(seed * 2654435761);
     const options = optionSets[seed % optionSets.length];
-    let w = deepFreeze(seed % 3 === 0 ? joined(options) : initial(options));
+    const starts = [initial(options), walk(joined(options), ...shareWith(SAM)), joined(options), walk(joined(options), ...always(SAM, 'today', 'control')), walk(joined(options), pcAlways({ until: 'hour' }))];
+    let w = deepFreeze(starts[Math.floor(seed / optionSets.length) % starts.length]);
     const usedCodes = new Map();
+    let queue = [];
     for (let i = 0; i < 90; i++) {
-      const a = randomAction(w, r);
+      // Now and then a short run of sensible taps, so walks get deep enough.
+      if (!queue.length && r() < 0.1) queue = [...SCRIPTS[Math.floor(r() * SCRIPTS.length)]];
+      const a = queue.shift() || randomAction(w, r);
       const next = step(w, a); // throws if it tried to change a frozen state
       checkInvariants(next, `seed ${seed} step ${i} ${a.on}:${a.type}`);
+      checkStep(w, a, next, `seed ${seed} step ${i} ${a.on}:${a.type}`);
+      for (const x of next.sessions) if (x.status === 'live') seen.add(x.always ? 'always' : x.by);
+      if (next.grants.some(g => g.always)) seen.add('on');
       for (const c of next.codes) if (c.status === 'used') {
         if (usedCodes.has(c.id)) assert.equal(usedCodes.get(c.id), c.usedBy, `code ${c.id} redeemed twice`);
         usedCodes.set(c.id, c.usedBy);
@@ -457,6 +885,7 @@ test('random walks keep every invariant and never mutate the state they start fr
     }
   }
   assert.ok(steps >= 27000);
+  assert.deepEqual([...seen].sort(), ['always', 'host', 'on', 'viewer'], 'the walks really reached every kind of session');
 });
 
 test('every option value starts a valid world', () => {

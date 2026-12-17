@@ -425,7 +425,8 @@ button.row:hover { background: var(--hover); }
 .mock-grid i:nth-child(3n) { background: rgba(255, 255, 255, 0.42); }
 .mock-dock { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; width: 84%; margin-top: 20px; padding: 8px; border-radius: 18px; background: rgba(255, 255, 255, 0.14); }
 .mock-desktop { position: relative; width: 100%; aspect-ratio: 16 / 10; overflow: hidden; border-radius: 8px; background: linear-gradient(150deg, var(--av) 0%, color-mix(in srgb, var(--av) 30%, #0b1220) 100%); }
-.mock-window { position: absolute; left: 9%; right: 9%; top: 9%; bottom: 17%; overflow: hidden; border-radius: 6px; background: #fff; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3); }
+.mock-desktop .mock-banner { position: absolute; top: 0; left: 50%; transform: translateX(-50%); margin: 0; border-radius: 0 0 8px 8px; z-index: 1; white-space: nowrap; }
+.mock-window { position: absolute; left: 9%; right: 9%; top: 13%; bottom: 17%; overflow: hidden; border-radius: 6px; background: #fff; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3); }
 .mock-titlebar { display: flex; gap: 3px; padding: 5px; background: #f0f0f3; }
 .mock-titlebar i { width: 5px; height: 5px; border-radius: 50%; background: #c7c7cc; }
 .mock-sheet { display: grid; grid-template-columns: repeat(6, 1fr); gap: 1px; padding: 4px; }
@@ -442,6 +443,78 @@ button.row:hover { background: var(--hover); }
 .banner-btn:hover { background: #e8e8ed; }
 .banner.is-waiting { background: var(--surface); color: var(--label); box-shadow: 0 1px 0 var(--sep); }
 .banner.is-waiting .banner-btn { background: var(--fill); color: var(--label); }
+
+/* ---------- permissions ---------- */
+
+/* A card that reports something or asks for one thing. */
+.alert { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; column-gap: 12px; row-gap: 12px; margin: 6px 0 10px; padding: 14px; border-radius: var(--r-card); background: var(--surface); box-shadow: var(--shadow-card); animation: rise 240ms var(--ease-out); }
+.alert-icon { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: var(--fill); color: var(--label); }
+.alert-icon .ico { width: 22px; height: 22px; }
+.alert-text { grid-column: 2 / 4; }
+.alert:has(> .icon-btn) .alert-text { grid-column: 2; }
+.alert-text p { margin: 2px 0 0; font: 400 14px/1.45 var(--font); color: var(--app-label-2); }
+.alert-text .alert-title { margin: 0; font: 600 16px/1.3 var(--font); color: var(--label); }
+.alert > .icon-btn { grid-column: 3; grid-row: 1; margin: -8px -8px -8px -4px; color: var(--app-label-2); }
+.alert-acts { grid-column: 1 / -1; display: flex; gap: 8px; }
+.alert-acts .btn { flex: 1 1 0; min-height: 48px; padding: 4px 12px; font-size: 15px; }
+.alert-warn { background: var(--warning-soft); box-shadow: none; }
+.alert-warn .alert-icon { background: var(--surface); color: var(--warning); }
+.alert-warn .alert-text p:not(.alert-title) { color: var(--label); }
+.is-danger { color: var(--danger); }
+.btn-text.is-danger:hover { background: var(--danger-soft); }
+
+.content > .alert + .section { margin-top: 20px; }
+.content > .levels + .section { margin-top: 20px; }
+.footnote.tight { margin: 8px 4px 0; }
+.row-add .row-title, .row-add .row-icon { color: var(--accent-text); }
+.row-add .row-icon { background: var(--accent-soft); }
+.none-shared { display: flex; align-items: center; gap: 14px; padding: 16px; }
+.none-shared p { margin: 0; font: 500 16px/1.35 var(--font); }
+.none-shared .row-sub { margin-top: 3px; font: 400 14px/1.4 var(--font); }
+
+.levels .seg-btn { flex: 1 1 0; min-width: 52px; }
+.levels .seg-btn:disabled { opacity: 0.45; }
+.level-line { min-height: 44px; margin: 12px 4px 16px; font: 400 15px/1.45 var(--font); color: var(--label); }
+.sheet > .level-line + .btn { margin-top: 0; }
+.sheet .section { margin-top: 14px; }
+.sheet .hint { font-size: 14px; }
+.hint.cut-off { margin: 0 4px 14px; padding: 12px 14px; border-radius: 12px; background: var(--warning-soft); text-align: left; font-size: 14px; color: var(--label); }
+.dock .hint.cut-off { margin: 0 0 10px; }
+
+.radio-row { align-items: flex-start; }
+.radio-row .radio { margin-top: 0; }
+.radio-row .row-title { white-space: normal; }
+.radio-row:not(:has(.row-sub)) { align-items: center; }
+.radio-row:disabled .radio, .radio-row:disabled .row-title { opacity: 0.45; }
+button.radio-row:disabled:hover { background: transparent; }
+.row.radio-row + .row::before { left: 52px; }
+.card.flat .radio-row + .radio-row::before { left: 48px; }
+
+.always-hero { display: flex; align-items: center; gap: 14px; margin: 6px 4px 18px; }
+.always-hero p { margin: 0; font: 400 17px/1.4 var(--font); text-wrap: pretty; }
+.date-field { margin: 0; padding: 0 16px 16px 52px; }
+.date-field input { width: 100%; min-width: 0; }
+.always-hero ~ .aside { margin-top: 16px; }
+
+.hist-list { list-style: none; margin: 0; padding: 0; }
+.hist { align-items: flex-start; padding-top: 14px; padding-bottom: 14px; }
+.hist .row-value { flex: none; padding-top: 1px; font-size: 14px; font-variant-numeric: tabular-nums; }
+.flag { display: inline-flex; align-items: center; gap: 5px; width: fit-content; margin-top: 5px; padding: 4px 9px 4px 7px; border-radius: 999px; background: var(--warning-soft); font: 600 13px/1.2 var(--font); color: var(--warning); }
+.flag .ico { width: 14px; height: 14px; stroke-width: 2.2; }
+
+.sys-unlock { text-align: center; }
+.sys-unlock .sys-title { margin-bottom: 4px; }
+.sensor { display: grid; place-items: center; width: 96px; height: 96px; margin: 8px auto 12px; padding: 0; border: 0; border-radius: 50%; background: var(--sys-tonal); color: var(--sys-accent); }
+.sensor .ico { width: 52px; height: 52px; stroke-width: 1.4; }
+.sensor:active { transform: scale(0.96); }
+.sensor-text { margin: 0; font: 500 15px/1.4 Roboto, "Segoe UI", system-ui, sans-serif; color: var(--sys-fg); }
+.sys-unlock .review-hint { margin-bottom: 10px; color: var(--sys-fg-2); }
+.pin-dots { display: flex; justify-content: center; gap: 16px; margin: 6px 0 16px; }
+.pin-dots i { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--sys-fg-2); }
+.pin-dots .on { border-color: var(--sys-accent); background: var(--sys-accent); }
+.pin-pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; max-width: 264px; margin: 0 auto; }
+.pin-key { display: grid; place-items: center; min-height: 52px; border: 0; border-radius: 26px; background: var(--sys-tonal); color: var(--sys-fg); font: 500 21px/1 Roboto, "Segoe UI", system-ui, sans-serif; }
+.pin-key:active { background: var(--sep-strong); }
 
 /* ---------- layers inside a phone ---------- */
 
@@ -555,17 +628,20 @@ button.row:hover { background: var(--hover); }
 .mx-group-head h3 { margin: 0; font: 600 15px/1.2 var(--font); }
 .pill { padding: 3px 9px; border-radius: 999px; background: var(--fill); font: 600 12px/1.3 var(--font); color: var(--label-2); }
 .mx-rows { list-style: none; margin: 0; padding: 0; }
-.mx-row { display: grid; grid-template-columns: 36px minmax(0, 1fr) 150px 96px; align-items: center; gap: 14px; min-height: 64px; padding: 8px 12px 8px 18px; }
+.mx-row { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; align-items: center; gap: 14px; min-height: 64px; padding: 8px 12px 8px 18px; }
 .mx-row + .mx-row { border-top: 1px solid var(--sep); }
+.mx-acts { display: flex; justify-content: flex-end; gap: 2px; }
+.mx-acts .wbtn-quiet:not(.is-remove) { color: var(--accent-text); font-weight: 600; }
 .mx-icon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: var(--w-control); background: var(--fill); }
 .mx-icon .ico { width: 20px; height: 20px; }
 .mx-name { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .mx-name strong { font: 600 15px/1.25 var(--font); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mx-name span { font-size: 13px; color: var(--label-2); }
-.mx-status { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--label-2); white-space: nowrap; }
+.mx-status .dot { margin-right: 6px; }
 .mx-row.is-offline .mx-icon, .mx-row.is-offline .mx-name strong { opacity: 0.45; }
 .wbtn-quiet { justify-self: end; min-height: 48px; padding: 0 14px; border: 0; border-radius: var(--w-control); background: transparent; font: 500 14px/1 var(--font); color: var(--label-2); transition: background-color 150ms, color 150ms; }
-.wbtn-quiet:hover, .wbtn-quiet:focus-visible { background: var(--danger-soft); color: var(--danger); }
+.wbtn-quiet:hover, .wbtn-quiet:focus-visible { background: var(--accent-soft); }
+.wbtn-quiet.is-remove:hover, .wbtn-quiet.is-remove:focus-visible { background: var(--danger-soft); color: var(--danger); }
 .mx-empty-state { display: flex; flex-direction: column; align-items: center; padding: 44px 24px; border: 1px solid var(--sep); border-radius: var(--w-card); background: var(--surface); text-align: center; }
 .mx-art { display: flex; align-items: center; gap: 10px; margin-bottom: 22px; }
 .mx-art span { display: grid; place-items: center; width: 60px; height: 60px; border-radius: 18px; background: var(--accent-soft); color: var(--accent-text); }
@@ -599,6 +675,37 @@ button.row:hover { background: var(--hover); }
 .mx-text { margin: 0; line-height: 1.5; color: var(--label-2); }
 .mx-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
 .mx-actions .btn { padding: 0 22px; }
+.mx-note { margin: 22px 4px 10px; font-size: 14px; line-height: 1.45; color: var(--label-2); }
+.mx-set { padding: 12px 18px; gap: 18px; }
+.mx-set .row-title { white-space: normal; font-size: 15px; font-weight: 600; }
+.mx-set + .mx-set::before { left: 0; }
+.mx-set .seg { flex: none; }
+.mx-text.gap { margin-top: 10px; }
+.mx-rename { display: flex; align-items: flex-end; gap: 10px; }
+.mx-rename .field { flex: 1; min-width: 0; margin: 0; }
+.mx-rename .field input { width: 100%; min-height: 48px; border-radius: var(--w-control); }
+.mx-rename .btn { flex: none; }
+.mx-saved { margin: 8px 0 0; font-size: 14px; color: var(--success); }
+.mx-h3 { margin: 24px 0 8px; font: 600 15px/1.3 var(--font); }
+.mx-grants { list-style: none; margin: 0 0 14px; padding: 0; border: 1px solid var(--sep); border-radius: 14px; }
+.mx-grant + .mx-grant { border-top: 1px solid var(--sep); }
+.mx-grant-top { display: flex; align-items: center; gap: 12px; padding: 10px 6px 10px 12px; }
+.mx-grant-top .mx-name { flex: 1; }
+.mx-grant-top .seg { flex: none; }
+.mx-grant-top .seg-btn { padding: 0 12px; }
+.mx-grant-top .icon-btn { color: var(--label-2); }
+.mx-grant-top .icon-btn:hover { background: var(--danger-soft); color: var(--danger); }
+.mx-always { display: flex; align-items: center; gap: 12px; margin: 0 12px 12px; padding: 6px 6px 6px 14px; border-radius: 12px; background: var(--warning-soft); font-size: 14px; line-height: 1.4; }
+.mx-always > span { flex: 1; min-width: 0; }
+.mx-always .ico { width: 18px; height: 18px; color: var(--warning); }
+.wbtn-stop { flex: none; min-height: 48px; padding: 0 18px; border: 0; border-radius: var(--w-control); background: var(--surface); font: 600 14px/1 var(--font); color: var(--danger); }
+.mx-why { display: flex; gap: 10px; margin: 18px 0 0; font-size: 14px; line-height: 1.45; color: var(--label-2); }
+.mx-why .ico { width: 18px; height: 18px; margin-top: 1px; }
+.mx-pick { margin: 0 0 16px; border: 1px solid var(--sep); border-radius: 14px; overflow: hidden; }
+.mx-pick .radio-row { align-items: center; min-height: 52px; padding: 6px 14px; gap: 12px; }
+.mx-pick .row-icon { width: 28px; height: 28px; border-radius: 8px; }
+.mx-pick .row-icon .ico { width: 17px; height: 17px; }
+.mx-dialog .levels + .mx-text { min-height: 44px; margin-top: 12px; }
 
 @container mx (max-width: 620px) {
   .mx-side { display: none; }
@@ -608,12 +715,18 @@ button.row:hover { background: var(--hover); }
   .mx-main { padding: 14px 16px 32px; }
   .mx-head { flex-direction: column; align-items: stretch; gap: 16px; }
   .mx-head .btn { width: 100%; }
-  .mx-row { grid-template-columns: 36px minmax(0, 1fr) auto; grid-template-areas: "icon name rm" "icon status rm"; row-gap: 3px; column-gap: 12px; padding: 10px 6px 10px 14px; }
+  .mx-row { grid-template-columns: 36px minmax(0, 1fr); grid-template-areas: "icon name" ". acts"; row-gap: 0; column-gap: 12px; padding: 10px 6px 10px 14px; }
   .mx-icon { grid-area: icon; }
   .mx-name { grid-area: name; }
-  .mx-status { grid-area: status; }
-  .mx-row > :last-child { grid-area: rm; }
-  .mx-name span { display: none; }
+  .mx-acts { grid-area: acts; }
+  .mx-row.is-team { grid-template-columns: 36px minmax(0, 1fr) auto; grid-template-areas: "icon name acts"; }
+  .mx-grant-top { flex-wrap: wrap; }
+  .mx-grant-top .icon-btn { order: 1; }
+  .mx-grant-top .seg { order: 2; flex: 1 1 100%; margin: 0 6px 2px 0; }
+  .mx-grant-top .seg-btn { flex: 1 1 0; }
+  div.mx-set { flex-wrap: wrap; }
+  div.mx-set .row-text { flex: 1 1 100%; }
+  div.mx-set .seg { width: 100%; }
   .mx-qr-row { flex-direction: column; align-items: center; gap: 18px; }
   .mx-qr { flex: none; width: 208px; }
   .mx-steps { width: 100%; }
@@ -659,6 +772,7 @@ button.row:hover { background: var(--hover); }
 .dbtn { min-height: 48px; padding: 8px 12px; border: 0; border-radius: var(--w-control); background: var(--fill); color: var(--label); font: 500 14px/1.25 var(--font); text-align: left; }
 .dbtn:hover:not(:disabled) { background: var(--hover); }
 .dbtn:disabled { opacity: 0.4; }
+.dbtn-start { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
 .dbtn-reset { width: 100%; text-align: center; font-weight: 600; }
 .narrow-only { display: none; }
 @media (max-width: 719.98px) { .narrow-only { display: block; } }
@@ -684,7 +798,7 @@ button.row:hover { background: var(--hover); }
 }
 
 @media (forced-colors: active) {
-  .btn, .icon-btn, .seg-btn, .dbtn, .vbtn, .sys-btn, .wbtn-quiet, .status-btn, .banner-btn, .tag, .fab { border: 1px solid ButtonText; }
+  .btn, .icon-btn, .seg-btn, .dbtn, .vbtn, .sys-btn, .wbtn-quiet, .wbtn-stop, .sensor, .pin-key, .status-btn, .banner-btn, .tag, .fab { border: 1px solid ButtonText; }
   .btn:disabled, .icon-btn:disabled, .dbtn:disabled { border-color: GrayText; color: GrayText; }
   :focus-visible { outline-color: Highlight; }
   .switch { border: 1px solid ButtonText; }
@@ -758,12 +872,13 @@ const CODE_SECONDS = 300;
 
 const OPTIONS = Object.freeze({
   workspaces: ['one', 'several'],
-  team: ['usual', 'empty', 'large'],
+  team: ['usual', 'unshared', 'empty', 'large'],
   role: ['admin', 'member'],
   signedIn: ['yes', 'no'],
   quality: ['good', 'slow'],
+  unlock: ['fingerprint', 'face'],
 });
-const DEFAULTS = Object.freeze({ workspaces: 'one', team: 'usual', role: 'admin', signedIn: 'yes', quality: 'good' });
+const DEFAULTS = Object.freeze({ workspaces: 'one', team: 'usual', role: 'admin', signedIn: 'yes', quality: 'good', unlock: 'fingerprint' });
 
 // Sample people, workspaces and devices. Addresses are from the shared
 // 100.64.0.0/10 range and belong to nobody.
@@ -783,6 +898,7 @@ const FIXTURES = Object.freeze({
     [S]: { owner: 'sam', name: "Sam's phone", platform: 'Android phone', address: '100.64.0.12' },
   },
   devices: [
+    { id: 'bidur-iphone', name: "Bidur's iPhone", owner: 'bidur', kind: 'phone', platform: 'iPhone', ws: 'fintex', online: true, address: '100.64.0.9' },
     { id: 'bidur-pc', name: "Bidur's PC", owner: 'bidur', kind: 'desktop', platform: 'Windows computer', ws: 'fintex', online: true, address: '100.64.0.3' },
     { id: 'sam-laptop', name: "Sam's laptop", owner: 'sam', kind: 'laptop', platform: 'Windows laptop', ws: 'fintex', online: false, lastSeen: '2h ago', address: '100.64.0.14' },
     { id: 'office-laptop', name: 'Office laptop', owner: 'maya', kind: 'laptop', platform: 'Windows laptop', ws: 'fintex', online: true, address: '100.64.0.21' },
@@ -795,6 +911,27 @@ const FIXTURES = Object.freeze({
     { id: 'maya-work-phone', name: "Maya's work phone", owner: 'maya', kind: 'phone', platform: 'Android phone', ws: 'harbour', online: false, lastSeen: '3d ago', address: '100.64.1.5' },
     { id: 'northwind-laptop', name: "Sam's work laptop", owner: 'sam', kind: 'laptop', platform: 'Windows laptop', ws: 'northwind', online: true, address: '100.64.2.6' },
   ],
+  // What each owner has already shared with the team. Maya's phone is not
+  // shared, so Bidur's Home never shows it.
+  shares: {
+    [S]: { 'person:bidur': 'control' },
+    'sam-laptop': { 'person:bidur': 'view' },
+    'office-laptop': { 'person:bidur': 'view' },
+    'sam-tablet': { 'person:bidur': 'view' },
+    'reception-tablet': { everyone: 'view' },
+    'meeting-pc': { everyone: 'see' },
+    'maya-home-pc': { 'person:bidur': 'control' },
+    'studio-imac': { 'person:bidur': 'view' },
+    'maya-work-phone': { everyone: 'see' },
+    'northwind-laptop': { everyone: 'view' },
+  },
+  // The phone that joins Bidur's account in the "new device" notice.
+  newcomer: { id: 'new-phone', name: 'Pixel 7', owner: 'bidur', kind: 'phone', platform: 'Android phone', online: true, address: '100.64.0.31' },
+  // Earlier use of Bidur's PC, for its history: yesterday, in minutes.
+  past: [
+    { id: 'p2', host: 'bidur-pc', viewer: 'bidur-iphone', who: 'bidur', name: "Bidur's iPhone", at: -348, ended: -324, controlled: true, always: true },
+    { id: 'p1', host: 'bidur-pc', viewer: 'bidur-iphone', who: 'bidur', name: "Bidur's iPhone", at: -915, ended: -911, controlled: false, always: false },
+  ],
 });
 
 // Every sentence and label the plan fixes. The app draws from here and the
@@ -804,7 +941,7 @@ const COPY = Object.freeze({
   vpn: { title: 'One last step', text: "Android will ask to set up a VPN. That is how Mnet reaches your team's devices. Nothing else on your phone changes.", button: 'Continue' },
   connected: ws => `Connected · ${ws}`,
   myDevices: 'My devices',
-  team: 'Team',
+  shared: 'Shared with me',
   share: 'Share my screen',
   sheet: { view: 'View screen', copy: 'Copy address', details: 'Details' },
   asking: name => `Asking ${name}…`,
@@ -826,9 +963,231 @@ const COPY = Object.freeze({
     vpnRefused: { text: () => 'Mnet needs the VPN permission to work.', button: 'Allow' },
     battery: { text: () => 'Battery saver is stopping Mnet.', button: 'Open battery settings' },
   },
+  // The permission screens. The plan fixes the rules; these are the words for them.
+  levels: { see: 'See', view: 'View', control: 'Control' },
+  askMe: 'Ask me',
+  always: 'Always allow',
+  whoCan: noun => `Who can use this ${noun}`,
+  shareWith: 'Share with someone',
+  atDevice: 'Turn this on at the device.',
+  wasMe: 'It was me',
+  notMe: "It wasn't me",
+  nobody: 'Nobody was there',
+  turnBackOn: 'Turn back on',
+  noneShared: 'Nothing shared with you yet.',
 });
 
 const ACTIVE = ['asking', 'consent', 'live'];
+
+// ---------- time ----------
+// The sample clock: minutes since midnight at the start of Tuesday 15 December
+// 2026. It moves only when a world event moves it.
+
+const DAY = 1440;
+const START = 9 * 60 + 41;
+const FIRST_DAY = Date.UTC(2026, 11, 15);
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const dayOf = min => Math.floor(min / DAY);
+const dateOf = day => new Date(FIRST_DAY + day * 864e5);
+
+function clockText(min) {
+  const m = ((min % DAY) + DAY) % DAY, h = Math.floor(m / 60);
+  return `${h % 12 || 12}:${String(m % 60).padStart(2, '0')} ${h < 12 ? 'am' : 'pm'}`;
+}
+function dayText(now, min) {
+  const diff = dayOf(min) - dayOf(now);
+  if (diff >= -1 && diff <= 1) return ['yesterday', 'today', 'tomorrow'][diff + 1];
+  const d = dateOf(dayOf(min));
+  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`;
+}
+const longDate = min => { const d = dateOf(dayOf(min)); return `${WEEKDAYS[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`; };
+const isoDate = min => dateOf(dayOf(min)).toISOString().slice(0, 10);
+function dayFromIso(iso) {
+  if (typeof iso !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
+  const ms = Date.parse(iso + 'T00:00:00Z');
+  return Number.isNaN(ms) || new Date(ms).toISOString().slice(0, 10) !== iso ? null : Math.round((ms - FIRST_DAY) / 864e5);
+}
+
+// When an Always allow ends, in minutes. null means "until I turn it off";
+// undefined means the choice is not one we accept.
+const UNTILS = ['hour', 'today', 'date', 'off'];
+function endOf(now, until, date) {
+  if (until === 'off') return null;
+  if (until === 'hour') return now + 60;
+  if (until === 'today') return (dayOf(now) + 1) * DAY;
+  if (until !== 'date') return undefined;
+  const day = dayFromIso(date);
+  return day === null || day < dayOf(now) || day > dayOf(now) + 365 ? undefined : (day + 1) * DAY;
+}
+function endText(now, ends) {
+  if (ends === null) return 'until you turn it off';
+  if (ends % DAY === 0) return dayOf(ends) - 1 === dayOf(now) ? 'until midnight' : `until the end of ${dayText(now, ends - 1)}`;
+  return `until ${clockText(ends)}${dayOf(ends) === dayOf(now) ? '' : ' ' + dayText(now, ends)}`;
+}
+
+// ---------- permissions ----------
+// Every device has its own list. A grant is { device, to, level, always }:
+//   to      'mine' | 'everyone' | 'person:<id>' | 'device:<id>'
+//   level   'see' | 'view' | 'control'
+//   always  null for Ask me, or { ends } for Always allow
+// Nothing else grants access, and being an admin is never looked at here.
+
+const LEVELS = ['none', 'see', 'view', 'control'];
+const rank = level => LEVELS.indexOf(level);
+const lower = (a, c) => rank(a) < rank(c) ? a : c;
+const higher = (a, c) => rank(a) > rank(c) ? a : c;
+const toKind = to => String(to).split(':')[0];
+const toId = to => String(to).split(':')[1];
+const namedTo = to => ['person', 'device'].includes(toKind(to));
+
+// What a device can do at all. Apple allows neither an iPhone's screen to be
+// opened from outside nor an iPhone to be controlled.
+const canBeUsed = d => d.platform !== 'iPhone';
+const needsSharingOn = d => d.platform.startsWith('Android');
+
+const grantsOf = (w, id) => w.grants.filter(g => g.device === id);
+const grantFor = (w, id, to) => w.grants.find(g => g.device === id && g.to === to) || null;
+const alwaysOf = (w, id) => grantsOf(w, id).filter(g => g.always);
+const alwaysAllowedIn = (w, ws) => w.policy[ws].always;
+
+// Who a device may be shared with: its owner's devices, people in the same
+// workspace, or everyone in it. Never itself and never another workspace.
+function validTo(w, id, to) {
+  const d = device(w, id);
+  if (!d || typeof to !== 'string') return false;
+  if (to === 'mine' || to === 'everyone') return true;
+  if (toKind(to) === 'person') return toId(to) !== d.owner && isMember(w, d.ws, toId(to));
+  if (toKind(to) !== 'device') return false;
+  const o = device(w, toId(to));
+  return !!(o && o.id !== id && o.owner === d.owner && o.ws === d.ws);
+}
+
+function covers(g, v, h) {
+  if (g.to === 'mine') return v.owner === h.owner;
+  if (g.to === 'everyone') return true;
+  return toId(g.to) === (toKind(g.to) === 'person' ? v.owner : v.id);
+}
+
+// Always allow needs a person or device chosen by name, a device that can do
+// it, a workspace that permits it, and at least View.
+function canAlways(w, id, to, level = 'view') {
+  const d = device(w, id);
+  return !!(d && canBeUsed(d) && namedTo(to) && validTo(w, id, to) && alwaysAllowedIn(w, d.ws) && rank(level) >= rank('view'));
+}
+
+// The one rule for what one device may do with another. Every list, button and
+// session asks here. `always` is the part that needs nobody's answer, `until`
+// is when that part ends, and `blocked` says why Always allow is not working.
+function access(w, viewerId, hostId) {
+  const out = { level: 'none', always: 'none', until: null, blocked: null };
+  const v = device(w, viewerId), h = device(w, hostId);
+  if (!v || !h || v.id === h.id || v.ws !== h.ws || !isMember(w, h.ws, v.owner)) return out;
+  for (const g of grantsOf(w, hostId)) {
+    if (!covers(g, v, h)) continue;
+    out.level = higher(out.level, g.level);
+    if (!g.always || !canAlways(w, hostId, g.to, g.level) || (g.always.ends !== null && g.always.ends <= w.now)) continue;
+    if (h.paused) { out.blocked = 'paused'; continue; }
+    if (needsSharingOn(h) && !h.sharing) { out.blocked = 'sharing'; continue; }
+    if (rank(g.level) > rank(out.always)) { out.always = g.level; out.until = g.always.ends; }
+  }
+  if (!canBeUsed(h)) out.level = lower(out.level, 'see');
+  return out;
+}
+
+// Your own devices are always in your list. Anyone else's only if shared.
+function visibleTo(w, viewerId, hostId) {
+  const v = device(w, viewerId), h = device(w, hostId);
+  return !!(v && h && v.ws === h.ws && (v.owner === h.owner || access(w, viewerId, hostId).level !== 'none'));
+}
+const visibleToPerson = (w, who, d) => d.owner === who || grantsOf(w, d.id).some(g => g.to === 'everyone' || g.to === 'person:' + who);
+
+// Giving more needs a connection. Taking away works on the device at once.
+const canWiden = (w, id) => connected(w, id) && !w.multiesDown;
+
+// Whether control can be taken now ('free'), must be asked for ('ask') or is
+// not part of what this viewer was given ('no').
+function controlChoice(w, s) {
+  const a = access(w, s.viewer, s.host);
+  if (a.level !== 'control') return 'no';
+  return s.always && a.always === 'control' ? 'free' : 'ask';
+}
+
+const setDevice = (w, id, patch) => ({ ...w, devices: w.devices.map(d => d.id === id ? { ...d, ...patch } : d) });
+function putGrant(w, id, to, patch) {
+  const old = grantFor(w, id, to);
+  const g = { device: id, to, level: 'view', always: null, ...old, ...patch };
+  return { ...w, grants: old ? w.grants.map(x => x === old ? g : x) : [...w.grants, g] };
+}
+const dropGrants = (w, gone) => w.grants.some(gone) ? { ...w, grants: w.grants.filter(g => !gone(g)) } : w;
+
+// A new device starts with "My devices can Control, ask me first". An admin's
+// default can add that the team sees it exists, and nothing more.
+function startGrants(w, id) {
+  const d = device(w, id);
+  let next = putGrant(dropGrants(w, g => g.device === id), id, 'mine', { level: canBeUsed(d) ? 'control' : 'see' });
+  if (w.policy[d.ws].fresh === 'see') next = putGrant(next, id, 'everyone', { level: 'see' });
+  return next;
+}
+
+function addNotice(w, notice) {
+  const [next, id] = nextId(w, 'n');
+  return { ...next, notices: [...next.notices, { id, at: w.now, ...notice }] };
+}
+// Newest first. The device that made the connection is not told about itself,
+// and a visit that is still going shows as the banner instead.
+function noticesFor(w, id) {
+  const p = w.phones[id];
+  const going = n => n.type === 'used' && w.sessions.find(x => x.id === n.session).status === 'live';
+  return w.notices.filter(n => n.owner === p.owner && n.ws === p.ws && n.except !== id && !going(n)).reverse();
+}
+
+// Who used a device, newest first.
+const historyOf = (w, id) => [...w.sessions.filter(x => x.host === id && x.at !== undefined).reverse(), ...FIXTURES.past.filter(x => x.host === id && device(w, id))];
+
+// Ends a session whose permission is gone, and tells the person watching why.
+function endFor(w, s, reason) {
+  const live = s.status === 'live';
+  const ended = reason === 'time' && typeof s.until === 'number' ? Math.min(w.now, s.until) : w.now;
+  let next = setSession(w, s.id, { status: live ? 'ended' : 'cancelled', control: 'off', reason, ...(live ? { ended } : {}) });
+  if (next.phones[s.viewer] && next.phones[s.viewer].ws) next = setPhone(next, s.viewer, { result: s.id });
+  if (live && next.phones[s.host] && !next.phones[s.host].toast) next = setPhone(next, s.host, { toast: 'shareEnded' });
+  return next;
+}
+
+// Run after every action: no session outlives the permission it rests on.
+// A screen someone offered themselves (Share my screen) rests on that offer.
+function enforce(w, reason = 'off') {
+  let next = w;
+  for (const s of w.sessions) {
+    if (!ACTIVE.includes(s.status)) continue;
+    const a = access(next, s.viewer, s.host);
+    if (s.by === 'viewer' && rank(a.level) < rank('view')) { next = endFor(next, s, reason === 'off' ? 'unshared' : reason); continue; }
+    if (s.always && rank(a.always) < rank('view')) { next = endFor(next, s, reason); continue; }
+    if (s.control === 'off' || (a.level === 'control' && !(s.free && a.always !== 'control'))) continue;
+    next = setSession(next, s.id, { control: 'off', free: false });
+    if (next.phones[s.viewer]) next = setPhone(next, s.viewer, { toast: 'controlEnded' });
+  }
+  return next;
+}
+
+// Closes anything open about a device, person or grant that is no longer there.
+function tidy(w) {
+  let next = w;
+  for (const d of w.devices) if ((d.paused || d.sharing) && !alwaysOf(w, d.id).length) next = setDevice(next, d.id, { paused: false, sharing: false });
+  for (const id of PHONES) {
+    const p = next.phones[id], sh = p.sheet, patch = {};
+    if (['device', 'history', 'details'].includes(p.screen) && p.arg !== id && !visibleTo(next, id, p.arg)) Object.assign(patch, { screen: 'home', arg: null });
+    if (p.screen === 'always' && (!canAlways(next, id, p.arg.to) || device(next, id).paused)) Object.assign(patch, { screen: 'device', arg: id });
+    const stale = sh && ((sh.type === 'device' && !visibleTo(next, id, sh.id)) || (sh.type === 'grant' && !grantFor(next, id, sh.to))
+      || (sh.type === 'level' && !validTo(next, id, sh.to)) || (sh.type === 'notme' && !device(next, sh.id)) || (sh.type === 'stopped' && !alwaysOf(next, id).length));
+    if (stale) patch.sheet = null;
+    if (Object.keys(patch).length) next = setPhone(next, id, patch);
+  }
+  const d = next.multies.dialog;
+  if (d && ['device', 'share', 'remove'].includes(d.type) && !device(next, d.id)) next = { ...next, multies: { dialog: null } };
+  return next;
+}
 
 function freshPhone(id, enrolledIn, signedIn) {
   const f = FIXTURES.phones[id];
@@ -837,7 +1196,7 @@ function freshPhone(id, enrolledIn, signedIn) {
     ws: enrolledIn, vpn: !!enrolledIn, on: true, offline: false,
     notif: enrolledIn ? 'allowed' : 'unasked', battery: 'none', multiesSession: signedIn,
     screen: enrolledIn ? 'home' : 'welcome', arg: null, sheet: null, browser: null, system: null,
-    result: null, toast: null, refreshing: false, after: null,
+    result: null, toast: null, refreshing: false, after: null, then: null, pin: 0,
   };
 }
 
@@ -850,15 +1209,21 @@ function initial(options = {}) {
     if (ws.extra && o.workspaces === 'one') delete roles[ws.id].bidur;
   }
   roles.fintex.bidur = o.role;
-  const empty = o.team === 'empty';
+  const empty = o.team === 'empty', shared = o.team !== 'unshared';
   const devices = FIXTURES.devices
     .filter(d => !(empty && d.ws === 'fintex') && (!d.large || o.team === 'large'))
     .map(d => ({ ...d }));
   if (!empty) devices.push(registryEntry(S, "Sam's phone", 'fintex'));
+  const grants = [];
+  for (const d of devices) {
+    grants.push({ device: d.id, to: 'mine', level: canBeUsed(d) ? 'control' : 'see', always: null });
+    if (shared) for (const [to, level] of Object.entries(FIXTURES.shares[d.id] || {})) if (to === 'everyone' || roles[d.ws][toId(to)]) grants.push({ device: d.id, to, level, always: null });
+  }
   return {
-    o, roles, devices, seq: 0, multiesDown: false,
+    o, roles, devices, grants, seq: 0, multiesDown: false, now: START,
+    policy: Object.fromEntries(FIXTURES.workspaces.map(ws => [ws.id, { always: true, fresh: 'none' }])),
     phones: { [B]: freshPhone(B, null, o.signedIn === 'yes'), [S]: freshPhone(S, empty ? null : 'fintex', true) },
-    sessions: [], codes: [], multies: { dialog: null },
+    sessions: [], codes: [], notices: [], multies: { dialog: null },
   };
 }
 
@@ -900,31 +1265,34 @@ function phoneStatus(w, id) {
 const activeSession = (w, id) => w.sessions.find(s => ACTIVE.includes(s.status) && (s.viewer === id || s.host === id)) || null;
 const sessionById = (w, sid) => w.sessions.find(s => s.id === sid) || null;
 
+const isAdmin = w => ['admin', 'owner'].includes(w.roles.fintex.bidur);
+
 function canRemove(w, id) {
   const d = device(w, id);
-  if (!d || d.ws !== 'fintex') return false;
-  const role = w.roles.fintex.bidur;
-  return d.owner === 'bidur' || role === 'admin' || role === 'owner';
+  return !!(d && d.ws === 'fintex' && isMember(w, 'fintex', 'bidur') && (d.owner === 'bidur' || isAdmin(w)));
 }
 
 const sortDevices = (w, list, selfId) => [...list].sort((a, b) =>
   (b.id === selfId) - (a.id === selfId) || online(w, b.id) - online(w, a.id) || a.name.localeCompare(b.name));
 
-// Home: My devices, then Team grouped by person, people with someone online first.
+// Home: My devices, then what others shared with me, grouped by person, people
+// with someone online first. A teammate's unshared device is not here at all.
 function homeGroups(w, id) {
   const p = w.phones[id];
-  const inWs = w.devices.filter(d => d.ws === p.ws);
+  const inWs = w.devices.filter(d => d.ws === p.ws && visibleTo(w, id, d.id));
   const mine = sortDevices(w, inWs.filter(d => d.owner === p.owner), id);
   const people = [...new Set(inWs.filter(d => d.owner !== p.owner).map(d => d.owner))];
   const anyOnline = g => g.devices.some(d => online(w, d.id));
-  const team = people.map(who => ({ who, devices: sortDevices(w, inWs.filter(d => d.owner === who), null) }))
+  const shared = people.map(who => ({ who, devices: sortDevices(w, inWs.filter(d => d.owner === who), null) }))
     .sort((a, c) => anyOnline(c) - anyOnline(a) || person(a.who).name.localeCompare(person(c.who).name));
-  return { mine, team, count: inWs.length };
+  return { mine, shared, count: inWs.length };
 }
 
 // Multies Devices page for Bidur on a computer: grouped by person, you first.
+// An admin sees that every device exists and whose it is. Anyone else sees
+// their own and what was shared with them.
 function multiesGroups(w) {
-  const inWs = w.devices.filter(d => d.ws === 'fintex');
+  const inWs = w.devices.filter(d => d.ws === 'fintex' && (isAdmin(w) || visibleToPerson(w, 'bidur', d)));
   const people = [...new Set(inWs.map(d => d.owner))].sort((a, b) => (b === 'bidur') - (a === 'bidur') || person(a).name.localeCompare(person(b).name));
   return people.map(who => ({ who, devices: sortDevices(w, inWs.filter(d => d.owner === who), null) }));
 }
@@ -969,13 +1337,21 @@ const codeState = (w, code) => (w.codes.find(c => c.id === code) || { status: 'm
 // ---------- transitions ----------
 
 const setPhone = (w, id, patch) => ({ ...w, phones: { ...w.phones, [id]: { ...w.phones[id], ...patch } } });
-const setSession = (w, sid, patch) => ({ ...w, sessions: w.sessions.map(s => s.id === sid ? { ...s, ...patch } : s) });
+// A session also keeps what history shows: when it ran and whether it controlled.
+const setSession = (w, sid, patch) => ({ ...w, sessions: w.sessions.map(s => {
+  if (s.id !== sid) return s;
+  const next = { ...s, ...patch };
+  if (patch.status === 'live') next.at = w.now;
+  if (patch.status === 'ended' && patch.ended === undefined) next.ended = w.now;
+  if (patch.control === 'on') next.controlled = true;
+  return next;
+}) });
 const nextId = (w, prefix) => [{ ...w, seq: w.seq + 1 }, `${prefix}${w.seq + 1}`];
 const clean = name => {
   const t = typeof name === 'string' ? name.replace(/[\u0000-\u001f\u007f]/g, '').trim() : '';
   return t.length >= 1 && t.length <= 40 ? t : null;
 };
-const calm = { sheet: null, browser: null, system: null, result: null, after: null, refreshing: false };
+const calm = { sheet: null, browser: null, system: null, result: null, after: null, then: null, pin: 0, refreshing: false };
 
 // Ends every live or pending session touching a device. Viewers that were
 // watching are told the picture ended; nothing is resumed later.
@@ -985,14 +1361,19 @@ function endSessionsFor(w, id, reason) {
     if (!ACTIVE.includes(s.status) || (s.viewer !== id && s.host !== id)) continue;
     next = setSession(next, s.id, { status: s.status === 'live' ? 'ended' : 'cancelled', control: 'off', reason });
     const other = s.viewer === id ? s.host : s.viewer;
-    if (next.phones[other] && s.status === 'live') next = setPhone(next, other, { toast: s.viewer === other ? 'viewEnded' : 'shareEnded' });
+    // Someone who was watching a person who left is told exactly that.
+    if (next.phones[other] && s.viewer === other && reason === 'left') next = setPhone(next, other, { result: s.id });
+    else if (next.phones[other] && s.status === 'live') next = setPhone(next, other, { toast: s.viewer === other ? 'viewEnded' : 'shareEnded' });
   }
   return next;
 }
 
 function unregister(w, id, reason) {
   let next = endSessionsFor(w, id, reason);
-  next = { ...next, devices: next.devices.filter(d => d.id !== id) };
+  // Its own list goes, and so does anything given to it by name elsewhere, so
+  // a device that joins again starts from the defaults.
+  next = dropGrants(next, g => g.device === id || g.to === 'device:' + id);
+  next = { ...next, devices: next.devices.filter(d => d.id !== id), notices: next.notices.filter(n => n.device !== id) };
   for (const ph of PHONES) {
     const p = next.phones[ph];
     if (p.sheet && p.sheet.id === id) next = setPhone(next, ph, { sheet: null });
@@ -1005,7 +1386,11 @@ function enroll(w, id, ws, name) {
   const p = w.phones[id];
   let next = w;
   if (p.ws && p.ws !== ws) next = endSessionsFor(next, id, 'switched');
-  next = { ...next, devices: [...next.devices.filter(d => d.id !== id), registryEntry(id, name, ws)] };
+  const old = device(next, id);
+  const stays = old && old.ws === ws;
+  if (!stays) next = dropGrants(next, g => g.to === 'device:' + id);
+  next = { ...next, devices: [...next.devices.filter(d => d.id !== id), stays ? { ...old, name } : registryEntry(id, name, ws)] };
+  if (!stays) next = startGrants(next, id);
   return setPhone(next, id, { ...calm, ws, arg: null, screen: p.vpn ? 'home' : 'vpn-explain' });
 }
 
@@ -1025,23 +1410,68 @@ function allowChoices(w, id) {
   return list;
 }
 
-function canView(w, viewer, host) {
-  const v = w.phones[viewer];
-  const d = device(w, host);
-  return !!(connected(w, viewer) && d && d.ws === v.ws && host !== viewer && online(w, host) && !activeSession(w, viewer) && !activeSession(w, host));
+// Two devices that could be connected right now, before asking who may.
+function canPair(w, viewer, host) {
+  const v = device(w, viewer), h = device(w, host);
+  return !!(v && h && v.ws === h.ws && viewer !== host && online(w, viewer) && online(w, host) && !activeSession(w, viewer) && !activeSession(w, host));
+}
+const canView = (w, viewer, host) => canPair(w, viewer, host) && rank(access(w, viewer, host).level) >= rank('view');
+// Share my screen offers this screen once, to someone this phone already
+// knows: their device is in your list, or yours is in theirs.
+const canOffer = (w, target, host) => canPair(w, target, host) && (visibleTo(w, host, target) || visibleTo(w, target, host));
+
+function startSession(w, viewer, host, extra) {
+  const v = device(w, viewer);
+  const [w2, sid] = nextId(w, 's');
+  const s = { id: sid, viewer, host, by: 'viewer', status: 'asking', control: 'off', reason: null, always: false, who: v.owner, name: v.name, ...extra };
+  return [{ ...w2, sessions: [...w2.sessions, s] }, sid];
 }
 
-// Your own computer opens without asking, and you take control of it yourself.
-const ownComputer = (w, s) => { const d = device(w, s.host); return !!(d && d.kind !== 'phone' && d.owner === (device(w, s.viewer) || {}).owner); };
-
+// With Always allow the viewer proves it is them and goes straight in.
+// Otherwise someone at the device is asked, every time.
 function ask(w, viewer, host) {
-  if (!canView(w, viewer, host)) return undefined;
-  const d = device(w, host);
-  const [w2, sid] = nextId(w, 's');
-  // Your own computer opens without asking. Phones always ask their owner.
-  const own = d.owner === w.phones[viewer].owner && d.kind !== 'phone';
-  const s = { id: sid, viewer, host, by: 'viewer', status: own ? 'live' : 'asking', control: 'off', reason: null };
-  return setPhone({ ...w2, sessions: [...w2.sessions, s] }, viewer, { sheet: null, result: null });
+  if (!canView(w, viewer, host) || w.phones[viewer].system) return undefined;
+  if (rank(access(w, viewer, host).always) >= rank('view')) return prove(setPhone(w, viewer, { sheet: null, result: null }), viewer, { type: 'connect', host });
+  return setPhone(startSession(w, viewer, host)[0], viewer, { sheet: null, result: null });
+}
+
+function connectAlways(w, viewer, host) {
+  if (!canView(w, viewer, host)) return w;
+  const a = access(w, viewer, host);
+  if (rank(a.always) < rank('view')) return ask(w, viewer, host) || w;
+  const [w2, sid] = startSession(w, viewer, host, { always: true, until: a.until });
+  const h = device(w, host);
+  return addNotice(setSession(w2, sid, { status: 'live' }), { type: 'used', owner: h.owner, ws: h.ws, session: sid, except: viewer });
+}
+
+// Fingerprint, face or PIN first, then carry on with what was being done.
+const prove = (w, id, then) => setPhone(w, id, { system: 'unlock', then, pin: 0 });
+const PIN_LENGTH = 4;
+
+function proved(w, id) {
+  const { then } = w.phones[id];
+  const next = setPhone(w, id, { system: null, then: null, pin: 0 });
+  if (then.type === 'connect') return connectAlways(next, id, then.host);
+  if (!canWiden(next, id)) return next;
+  if (then.type === 'resume') return alwaysOf(next, id).length ? setPhone(setDevice(next, id, { paused: false }), id, { toast: 'alwaysBack' }) : next;
+  if (then.type === 'raise') return grantFor(next, id, then.to) ? putGrant(next, id, then.to, { level: then.level }) : next;
+  if (then.type !== 'always' || !canAlways(next, id, then.to, then.level)) return next;
+  const d = device(next, id);
+  return needsSharingOn(d) && !d.sharing ? setPhone(next, id, { system: 'capture', then }) : turnOnAlways(next, id, then);
+}
+
+function turnOnAlways(w, id, { to, level, until, date }) {
+  const ends = endOf(w.now, until, date);
+  if (ends === undefined) return w;
+  return setPhone(putGrant(w, id, to, { level, always: { ends } }), id, { screen: 'device', arg: id, sheet: null, toast: 'alwaysOn' });
+}
+
+// The first guess on the Always allow page: what they already have, and an end
+// that suits who it is. A person gets today; your own device stays on.
+function alwaysDraft(w, id, to) {
+  const g = grantFor(w, id, to);
+  const own = toKind(to) === 'device';
+  return { to, level: g && g.level !== 'see' ? g.level : own ? 'control' : 'view', until: own ? 'off' : 'today', date: isoDate(w.now + 7 * DAY) };
 }
 
 function hostAnswer(w, s, allow) {
@@ -1050,9 +1480,9 @@ function hostAnswer(w, s, allow) {
     const next = setSession(w, s.id, { status: 'declined' });
     return next.phones[s.viewer] ? setPhone(next, s.viewer, { result: s.id }) : next;
   }
-  // A simulated phone still has to accept Android's capture prompt. Other
-  // devices answer in one step.
-  return setSession(w, s.id, { status: w.phones[s.host] ? 'consent' : 'live' });
+  // A simulated phone still has to accept Android's capture prompt, unless
+  // screen sharing was left on. Other devices answer in one step.
+  return setSession(w, s.id, { status: w.phones[s.host] && !device(w, s.host).sharing ? 'consent' : 'live' });
 }
 
 function viewerAnswer(w, s, watch) {
@@ -1084,7 +1514,7 @@ function step(w, action) {
   let base = w;
   if (PHONES.includes(a.on) && w.phones[a.on].toast && a.type !== 'TOAST_DONE') base = setPhone(w, a.on, { toast: null });
   const next = a.on === 'world' ? worldEvent(base, a) : a.on === 'multies' ? multiesAction(base, a) : PHONES.includes(a.on) ? phoneAction(base, a.on, a) : undefined;
-  return next === undefined ? w : next;
+  return next === undefined ? w : tidy(enforce(next));
 }
 
 function worldEvent(w, a) {
@@ -1102,7 +1532,12 @@ function worldEvent(w, a) {
       const roles = { ...w.roles, [ws]: { ...w.roles[ws] } };
       delete roles[ws][who];
       let next = { ...w, roles };
-      for (const d of w.devices.filter(x => x.ws === ws && x.owner === who)) next = unregister(next, d.id, 'membership');
+      // Whatever was shared with this person ends, and those owners are told.
+      const given = w.grants.filter(g => g.to === 'person:' + who && device(w, g.device).ws === ws);
+      next = dropGrants(next, g => given.includes(g));
+      for (const owner of new Set(given.map(g => device(w, g.device).owner))) next = addNotice(next, { type: 'left', owner, ws, who });
+      next = enforce(next, 'left');
+      for (const d of w.devices.filter(x => x.ws === ws && x.owner === who)) next = unregister(next, d.id, 'left');
       for (const ph of PHONES) {
         if (next.phones[ph].owner === who && next.phones[ph].ws === ws) next = setPhone(next, ph, { ...calm, ws: null, screen: 'no-access', arg: ws });
       }
@@ -1122,6 +1557,39 @@ function worldEvent(w, a) {
       if (s.by === 'viewer' && next.phones[s.viewer]) next = setPhone(next, s.viewer, { result: s.id });
       if (s.by === 'host' && next.phones[s.host]) next = setPhone(next, s.host, { toast: 'noAnswerShare' });
       return next;
+    }
+    // Time passes: whatever had an end and reached it goes back to Ask me.
+    case 'TIME': {
+      if (!Number.isInteger(a.minutes) || a.minutes < 1 || a.minutes > 400 * DAY) return undefined;
+      const now = w.now + a.minutes;
+      const over = g => g.always && g.always.ends !== null && g.always.ends <= now;
+      return enforce({ ...w, now, grants: w.grants.map(g => over(g) ? { ...g, always: null } : g) }, 'time');
+    }
+    // A restart stops Android's screen sharing until someone starts it again.
+    case 'RESTART': {
+      const d = device(w, id);
+      return d && d.sharing && connected(w, id) ? setPhone(setDevice(endSessionsFor(w, id, 'offline'), id, { sharing: false }), id, { ...calm, screen: 'home', arg: null }) : undefined;
+    }
+    case 'SLEEP': {
+      const d = device(w, a.id);
+      return d && !d.simulated && d.online ? setDevice(endSessionsFor(w, a.id, 'offline'), a.id, { online: false, asleep: true, lastSeen: 'just now' }) : undefined;
+    }
+    case 'WAKE': {
+      const d = device(w, a.id);
+      return d && d.asleep ? setDevice(w, a.id, { online: true, asleep: false }) : undefined;
+    }
+    // Someone turns on Always allow at a device that is not one of the two
+    // simulated phones, with that device's own PIN or password.
+    case 'AT_DEVICE': {
+      const d = device(w, a.id), level = a.level || 'control', ends = endOf(w.now, a.until || 'off', a.date);
+      if (!d || d.simulated || !d.online || ends === undefined || !canAlways(w, a.id, a.to, level)) return undefined;
+      const old = grantFor(w, a.id, a.to);
+      return old && old.always ? undefined : setDevice(putGrant(w, a.id, a.to, { level, always: { ends } }), a.id, { sharing: needsSharingOn(d) });
+    }
+    case 'NEW_DEVICE': {
+      const n = FIXTURES.newcomer, ws = w.phones[B].ws;
+      if (!ws || device(w, n.id) || !isMember(w, ws, n.owner)) return undefined;
+      return addNotice(startGrants({ ...w, devices: [...w.devices, { ...n, ws }] }, n.id), { type: 'joined', owner: n.owner, ws, device: n.id });
     }
     // Answers from devices that are not simulated phones. A simulated phone
     // answers only through its own screen.
@@ -1151,7 +1619,60 @@ function multiesAction(w, a) {
       return { ...next, multies: { dialog: null } };
     }
   }
+  if (!isMember(w, 'fintex', 'bidur')) return undefined;
+  return String(a.type).startsWith('POLICY_') ? policyAction(w, a, dialog) : deviceAction(w, a, dialog);
+}
+
+// Multies on a computer can see and change Ask me sharing on your own devices.
+// Always allow can be stopped or lowered here, never turned on or raised.
+function deviceAction(w, a, dialog) {
+  const open = d => ({ ...w, multies: { dialog: d } });
+  const own = id => { const d = device(w, id); return !!(d && d.ws === 'fintex' && d.owner === 'bidur'); };
+  if (a.type === 'OPEN_OWN') return own(a.id) ? open({ type: 'device', id: a.id }) : undefined;
+  if (!dialog || !own(dialog.id)) return undefined;
+  const { id } = dialog;
+  const usable = canBeUsed(device(w, id));
+  if (dialog.type === 'device') {
+    if (a.type === 'RENAME_DEVICE') {
+      const name = clean(a.name);
+      return name && name !== device(w, id).name ? setDevice(open({ ...dialog, renamed: true }), id, { name }) : undefined;
+    }
+    if (a.type === 'SHARE_OPEN') return usable ? open({ type: 'share', id, to: null, level: 'view' }) : undefined;
+    const g = grantFor(w, id, a.to);
+    if (!g || !usable) return undefined;
+    if (a.type === 'STOP_ALWAYS') return g.always ? putGrant(w, id, a.to, { always: null }) : undefined;
+    if (a.type === 'REMOVE_GRANT') return dropGrants(w, x => x === g);
+    if (a.type !== 'SET_LEVEL' || rank(a.level) < 1 || a.level === g.level || (g.always && rank(a.level) > rank(g.level))) return undefined;
+    return putGrant(w, id, a.to, { level: a.level, always: a.level === 'see' ? null : g.always });
+  }
+  if (dialog.type !== 'share') return undefined;
+  const free = to => validTo(w, id, to) && !grantFor(w, id, to);
+  switch (a.type) {
+    case 'SHARE_BACK': return open({ type: 'device', id });
+    case 'SHARE_PICK': return free(a.to) && a.to !== dialog.to ? open({ ...dialog, to: a.to }) : undefined;
+    case 'PICK_LEVEL': return rank(a.level) > 0 && a.level !== dialog.level ? open({ ...dialog, level: a.level }) : undefined;
+    case 'SHARE_DONE': return free(dialog.to) ? putGrant(open({ type: 'device', id }), id, dialog.to, { level: dialog.level }) : undefined;
+  }
   return undefined;
+}
+
+// Workspace settings only ever tighten. Turning Always allow off ends it on
+// every device; turning it back on brings none of it back.
+function policyAction(w, a, dialog) {
+  if (!isAdmin(w)) return undefined;
+  const policy = w.policy.fintex;
+  const set = patch => ({ ...w, policy: { ...w.policy, fintex: { ...policy, ...patch } }, multies: { dialog: null } });
+  const affected = w.grants.filter(g => g.always && device(w, g.device).ws === 'fintex');
+  if (a.type === 'POLICY_FRESH') return ['none', 'see'].includes(a.value) && a.value !== policy.fresh ? set({ fresh: a.value }) : undefined;
+  if (a.type === 'POLICY_ALWAYS') {
+    if (policy.always && affected.length) return { ...w, multies: { dialog: { type: 'forbid', count: new Set(affected.map(g => g.device)).size } } };
+    return set({ always: !policy.always });
+  }
+  if (a.type !== 'POLICY_FORBID' || !dialog || dialog.type !== 'forbid') return undefined;
+  let next = set({ always: false });
+  next = { ...next, grants: next.grants.map(g => affected.includes(g) ? { ...g, always: null } : g) };
+  for (const owner of new Set(affected.map(g => device(w, g.device).owner))) next = addNotice(next, { type: 'forbidden', owner, ws: 'fintex' });
+  return enforce(next, 'workspace');
 }
 
 function phoneAction(w, id, a) {
@@ -1173,6 +1694,24 @@ function phoneAction(w, id, a) {
     if (t !== 'NOTIF_ALLOW' && t !== 'NOTIF_DENY') return undefined;
     const patch = { system: null, notif: t === 'NOTIF_ALLOW' ? 'allowed' : 'denied', after: null };
     return setPhone(w, id, p.after === 'share' ? { ...patch, sheet: { type: 'share' } } : patch);
+  }
+
+  // The drawn fingerprint, face or PIN step. No digits are kept, only a count.
+  if (v.system === 'unlock' || v.system === 'pin') {
+    if (t === 'UNLOCK_CANCEL') return setPhone(w, id, { system: null, then: null, pin: 0 });
+    if (v.system === 'unlock') return t === 'UNLOCK_OK' ? proved(w, id) : t === 'USE_PIN' ? setPhone(w, id, { system: 'pin', pin: 0 }) : undefined;
+    if (t === 'PIN_BACK') return p.pin ? setPhone(w, id, { pin: p.pin - 1 }) : undefined;
+    if (t === 'PIN_KEY') return p.pin + 1 < PIN_LENGTH ? setPhone(w, id, { pin: p.pin + 1 }) : proved(w, id);
+    return undefined;
+  }
+  // Android's own prompt, when screen sharing is to be left on.
+  if (v.system === 'capture') {
+    if (t !== 'CAPTURE_START' && t !== 'CAPTURE_CANCEL') return undefined;
+    const { then } = p;
+    const next = setPhone(w, id, { system: null, then: null });
+    if (t === 'CAPTURE_CANCEL') return setPhone(next, id, { toast: then.type === 'always' ? 'alwaysOff' : 'sharingOff' });
+    if (then.type === 'sharing') return alwaysOf(next, id).length ? setPhone(setDevice(next, id, { sharing: true }), id, { toast: 'sharingOn' }) : next;
+    return canWiden(next, id) && canAlways(next, id, then.to, then.level) ? turnOnAlways(setDevice(next, id, { sharing: true }), id, then) : next;
   }
 
   // A camera scan opens the Multies page in the phone's browser, over whatever
@@ -1201,7 +1740,11 @@ function phoneAction(w, id, a) {
       if (t !== 'STOP') return undefined;
     }
     if (t === 'STOP') {
-      const next = setSession(w, s.id, { status: s.status === 'live' ? 'ended' : 'cancelled', control: 'off', reason: 'host' });
+      let next = setSession(w, s.id, { status: s.status === 'live' ? 'ended' : 'cancelled', control: 'off', reason: 'host' });
+      // Whoever pressed Stop here saw it, so this device does not report it as well.
+      next = { ...next, notices: next.notices.map(n => n.session === s.id ? { ...n, except: id } : n) };
+      // Stop also pauses Always allow on this device, and says so.
+      if (s.status === 'live' && alwaysOf(w, id).length) next = setPhone(setDevice(next, id, { paused: true }), id, { browser: null, sheet: { type: 'stopped', who: s.who } });
       return s.status === 'live' && next.phones[s.viewer] ? setPhone(next, s.viewer, { toast: 'shareStopped' }) : next;
     }
   }
@@ -1219,8 +1762,11 @@ function phoneAction(w, id, a) {
         const next = setSession(w, s.id, { status: 'ended', control: 'off', reason: 'viewer' });
         return next.phones[s.host] ? setPhone(next, s.host, { toast: 'viewerLeft' }) : next;
       }
-      if (t === 'ASK_CONTROL' && s.status === 'live' && s.control === 'off') return setSession(w, s.id, { control: ownComputer(w, s) ? 'on' : 'asking' });
-      if (t === 'RELEASE_CONTROL' && s.status === 'live' && s.control !== 'off') return setSession(w, s.id, { control: 'off' });
+      if (t === 'ASK_CONTROL' && s.status === 'live' && s.control === 'off') {
+        const choice = controlChoice(w, s);
+        return choice === 'no' ? undefined : setSession(w, s.id, choice === 'free' ? { control: 'on', free: true } : { control: 'asking' });
+      }
+      if (t === 'RELEASE_CONTROL' && s.status === 'live' && s.control !== 'off') return setSession(w, s.id, { control: 'off', free: false });
       return undefined;
     }
   }
@@ -1251,7 +1797,23 @@ function phoneAction(w, id, a) {
         if (t === 'VIEW') return ask(w, id, sh.id);
         if (t === 'COPY_ADDRESS') return setPhone(w, id, { sheet: null, toast: 'copied' });
         if (t === 'DETAILS') return setPhone(w, id, { sheet: null, screen: 'details', arg: sh.id });
+        if (t === 'WHO_CAN') return device(w, sh.id).owner === p.owner ? setPhone(w, id, { sheet: null, screen: 'device', arg: sh.id }) : undefined;
         return undefined;
+      // Share with someone: pick who, pick what they can do, done.
+      case 'pick':
+        if (t !== 'PICK' || !validTo(w, id, a.to)) return undefined;
+        if (sh.mode === 'always') return canAlways(w, id, a.to) && !device(w, id).paused ? setPhone(w, id, { sheet: null, screen: 'always', arg: alwaysDraft(w, id, a.to) }) : undefined;
+        return setPhone(w, id, { sheet: grantFor(w, id, a.to) ? { type: 'grant', to: a.to } : { type: 'level', to: a.to, level: ['mine', 'device'].includes(toKind(a.to)) ? 'control' : 'view' } });
+      case 'level':
+        if (t === 'PICK_LEVEL') return rank(a.level) > 0 && a.level !== sh.level ? setPhone(w, id, { sheet: { ...sh, level: a.level } }) : undefined;
+        if (t === 'GRANT') return canWiden(w, id) && validTo(w, id, sh.to) && !grantFor(w, id, sh.to) ? setPhone(putGrant(w, id, sh.to, { level: sh.level }), id, { sheet: null, toast: 'shared' }) : undefined;
+        return undefined;
+      case 'grant': return grantAction(w, id, a, sh.to);
+      case 'stopped': return t === 'RESUME_ALWAYS' ? guardAction(setPhone(w, id, { sheet: null }), id, t) : undefined;
+      case 'notme': {
+        const d = device(w, sh.id);
+        return t === 'REMOVE_DEVICE' && connected(w, id) && d.owner === p.owner && d.id !== id ? setPhone(unregister(w, d.id, 'removed'), id, { sheet: null, toast: 'deviceRemoved' }) : undefined;
+      }
       case 'workspaces':
         if (t === 'SWITCH_TO') {
           if (a.ws === p.ws) return setPhone(w, id, { sheet: null });
@@ -1260,10 +1822,8 @@ function phoneAction(w, id, a) {
         return undefined;
       case 'share':
         if (t === 'SHARE_WITH') {
-          if (!canView(w, a.target, id) && !(device(w, a.target) && !w.phones[a.target] && canViewFrom(w, a.target, id))) return undefined;
-          const [w2, sid] = nextId(w, 's');
-          const ses = { id: sid, viewer: a.target, host: id, by: 'host', status: 'consent', control: 'off', reason: null };
-          return setPhone({ ...w2, sessions: [...w2.sessions, ses] }, id, { sheet: null });
+          if (!canOffer(w, a.target, id)) return undefined;
+          return setPhone(startSession(w, a.target, id, { by: 'host', status: device(w, id).sharing ? 'asking' : 'consent' })[0], id, { sheet: null });
         }
         return undefined;
       case 'invite':
@@ -1335,7 +1895,12 @@ function phoneAction(w, id, a) {
     case 'home': {
       if (!p.ws || !device(w, id)) return undefined;
       switch (t) {
-        case 'OPEN_DEVICE': return device(w, a.id) && device(w, a.id).ws === p.ws ? setPhone(w, id, { sheet: { type: 'device', id: a.id } }) : undefined;
+        // This phone has a page of its own; every other device opens a sheet.
+        case 'OPEN_DEVICE':
+          if (a.id === id) return setPhone(w, id, { screen: 'device', arg: id });
+          return visibleTo(w, id, a.id) ? setPhone(w, id, { sheet: { type: 'device', id: a.id } }) : undefined;
+        case 'RESUME_ALWAYS': case 'START_SHARING': return guardAction(w, id, t);
+        case 'NOTICE_DISMISS': case 'NOTICE_HISTORY': case 'NOTICE_NOT_ME': return noticeAction(w, id, a);
         case 'VIEW': return ask(w, id, a.target);
         case 'REFRESH': return connected(w, id) && !p.refreshing ? setPhone(w, id, { refreshing: true }) : undefined;
         case 'OPEN_WORKSPACES': return setPhone(w, id, { sheet: { type: 'workspaces' } });
@@ -1351,8 +1916,30 @@ function phoneAction(w, id, a) {
       return undefined;
     }
     case 'details':
-      if (t === 'BACK') return setPhone(w, id, { screen: 'home', arg: null });
+      if (t === 'BACK') return setPhone(w, id, (device(w, p.arg) || {}).owner === p.owner ? { screen: 'device' } : { screen: 'home', arg: null });
       return undefined;
+    case 'history':
+      if (t === 'BACK') return setPhone(w, id, { screen: 'device' });
+      return undefined;
+    // One of my devices. Its list is changed on the device itself or in Multies.
+    case 'device':
+      if (t === 'BACK') return setPhone(w, id, { screen: 'home', arg: null });
+      if (t === 'DETAILS') return setPhone(w, id, { screen: 'details' });
+      if (t === 'HISTORY') return setPhone(w, id, { screen: 'history' });
+      if (p.arg !== id || !device(w, id)) return undefined;
+      if (t === 'SHARE_ACCESS') return setPhone(w, id, { sheet: { type: 'pick', mode: 'share' } });
+      if (t === 'ALWAYS_OPEN') return alwaysAllowedIn(w, p.ws) && !device(w, id).paused ? setPhone(w, id, { sheet: { type: 'pick', mode: 'always' } }) : undefined;
+      if (t === 'GRANT_OPEN') return grantFor(w, id, a.to) ? setPhone(w, id, { sheet: { type: 'grant', to: a.to } }) : undefined;
+      return guardAction(w, id, t);
+    case 'always': {
+      const set = patch => setPhone(w, id, { arg: { ...p.arg, ...patch } });
+      if (t === 'BACK') return setPhone(w, id, { screen: 'device', arg: id });
+      if (t === 'PICK_LEVEL') return rank(a.level) >= rank('view') && a.level !== p.arg.level ? set({ level: a.level }) : undefined;
+      if (t === 'UNTIL') return UNTILS.includes(a.until) && a.until !== p.arg.until ? set({ until: a.until }) : undefined;
+      if (t === 'UNTIL_DATE') return a.value !== p.arg.date && endOf(w.now, 'date', a.value) !== undefined ? set({ until: 'date', date: a.value }) : undefined;
+      if (t === 'TURN_ON') return canWiden(w, id) && canAlways(w, id, p.arg.to, p.arg.level) && endOf(w.now, p.arg.until, p.arg.date) !== undefined ? prove(w, id, { type: 'always', ...p.arg }) : undefined;
+      return undefined;
+    }
     case 'battery':
       if (t === 'BACK' || t === 'BATTERY_PICK') return setPhone(w, id, { screen: 'home' });
       return undefined;
@@ -1406,11 +1993,43 @@ function redeemable(w, id, codeId) {
   return !!(c && c.status === 'live' && c.by === owner && isMember(w, c.ws, owner));
 }
 
-// A viewer that is not a simulated phone (a laptop, say) can be offered a share.
-function canViewFrom(w, viewer, host) {
-  const d = device(w, viewer);
-  const h = w.phones[host];
-  return !!(d && connected(w, host) && d.ws === h.ws && d.online && !activeSession(w, host) && !activeSession(w, viewer));
+// Changing what one person or device can do, on the device itself. Less takes
+// effect at once, even offline. More needs a connection, and raising an Always
+// allow needs the fingerprint again.
+function grantAction(w, id, a, to) {
+  const g = grantFor(w, id, to);
+  switch (a.type) {
+    case 'SET_LEVEL': {
+      if (rank(a.level) < 1 || a.level === g.level) return undefined;
+      if (rank(a.level) < rank(g.level)) return putGrant(w, id, to, { level: a.level, always: a.level === 'see' ? null : g.always });
+      if (!canWiden(w, id)) return undefined;
+      return g.always ? prove(w, id, { type: 'raise', to, level: a.level }) : putGrant(w, id, to, { level: a.level });
+    }
+    case 'SET_ASK': return g.always ? putGrant(w, id, to, { always: null }) : undefined;
+    case 'ALWAYS_FOR': return canAlways(w, id, to) && !device(w, id).paused ? setPhone(w, id, { sheet: null, screen: 'always', arg: alwaysDraft(w, id, to) }) : undefined;
+    case 'REMOVE_GRANT': return setPhone(dropGrants(w, x => x === g), id, { sheet: null, toast: 'unshared' });
+  }
+  return undefined;
+}
+
+// Turn back on after Stop, and start sharing again after a restart.
+function guardAction(w, id, t) {
+  const d = device(w, id);
+  if (!d || !connected(w, id) || !alwaysOf(w, id).length) return undefined;
+  if (t === 'RESUME_ALWAYS') return d.paused && canWiden(w, id) ? prove(w, id, { type: 'resume' }) : undefined;
+  if (t === 'START_SHARING') return needsSharingOn(d) && !d.sharing ? setPhone(w, id, { system: 'capture', then: { type: 'sharing' } }) : undefined;
+  return undefined;
+}
+
+// The cards at the top of Home.
+function noticeAction(w, id, a) {
+  const n = noticesFor(w, id).find(x => x.id === a.notice);
+  if (!n) return undefined;
+  if (a.type === 'NOTICE_NOT_ME') return n.type === 'joined' ? setPhone(w, id, { sheet: { type: 'notme', id: n.device } }) : undefined;
+  const next = { ...w, notices: w.notices.filter(x => x !== n) };
+  if (a.type === 'NOTICE_DISMISS') return next;
+  const s = n.type === 'used' && sessionById(w, n.session);
+  return s && device(w, s.host) ? setPhone(next, id, { screen: 'history', arg: s.host }) : undefined;
 }
 
 // ---------- catalog ----------
@@ -1424,7 +2043,22 @@ const world = (type, extra) => ({ on: 'world', type, ...extra });
 const JOINED = [b('CONTINUE'), b('ALLOW'), b('CONTINUE_VPN'), b('VPN_OK')];
 const ASK_SAM = [...JOINED, b('OPEN_DEVICE', { id: S }), b('VIEW')];
 const WATCHING_SAM = [...ASK_SAM, s('ALLOW_VIEW'), s('CAPTURE_START')];
-const SAM_ASKS = [...JOINED, s('OPEN_DEVICE', { id: B }), s('VIEW')];
+const MY_PHONE = [...JOINED, b('OPEN_DEVICE', { id: B })];
+const PICK_SAM = [...MY_PHONE, b('SHARE_ACCESS'), b('PICK', { to: 'person:sam' })];
+const SHARED_SAM = [...PICK_SAM, b('GRANT'), b('TOAST_DONE')];
+const SAM_ASKS = [...PICK_SAM, b('PICK_LEVEL', { level: 'control' }), b('GRANT'), b('BACK'), s('OPEN_DEVICE', { id: B }), s('VIEW')];
+const ALWAYS_SAM = [...SHARED_SAM, b('GRANT_OPEN', { to: 'person:sam' }), b('ALWAYS_FOR')];
+const TURNED_ON = [b('TURN_ON'), b('UNLOCK_OK'), b('CAPTURE_START'), b('TOAST_DONE')];
+const LEFT_HOME = [...ALWAYS_SAM, ...TURNED_ON, b('BACK')];
+const SAM_OPENS = [s('OPEN_DEVICE', { id: B }), s('VIEW'), s('UNLOCK_OK')];
+const SAM_IN = [...LEFT_HOME, ...SAM_OPENS];
+const SAM_WAS_IN = [...SAM_IN, world('TIME', { minutes: 12 }), s('END'), b('TOAST_DONE')];
+const PC_ALWAYS = world('AT_DEVICE', { id: 'bidur-pc', to: 'device:' + B });
+const OPEN_PC = [...JOINED, PC_ALWAYS, b('OPEN_DEVICE', { id: 'bidur-pc' }), b('VIEW')];
+// Two visits with Always allow on the first day, then one that was asked for.
+const FULL_HISTORY = [...SAM_WAS_IN, world('TIME', { minutes: 200 }), ...SAM_OPENS, world('TIME', { minutes: 3 }), s('END'), world('TIME', { minutes: 1200 }),
+  b('OPEN_DEVICE', { id: B }), b('GRANT_OPEN', { to: 'person:sam' }), b('SET_LEVEL', { level: 'control' }), b('CLOSE_SHEET'),
+  s('OPEN_DEVICE', { id: B }), s('VIEW'), b('ALLOW_VIEW'), b('CAPTURE_START'), b('NOTIF_ALLOW'), s('ASK_CONTROL'), b('ALLOW_CONTROL'), world('TIME', { minutes: 25 }), b('STOP'), b('HISTORY')];
 const SHARING = [...JOINED, b('SHARE'), b('NOTIF_ALLOW'), b('SHARE_WITH', { target: S }), b('CAPTURE_START')];
 const PATH_B = [m('OPEN_ADD'), b('SCAN', { code: 'c1' })];
 
@@ -1447,6 +2081,55 @@ const CATALOG = Object.freeze([
   { id: 'share-capture', group: 'Home', label: "Android's capture prompt", show: B, view: 'capture', actions: [...JOINED, b('SHARE'), b('NOTIF_ALLOW'), b('SHARE_WITH', { target: S })] },
   { id: 'share-offer', group: 'Home', label: 'Share offer on Sam\'s phone', show: S, view: 'offer', actions: SHARING },
   { id: 'share-live', group: 'Home', label: 'Sharing with Sam', show: B, view: 'home', banner: 'live', actions: [...SHARING, s('WATCH')] },
+  { id: 'home-unshared', group: 'Home', label: 'Nothing shared with me', show: B, view: 'home', options: { team: 'unshared' }, actions: JOINED },
+
+  { id: 'who-can', group: 'Who can use this phone', label: 'This phone, at first', show: B, view: 'device', actions: MY_PHONE },
+  { id: 'share-who', group: 'Who can use this phone', label: 'Share with someone', show: B, view: 'sheet-pick', actions: [...MY_PHONE, b('SHARE_ACCESS')] },
+  { id: 'share-level', group: 'Who can use this phone', label: 'What Sam can do', show: B, view: 'sheet-level', actions: PICK_SAM },
+  { id: 'who-shared', group: 'Who can use this phone', label: 'Shared with Sam', show: B, view: 'device', actions: SHARED_SAM },
+  { id: 'grant-person', group: 'Who can use this phone', label: 'Change what Sam can do', show: B, view: 'sheet-grant', actions: [...SHARED_SAM, b('GRANT_OPEN', { to: 'person:sam' })] },
+  { id: 'grant-mine', group: 'Who can use this phone', label: 'Change My devices', show: B, view: 'sheet-grant', actions: [...MY_PHONE, b('GRANT_OPEN', { to: 'mine' })] },
+  { id: 'who-pc', group: 'Who can use this phone', label: "Bidur's PC, from the phone", show: B, view: 'device', actions: [...JOINED, PC_ALWAYS, b('OPEN_DEVICE', { id: 'bidur-pc' }), b('WHO_CAN')] },
+  { id: 'who-iphone', group: 'Who can use this phone', label: 'An iPhone', show: B, view: 'device', actions: [...JOINED, b('OPEN_DEVICE', { id: 'bidur-iphone' }), b('WHO_CAN')] },
+
+  { id: 'always-who', group: 'Always allow', label: 'Choose who, by name', show: B, view: 'sheet-pick', actions: [...MY_PHONE, b('ALWAYS_OPEN')] },
+  { id: 'always-person', group: 'Always allow', label: 'For Sam', show: B, view: 'always', actions: ALWAYS_SAM },
+  { id: 'always-device', group: 'Always allow', label: "For Bidur's iPhone", show: B, view: 'always', actions: [...MY_PHONE, b('ALWAYS_OPEN'), b('PICK', { to: 'device:bidur-iphone' })] },
+  { id: 'always-date', group: 'Always allow', label: 'Until a date', show: B, view: 'always', actions: [...ALWAYS_SAM, b('UNTIL', { until: 'date' })] },
+  { id: 'always-unlock', group: 'Always allow', label: 'Confirm with fingerprint', show: B, view: 'system-unlock', actions: [...ALWAYS_SAM, b('TURN_ON')] },
+  { id: 'always-pin', group: 'Always allow', label: 'Confirm with PIN', show: B, view: 'system-pin', actions: [...ALWAYS_SAM, b('TURN_ON'), b('USE_PIN'), b('PIN_KEY'), b('PIN_KEY')] },
+  { id: 'always-capture', group: 'Always allow', label: "Android's sharing prompt", show: B, view: 'system-capture', actions: [...ALWAYS_SAM, b('TURN_ON'), b('UNLOCK_OK')] },
+  { id: 'always-on', group: 'Always allow', label: 'Always allow is on', show: B, view: 'device', actions: [...ALWAYS_SAM, ...TURNED_ON] },
+  { id: 'always-edit', group: 'Always allow', label: 'Change it or turn it off', show: B, view: 'sheet-grant', actions: [...ALWAYS_SAM, ...TURNED_ON, b('GRANT_OPEN', { to: 'person:sam' })] },
+  { id: 'connect-sheet', group: 'Always allow', label: 'Open my PC', show: B, view: 'sheet-device', actions: OPEN_PC.slice(0, -1) },
+  { id: 'connect-unlock', group: 'Always allow', label: 'Open my PC, fingerprint', show: B, view: 'system-unlock', actions: OPEN_PC },
+  { id: 'connect-face', group: 'Always allow', label: 'Open my PC, face', show: B, view: 'system-unlock', options: { unlock: 'face' }, actions: OPEN_PC },
+  { id: 'always-viewed', group: 'Always allow', label: 'Sam opened this phone', show: B, view: 'home', banner: 'live', actions: SAM_IN },
+  { id: 'always-stopped', group: 'Always allow', label: 'After Stop', show: B, view: 'sheet-stopped', actions: [...SAM_IN, b('STOP')] },
+  { id: 'always-paused', group: 'Always allow', label: 'Paused', show: B, view: 'home', actions: [...SAM_IN, b('STOP'), b('CLOSE_SHEET')] },
+  { id: 'always-restart', group: 'Always allow', label: 'After a restart', show: B, view: 'home', actions: [...LEFT_HOME, world('RESTART')] },
+
+  { id: 'notice-used', group: 'Notices and history', label: 'Used while nobody was there', show: B, view: 'home', actions: SAM_WAS_IN },
+  { id: 'notice-joined', group: 'Notices and history', label: 'A new device joined', show: B, view: 'home', actions: [...JOINED, world('NEW_DEVICE')] },
+  { id: 'notice-not-me', group: 'Notices and history', label: "It wasn't me", show: B, view: 'sheet-notme', actions: [...JOINED, world('NEW_DEVICE'), b('NOTICE_NOT_ME', { notice: 'n1' })] },
+  { id: 'history', group: 'Notices and history', label: 'History', show: B, view: 'history', actions: FULL_HISTORY },
+  { id: 'history-pc', group: 'Notices and history', label: "History of Bidur's PC", show: B, view: 'history', actions: [...JOINED, b('OPEN_DEVICE', { id: 'bidur-pc' }), b('WHO_CAN'), b('HISTORY')] },
+  { id: 'history-empty', group: 'Notices and history', label: 'Nothing yet', show: B, view: 'history', actions: [...MY_PHONE, b('HISTORY')] },
+
+  { id: 'end-time', group: 'Refused and ended', label: 'Always allow ran out', show: B, view: 'view-result', actions: [...JOINED, world('AT_DEVICE', { id: 'bidur-pc', to: 'device:' + B, until: 'hour' }), b('OPEN_DEVICE', { id: 'bidur-pc' }), b('VIEW'), b('UNLOCK_OK'), world('TIME', { minutes: 60 })] },
+  { id: 'end-unshared', group: 'Refused and ended', label: 'Sam stopped sharing', show: B, view: 'view-result', actions: [...WATCHING_SAM, s('OPEN_DEVICE', { id: S }), s('GRANT_OPEN', { to: 'person:bidur' }), s('REMOVE_GRANT')] },
+  { id: 'end-workspace', group: 'Refused and ended', label: 'Fintex turned it off', show: B, view: 'view-result', actions: [...OPEN_PC, b('UNLOCK_OK'), m('POLICY_ALWAYS'), m('POLICY_FORBID')] },
+  { id: 'end-left', group: 'Refused and ended', label: 'Sam left Fintex', show: B, view: 'view-result', actions: [...WATCHING_SAM, world('MEMBER_REMOVED', { person: 'sam', ws: 'fintex' })] },
+  { id: 'left-notice', group: 'Refused and ended', label: 'Sam left, notice', show: B, view: 'home', actions: [...SHARED_SAM, b('BACK'), world('MEMBER_REMOVED', { person: 'sam', ws: 'fintex' })] },
+  { id: 'no-control', group: 'Refused and ended', label: 'View only, no control', show: B, view: 'viewing', actions: [...JOINED, b('OPEN_DEVICE', { id: 'office-laptop' }), b('VIEW'), world('HOST_ANSWER', { session: 's1', answer: 'allow' })] },
+  { id: 'see-only', group: 'Refused and ended', label: 'See only, no viewing', show: B, view: 'sheet-device', options: { team: 'large' }, actions: [...JOINED, b('OPEN_DEVICE', { id: 'meeting-pc' })] },
+  { id: 'forbidden', group: 'Refused and ended', label: "Fintex doesn't allow it", show: B, view: 'sheet-grant', actions: [...SHARED_SAM, m('POLICY_ALWAYS'), b('GRANT_OPEN', { to: 'person:sam' })] },
+  { id: 'forbidden-notice', group: 'Refused and ended', label: 'It was on, then forbidden', show: B, view: 'home', actions: [...LEFT_HOME, m('POLICY_ALWAYS'), m('POLICY_FORBID')] },
+  { id: 'pc-asleep', group: 'Refused and ended', label: 'The PC is asleep', show: B, view: 'sheet-device', actions: [...JOINED, PC_ALWAYS, world('SLEEP', { id: 'bidur-pc' }), b('OPEN_DEVICE', { id: 'bidur-pc' })] },
+  { id: 'sharing-off', group: 'Refused and ended', label: 'Sharing stopped, seen by Sam', show: S, view: 'sheet-device', actions: [...LEFT_HOME, world('RESTART'), s('OPEN_DEVICE', { id: B })] },
+  { id: 'paused-seen', group: 'Refused and ended', label: 'Paused, seen by Sam', show: S, view: 'sheet-device', actions: [...SAM_IN, b('STOP'), s('OPEN_DEVICE', { id: B })] },
+  { id: 'offline-share', group: 'Refused and ended', label: 'Offline while sharing', show: B, view: 'sheet-level', actions: [...PICK_SAM, world('GO_OFFLINE')] },
+  { id: 'offline-change', group: 'Refused and ended', label: 'Offline while changing', show: B, view: 'sheet-grant', actions: [...SHARED_SAM, b('GRANT_OPEN', { to: 'person:sam' }), world('GO_OFFLINE')] },
 
   { id: 'asking', group: 'Viewing', label: 'Asking Sam', show: B, view: 'viewing', actions: ASK_SAM },
   { id: 'sam-request', group: 'Viewing', label: "Request on Sam's phone", show: S, view: 'incoming', actions: ASK_SAM },
@@ -1456,7 +2139,7 @@ const CATALOG = Object.freeze([
   { id: 'sam-banner', group: 'Viewing', label: 'Bidur is viewing (Sam)', show: S, view: 'home', banner: 'live', actions: WATCHING_SAM },
   { id: 'control-request', group: 'Viewing', label: 'Control request', show: S, view: 'control', actions: [...WATCHING_SAM, b('ASK_CONTROL')] },
   { id: 'control-on', group: 'Viewing', label: 'In control', show: B, view: 'viewing', actions: [...WATCHING_SAM, b('ASK_CONTROL'), s('ALLOW_CONTROL')] },
-  { id: 'view-own-pc', group: 'Viewing', label: 'Your own PC', show: B, view: 'viewing', actions: [...JOINED, b('OPEN_DEVICE', { id: 'bidur-pc' }), b('VIEW')] },
+  { id: 'view-own-pc', group: 'Viewing', label: 'Your own PC, Always allow', show: B, view: 'viewing', actions: [...OPEN_PC, b('UNLOCK_OK')] },
 
   { id: 'being-asked', group: 'Being viewed', label: 'Sam asks', show: B, view: 'incoming', actions: SAM_ASKS },
   { id: 'being-capture', group: 'Being viewed', label: "Android's capture prompt", show: B, view: 'capture', actions: [...SAM_ASKS, b('ALLOW_VIEW')] },
@@ -1484,6 +2167,11 @@ const CATALOG = Object.freeze([
   { id: 'multies-added', group: 'Multies', label: 'Phone added', show: 'multies', view: 'dialog-added', actions: [...PATH_B, b('OPEN_IN_MNET'), b('ADD_PHONE'), b('VPN_OK')] },
   { id: 'code-used', group: 'Multies', label: 'Code already used', show: B, view: 'code-invalid', actions: [...PATH_B, b('OPEN_IN_MNET'), b('ADD_PHONE'), b('VPN_OK'), b('SCAN', { code: 'c1' }), b('OPEN_IN_MNET')] },
   { id: 'phone-add-qr', group: 'Multies', label: 'Add a device from the phone', show: B, view: 'sheet-add-qr', options: { team: 'empty' }, actions: [...JOINED, b('ADD_DEVICE')] },
+  { id: 'multies-device', group: 'Multies', label: 'Who can use my phone', show: 'multies', view: 'dialog-device', actions: [...SHARED_SAM, m('OPEN_OWN', { id: B })] },
+  { id: 'multies-always', group: 'Multies', label: 'Always allow, stop only', show: 'multies', view: 'dialog-device', actions: [...ALWAYS_SAM, ...TURNED_ON, m('OPEN_OWN', { id: B })] },
+  { id: 'multies-share', group: 'Multies', label: 'Share from the computer', show: 'multies', view: 'dialog-share', actions: [...MY_PHONE, m('OPEN_OWN', { id: B }), m('SHARE_OPEN'), m('SHARE_PICK', { to: 'person:sam' })] },
+  { id: 'multies-iphone', group: 'Multies', label: 'An iPhone', show: 'multies', view: 'dialog-device', actions: [...JOINED, m('OPEN_OWN', { id: 'bidur-iphone' })] },
+  { id: 'multies-forbid', group: 'Multies', label: 'Turn Always allow off', show: 'multies', view: 'dialog-forbid', actions: [...LEFT_HOME, m('POLICY_ALWAYS')] },
 
   { id: 'state-offline', group: 'States', state: 'offline', label: 'No internet', show: B, view: 'home', actions: [...JOINED, world('GO_OFFLINE')] },
   { id: 'state-multies-down', group: 'States', state: 'multiesDown', label: "Multies can't be reached", show: B, view: 'multies-down', actions: [world('MULTIES_DOWN'), b('CONTINUE')] },
@@ -1650,6 +2338,10 @@ const ICONS = {
   people: '<circle cx="9" cy="8.5" r="3.25"/><path d="M3 19.25a6 6 0 0 1 12 0M15.75 5.4a3.25 3.25 0 0 1 0 6.2M17.75 14.25a6 6 0 0 1 3.25 5"/>',
   devices: '<rect x="2.75" y="5" width="13" height="9.5" rx="1.5"/><path d="M1.75 18h10.5"/><rect x="16.5" y="8.25" width="5" height="10.5" rx="1.25"/>',
   signal: '<path d="M5 18.5v-2.5M10 18.5v-5.5M15 18.5V10M20 18.5V6.5"/>',
+  fingerprint: '<path d="M5.2 15.5c.6-1.2.8-2.4.8-3.7a6 6 0 0 1 9.2-5.1M17.2 8.8c.5.9.8 1.9.8 3 0 2.3-.2 4.4-.8 6.4M9 18.9c.8-2 1.1-4.3 1.1-7a2 2 0 0 1 4 0c0 3-.4 5.7-1.3 8.2M7 4.7a8.8 8.8 0 0 1 10.2.1M3.3 12.8c0-2.1.5-3.9 1.5-5.3"/>',
+  face: '<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M9 9.25v1.25M15 9.25v1.25M12.25 9.5v3.25h-1M9 15.25a4.3 4.3 0 0 0 6 0"/>',
+  pause: '<circle cx="12" cy="12" r="8.75"/><path d="M10 9v6M14 9v6"/>',
+  clock: '<circle cx="12" cy="12" r="8.75"/><path d="M12 7.25V12l3.25 2"/>',
   wifi: '<path d="M2.5 9a14 14 0 0 1 19 0M5.75 12.5a9.25 9.25 0 0 1 12.5 0M9 16a4.5 4.5 0 0 1 6 0"/><path d="M12 19.5v.01"/>',
 };
 const ico = (name, cls = '') => `<svg class="ico${cls ? ' ' + cls : ''}" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${ICONS[name]}</svg>`;
@@ -1724,10 +2416,15 @@ function statusLine(w, id) {
   return { st, text: st === 'connected' ? COPY.connected(ws) : st === 'offline' ? `Offline · ${ws}` : st === 'off' ? `Off · ${ws}` : ws };
 }
 
+const LEVEL_SHORT = { see: 'See only', view: 'View only', control: 'Control' };
+function seenText(d) { return d.asleep ? 'Asleep' : COPY.states.deviceOffline.text(d.lastSeen || 'just now'); }
+
 function deviceRow(w, id, d) {
   const self = d.id === id;
   const on = online(w, d.id);
-  const sub = self ? (on ? 'This phone' : 'This phone · not connected') : on ? 'Online' : COPY.states.deviceOffline.text(d.lastSeen || 'just now');
+  const always = self && alwaysOf(w, id).length ? ` · ${d.paused ? 'Always allow paused' : d.sharing ? 'Always allow on' : 'Sharing stopped'}` : '';
+  const shared = !self && d.owner !== w.phones[id].owner ? ` · ${LEVEL_SHORT[access(w, id, d.id).level]}` : '';
+  const sub = self ? (on ? 'This phone' + always : 'This phone · not connected') : on ? 'Online' + shared : seenText(d);
   return `<button type="button" class="row dev-row${on ? '' : ' is-offline'}" data-key="row-${d.id}" data-action="OPEN_DEVICE"${argAttr({ id: d.id })} data-focus-id="dev-${d.id}">`
     + `<span class="row-icon">${ico(d.kind)}</span>`
     + `<span class="row-text"><span class="row-title">${esc(d.name)}</span><span class="row-sub">${on ? '<span class="dot"></span>' : ''}${esc(sub)}</span></span>`
@@ -1744,17 +2441,21 @@ function homeScreen(w, id) {
   if (st === 'offline') cards += `<div class="notice" data-key="n-offline">${ico('wifiOff')}<p>${esc(COPY.states.offline.text())}</p></div>`;
   if (st === 'off') cards += `<div class="notice" data-key="n-off">${ico('power')}<p>Mnet is off.</p>${btn('Turn on', 'TURN_ON', { kind: 'text', block: false })}</div>`;
   if (p.battery === 'shown') cards += `<div class="notice notice-warn" data-key="n-battery">${ico('battery')}<div class="notice-body"><p>${esc(COPY.states.battery.text())}</p>${btn(COPY.states.battery.button, 'BATTERY_OPEN', { kind: 'secondary', block: false })}</div>${iconBtn('close', 'BATTERY_DISMISS', 'Dismiss')}</div>`;
+  cards += guardCards(w, id) + noticeCards(w, id);
   const search = g.count > 8 ? `<label class="search" data-key="search">${ico('search')}<input type="search" data-search="${id}" placeholder="Search devices" aria-label="Search devices" autocomplete="off" value="${esc(ui.search[id])}"></label>` : '';
   const mine = g.mine.filter(match);
-  const teamGroups = g.team.map(t => ({ ...t, devices: t.devices.filter(match) })).filter(t => t.devices.length);
+  const sharedGroups = g.shared.map(t => ({ ...t, devices: t.devices.filter(match) })).filter(t => t.devices.length);
   let body = '';
   if (mine.length) body += `<h3 class="section">${esc(COPY.myDevices)}</h3><div class="card" data-key="mine">${mine.map(d => deviceRow(w, id, d)).join('')}</div>`;
-  if (!g.team.length && !query) {
-    body += `<h3 class="section">${esc(COPY.team)}</h3><div class="card empty-card" data-key="empty"><div class="empty-art" aria-hidden="true"><span class="ea ea-1">${ico('phone')}</span><span class="ea ea-2">${ico('plus')}</span><span class="ea ea-3">${ico('laptop')}</span></div><p>${esc(COPY.states.empty.text())}</p>${btn(COPY.states.empty.button, 'ADD_DEVICE', { kind: 'tonal', icon: 'qr', block: false })}</div>`;
-  } else if (teamGroups.length) {
-    body += `<h3 class="section">${esc(COPY.team)}</h3>` + teamGroups.map(t => `<section class="card person" data-key="p-${t.who}" aria-labelledby="${id}-p-${t.who}"><div class="person-head">${avatar(t.who, 'sm')}<h4 id="${id}-p-${t.who}">${esc(nameOf(t.who))}</h4><span class="count">${t.devices.length === 1 ? '1 device' : t.devices.length + ' devices'}</span></div>${t.devices.map(d => deviceRow(w, id, d)).join('')}</section>`).join('');
+  if (g.mine.length < 2 && !query) {
+    body += `<div class="card empty-card" data-key="empty"><div class="empty-art" aria-hidden="true"><span class="ea ea-1">${ico('phone')}</span><span class="ea ea-2">${ico('plus')}</span><span class="ea ea-3">${ico('laptop')}</span></div><p>${esc(COPY.states.empty.text())}</p>${btn(COPY.states.empty.button, 'ADD_DEVICE', { kind: 'tonal', icon: 'qr', block: false })}</div>`;
   }
-  if (query && !mine.length && !teamGroups.length) body += `<p class="no-match">No devices match “${esc(ui.search[id].trim())}”.</p>`;
+  if (!g.shared.length && !query) {
+    body += `<h3 class="section">${esc(COPY.shared)}</h3><div class="card none-shared" data-key="none-shared"><span class="row-icon">${ico('people')}</span><div><p>${esc(COPY.noneShared)}</p><p class="row-sub wrap">When someone shares a device, it appears here.</p></div></div>`;
+  } else if (sharedGroups.length) {
+    body += `<h3 class="section">${esc(COPY.shared)}</h3>` + sharedGroups.map(t => `<section class="card person" data-key="p-${t.who}" aria-labelledby="${id}-p-${t.who}"><div class="person-head">${avatar(t.who, 'sm')}<h4 id="${id}-p-${t.who}">${esc(nameOf(t.who))}</h4><span class="count">${t.devices.length === 1 ? '1 device' : t.devices.length + ' devices'}</span></div>${t.devices.map(d => deviceRow(w, id, d)).join('')}</section>`).join('');
+  }
+  if (query && !mine.length && !sharedGroups.length) body += `<p class="no-match">No devices match “${esc(ui.search[id].trim())}”.</p>`;
   return `<div class="screen home" data-key="home">`
     + `<header class="bar home-bar"><h2 class="status-h" tabindex="-1" data-heading><button type="button" class="status-btn" data-action="OPEN_WORKSPACES" data-focus-id="status" aria-label="${esc(text)}. Switch workspace"><span class="dot dot-${st}"></span><span class="status-text">${esc(text)}</span>${ico('chevronDown')}</button></h2>`
     + `<span class="bar-actions">${iconBtn('refresh', 'REFRESH', 'Refresh', { disabled: st !== 'connected' || p.refreshing, focus: 'refresh' })}${iconBtn('settings', 'SETTINGS', 'Settings', { focus: 'settings' })}</span></header>`
@@ -1767,7 +2468,7 @@ function detailsScreen(w, id) {
   const p = w.phones[id];
   const d = info(w, p.arg);
   const on = online(w, d.id);
-  const status = d.id === id ? 'This phone' : on ? 'Online' : COPY.states.deviceOffline.text(d.lastSeen || 'just now');
+  const status = d.id === id ? 'This phone' : on ? 'Online' : seenText(d);
   const rows = [['Owner', d.owner === p.owner ? `${nameOf(d.owner)} (you)` : nameOf(d.owner)], ['Type', d.platform], ['Status', status], ['Workspace', workspace(d.ws || p.ws).name]];
   const tech = [['Address', d.address], ['Name on the network', d.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')]];
   const kv = list => list.map(([k, v]) => `<div class="kv"><span>${esc(k)}</span><span>${esc(v)}</span></div>`).join('');
@@ -1784,7 +2485,7 @@ function settingsScreen(w, id) {
     + row({ icon: 'phone', title: COPY.settings.name, sub: esc(d ? d.name : p.suggested), action: 'RENAME_OPEN', focus: 'rename' })
     + row({ icon: 'people', title: COPY.settings.workspace, sub: esc(workspace(p.ws).name), action: 'OPEN_WORKSPACES', focus: 'ws' })
     + `</div><h3 class="section">Mnet</h3><div class="card">`
-    + row({ icon: 'power', title: 'Mnet', sub: p.on ? 'On. Reconnects by itself.' : "Off. Your team can't reach this phone.", action: 'TOGGLE_ON', sw: p.on, focus: 'toggle-on' })
+    + row({ icon: 'power', title: 'Mnet', sub: p.on ? 'On. Reconnects by itself.' : 'Off. Nobody can reach this phone.', action: 'TOGGLE_ON', sw: p.on, focus: 'toggle-on' })
     + row({ icon: 'bell', title: COPY.settings.notifications, sub: 'Screen requests and shares', action: 'TOGGLE_NOTIF', sw: p.notif === 'allowed', focus: 'toggle-notif' })
     + `</div><div class="card gap">`
     + row({ icon: 'sliders', title: COPY.settings.advanced, sub: 'Invite link, manual setup, technical details', action: 'ADVANCED', focus: 'advanced', wrap: true })
@@ -1847,7 +2548,7 @@ function addConfirmScreen(w, id) {
   const code = w.codes.find(c => c.id === p.arg);
   const ws = workspace(code ? code.ws : 'fintex');
   return `<div class="screen" data-key="add-confirm"><header class="bar">${iconBtn('close', 'CANCEL_ADD', 'Cancel')}</header>`
-    + `<div class="content" data-form><div class="confirm-hero">${wsTile(ws.id, 'lg')}${heading(COPY.pathB.confirm(ws.name))}<p class="lead">Your team in ${esc(ws.name)} will see this phone. Screens are only shared when you say yes.</p></div>`
+    + `<div class="content" data-form><div class="confirm-hero">${wsTile(ws.id, 'lg')}${heading(COPY.pathB.confirm(ws.name))}<p class="lead">Only you can use this phone until you share it with someone in ${esc(ws.name)}.</p></div>`
     + `<label class="field"><span>Device name</span><input name="deviceName" type="text" value="${esc(p.suggested)}" maxlength="40" autocomplete="off"></label>`
     + (p.vpn ? '' : `<p class="aside">${ico('shield')}<span>${esc(COPY.vpn.text)}</span></p>`)
     + `</div><footer class="dock">${btn('Add phone', 'ADD_PHONE', { collect: true })}</footer></div>`;
@@ -1856,43 +2557,216 @@ function addConfirmScreen(w, id) {
 function mockScreen(w, hostId, viewerId) {
   const d = info(w, hostId);
   if (d.kind === 'phone' || d.kind === 'tablet') {
-    return `<div class="mock-phone" data-color="${person(d.owner).color}"><div class="mock-status"><span>9:41</span><span class="mock-bars"></span></div>`
+    return `<div class="mock-phone" data-color="${person(d.owner).color}"><div class="mock-status"><span>${clockText(w.now).slice(0, -3)}</span><span class="mock-bars"></span></div>`
       + `<div class="mock-banner">${esc(COPY.host.viewing(nameOf(ownerOf(w, viewerId))))}</div>`
-      + `<div class="mock-clock">9:41</div><div class="mock-date">Tuesday 15 December</div>`
+      + `<div class="mock-clock">${clockText(w.now).slice(0, -3)}</div><div class="mock-date">${longDate(w.now)}</div>`
       + `<div class="mock-grid">${'<i></i>'.repeat(8)}</div><div class="mock-dock">${'<i></i>'.repeat(4)}</div></div>`;
   }
-  return `<div class="mock-desktop" data-color="${person(d.owner).color}"><div class="mock-window"><div class="mock-titlebar"><i></i><i></i><i></i></div>`
+  return `<div class="mock-desktop" data-color="${person(d.owner).color}"><div class="mock-banner">${esc(COPY.host.viewing(nameOf(ownerOf(w, viewerId))))}</div><div class="mock-window"><div class="mock-titlebar"><i></i><i></i><i></i></div>`
     + `<div class="mock-sheet">${'<span></span>'.repeat(24)}</div></div><div class="mock-taskbar"><i></i><i></i><i></i><i></i></div></div>`;
 }
 
 function viewingScreen(w, id, s) {
   const host = info(w, s.host);
-  const who = nameOf(host.owner);
+  // Your own device has nobody to name, so the question goes to the device.
+  const own = host.owner === w.phones[id].owner;
+  const who = own ? host.name : nameOf(host.owner);
   if (s.status !== 'live') {
     return `<div class="screen asking" data-key="asking-${s.id}"><div class="content center">`
-      + `<div class="pulse">${avatar(host.owner, 'xl')}</div>${heading(COPY.asking(who))}<p class="lead">${esc(host.name)}</p></div>`
+      + `<div class="pulse">${avatar(host.owner, 'xl')}</div>${heading(COPY.asking(who))}<p class="lead">${esc(own ? 'Someone there has to tap Allow.' : host.name)}</p></div>`
       + `<footer class="dock">${btn(COPY.viewer.cancel, 'CANCEL_ASK', { kind: 'secondary' })}</footer></div>`;
   }
   const slow = ui.opts.quality === 'slow';
-  const control = s.control === 'off' ? `<button type="button" class="vbtn" data-action="ASK_CONTROL">${esc(ownComputer(w, s) ? 'Take control' : COPY.viewer.control)}</button>`
+  const choice = controlChoice(w, s);
+  const control = s.control === 'off' ? `<button type="button" class="vbtn" data-action="ASK_CONTROL"${choice === 'no' ? ` disabled aria-describedby="${id}-why"` : ''}>${esc(choice === 'free' ? 'Take control' : COPY.viewer.control)}</button>`
     : s.control === 'asking' ? '<button type="button" class="vbtn" disabled>Asking…</button>'
     : `<button type="button" class="vbtn vbtn-on" data-action="RELEASE_CONTROL">Stop control</button>`;
   return `<div class="screen viewer" data-key="live-${s.id}">`
     + `<div class="vbar" role="toolbar" aria-label="Viewing controls"><button type="button" class="vbtn vbtn-end" data-action="END">${esc(COPY.viewer.end)}</button>`
     + `<div class="vtitle"><h2 class="vname" tabindex="-1" data-heading>${esc(host.name)}</h2><span class="quality ${slow ? 'is-slow' : ''}">${ico('signal')}${slow ? COPY.viewer.slow : COPY.viewer.good}</span></div>${control}</div>`
     + `<div class="remote${slow ? ' is-slow' : ''}${s.control === 'on' ? ' has-control' : ''}" role="img" aria-label="Sample picture of ${esc(host.name)}'s screen">${mockScreen(w, s.host, id)}</div>`
-    + (s.control === 'on' ? '<p class="vhint" role="status">You have control. Tap and type as if it were yours.</p>' : '')
+    + (s.control === 'on' ? '<p class="vhint" role="status">You have control. Tap and type as if it were yours.</p>' : choice === 'no' ? `<p class="vhint" id="${id}-why">${esc(s.by === 'host' ? `${who} is showing you this screen. You can only watch.` : `You can view this ${nounOf(host)}. To control it, ask ${who}.`)}</p>` : '')
     + `</div>`;
 }
 
-function resultScreen(w, id) {
-  const p = w.phones[id];
-  const s = w.sessions.find(x => x.id === p.result);
-  const who = nameOf(ownerOf(w, s.host));
+// Why a request did not go ahead, or why the picture went away.
+function endedText(w, s) {
+  const host = info(w, s.host), own = host.owner === (info(w, s.viewer).owner);
+  const who = own ? host.name : nameOf(host.owner), ws = workspace(host.ws || 'fintex').name;
+  const still = 'You can still ask.';
+  switch (s.reason) {
+    case 'time': return { title: 'Always allow has ended', text: `It was set to end at ${clockText(s.ended)}. ${still}` };
+    case 'workspace': return { title: 'Always allow was turned off', text: `${ws} no longer allows it. ${still}` };
+    case 'unshared': return { title: `${who} stopped sharing this with you`, text: host.name };
+    case 'left': return { title: `${who} left ${ws}`, text: `${who}'s devices are no longer shared with you.` };
+    case 'off': return { title: 'Always allow was turned off', text: `Someone turned it off for ${host.name}. ${still}` };
+  }
   const state = s.status === 'declined' ? COPY.states.declined : COPY.states.noAnswer;
+  return { title: state.text(who), text: own ? 'Someone there has to tap Allow.' : host.name, button: state.button };
+}
+
+function resultScreen(w, id) {
+  const s = w.sessions.find(x => x.id === w.phones[id].result);
+  const { title, text, button } = endedText(w, s);
+  const own = ownerOf(w, s.host) === w.phones[id].owner;
+  const mark = own ? `<span class="badge tone-neutral">${ico(info(w, s.host).kind)}</span>` : avatar(ownerOf(w, s.host), 'xl', ' is-quiet');
   return `<div class="screen problem" data-key="result-${s.id}"><header class="bar">${iconBtn('close', 'DISMISS_RESULT', 'Close')}</header>`
-    + `<div class="content center">${avatar(ownerOf(w, s.host), 'xl', ' is-quiet')}${heading(state.text(who), 'problem-title')}<p class="lead">${esc(info(w, s.host).name)}</p></div>`
-    + `<footer class="dock">${btn(state.button, 'ASK_AGAIN')}</footer></div>`;
+    + `<div class="content center">${mark}${heading(title, 'problem-title')}<p class="lead">${esc(text)}</p></div>`
+    + `<footer class="dock">${button || canView(w, id, s.host) ? btn(button || 'Ask to view', 'ASK_AGAIN', { disabled: !canView(w, id, s.host) }) : btn('Done', 'DISMISS_RESULT', { kind: 'secondary' })}</footer></div>`;
+}
+
+// ---------- phone: permissions ----------
+// Who can use a device, Always allow, history and the cards that report on them.
+
+const cap = t => t[0].toUpperCase() + t.slice(1);
+const nounOf = d => d.platform === 'iPhone' ? 'iPhone' : { phone: 'phone', tablet: 'tablet', laptop: 'laptop', desktop: 'PC' }[d.kind];
+const wsName = (w, d) => workspace(d.ws).name;
+
+function toName(w, to, ws) {
+  if (to === 'mine') return 'My devices';
+  if (to === 'everyone') return `Everyone in ${workspace(ws).name}`;
+  return toKind(to) === 'person' ? nameOf(toId(to)) : info(w, toId(to)).name;
+}
+function toMark(w, to, size = 'md') {
+  if (toKind(to) === 'person') return avatar(toId(to), size);
+  return `<span class="row-icon${size === 'lg' ? ' row-icon-lg' : ''}">${ico(to === 'mine' ? 'devices' : to === 'everyone' ? 'people' : info(w, toId(to)).kind)}</span>`;
+}
+// One sentence for a level, said about whoever it is given to.
+function levelLine(w, to, level, d) {
+  const it = `this ${nounOf(d)}`;
+  const who = to === 'mine' ? 'Your devices' : toName(w, to, d.ws);
+  if (level === 'see') return to === 'mine' ? `Your devices show ${it} in their list. They can't open it.` : toKind(to) === 'device' ? `${who} shows ${it} in its list. It can't open it.` : `${who} can see that ${it} is there. They can't open it.`;
+  return level === 'view' ? `${who} can watch ${it}'s screen.` : `${who} can watch, ${d.kind === 'phone' || d.kind === 'tablet' ? 'tap' : 'click'} and type on ${it}.`;
+}
+function grantSub(w, g, d) {
+  const level = COPY.levels[g.level];
+  if (g.level === 'see') return 'See only';
+  if (!g.always) return `${level} · ${COPY.askMe}`;
+  return `${level} · ${COPY.always}, ${d.paused ? 'paused' : endText(w.now, g.always.ends)}`;
+}
+function levelSeg(current, action, o = {}) {
+  return `<div class="seg levels" role="group" aria-label="What they can do">${(o.levels || ['see', 'view', 'control']).map(l => `<button type="button" class="seg-btn" data-action="${action}"${argAttr({ level: l, ...o.arg })} aria-pressed="${l === current}"${o.off && o.off(l) ? ' disabled' : ''}>${COPY.levels[l]}</button>`).join('')}</div>`;
+}
+function radioRow({ title, sub, on, action, arg, disabled, focus }) {
+  return `<button type="button" class="row radio-row" role="radio" aria-checked="${on}" data-action="${action}"${argAttr(arg)}${disabled ? ' disabled' : ''}${focus ? ` data-focus-id="${focus}"` : ''}><span class="radio" aria-hidden="true"></span><span class="row-text"><span class="row-title">${esc(title)}</span>${sub ? `<span class="row-sub wrap">${esc(sub)}</span>` : ''}</span></button>`;
+}
+function duration(min) {
+  if (min < 1) return 'less than a minute';
+  if (min < 60) return min === 1 ? '1 minute' : `${min} minutes`;
+  const h = Math.floor(min / 60), m = min % 60;
+  return `${h} h${m ? ` ${m} min` : ''}`;
+}
+
+function alertCard(key, { icon, mark, tone = '', title, text, close, buttons = '' }) {
+  return `<section class="alert${tone ? ' alert-' + tone : ''}" data-key="${key}">${mark || `<span class="alert-icon">${ico(icon)}</span>`}<div class="alert-text"><p class="alert-title">${esc(title)}</p><p>${esc(text)}</p></div>${close ? iconBtn('close', 'NOTICE_DISMISS', 'Dismiss', { arg: close }) : ''}${buttons ? `<div class="alert-acts">${buttons}</div>` : ''}</section>`;
+}
+
+// What needs doing on this phone before Always allow works again.
+function guardCards(w, id) {
+  const d = device(w, id);
+  if (!d || !alwaysOf(w, id).length) return '';
+  if (d.paused) {
+    return alertCard('g-paused', { icon: 'pause', tone: 'warn', title: 'Always allow is paused', text: 'Until you turn it back on, someone here has to tap Allow.', buttons: btn(COPY.turnBackOn, 'RESUME_ALWAYS', { kind: 'primary', block: false, disabled: !canWiden(w, id) }) });
+  }
+  if (needsSharingOn(d) && !d.sharing) {
+    return alertCard('g-sharing', { icon: 'cast', tone: 'warn', title: 'Screen sharing has stopped', text: 'This phone restarted. Always allow works again when you start sharing.', buttons: btn('Start sharing', 'START_SHARING', { kind: 'primary', block: false, disabled: !connected(w, id) }) });
+  }
+  return '';
+}
+
+function noticeCards(w, id) {
+  return noticesFor(w, id).map(n => {
+    const arg = { notice: n.id }, when = min => `${cap(dayText(w.now, min))} at ${clockText(min)}`;
+    if (n.type === 'used') {
+      const s = w.sessions.find(x => x.id === n.session), host = info(w, s.host);
+      const who = s.who === host.owner ? s.name : nameOf(s.who);
+      return alertCard('n-' + n.id, { mark: avatar(s.who), title: `${who} ${s.controlled ? 'controlled' : 'viewed'} ${s.host === id ? 'this phone' : host.name}`, text: `${when(s.at)}, for ${duration(s.ended - s.at)}. Nobody was there.`, close: arg, buttons: btn('See history', 'NOTICE_HISTORY', { kind: 'secondary', block: false, arg }) });
+    }
+    if (n.type === 'joined') {
+      const d = info(w, n.device);
+      return alertCard('n-' + n.id, { icon: d.kind, title: `${d.name} joined your account`, text: `${when(n.at)}. It can ask to use your devices. It can't open them by itself.`, buttons: btn(COPY.wasMe, 'NOTICE_DISMISS', { kind: 'secondary', arg }) + btn(COPY.notMe, 'NOTICE_NOT_ME', { kind: 'secondary', cls: 'is-danger', arg }) });
+    }
+    const ws = workspace(n.ws).name;
+    if (n.type === 'left') return alertCard('n-' + n.id, { mark: avatar(n.who, 'md', ' is-quiet'), title: `${nameOf(n.who)} left ${ws}`, text: `${nameOf(n.who)} can no longer use your devices.`, close: arg });
+    return alertCard('n-' + n.id, { icon: 'lock', title: `${ws} turned off Always allow`, text: 'Someone at the device now has to tap Allow each time.', close: arg });
+  }).join('');
+}
+
+// What this kind of device can do when nobody is there, in plain words.
+function unattendedText(d) {
+  if (!canBeUsed(d)) return "Apple doesn't let anyone open an iPhone's screen from another device. You can still use this iPhone to open your other devices.";
+  if (needsSharingOn(d)) return 'Android keeps screen sharing on for this. After a restart, start it again here. Some phones also stop it when they lock, and Mnet tells you.';
+  return `Works when the ${nounOf(d)} is locked. It has to be awake.`;
+}
+
+const adminOf = (w, ws, not) => Object.entries(w.roles[ws]).find(([who, role]) => role !== 'member' && who !== not);
+function forbiddenText(w, d) {
+  const role = w.roles[d.ws][d.owner];
+  const admin = adminOf(w, d.ws, d.owner);
+  return `${wsName(w, d)} doesn't allow this. ${role !== 'member' ? 'You can change it in Multies.' : `Ask ${admin ? nameOf(admin[0]) : 'an admin'}.`}`;
+}
+
+function alwaysSummary(w, d) {
+  const list = alwaysOf(w, d.id);
+  if (!alwaysAllowedIn(w, d.ws)) return forbiddenText(w, d);
+  if (!list.length) return 'Off. Someone here taps Allow each time.';
+  const names = list.map(g => toName(w, g.to, d.ws));
+  return `${d.paused ? 'Paused' : 'On'} for ${names.length > 2 ? `${names[0]} and ${names.length - 1} others` : names.join(' and ')}.`;
+}
+
+function devicePage(w, id) {
+  const d = info(w, w.phones[id].arg), self = d.id === id, noun = nounOf(d);
+  const list = grantsOf(w, d.id);
+  const more = (canBeUsed(d) ? row({ icon: 'clock', title: 'History', sub: 'Who used it, and when', action: 'HISTORY', focus: 'history' }) : '') + row({ icon: 'info', title: COPY.sheet.details, action: 'DETAILS', focus: 'details' });
+  const head = `<div class="screen" data-key="device-${d.id}">${appBar(id, d.name)}<div class="content">`;
+  if (!canBeUsed(d)) return `${head}${alertCard('no-iphone', { icon: 'phone', title: "An iPhone can't be opened", text: unattendedText(d) })}<div class="card gap">${more}</div></div></div>`;
+  const item = g => {
+    const inner = `${toMark(w, g.to)}<span class="row-text"><span class="row-title">${esc(toName(w, g.to, d.ws))}</span><span class="row-sub wrap">${esc(grantSub(w, g, d))}</span></span>`;
+    return self ? `<button type="button" class="row" data-key="gr-${g.to}" data-action="GRANT_OPEN"${argAttr({ to: g.to })} data-focus-id="gr-${g.to}">${inner}${ico('chevronRight', 'chev')}</button>` : `<div class="row" data-key="gr-${g.to}">${inner}</div>`;
+  };
+  const alone = !list.some(g => g.to === 'everyone' || toKind(g.to) === 'person');
+  const add = self ? `<button type="button" class="row row-add" data-key="gr-add" data-action="SHARE_ACCESS" data-focus-id="share-access"><span class="row-icon">${ico('plus')}</span><span class="row-text"><span class="row-title">${esc(COPY.shareWith)}</span></span></button>` : '';
+  const can = alwaysAllowedIn(w, d.ws) && !d.paused;
+  return head + (self ? guardCards(w, id) : '')
+    + `<h3 class="section">${esc(COPY.whoCan(self ? 'phone' : noun))}</h3><div class="card">${list.map(item).join('')}${add}</div>`
+    + (alone ? `<p class="footnote tight">Nobody else in ${esc(wsName(w, d))} can open ${self ? 'this phone' : 'it'}.</p>` : '')
+    + `<h3 class="section">When nobody is there</h3><div class="card">${row({ icon: 'lock', title: COPY.always, sub: esc(alwaysSummary(w, d)), wrap: true, ...(self && can ? { action: 'ALWAYS_OPEN', focus: 'always' } : {}) })}</div>`
+    + (self ? '' : `<p class="footnote tight">${esc(unattendedText(d))} To change any of this, use the ${noun}, or Multies on a computer.</p>`)
+    + `<div class="card gap">${more}</div></div></div>`;
+}
+
+function alwaysPage(w, id) {
+  const { to, level, until, date } = w.phones[id].arg;
+  const d = device(w, id), name = toName(w, to, d.ws);
+  const opt = (value, title, sub) => radioRow({ title, sub, on: until === value, action: 'UNTIL', arg: { until: value }, focus: 'until-' + value });
+  const ok = canWiden(w, id);
+  return `<div class="screen" data-key="always">${appBar(id, COPY.always)}<div class="content">`
+    + `<div class="always-hero">${toMark(w, to, 'lg')}<p><strong>${esc(name)}</strong> can ${level === 'control' ? 'view and control' : 'view'} this phone without asking, even when nobody is there.</p></div>`
+    + levelSeg(level, 'PICK_LEVEL', { levels: ['view', 'control'] })
+    + `<h3 class="section" id="${id}-until">Until</h3><div class="card" role="radiogroup" aria-labelledby="${id}-until">`
+    + opt('hour', '1 hour', cap(endText(w.now, endOf(w.now, 'hour')))) + opt('today', 'Today', cap(endText(w.now, endOf(w.now, 'today'))))
+    + opt('date', 'A date', until === 'date' ? cap(endText(w.now, endOf(w.now, 'date', date))) : '')
+    + (until === 'date' ? `<label class="field date-field"><span>Last day</span><input type="date" data-change="UNTIL_DATE" value="${esc(date)}" min="${isoDate(w.now)}" max="${isoDate(w.now + 365 * 1440)}"></label>` : '')
+    + opt('off', 'Until I turn it off', '')
+    + `</div><p class="aside">${ico('cast')}<span>${esc(unattendedText(d))}</span></p></div>`
+    + `<footer class="dock stack">${ok ? '' : offlineHint(w, id, 'This has to wait until you are connected.')}${btn('Turn on', 'TURN_ON', { icon: ui.opts.unlock === 'face' ? 'face' : 'fingerprint', disabled: !ok })}</footer></div>`;
+}
+
+const offlineHint = (w, id, text = 'You can take access away now. Giving more has to wait.') => `<p class="hint cut-off" role="status">${esc(connected(w, id) ? COPY.states.multiesDown.text() : "You're offline.")} ${esc(text)}</p>`;
+
+function historyPage(w, id) {
+  const d = info(w, w.phones[id].arg), list = historyOf(w, d.id);
+  const days = [...new Set(list.map(x => dayText(w.now, x.at)))];
+  const item = x => {
+    const own = x.who === d.owner, live = x.status === 'live';
+    const did = live ? (x.controlled ? 'Controlling now' : 'Viewing now') : `${x.controlled ? 'Controlled' : 'Viewed'} · ${duration(x.ended - x.at)}`;
+    return `<li class="row hist" data-key="h-${x.id}">${own ? toMark(w, 'device:' + x.viewer) : avatar(x.who)}<span class="row-text"><span class="row-title">${esc(own ? x.name : nameOf(x.who))}</span><span class="row-sub wrap">${esc(did)}</span>${x.always ? `<span class="flag">${ico('lock')}${esc(x.reason === 'host' ? 'Stopped from here' : COPY.nobody)}</span>` : ''}</span><span class="row-value">${clockText(x.at)}</span></li>`;
+  };
+  return `<div class="screen" data-key="history-${d.id}">${appBar(id, 'History')}<div class="content">`
+    + `<p class="lead small">Who used ${esc(d.id === id ? 'this phone' : d.name)}.</p>`
+    + (list.length ? days.map(day => `<h3 class="section">${esc(cap(day))}</h3><ul class="card hist-list">${list.filter(x => dayText(w.now, x.at) === day).map(item).join('')}</ul>`).join('')
+      : `<div class="card empty-card"><span class="ea">${ico('clock')}</span><p>Nobody has used it yet.</p></div>`)
+    + `</div></div>`;
 }
 
 function screenFor(w, id, v) {
@@ -1904,6 +2778,9 @@ function screenFor(w, id, v) {
     case 'vpn-refused': return problem('vpn-refused', { icon: 'shield', tone: 'warn', text: COPY.states.vpnRefused.text(), button: COPY.states.vpnRefused.button, action: 'ALLOW_VPN' });
     case 'home': return homeScreen(w, id);
     case 'details': return detailsScreen(w, id);
+    case 'device': return devicePage(w, id);
+    case 'always': return alwaysPage(w, id);
+    case 'history': return historyPage(w, id);
     case 'settings': return settingsScreen(w, id);
     case 'advanced': return advancedScreen(id);
     case 'manual': return manualScreen(id);
@@ -1937,15 +2814,26 @@ function deviceSheet(w, id, sh) {
   const self = d.id === id;
   const on = online(w, d.id);
   const hid = `${id}-dev-h`;
-  const owner = d.owner === p.owner ? 'You' : nameOf(d.owner);
-  const sub = self ? 'This phone' : `${owner} · ${on ? 'Online' : COPY.states.deviceOffline.text(d.lastSeen || 'just now')}`;
+  const own = d.owner === p.owner, noun = nounOf(d);
+  const who = own ? `the ${noun}` : nameOf(d.owner);
+  const sub = self ? 'This phone' : `${own ? 'You' : who} · ${on ? 'Online' : seenText(d)}`;
   const head = `<div class="sheet-head"><span class="row-icon row-icon-lg${on ? '' : ' is-offline'}">${ico(d.kind)}</span><div><h2 id="${hid}" class="sheet-title" tabindex="-1" data-autofocus>${esc(d.name)}</h2><p class="sheet-sub">${on && !self ? '<span class="dot"></span>' : ''}${esc(sub)}</p></div></div>`;
-  let view = '';
-  if (!self && on) {
-    const ok = connected(w, id);
-    view = btn(COPY.sheet.view, 'VIEW', { icon: 'eye', disabled: !ok || !!activeSession(w, id) }) + (ok ? '' : `<p class="hint">${esc(COPY.states.offline.text())}</p>`);
+  const a = access(w, id, d.id);
+  let view = '', hint = '';
+  if (d.asleep) hint = `It has to be awake. Someone there can wake it, or turn on Keep awake in Mnet on the ${noun}.`;
+  else if (own && !canBeUsed(d)) hint = "An iPhone's screen can't be opened from another device. Apple doesn't allow it.";
+  else if (!self && on) {
+    const may = rank(a.level) >= rank('view');
+    view = btn(COPY.sheet.view, 'VIEW', { icon: 'eye', disabled: !canView(w, id, d.id) });
+    if (!connected(w, id)) hint = COPY.states.offline.text();
+    else if (!may) hint = own ? 'Nobody can open this device right now. Change that on the device.' : `You can see this ${noun} is there. To view it, ask ${who}.`;
+    else if (a.always !== 'none') hint = "Opens without asking. You only confirm it's you.";
+    else if (a.blocked) hint = a.blocked === 'paused' ? 'Always allow is paused there, so someone has to tap Allow.' : 'Screen sharing stopped there, so someone has to tap Allow.';
+    else if (own) hint = `Someone at ${who} has to tap Allow. To skip that, turn on Always allow there.`;
+    else hint = `${who} taps Allow each time.${a.level === 'view' ? ` To control it too, ask ${who}.` : ''}`;
   }
-  const listRows = row({ icon: 'copy', title: COPY.sheet.copy, action: 'COPY_ADDRESS', chevron: false }) + row({ icon: 'info', title: COPY.sheet.details, action: 'DETAILS' });
+  if (hint) view += `<p class="hint">${esc(hint)}</p>`;
+  const listRows = (own ? row({ icon: 'people', title: COPY.whoCan(noun), action: 'WHO_CAN' }) : '') + row({ icon: 'copy', title: COPY.sheet.copy, action: 'COPY_ADDRESS', chevron: false }) + (own ? '' : row({ icon: 'info', title: COPY.sheet.details, action: 'DETAILS' }));
   return sheet('sheet-device-' + d.id, d.name, `${view}<div class="card flat">${listRows}</div>`, { phone: id, head });
 }
 
@@ -1959,9 +2847,78 @@ function workspacesSheet(w, id) {
 
 function shareSheet(w, id) {
   const p = w.phones[id];
-  const targets = w.devices.filter(d => d.ws === p.ws && d.owner !== p.owner && online(w, d.id) && !activeSession(w, d.id));
-  const rows = targets.map(d => `<button type="button" class="row" data-action="SHARE_WITH"${argAttr({ target: d.id })}>${avatar(d.owner, 'md')}<span class="row-text"><span class="row-title">${esc(nameOf(d.owner))}</span><span class="row-sub">${esc(d.name)}</span></span>${ico('chevronRight', 'chev')}</button>`).join('');
-  return sheet('sheet-share', COPY.share, `<p class="sheet-lead">Choose who can see your screen. They can't control it.</p>${rows ? `<div class="card flat">${rows}</div>` : '<p class="hint">Nobody on your team is online right now.</p>'}`, { phone: id });
+  const targets = w.devices.filter(d => d.owner !== p.owner && canOffer(w, d.id, id));
+  const rows = targets.map(d => `<button type="button" class="row" data-action="SHARE_WITH"${argAttr({ target: d.id })}>${avatar(d.owner, 'md')}<span class="row-text"><span class="row-title">${esc(nameOf(d.owner))}</span><span class="row-sub">${esc(visibleTo(w, id, d.id) ? d.name : 'On their device')}</span></span>${ico('chevronRight', 'chev')}</button>`).join('');
+  return sheet('sheet-share', COPY.share, `<p class="sheet-lead">Choose who can see your screen now. They can't control it, and it ends when you stop.</p>${rows ? `<div class="card flat">${rows}</div>` : '<p class="hint">Nobody you share with is online right now.</p>'}`, { phone: id });
+}
+
+// Share with someone, and choosing who Always allow is for. Always by name.
+function pickSheet(w, id, sh) {
+  const d = device(w, id), always = sh.mode === 'always';
+  const people = Object.keys(w.roles[d.ws]).filter(who => validTo(w, id, 'person:' + who)).map(who => 'person:' + who);
+  const own = homeGroups(w, id).mine.filter(x => x.id !== id).map(x => 'device:' + x.id);
+  const item = to => {
+    const g = grantFor(w, id, to);
+    const sub = g ? grantSub(w, g, d) : to === 'everyone' ? 'Everyone, and anyone who joins later' : '';
+    return `<button type="button" class="row" data-key="pk-${to}" data-action="PICK"${argAttr({ to })}>${toMark(w, to)}<span class="row-text"><span class="row-title">${esc(to === 'mine' ? 'All my devices' : toName(w, to, d.ws))}</span>${sub ? `<span class="row-sub wrap">${esc(sub)}</span>` : ''}</span>${ico('chevronRight', 'chev')}</button>`;
+  };
+  const group = (title, list) => list.length ? `<h3 class="section">${title}</h3><div class="card flat">${list.map(item).join('')}</div>` : '';
+  const peopleBlock = group('People', [...people, ...(always ? [] : ['everyone'])]);
+  const ownBlock = group('One of my devices', [...(always || grantFor(w, id, 'mine') ? [] : ['mine']), ...own]);
+  return sheet('sheet-pick', always ? COPY.always : COPY.shareWith, `<p class="sheet-lead">${always ? 'Who can open this phone when nobody is there? Choose one.' : 'Who can use this phone?'}</p>${always ? ownBlock + peopleBlock : peopleBlock + ownBlock}`, { phone: id });
+}
+
+function sharingHead(w, id, to, title, sub) {
+  return `<div class="sheet-head">${toMark(w, to, 'lg')}<div><h2 id="${id}-${sub.key}-h" class="sheet-title" tabindex="-1" data-autofocus>${esc(title)}</h2><p class="sheet-sub">${esc(sub.text)}</p></div></div>`;
+}
+
+function levelSheet(w, id, sh) {
+  const d = device(w, id), ok = canWiden(w, id);
+  const asks = sh.level === 'see' ? '' : ' You tap Allow each time.';
+  const own = toKind(sh.to) === 'device' && access(w, toId(sh.to), id).level === 'control' ? '<p class="hint">My devices can already do this. To skip tapping Allow, use Always allow.</p>' : '';
+  return sheet('sheet-level', '', `${levelSeg(sh.level, 'PICK_LEVEL')}<p class="level-line">${esc(levelLine(w, sh.to, sh.level, d) + asks)}</p>${own}${ok ? '' : offlineHint(w, id, 'Nothing has been shared yet. Try again when you are connected.')}${btn('Share', 'GRANT', { disabled: !ok })}`,
+    { phone: id, head: sharingHead(w, id, sh.to, `Share with ${sh.to === 'mine' ? 'all my devices' : toName(w, sh.to, d.ws)}`, { key: 'sheet-level', text: 'What can they do?' }) });
+}
+
+function grantSheet(w, id, sh) {
+  const d = device(w, id), g = grantFor(w, id, sh.to);
+  if (!g) return '';
+  const name = toName(w, sh.to, d.ws), ok = canWiden(w, id);
+  let why = '';
+  if (!namedTo(sh.to)) why = 'Only for one person or one device you choose by name.';
+  else if (!alwaysAllowedIn(w, d.ws)) why = forbiddenText(w, d);
+  else if (d.paused && !g.always) why = 'Paused on this phone. Turn it back on first.';
+  else if (!ok && !g.always) why = 'Has to wait until you are back online.';
+  const sub = g.always ? `${cap(d.paused ? 'paused' : endText(w.now, g.always.ends))}.${d.paused || !ok ? '' : ' Tap to change.'}` : why || 'Nobody needs to be there.';
+  const approval = g.level === 'see' ? '' : `<h3 class="section" id="${id}-appr">When ${sh.to === 'mine' ? 'they connect' : sh.to === 'everyone' ? 'someone connects' : `${esc(name)} connects`}</h3><div class="card flat" role="radiogroup" aria-labelledby="${id}-appr">`
+    + radioRow({ title: COPY.askMe, sub: 'Someone here taps Allow each time.', on: !g.always, action: 'SET_ASK', focus: 'ask-me' })
+    + radioRow({ title: COPY.always, sub, on: !!g.always, action: 'ALWAYS_FOR', disabled: !!why || (!!g.always && (d.paused || !ok)), focus: 'always-for' }) + '</div>';
+  return sheet('sheet-grant', '', `${levelSeg(g.level, 'SET_LEVEL', { off: l => !ok && rank(l) > rank(g.level) })}<p class="level-line">${esc(levelLine(w, sh.to, g.level, d))}</p>${ok ? '' : offlineHint(w, id)}${approval}${btn(sh.to === 'mine' ? 'Stop sharing with my devices' : `Stop sharing with ${sh.to === 'everyone' ? 'everyone' : name}`, 'REMOVE_GRANT', { kind: 'text', cls: 'is-danger' })}`,
+    { phone: id, head: sharingHead(w, id, sh.to, name, { key: 'sheet-grant', text: sh.to === 'mine' ? 'Every device you add to Mnet' : 'What they can do on this phone' }) });
+}
+
+function stoppedSheet(id, sh) {
+  return sheet('sheet-stopped', `${nameOf(sh.who)} was disconnected`, `<p class="sheet-lead">Always allow is now paused on this phone. Until you turn it back on, someone here has to tap Allow.</p><div class="pair">${btn(COPY.turnBackOn, 'RESUME_ALWAYS', { kind: 'secondary' })}${btn('Keep paused', 'CLOSE_SHEET')}</div>`, { phone: id });
+}
+
+function notMeSheet(w, id, sh) {
+  const d = info(w, sh.id), ok = connected(w, id);
+  return sheet('sheet-notme', `Remove ${d.name}?`, `<p class="sheet-lead">It leaves your account right away and can't ask to use your devices again. Then change your Multies password, in case someone else knows it.</p>${ok ? '' : '<p class="hint cut-off">You\'re offline. Connect to remove it.</p>'}<div class="pair">${btn('Cancel', 'CLOSE_SHEET', { kind: 'secondary' })}${btn('Remove', 'REMOVE_DEVICE', { kind: 'danger', disabled: !ok })}</div>`, { phone: id });
+}
+
+// The phone's own "is it you?" step. Drawn only: nothing is read or kept.
+function unlockDialog(w, id, kind) {
+  const { then, pin } = w.phones[id];
+  const name = then.to ? toName(w, then.to, w.phones[id].ws) : '';
+  const why = { connect: () => `To open ${info(w, then.host).name}`, always: () => `To turn on Always allow for ${name}`, resume: () => 'To turn Always allow back on', raise: () => `To let ${name} control this phone` }[then.type]();
+  const open = `<div class="layer system" data-key="system-${kind}"><div class="sys-scrim"></div><div class="sys-dialog sys-unlock" role="alertdialog" aria-modal="true" aria-labelledby="unlock-h" aria-describedby="unlock-d">`;
+  const btns = list => `<div class="sys-actions">${list.map(([label, action]) => `<button type="button" class="sys-btn" data-action="${action}">${label}</button>`).join('')}</div></div></div>`;
+  if (kind === 'pin') {
+    const keys = [1, 2, 3, 4, 5, 6, 7, 8, 9, null, 0].map(k => k === null ? '<span></span>' : `<button type="button" class="pin-key" data-action="PIN_KEY" data-key="k${k}">${k}</button>`).join('') + `<button type="button" class="pin-key" data-action="PIN_BACK" data-key="kb" aria-label="Delete">${ico('back')}</button>`;
+    return `${open}<h2 id="unlock-h" class="sys-title" tabindex="-1" data-autofocus>Enter your PIN</h2><p class="sys-body" id="unlock-d">${esc(why)}</p><p class="pin-dots" role="status" aria-label="${pin} of 4 entered">${[0, 1, 2, 3].map(i => `<i${i < pin ? ' class="on"' : ''}></i>`).join('')}</p><div class="pin-pad">${keys}</div><p class="review-hint">Prototype: any 4 numbers work.</p>${btns([['Cancel', 'UNLOCK_CANCEL']])}`;
+  }
+  const face = ui.opts.unlock === 'face';
+  return `${open}<h2 id="unlock-h" class="sys-title" tabindex="-1" data-autofocus>Confirm it's you</h2><p class="sys-body" id="unlock-d">${esc(why)}</p><button type="button" class="sensor" data-action="UNLOCK_OK" aria-label="${face ? 'Use your face' : 'Use your fingerprint'}">${ico(face ? 'face' : 'fingerprint')}</button><p class="sensor-text">${face ? 'Look at your phone' : 'Touch the fingerprint sensor'}</p><p class="review-hint">Prototype: tap the ${face ? 'face' : 'fingerprint'}.</p>${btns([['Cancel', 'UNLOCK_CANCEL'], ['Use PIN', 'USE_PIN']])}`;
 }
 
 function inviteSheet(id) {
@@ -1970,7 +2927,7 @@ function inviteSheet(id) {
 
 function renameSheet(w, id) {
   const d = device(w, id);
-  return sheet('sheet-rename', COPY.settings.name, `<div data-form><label class="field"><span>Name your team sees</span><input name="deviceName" type="text" value="${esc(d ? d.name : '')}" maxlength="40" autocomplete="off"></label><div class="pair">${btn('Cancel', 'CLOSE_SHEET', { kind: 'secondary' })}${btn('Save', 'RENAME', { collect: true })}</div></div>`, { phone: id });
+  return sheet('sheet-rename', COPY.settings.name, `<div data-form><label class="field"><span>Name people see</span><input name="deviceName" type="text" value="${esc(d ? d.name : '')}" maxlength="40" autocomplete="off"></label><div class="pair">${btn('Cancel', 'CLOSE_SHEET', { kind: 'secondary' })}${btn('Save', 'RENAME', { collect: true })}</div></div>`, { phone: id });
 }
 
 function signoutSheet(w, id) {
@@ -2048,6 +3005,11 @@ function layers(w, id, v) {
     if (sh.type === 'rename') add(renameSheet(w, id));
     if (sh.type === 'signout') add(signoutSheet(w, id));
     if (sh.type === 'add-qr') add(addQrSheet(w, id, sh));
+    if (sh.type === 'pick') add(pickSheet(w, id, sh));
+    if (sh.type === 'level') add(levelSheet(w, id, sh));
+    if (sh.type === 'grant') add(grantSheet(w, id, sh));
+    if (sh.type === 'stopped') add(stoppedSheet(id, sh));
+    if (sh.type === 'notme') add(notMeSheet(w, id, sh));
   }
   if (v.browser) add(browserLayer(w, id));
   const s = v.session;
@@ -2068,8 +3030,8 @@ function layers(w, id, v) {
       + `<div class="sheet-head">${avatar(viewer.owner, 'lg')}<div><h2 id="${id}-ctl-h" class="sheet-title" tabindex="-1" data-autofocus>${esc(who)} wants to control your screen</h2><p class="sheet-sub">${esc(who)} will be able to tap and type on this phone. You can stop at any time.</p></div></div>`
       + `<div class="pair">${btn(COPY.host.decline, 'DECLINE_CONTROL', { kind: 'secondary' })}${btn(COPY.host.allow, 'ALLOW_CONTROL')}</div></div></div>`);
   }
-  if (v.overlay === 'capture') {
-    add(systemDialog(`capture-${s.id}`, 'Start recording or casting with Mnet?',
+  if (v.overlay === 'capture' || v.system === 'capture') {
+    add(systemDialog(v.system ? 'system-capture' : `capture-${s.id}`, 'Start recording or casting with Mnet?',
       '<p class="sys-body">Mnet will have access to all of the information that is visible on your screen while casting. This includes passwords, payment details, photos and messages.</p>',
       [['Cancel', 'CAPTURE_CANCEL'], ['Start now', 'CAPTURE_START']]));
   }
@@ -2078,6 +3040,7 @@ function layers(w, id, v) {
       `<p class="sys-body">Mnet wants to set up a VPN connection that allows it to monitor network traffic. Only accept if you trust the source.</p><p class="sys-body"><span class="sys-key">${ico('key')}</span> appears at the top of your screen when VPN is active.</p>`,
       [['Cancel', 'VPN_CANCEL'], ['OK', 'VPN_OK']]));
   }
+  if (v.system === 'unlock' || v.system === 'pin') add(unlockDialog(w, id, v.system));
   if (v.system === 'notif') {
     add(systemDialog('system-notif', 'Allow Mnet to send you notifications?', '', [['Allow', 'NOTIF_ALLOW'], ["Don't allow", 'NOTIF_DENY']], { icon: 'bell', stack: true }));
   }
@@ -2093,6 +3056,9 @@ function toastText(w, id, key) {
     controlDeclined: `${other} kept control`, notNow: `${other} said not now`,
     noAnswerShare: COPY.states.noAnswer.text(other), stillDown: "Still can't reach Multies", browser: 'Opens in your browser',
     inviteInvalid: 'This invite link no longer works.',
+    shared: 'Shared', unshared: 'No longer shared', deviceRemoved: 'Removed from your account', controlEnded: 'You no longer have control',
+    alwaysOn: 'Always allow is on', alwaysOff: 'Always allow is still off', alwaysBack: 'Always allow is back on',
+    sharingOn: 'Screen sharing is on', sharingOff: 'Screen sharing is still off',
   }[key] || '';
 }
 
@@ -2129,16 +3095,63 @@ function renderStatusbar(id) {
   const vpnOn = connected(w, id);
   const v = phoneView(w, id);
   const dark = v.screen === 'viewing' && v.session && v.session.status === 'live';
-  return `<span class="sb-time">9:41</span><span class="sb-cam"></span><span class="sb-icons${dark ? ' on-dark' : ''}">${vpnOn ? ico('key', 'sb-key') : ''}${p.offline ? '' : ico('wifi')}<span class="sb-battery"><i></i></span></span>`;
+  return `<span class="sb-time">${clockText(w.now).slice(0, -3)}</span><span class="sb-cam"></span><span class="sb-icons${dark ? ' on-dark' : ''}">${vpnOn ? ico('key', 'sb-key') : ''}${p.offline ? '' : ico('wifi')}<span class="sb-battery"><i></i></span></span>`;
 }
 
 // ---------- Multies on a computer ----------
 
+// An admin sees a teammate's device as a name and its owner. Remove is all
+// they can do with it.
 function multiesRow(w, d) {
+  const own = d.owner === 'bidur';
   const on = online(w, d.id);
-  const status = on ? '<span class="dot"></span>Online' : esc(COPY.states.deviceOffline.text(d.lastSeen || 'just now'));
-  const remove = canRemove(w, d.id) ? `<button type="button" class="wbtn wbtn-quiet" data-action="REMOVE_ASK"${argAttr({ id: d.id })} data-focus-id="rm-${d.id}" aria-label="Remove ${esc(d.name)}">Remove</button>` : '<span class="mx-cell-empty"></span>';
-  return `<li class="mx-row${on ? '' : ' is-offline'}" data-key="mx-${d.id}"><span class="mx-icon">${ico(d.kind)}</span><span class="mx-name"><strong>${esc(d.name)}</strong><span>${esc(d.platform)}</span></span><span class="mx-status">${status}</span>${remove}</li>`;
+  const remove = canRemove(w, d.id) ? `<button type="button" class="wbtn wbtn-quiet is-remove" data-action="REMOVE_ASK"${argAttr({ id: d.id })} data-focus-id="rm-${d.id}" aria-label="Remove ${esc(d.name)}">Remove</button>` : '';
+  if (!own) {
+    const sub = isAdmin(w) ? `Owner: ${nameOf(d.owner)}` : `Shared with you: ${COPY.levels[sharedLevel(w, d)]}`;
+    return `<li class="mx-row is-team" data-key="mx-${d.id}"><span class="mx-icon">${ico(d.kind)}</span><span class="mx-name"><strong>${esc(d.name)}</strong><span>${esc(sub)}</span></span><span class="mx-acts">${remove}</span></li>`;
+  }
+  const others = grantsOf(w, d.id).filter(g => g.to === 'everyone' || toKind(g.to) === 'person').map(g => g.to === 'everyone' ? 'everyone' : nameOf(toId(g.to)));
+  const shared = !canBeUsed(d) ? 'Can open your devices' : others.length ? `Shared with ${others.join(', ')}` : 'Only you';
+  const status = `${on ? '<span class="dot"></span>Online' : esc(seenText(d))} · ${esc(shared)}`;
+  return `<li class="mx-row is-own${on ? '' : ' is-offline'}" data-key="mx-${d.id}"><span class="mx-icon">${ico(d.kind)}</span><span class="mx-name"><strong>${esc(d.name)}</strong><span class="mx-status">${status}</span></span>`
+    + `<span class="mx-acts"><button type="button" class="wbtn wbtn-quiet" data-action="OPEN_OWN"${argAttr({ id: d.id })} data-focus-id="own-${d.id}" aria-label="Manage ${esc(d.name)}">Manage</button>${remove}</span></li>`;
+}
+const sharedLevel = (w, d) => grantsOf(w, d.id).filter(g => g.to === 'everyone' || g.to === 'person:bidur').map(g => g.level).sort((x, y) => rank(y) - rank(x))[0] || 'see';
+
+// Your own device: rename it, see who can use it and change Ask me sharing.
+function mxDeviceBody(w, d) {
+  const dev = info(w, d.id), noun = nounOf(dev);
+  const rename = `<div class="mx-rename" data-form><label class="field"><span>Name</span><input name="deviceName" type="text" value="${esc(dev.name)}" maxlength="40" autocomplete="off"></label>${btn('Save name', 'RENAME_DEVICE', { kind: 'secondary', cls: 'wbtn', block: false, collect: true })}</div>${w.multies.dialog.renamed ? '<p class="mx-saved" role="status">Name saved.</p>' : ''}`;
+  if (!canBeUsed(dev)) return `${rename}<h3 class="mx-h3">${esc(COPY.whoCan(noun))}</h3><p class="mx-text">${esc(unattendedText(dev).replace('this iPhone', 'it'))}</p>`;
+  const item = g => {
+    const name = toName(w, g.to, dev.ws);
+    const always = g.always ? `<div class="mx-always">${ico('lock')}<span><strong>${esc(COPY.always)}, ${esc(dev.paused ? 'paused' : endText(w.now, g.always.ends))}.</strong> To give more, use the ${noun} itself.</span><button type="button" class="wbtn-stop" data-action="STOP_ALWAYS"${argAttr({ to: g.to })} aria-label="Stop Always allow for ${esc(name)}">Stop</button></div>` : '';
+    return `<li class="mx-grant" data-key="mg-${g.to}"><div class="mx-grant-top">${toMark(w, g.to)}<span class="mx-name"><strong>${esc(name)}</strong><span>${esc(g.level === 'see' ? "Can't open it" : g.always ? 'No need to ask' : 'Asks each time')}</span></span>${levelSeg(g.level, 'SET_LEVEL', { arg: { to: g.to }, off: l => !!g.always && rank(l) > rank(g.level) })}${iconBtn('trash', 'REMOVE_GRANT', `Stop sharing with ${name}`, { arg: { to: g.to } })}</div>${always}</li>`;
+  };
+  const list = grantsOf(w, d.id);
+  return rename + `<h3 class="mx-h3">${esc(COPY.whoCan(noun))}</h3>`
+    + (list.length ? `<ul class="mx-grants">${list.map(item).join('')}</ul>` : '<p class="mx-text">Nobody. It is shared with no one.</p>')
+    + btn(COPY.shareWith, 'SHARE_OPEN', { kind: 'secondary', icon: 'plus', cls: 'wbtn', block: false })
+    + `<p class="mx-why">${ico('lock')}<span><strong>${esc(COPY.always)}:</strong> ${alwaysAllowedIn(w, dev.ws) ? `${esc(COPY.atDevice)} Here you can only stop it.` : esc(forbiddenText(w, dev).replace('in Multies', 'in Workspace settings'))}</span></p>`;
+}
+
+function mxShareBody(w, d) {
+  const dev = info(w, d.id);
+  const people = Object.keys(w.roles[dev.ws]).filter(who => who !== dev.owner).map(who => 'person:' + who);
+  const own = w.devices.filter(x => x.ws === dev.ws && x.owner === dev.owner && x.id !== dev.id).map(x => 'device:' + x.id);
+  const list = [...people, 'everyone', 'mine', ...own].filter(to => !grantFor(w, d.id, to));
+  const item = to => `<button type="button" class="row radio-row" role="radio" aria-checked="${d.to === to}" data-key="sp-${to}" data-action="SHARE_PICK"${argAttr({ to })}><span class="radio" aria-hidden="true"></span>${toMark(w, to, 'sm')}<span class="row-text"><span class="row-title">${esc(to === 'mine' ? 'All my devices' : toName(w, to, dev.ws))}</span></span></button>`;
+  return `<div class="mx-pick" role="radiogroup" aria-label="Who">${list.map(item).join('')}</div>${levelSeg(d.level, 'PICK_LEVEL')}<p class="mx-text">${esc(d.to ? levelLine(w, d.to, d.level, dev) + (d.level === 'see' ? '' : ' Someone there taps Allow each time.') : 'Choose who, then what they can do.')}</p>`
+    + `<div class="mx-actions">${btn('Back', 'SHARE_BACK', { kind: 'secondary', cls: 'wbtn', block: false })}${btn('Share', 'SHARE_DONE', { cls: 'wbtn', block: false, disabled: !d.to })}</div>`;
+}
+
+// Workspace settings, for admins. Both only ever make things stricter.
+function mxSettings(w) {
+  const { always, fresh } = w.policy.fintex;
+  const choice = (value, label) => `<button type="button" class="seg-btn" data-action="POLICY_FRESH"${argAttr({ value })} aria-pressed="${fresh === value}">${label}</button>`;
+  return `<section class="mx-group" data-key="mx-settings" aria-labelledby="mx-set-h"><div class="mx-group-head">${ico('settings')}<h3 id="mx-set-h">Workspace settings</h3></div>`
+    + `<button type="button" class="row mx-set" role="switch" aria-checked="${always}" data-action="POLICY_ALWAYS" data-focus-id="policy-always"><span class="row-text"><span class="row-title">Allow 'Always allow' in this workspace</span><span class="row-sub wrap">${always ? 'Owners can let someone connect when nobody is there.' : 'Off. Someone at the device taps Allow each time.'}</span></span><span class="switch" aria-hidden="true"></span></button>`
+    + `<div class="row mx-set"><span class="row-text"><span class="row-title">New devices</span><span class="row-sub wrap">${fresh === 'see' ? "The team sees a new device in their list. They can't open it." : 'The team sees nothing until the owner shares it.'}</span></span><div class="seg" role="group" aria-label="New devices">${choice('none', 'Nothing')}${choice('see', 'See')}</div></div></section>`;
 }
 
 function multiesDialog(w) {
@@ -2164,6 +3177,11 @@ function multiesDialog(w) {
     const owner = dev.owner === 'bidur' ? 'You' : nameOf(dev.owner);
     return shell('mx-remove', `Remove ${dev.name}?`, `<p class="mx-text">It loses access to Fintex right away. ${esc(owner)} can add it again later.</p><div class="mx-actions">${btn('Cancel', 'CLOSE_DIALOG', { kind: 'secondary', cls: 'wbtn', block: false })}${btn('Remove', 'REMOVE_CONFIRM', { kind: 'danger', cls: 'wbtn', block: false })}</div>`);
   }
+  if (d.type === 'device') return shell('mx-device', info(w, d.id).name, mxDeviceBody(w, d));
+  if (d.type === 'share') return shell('mx-share', `Share ${info(w, d.id).name}`, mxShareBody(w, d));
+  if (d.type === 'forbid') {
+    return shell('mx-forbid', "Turn off 'Always allow' in Fintex?", `<p class="mx-text">It stops now on ${d.count === 1 ? '1 device' : d.count + ' devices'}, and anyone connected that way is disconnected. After this, someone at the device taps Allow each time.</p><p class="mx-text gap">If you allow it again later, each owner has to turn it on again at their device.</p><div class="mx-actions">${btn('Cancel', 'CLOSE_DIALOG', { kind: 'secondary', cls: 'wbtn', block: false })}${btn('Turn off', 'POLICY_FORBID', { kind: 'danger', cls: 'wbtn', block: false })}</div>`);
+  }
   return '';
 }
 
@@ -2179,10 +3197,13 @@ function renderMulties() {
   } else {
     const groups = multiesGroups(w);
     const role = w.roles.fintex.bidur;
-    const head = `<header class="mx-head"><div>${heading('Devices')}<p>Phones and computers in Fintex. Screens are shared only when their owner says yes.</p></div>${groups.length ? btn(COPY.pathB.add, 'OPEN_ADD', { icon: 'plus', cls: 'wbtn', block: false, focus: 'mx-add' }) : ''}</header>`;
+    const head = `<header class="mx-head"><div>${heading('Devices')}<p>Nobody can use a device until its owner shares it.</p></div>${groups.length ? btn(COPY.pathB.add, 'OPEN_ADD', { icon: 'plus', cls: 'wbtn', block: false, focus: 'mx-add' }) : ''}</header>`;
+    const group = g => `<section class="mx-group" data-key="g-${g.who}" aria-labelledby="mx-g-${g.who}"><div class="mx-group-head">${avatar(g.who, 'sm')}<h3 id="mx-g-${g.who}">${esc(nameOf(g.who))}</h3>${g.who === 'bidur' ? `<span class="pill">You${role === 'member' ? '' : ' · Admin'}</span>` : ''}</div><ul class="mx-rows">${g.devices.map(d => multiesRow(w, d)).join('')}</ul></section>`;
+    const mine = groups.filter(g => g.who === 'bidur'), team = groups.filter(g => g.who !== 'bidur');
+    const note = team.length && isAdmin(w) ? "<p class=\"mx-note\">Your team's devices. As an admin you can remove them. You can't open them or change who can.</p>" : '';
     const body = groups.length
-      ? groups.map(g => `<section class="mx-group" data-key="g-${g.who}" aria-labelledby="mx-g-${g.who}"><div class="mx-group-head">${avatar(g.who, 'sm')}<h3 id="mx-g-${g.who}">${esc(nameOf(g.who))}</h3>${g.who === 'bidur' ? `<span class="pill">You${role === 'member' ? '' : ' · Admin'}</span>` : ''}</div><ul class="mx-rows">${g.devices.map(d => multiesRow(w, d)).join('')}</ul></section>`).join('')
-      : `<div class="mx-empty-state"><div class="mx-art" aria-hidden="true"><span>${ico('phone')}</span><i></i><span>${ico('laptop')}</span></div><h3>Reach your devices from anywhere</h3><p>Add a phone or computer to Fintex. Your team sees each other's devices, and screens are shared only when their owner says yes.</p>${btn(COPY.pathB.add, 'OPEN_ADD', { icon: 'plus', cls: 'wbtn', block: false, focus: 'mx-add' })}</div>`;
+      ? mine.map(group).join('') + note + team.map(group).join('') + (isAdmin(w) ? mxSettings(w) : '')
+      : `<div class="mx-empty-state"><div class="mx-art" aria-hidden="true"><span>${ico('phone')}</span><i></i><span>${ico('laptop')}</span></div><h3>Reach your devices from anywhere</h3><p>Add a phone or computer to Fintex. Only you can use it, until you share it with someone.</p>${btn(COPY.pathB.add, 'OPEN_ADD', { icon: 'plus', cls: 'wbtn', block: false, focus: 'mx-add' })}</div>`;
     main = head + body;
   }
   const dialog = multiesDialog(w);
@@ -2196,17 +3217,32 @@ const EVENTS = [
   { id: 'net', label: w => w.phones[B].offline ? 'Back online' : 'Go offline', action: w => ({ on: 'world', type: w.phones[B].offline ? 'GO_ONLINE' : 'GO_OFFLINE' }) },
   { id: 'multies', label: w => w.multiesDown ? 'Multies is back' : "Multies can't be reached", action: w => ({ on: 'world', type: w.multiesDown ? 'MULTIES_UP' : 'MULTIES_DOWN' }) },
   { id: 'battery', label: () => 'Battery saver stops Mnet', action: () => ({ on: 'world', type: 'BATTERY_SAVER' }) },
-  { id: 'sam-asks', label: () => 'Sam asks to see this phone', action: () => ({ on: 'world', type: 'ASK', viewer: S, host: B }) },
+  { id: 'sam-asks', label: w => access(w, S, B).always !== 'none' ? 'Sam opens this phone' : access(w, S, B).level === 'none' ? 'Sam asks to see this phone (share it with Sam first)' : 'Sam asks to see this phone', action: () => ({ on: 'world', type: 'ASK', viewer: S, host: B }) },
+  { id: 'sam-ends', label: () => 'Sam stops viewing', action: () => ({ on: S, type: 'END' }) },
+  { id: 'pc-always', label: () => "At Bidur's PC: always allow this phone", action: () => ({ on: 'world', type: 'AT_DEVICE', id: 'bidur-pc', to: 'device:' + B }) },
+  { id: 'pc-sleep', label: w => (device(w, 'bidur-pc') || {}).asleep ? "Bidur's PC wakes up" : "Bidur's PC goes to sleep", action: w => ({ on: 'world', type: (device(w, 'bidur-pc') || {}).asleep ? 'WAKE' : 'SLEEP', id: 'bidur-pc' }) },
+  { id: 'restart', label: () => 'This phone restarts (with Always allow on)', action: () => ({ on: 'world', type: 'RESTART' }) },
+  { id: 'hour', label: () => 'An hour passes', action: () => ({ on: 'world', type: 'TIME', minutes: 60 }) },
+  { id: 'day', label: () => 'A day passes', action: () => ({ on: 'world', type: 'TIME', minutes: 1440 }) },
+  { id: 'joined', label: () => 'A new device joins your account', action: () => ({ on: 'world', type: 'NEW_DEVICE' }) },
+  { id: 'sam-leaves', label: () => 'Sam leaves Fintex', action: () => ({ on: 'world', type: 'MEMBER_REMOVED', person: 'sam', ws: 'fintex' }) },
   { id: 'access', label: () => 'Bidur loses access to Fintex', action: () => ({ on: 'world', type: 'MEMBER_REMOVED', person: 'bidur', ws: 'fintex' }) },
+];
+
+// The permission prototype in eight steps, for someone opening it cold.
+const START_HERE = [
+  ['who-can', '1. Who can use this phone'], ['share-who', '2. Share it with someone'], ['always-who', '3. Leave it at home: Always allow'], ['connect-sheet', '4. Open my PC from away'],
+  ['always-viewed', '5. Sam is in, nobody is here'], ['notice-used', '6. What I am told after'], ['notice-joined', '7. A device I may not know'], ['multies-devices', '8. Multies on a computer'],
 ];
 
 const SEGMENTS = [
   { key: 'shown', title: 'Show', narrowOnly: true, values: [[B, 'This phone'], [S, "Sam's phone"], ['multies', 'Multies']] },
   { key: 'theme', title: 'Appearance', values: [['light', 'Light'], ['dark', 'Dark']] },
   { key: 'workspaces', title: 'Workspaces', opt: true, values: [['one', 'One'], ['several', 'Several']] },
-  { key: 'team', title: 'Team', opt: true, values: [['usual', 'Usual'], ['empty', 'No devices'], ['large', '10 devices']] },
+  { key: 'team', title: 'Team', opt: true, values: [['usual', 'Usual'], ['unshared', 'Nothing shared'], ['empty', 'No devices'], ['large', '10 devices']] },
   { key: 'role', title: 'Bidur in Multies', opt: true, values: [['admin', 'Admin'], ['member', 'Member']] },
   { key: 'signedIn', title: 'Signed in to Multies on the phone', opt: true, values: [['yes', 'Yes'], ['no', 'No']] },
+  { key: 'unlock', title: "Confirm it's you with", opt: true, values: [['fingerprint', 'Fingerprint'], ['face', 'Face']] },
   { key: 'quality', title: 'Connection', opt: true, values: [['good', 'Good'], ['slow', 'Slow']] },
   { key: 'answer', title: 'Someone not on screen is asked', values: [['allow', 'They allow'], ['decline', 'They decline'], ['none', 'No answer']] },
 ];
@@ -2224,7 +3260,8 @@ function renderDrawer() {
   const events = `<section class="dsec"><h3>Things that happen</h3><div class="dlist">${EVENTS.map(e => { const a = e.action(w); const off = step(w, a) === w; return `<button type="button" class="dbtn" data-event="${e.id}"${off ? ' disabled' : ''}>${esc(e.label(w))}</button>`; }).join('')}</div></section>`;
   const groups = [...new Set(CATALOG.map(c => c.group))];
   const jumps = `<section class="dsec"><h3>Jump to a screen</h3>${groups.map(g => `<h4>${esc(g)}</h4><div class="dlist jumps">${CATALOG.filter(c => c.group === g).map(c => `<button type="button" class="dbtn" data-scene="${c.id}">${esc(c.label)}</button>`).join('')}</div>`).join('')}</section>`;
-  return segs + events + jumps + `<section class="dsec"><button type="button" class="dbtn dbtn-reset" data-reset>Start again</button></section>`;
+  const start = `<section class="dsec"><h3>Permissions: start here</h3><div class="dlist jumps">${START_HERE.map(([scene, label]) => `<button type="button" class="dbtn dbtn-start" data-scene="${scene}">${esc(label)}</button>`).join('')}</div></section>`;
+  return start + segs + events + jumps + `<section class="dsec"><button type="button" class="dbtn dbtn-reset" data-reset>Start again</button></section>`;
 }
 
 // ---------- DOM patching ----------
@@ -2299,7 +3336,7 @@ function signature(id) {
   if (id === 'multies') return viewKey(w, 'multies') + ':' + JSON.stringify(w.multies.dialog);
   const p = w.phones[id];
   const v = phoneView(w, id);
-  return [viewKey(w, id), v.screen, p.arg, v.session && v.session.status, v.session && v.session.control].join(':');
+  return [viewKey(w, id), v.screen, typeof p.arg === 'string' ? p.arg : '', v.session && v.session.status, v.session && v.session.control].join(':');
 }
 
 function render(ctx = {}) {
@@ -2351,7 +3388,7 @@ function recompute() {
 
 function autoCompanion(before, after, action) {
   const sv = phoneView(after, S);
-  const needsSam = sv.overlay || (sv.session && sv.session.status === 'live') || (sv.screen === 'viewing');
+  const needsSam = sv.overlay || sv.system === 'unlock' || (sv.session && sv.session.status === 'live') || (sv.screen === 'viewing');
   if (after.multies.dialog && after.multies.dialog !== before.multies.dialog) ui.companion = 'multies';
   else if (needsSam && !phoneView(before, S).overlay && JSON.stringify(sv) !== JSON.stringify(phoneView(before, S))) ui.companion = 'sam';
   if (action.type === 'SCAN' && NARROW.matches) ui.shown = action.on;
@@ -2407,7 +3444,14 @@ document.addEventListener('input', e => {
   if (e.target.getAttribute('aria-invalid') === 'true' && e.target.value.trim()) e.target.removeAttribute('aria-invalid');
 });
 
+// A date changes the model as soon as it is picked.
+document.addEventListener('change', e => {
+  const el = e.target.closest('[data-change]'), surface = el && el.closest('[data-surface]');
+  if (surface) dispatch({ on: surface.dataset.surface, type: el.dataset.change, value: el.value }, surface.dataset.surface);
+});
+
 const ESCAPES = {
+  'system-unlock': 'UNLOCK_CANCEL', 'system-pin': 'UNLOCK_CANCEL', 'system-capture': 'CAPTURE_CANCEL', device: 'BACK', always: 'BACK', history: 'BACK',
   'system-vpn': 'VPN_CANCEL', 'system-notif': 'NOTIF_DENY', capture: 'CAPTURE_CANCEL', 'browser-signin': 'CLOSE_BROWSER', 'browser-allow': 'CLOSE_BROWSER',
   details: 'BACK', settings: 'BACK', advanced: 'BACK', manual: 'BACK', technical: 'BACK', support: 'BACK', battery: 'BACK',
   'web-add': 'CLOSE_WEB', 'add-confirm': 'CANCEL_ADD', 'view-result': 'DISMISS_RESULT',
@@ -2500,6 +3544,8 @@ function schedule() {
   }
   for (const id of PHONES) {
     const p = w.phones[id];
+    // Sam's phone unlocks by itself when it is not on screen.
+    if (p.system === 'unlock' && id === S && !isShown(S)) later('unlock-sam', 900, () => dispatch({ on: S, type: 'UNLOCK_OK' }, null));
     if (p.refreshing) later(`refresh-${id}`, 900, () => dispatch({ on: id, type: 'REFRESH_DONE' }, null));
     if (p.toast) later(`toast-${id}-${p.toast}-${ui.log.length}`, 2800, () => dispatch({ on: id, type: 'TOAST_DONE' }, null));
   }
