@@ -220,9 +220,10 @@ public class DeviceActivity extends Activity implements SharingStore.Listener {
         AppUi.gap(content, 16);
     }
 
-    // What this kind of device can do when nobody is there, in plain words (prototype unattendedText).
+    // What this phone can do when nobody is there, in plain words (prototype unattendedText), for
+    // the Android version it runs, as measured when it locks (ScreenKeeper.whenLocked).
     static String unattendedText() {
-        return "Android keeps screen sharing on for this. After a restart, start it again here. Some phones also stop it when they lock, and Mnet tells you.";
+        return ScreenKeeper.whenLocked(android.os.Build.VERSION.SDK_INT);
     }
 
     private boolean notificationsOn() {

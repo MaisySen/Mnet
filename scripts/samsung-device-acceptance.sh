@@ -250,7 +250,7 @@ id() { printf 'resource-id="%s:id/%s"' "$PACKAGE" "$1"; }
 missing_controls() {
     missing=
     # The device list, and view_peer_button in it, exist only once connected.
-    # host_session_button (Share this screen) exists only once joined.
+    # host_session_button (Show my screen now) exists only once joined.
     for control in connect_button privacy_support_button; do
         find_node "$(id "$control")" || missing="$missing $control"
     done
@@ -337,9 +337,9 @@ if reached launch-home && grep -q '^PASS *launch-home ' "$RESULTS"; then
     find_node "$(id host_session_button)" && share_offered=1
     for _ in 1 2 3; do swipe down; refresh; done
     if [ "$share_offered" -eq 1 ]; then
-        record FAIL screen-home 'Share this screen is offered before this phone has joined a network; it was not tapped'
+        record FAIL screen-home 'Show my screen now is offered before this phone has joined a network; it was not tapped'
     elif [ -z "$missing" ] && capture 01-home; then
-        record PASS screen-home 'Join with an invite and Privacy are reachable, and Share this screen is not offered before joining (01-home)'
+        record PASS screen-home 'Join with an invite and Privacy are reachable, and Show my screen now is not offered before joining (01-home)'
     else
         record FAIL screen-home "not reachable or not captured:${missing:- screenshot}"
     fi
@@ -359,10 +359,10 @@ if reached launch-home && grep -q '^PASS *launch-home ' "$RESULTS"; then
     fi
     refresh && ours && shown 'resource-id="android:id/alertTitle"' && back
 
-    # The sharing page opens from Share this screen, which a phone that has
+    # The sharing page opens from Show my screen now, which a phone that has
     # not joined a network does not show. This run never joins, and takes no
     # screenshot once the operator has. Both steps are for a person to check.
-    record NOT-RUN screen-hosting 'Share this screen appears only after this phone has joined a network, and this run never joins; open the sharing page by hand after connecting'
+    record NOT-RUN screen-hosting 'Show my screen now appears only after this phone has joined a network, and this run never joins; open the sharing page by hand after connecting'
     record NOT-RUN hosting-start-without-network 'needs the sharing page; after joining, check by hand that starting to share while disconnected is explained by Mnet and not asked of Android'
 
     if [ "$settings_changes" -eq 1 ]; then
@@ -504,8 +504,8 @@ EOF
     else
         cat <<EOF
 
-On the phone, within $hosting_wait seconds: go back to Mnet's first page, tap Share
-this screen, tap Start hosting and allow Android's screen sharing request.
+On the phone, within $hosting_wait seconds: go back to Mnet's first page, tap Show
+my screen now, tap Start sharing and allow Android's screen sharing request.
 Leave it sharing until this step reports. Nothing is captured.
 EOF
         if await_foreground HostSessionService "$hosting_wait"; then

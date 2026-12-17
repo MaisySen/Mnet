@@ -13,8 +13,9 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class) @Config(manifest=Config.NONE,sdk={24,25,26,33})
 public class HostingActivityTest {
  private ActivityController<HostingActivity> controller;private HostingActivity activity;
- @Before public void create(){controller=Robolectric.buildActivity(HostingActivity.class).create().start().resume();activity=controller.get();}
- @After public void destroy(){controller.pause().stop().destroy();}
+ // Mnet Accessibility starts switched off in Android's settings, as on a new phone.
+ @Before public void create(){MnetAccessibilityService.on=false;controller=Robolectric.buildActivity(HostingActivity.class).create().start().resume();activity=controller.get();}
+ @After public void destroy(){controller.pause().stop().destroy();MnetAccessibilityService.on=true;}
  private Button accessButton(android.view.View view){if(view instanceof Button && ((Button)view).getText().toString().equals("Open accessibility settings"))return (Button)view;if(view instanceof android.view.ViewGroup){android.view.ViewGroup group=(android.view.ViewGroup)view;for(int i=0;i<group.getChildCount();i++){Button found=accessButton(group.getChildAt(i));if(found!=null)return found;}}return null;}
  // Every fact the Accessibility disclosure must give, in short paragraphs, with room above its answers.
  static final String[] DISCLOSURE_FACTS={"Mnet uses Android Accessibility","a viewer you approve","tap and scroll on this phone","while you share your screen",
@@ -352,6 +353,51 @@ public class HostingActivityTest {
    assertNull(Shadows.shadowOf(activity).getNextStartedService());
   }finally{Shadows.shadowOf(RuntimeEnvironment.getApplication()).checkActivities(false);MnetVpnService.node=null;}
  }
+ // The page's word is sharing (the owner's decision, 18 December 2026), also in what the session log tells the person.
+ @Test public void theStartButtonSaysStartSharingAndNothingOnThePageSaysHosting()throws Exception{
+  Button start=(Button)activity.findViewById(R.id.start_hosting_button);
+  assertEquals("Start sharing",start.getText().toString());
+  String page=Pages.shownText(activity);
+  assertFalse(page,page.toLowerCase(java.util.Locale.ROOT).contains("hosting"));
+  // Android gave consent while Mnet was not connected: the session activity says what to do next.
+  MnetVpnService.node=null;
+  org.robolectric.android.controller.ServiceController<HostSessionService> service=Robolectric.buildService(HostSessionService.class,new Intent().putExtra("resultCode",android.app.Activity.RESULT_OK)).create();
+  try{
+   service.startCommand(0,1);
+   assertTrue(HostSessionService.sessionLog(),HostSessionService.sessionLog().contains("Connect Mnet to your network, then start sharing again."));
+   assertFalse(HostSessionService.sessionLog(),HostSessionService.sessionLog().toLowerCase(java.util.Locale.ROOT).contains("hosting"));
+  }finally{service.destroy();}
+ }
+ // The card says what Android's Accessibility setting is now, and follows it when the person comes back from Settings.
+ @Test public void theControlCardSaysMnetAccessibilityIsOnWhenItIsSwitchedOn(){
+  String off=Pages.shownText(activity);
+  assertTrue(off,off.contains("Android also needs Mnet Accessibility turned on"));
+  assertFalse(off,off.contains("Mnet Accessibility is on"));
+  assertNotNull(accessButton(activity.findViewById(android.R.id.content)));
+  // Switched on in Android's settings (MnetAccessibilityService.switchedOn), then back to the page.
+  MnetAccessibilityService.on=true;
+  {
+   controller.pause().resume();
+   String on=Pages.shownText(activity);
+   assertTrue(on,on.contains("Mnet Accessibility is on"));
+   assertFalse("the page asks for a setting that is already on: "+on,on.contains("needs Mnet Accessibility turned on"));
+   assertNull("it offers to turn on what is on",accessButton(activity.findViewById(android.R.id.content)));
+   // Its button opens Android's settings, where it is turned off: there is nothing to agree to first.
+   Button open=null;for(Button b:buttons(activity.findViewById(android.R.id.content)))if("Accessibility settings".contentEquals(b.getText()))open=b;
+   assertNotNull(on,open);assertTrue(Pages.visible(open));
+   open.performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   Intent intent=Shadows.shadowOf(activity).getNextStartedActivity();
+   assertNotNull(intent);assertEquals(Settings.ACTION_ACCESSIBILITY_SETTINGS,intent.getAction());
+   AlertDialog shown=ShadowAlertDialog.getLatestAlertDialog();assertTrue("a disclosure opened",shown==null||!shown.isShowing());
+   // Switched off there, then back to the page.
+   MnetAccessibilityService.on=false;
+   controller.pause().resume();
+   String again=Pages.shownText(activity);
+   assertTrue(again,again.contains("Android also needs Mnet Accessibility turned on"));
+   assertNotNull(accessButton(activity.findViewById(android.R.id.content)));
+  }
+ }
+ private static java.util.List<Button> buttons(android.view.View view){java.util.List<Button> all=new java.util.ArrayList<>();if(view instanceof Button)all.add((Button)view);if(view instanceof android.view.ViewGroup){android.view.ViewGroup g=(android.view.ViewGroup)view;for(int i=0;i<g.getChildCount();i++)all.addAll(buttons(g.getChildAt(i)));}return all;}
  @Test public void missingAccessibilitySettingsPageIsExplained(){
   AlertDialog dialog=disclosure();Shadows.shadowOf(RuntimeEnvironment.getApplication()).checkActivities(true);
   try{

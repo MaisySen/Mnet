@@ -115,7 +115,32 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         if(!engineHandler.post(work))new Thread(work,"session-engine-late").start();
     }
 
-    @Override public void onCreate(){super.onCreate();currentHost=this;}
+    @Override public void onCreate(){super.onCreate();currentHost=this;screen=new ScreenKeeper(screenLock(this),mainTimer());}
+
+    // The screen, for a viewer who may be alone with this phone (ScreenKeeper).
+    // Dim is enough: what is shared does not depend on the brightness. The wake
+    // flag turns a sleeping screen on; Android lets go of it when the hold's
+    // time is up and when this process ends.
+    @SuppressWarnings("deprecation")
+    static final int SCREEN_LOCK_FLAGS = android.os.PowerManager.SCREEN_DIM_WAKE_LOCK | android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP;
+    private ScreenKeeper screen;
+    private static ScreenKeeper.Lock screenLock(Context context) {
+        android.os.PowerManager power = context.getSystemService(android.os.PowerManager.class);
+        android.os.PowerManager.WakeLock lock = power == null ? null : power.newWakeLock(SCREEN_LOCK_FLAGS, "mnet:viewer");
+        if (lock != null) lock.setReferenceCounted(false);
+        return new ScreenKeeper.Lock() {
+            @Override public void hold(long ms) { if (lock != null) lock.acquire(ms); }
+            @Override public void release() { if (lock != null && lock.isHeld()) lock.release(); }
+            @Override public boolean screenOn() { return power == null || power.isInteractive(); }
+        };
+    }
+    private static ScreenKeeper.Timer mainTimer() {
+        Handler main = new Handler(Looper.getMainLooper());
+        return new ScreenKeeper.Timer() {
+            @Override public void after(long ms, Runnable r) { main.postDelayed(r, ms); }
+            @Override public void cancel(Runnable r) { main.removeCallbacks(r); }
+        };
+    }
     public static String controlSession(){HostSessionService host=currentHost;return host==null?null:host.control.current();}
 
     interface DecisionCallback{void onDecision(SessionControl.Decision decision);}
@@ -285,10 +310,26 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                     .setSmallIcon(R.drawable.mnet_notification)
                     .setAutoCancel(true)
                     .setContentIntent(openHostingPage());
+            lockScreenNotice(builder, "Viewing request");
             // If this process dies, Android still clears it when the wait is over.
             if (Build.VERSION.SDK_INT >= 26) builder.setTimeoutAfter(consentWaitMillis);
             getSystemService(android.app.NotificationManager.class).notify(REQUEST_NOTIF_ID, builder.build());
         }
+    }
+
+    // A question for the person here is noticed with the screen off: the
+    // channel sounds, and a dark screen comes on for a moment when the question
+    // arrives (ScreenKeeper.nudge), not again when it is only shown again. On a locked
+    // screen it says who is asking only if the person's own lock screen setting
+    // shows notification details. It is answered only in Mnet, after unlocking:
+    // nothing is ever shown over the lock screen that could answer it.
+    private void lockScreenNotice(Notification.Builder builder, String title) {
+        builder.setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setPublicVersion(VpnPlatform.notification(this, REQUEST_CHANNEL, "Viewing requests", true)
+                        .setContentTitle(title)
+                        .setContentText("Unlock this phone and open Mnet to answer.")
+                        .setSmallIcon(R.drawable.mnet_notification)
+                        .build());
     }
 
     private void clearRequestNotification() {
@@ -344,7 +385,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         if (current == null) {
             // HostingActivity uses startForegroundService(). Android 8+ kills the
             // whole app when that request is stopped before startForeground().
-            refuseStart(stopping ? null : "Not connected. Connect Mnet to your network, then start hosting again.");
+            refuseStart(stopping ? null : "Not connected. Connect Mnet to your network, then start sharing again.");
             return START_NOT_STICKY;
         }
         node = current;
@@ -379,7 +420,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                     // and tells this service so (onUnattended). Everyone else is asked.
                     current.startSharing(this, this, this);
                 } catch (Exception e) {
-                    log("session host failed; start hosting again");
+                    log("sharing could not start; start sharing again");
                     new Handler(Looper.getMainLooper()).post(() -> {
                         stopHosting();
                         stopSelf();
@@ -399,7 +440,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                 log("ready on your network; waiting for a viewer");
             });
         } catch (Exception failure) {
-            log("screen capture setup failed; start hosting again to grant consent");
+            log("screen capture setup failed; start sharing again to grant consent");
             stopHosting();
             stopSelf();
         }
@@ -511,6 +552,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             clearWireControl();
             MnetAccessibilityService.setHosting(false);
             controlAsked = false;
+            screen.letGo();
         }
         engine(() -> engine.endActiveSession(true));
         log("you stopped the session; Always allow is paused until you turn it back on");
@@ -540,6 +582,8 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             unattended = true;
             unattendedLevel = level;
             awayUntil = 0;
+            // Nobody may be at the phone: its screen comes on and stays on while they view.
+            screen.keep();
         }
         log(who + " opened this phone without asking (Always allow)");
         announceUnattended(who);
@@ -574,6 +618,8 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
 
     @Override
     public void onViewerAway(String json) {
+        // Whatever else the report says, nobody is looking: the screen may sleep.
+        screen.letGo();
         long until;
         String who;
         try {
@@ -599,6 +645,8 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             if (!running || viewing == null) return;
             awayUntil = 0;
             if (control.allowed() && MnetAccessibilityService.instance() != null && !inputGeometryInvalid) MnetAccessibilityService.setHosting(true);
+            // The person here may have left meanwhile: the screen comes on and stays on while they view.
+            screen.keep();
         }
         log(viewing + " came back");
         setViewing(viewing);
@@ -608,6 +656,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     public void onViewerGone(String json) {
         synchronized (hostLifecycle) {
             awayUntil = 0;
+            screen.letGo();
         }
         log("the viewer did not come back");
         publishHostingState();
@@ -658,6 +707,10 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         // draw into, and no image ever arrives (a viewer waits with no picture).
         pictures = new Pictures(captureHandler);
         reader.setOnImageAvailableListener(pictures, captureHandler);
+        android.content.IntentFilter off = new android.content.IntentFilter(Intent.ACTION_SCREEN_OFF);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenOff, off, null, null, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(screenOff, off);
+        screenOffHeard = true;
         display = projection.createVirtualDisplay("mnet-session", frameW, frameH,
                 dm.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 reader.getSurface(), null, captureHandler);
@@ -714,12 +767,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                 Image.Plane plane = held.getPlanes()[0];
                 byte[] encoded = CaptureEncoder.jpeg(plane.getBuffer(), held.getWidth(), held.getHeight(),
                         plane.getPixelStride(), plane.getRowStride());
-                synchronized (hostLifecycle) {
-                    if (running) {
-                        latestJpeg = encoded;
-                        latestSeq++;
-                    }
-                }
+                publish(encoded);
             } catch (Exception ignored) {
                 captureEncodingFailed = true;
             } finally {
@@ -738,6 +786,79 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             release();
         }
     }
+
+    // Android 13 to 15 keep sharing while the screen is off, and what they send
+    // then is black (measured December 2026). A viewer is told so instead, and
+    // sees the screen again with its first picture once it is on.
+    static final String[] DARK_WORDS = {"This phone's screen is off", "You'll see it here again when the screen comes on."};
+    private final Object darkLock = new Object();
+    private byte[] darkPicture;
+    private int darkW, darkH;
+
+    // The picture for the viewer: the screen's, or while it is off, the notice.
+    // A frame of null only sends the notice, when the screen went off with nothing new on it.
+    private void publish(byte[] frame) {
+        android.os.PowerManager power = getSystemService(android.os.PowerManager.class);
+        boolean dark = power != null && !power.isInteractive();
+        byte[] picture = dark ? darkPicture() : frame;
+        if (picture == null) return;
+        synchronized (hostLifecycle) {
+            if (!running || (dark && latestJpeg == picture)) return;
+            latestJpeg = picture;
+            latestSeq++;
+        }
+    }
+
+    private byte[] darkPicture() {
+        synchronized (darkLock) {
+            int w = frameW, h = frameH;
+            if (w <= 0 || h <= 0) return null;
+            if (darkPicture != null && darkW == w && darkH == h) return darkPicture;
+            android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
+            try {
+                android.graphics.Canvas c = new android.graphics.Canvas(b);
+                c.drawColor(0xFF15171A);
+                android.text.TextPaint title = new android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+                title.setColor(0xFFFFFFFF);
+                title.setTextSize(w / 15f);
+                title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                android.text.TextPaint text = new android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+                text.setColor(0xFFC4C8CF);
+                text.setTextSize(w / 22f);
+                int width = Math.round(w * 0.8f);
+                android.text.StaticLayout one = darkLines(DARK_WORDS[0], title, width), two = darkLines(DARK_WORDS[1], text, width);
+                float gap = w / 28f;
+                c.translate((w - width) / 2f, (h - one.getHeight() - gap - two.getHeight()) / 2f);
+                one.draw(c);
+                c.translate(0, one.getHeight() + gap);
+                two.draw(c);
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                if (!b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, out)) return null;
+                darkPicture = out.toByteArray();
+                darkW = w;
+                darkH = h;
+                return darkPicture;
+            } catch (RuntimeException unavailable) {
+                return null;
+            } finally {
+                b.recycle();
+            }
+        }
+    }
+
+    private static android.text.StaticLayout darkLines(String words, android.text.TextPaint paint, int width) {
+        return android.text.StaticLayout.Builder.obtain(words, 0, words.length(), paint, width)
+                .setAlignment(android.text.Layout.Alignment.ALIGN_CENTER).build();
+    }
+
+    // The screen going off may bring no new picture at all: the notice is sent then too.
+    private final android.content.BroadcastReceiver screenOff = new android.content.BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            Handler capture = captureHandler;
+            if (capture != null) capture.post(() -> publish(null));
+        }
+    };
+    private boolean screenOffHeard;
 
     // HostCallbacks
 
@@ -799,7 +920,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                         || wm.getDefaultDisplay().getRotation() != captureRotation) {
                     inputGeometryInvalid = true;
                     controlUnavailable();
-                    log("display changed; restart hosting to enable remote control");
+                    log("display changed; stop and start sharing again to use remote control");
                     return;
                 }
                 float scale = (float) dm.widthPixels / frameW;
@@ -833,6 +954,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         lastAsk = new String[]{peerNodeName, request.id};
         // The broadcast below only reaches the hosting page while it is in front.
         if (!pageInFront) notifyPendingRequest();
+        screen.nudge();
         Intent ask = new Intent(ACTION_ASK).putExtra(EXTRA_PEER, peerNodeName)
                 .putExtra(EXTRA_REQUEST, request.id);
         ask.setPackage(getPackageName());
@@ -888,6 +1010,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         if(controlAsked){
             sendBroadcast(new Intent(ACTION_CONTROL_ASK).setPackage(getPackageName()));
             if(!pageInFront)notifyControlRequest();
+            screen.nudge();
         }else clearControlNotification();
         publishHostingState();
     }
@@ -941,6 +1064,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                     .setSmallIcon(R.drawable.mnet_notification)
                     .setAutoCancel(true)
                     .setContentIntent(openHostingPage());
+            lockScreenNotice(builder,"Control request");
             getSystemService(android.app.NotificationManager.class).notify(CONTROL_NOTIF_ID,builder.build());
         }
     }
@@ -969,7 +1093,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
 
     @Override
     public void onSessionEnd() {
-        synchronized(hostLifecycle){control.end();clearWireControl();MnetAccessibilityService.setHosting(false);controlAsked=false;unattended=false;unattendedLevel="none";awayUntil=0;}
+        synchronized(hostLifecycle){control.end();clearWireControl();MnetAccessibilityService.setHosting(false);controlAsked=false;unattended=false;unattendedLevel="none";awayUntil=0;screen.letGo();}
         clearControlNotification();
         clearAnnouncement();
         setViewing(null);
@@ -1027,6 +1151,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     @Override
     public void onDestroy() {
         stopHosting();
+        screen.letGo();
         if(currentHost==this)currentHost=null;
         super.onDestroy();
     }
@@ -1048,6 +1173,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             stopping = true;
             unattended = false;
             awayUntil = 0;
+            screen.letGo();
             if (hostStarted) { stoppingNode = node; hostStarted = false; }
         }
         clearAnnouncement();
@@ -1056,6 +1182,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             Node engine = stoppingNode;
             engine(() -> { try { engine.stopSessionHost(); } catch (Exception ignored) { } });
         }
+        if (screenOffHeard) { screenOffHeard = false; try { unregisterReceiver(screenOff); } catch (IllegalArgumentException gone) { } }
         if (display != null) { display.release(); display = null; }
         // The reader is closed on the capture thread, after any image that
         // thread is still encoding: closed from here, it could free that
