@@ -67,8 +67,11 @@ jobs:
 
       - name: Use the newest Xcode on this Mac
         run: |
+          # The newest Xcode here, release candidates included (Apple accepts
+          # uploads built with them), betas never.
           newest=$(ls -d /Applications/Xcode_[0-9]*.app | grep -v -i beta | sort -V | tail -1)
           sudo xcode-select -s "$newest/Contents/Developer"
+          echo "Xcode chosen: $(readlink "$newest" || echo "$newest")"
           xcodebuild -version
           sdk=$(xcrun --sdk iphoneos --show-sdk-version)
           echo "iOS SDK $sdk"
