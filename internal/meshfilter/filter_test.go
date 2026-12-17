@@ -248,12 +248,82 @@ func TestLosingAccessDropsTheNextPacket(t *testing.T) {
 	send(t, f, m, tcp(self, friend, 5909, 40000, flagSYN|flagACK))
 	send(t, f, m, tcp(self, friend, 5909, 40000, flagACK))
 	f.Enforce(rulesFor())
-	if arrives(t, f, m, tcp(friend, self, 40000, 5909, flagACK)) {
-		t.Fatal("the session goes on as if this device had started it")
+	m.written = nil
+	if _, err := f.Write([][]byte{append(make([]byte, 16), tcp(friend, self, 40000, 5909, flagACK)...)}, 16); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.written) != 1 || binary.BigEndian.Uint16(m.written[0][2:]) != 40 {
+		t.Fatalf("more than the bare answer gets in: %x", m.written)
 	}
 	f.Enforce(rulesFor(friend))
 	if !arrives(t, f, m, tcp(friend, self, 40000, 5909, flagACK)) {
 		t.Fatal("access given back does not count")
+	}
+}
+
+// A device that just lost its view gets nothing in any more, but its open
+// connection is still answered, without what it carries, so that its app
+// learns of the end. Nothing new is opened, and not for long.
+func TestAClosedSessionIsStillAnswered(t *testing.T) {
+	r := rulesFor(friend)
+	f, m, now := newFilter(&r)
+	const ack, push, fin = flagACK, 8, flagFIN
+	out := func(pkt []byte) []byte {
+		m.written = nil
+		if n, err := f.Write([][]byte{append(make([]byte, 16), pkt...)}, 16); n != 1 || err != nil {
+			t.Fatalf("write says %d %v", n, err)
+		}
+		if len(m.written) == 0 {
+			return nil
+		}
+		return m.written[0]
+	}
+	if got := out(tcp(friend, self, 4000, 5909, ack|push)); len(got) != 44 {
+		t.Fatalf("a viewer's data: %d bytes", len(got))
+	}
+	r = rulesFor()
+	f.Enforce(r)
+	f.Enforce(r) // the next map says the same
+	data := tcp(friend, self, 4000, 5909, ack|push|fin)
+	copy(data[40:], "data")
+	got := out(data)
+	if got == nil {
+		t.Fatal("the far end can not be answered")
+	}
+	total := int(binary.BigEndian.Uint16(got[2:]))
+	if total != 40 || bytes.Contains(got, []byte("data")) || got[33] != ack {
+		t.Fatalf("%d bytes get in, flags %x: %x", total, got[33], got)
+	}
+	if sum := checksum(got[:20], 0); sum != 0 {
+		t.Fatalf("IP checksum off by %x", sum)
+	}
+	if sum := checksum(got[20:40], pseudo(got[:20], 20)); sum != 0 {
+		t.Fatalf("TCP checksum off by %x", sum)
+	}
+	for name, pkt := range map[string][]byte{
+		"a new connection":       tcp(friend, self, 4000, 5909, flagSYN),
+		"an answer to none":      tcp(friend, self, 4000, 5909, flagSYN|ack),
+		"without an answer":      tcp(friend, self, 4000, 5909, push),
+		"another port":           tcp(friend, self, 4000, 445, ack),
+		"UDP to the port":        udp(friend, self, 4000, 5909),
+		"one that never had any": tcp(other, self, 4000, 5909, ack),
+	} {
+		if out(pkt) != nil {
+			t.Errorf("%s gets in", name)
+		}
+	}
+	*now += leftFor + 1
+	if out(tcp(friend, self, 4000, 5909, ack)) != nil {
+		t.Error("still answered much later")
+	}
+	// The address given to another device.
+	r = rulesFor(friend)
+	f.Enforce(r)
+	r = rulesFor()
+	r.Peers[0].Key = "key-new"
+	f.Enforce(r)
+	if out(tcp(friend, self, 4000, 5909, ack)) != nil {
+		t.Error("another device inherits it")
 	}
 }
 

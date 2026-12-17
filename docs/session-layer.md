@@ -115,6 +115,8 @@ The greeting (`Hello`) has a field `user_verified`: the viewer's app confirmed i
 - On a connection that lives on, `Away` and `Back` do the same over a small presence channel that the host opens.
 - A returning hello also asks for attended viewing, which a phone host from before refuses without asking. Hosts that give no tickets refuse it as well.
 
+**Access taken away.** The host ends the session by itself within a fraction of a second and resets the connection, so pictures still waiting to be sent are thrown away. The viewer hears of it at once, also when its own map has not changed because Multies cannot be told yet.
+
 **Reports.** The host tells Multies when a session starts, first reaches control and ends, and who ended it: the viewer, the host, a permission that ended, or a lost connection. Reports wait in order in a queue on disk and never hold up a session.
 
 ## Pieces

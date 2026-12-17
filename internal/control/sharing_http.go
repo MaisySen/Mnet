@@ -35,10 +35,14 @@ const (
 // Sentences a device's app may show.
 const (
 	sharingUnreachable = "Can't reach Multies right now. Try again."
-	sharingBusy        = "Too many changes at once. Try again in a minute."
-	sharingRefused     = "Multies did not accept this change."
-	sharingDenied      = "This device is not allowed to do that."
-	sharingUnreadable  = "This request could not be read. Update Mnet and try again."
+	// For a Multies from before permissions: it has no such route, and
+	// answers 404 for nothing else. The app knows this sentence, and the
+	// status, from a control server without the route.
+	sharingNotYet     = "Not available yet. Try again later."
+	sharingBusy       = "Too many changes at once. Try again in a minute."
+	sharingRefused    = "Multies did not accept this change."
+	sharingDenied     = "This device is not allowed to do that."
+	sharingUnreadable = "This request could not be read. Update Mnet and try again."
 )
 
 // noteCaps records what the calling device says it can do with.
@@ -245,6 +249,11 @@ func (s *Server) handleSharing(w http.ResponseWriter, r *http.Request) {
 		var refused *multies.Refused
 		if !errors.As(err, &refused) {
 			log.Printf("sharing: %v", err)
+			var unreachable *multies.Unreachable
+			if errors.As(err, &unreachable) && unreachable.Status == http.StatusNotFound {
+				writeErr(w, http.StatusNotFound, sharingNotYet)
+				return
+			}
 			w.Header().Set("Retry-After", "5")
 			writeErr(w, http.StatusServiceUnavailable, sharingUnreachable)
 			return

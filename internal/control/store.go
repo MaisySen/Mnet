@@ -1253,7 +1253,9 @@ func (s *Store) removeNode(nodeID string, budgeted bool) (netmap.Node, error) {
 	delete(s.data.NodeTokens, nodeID)
 	delete(s.data.PendingSince, nodeID)
 	delete(s.data.ApprovedRoutes, nodeID)
+	forget := s.rememberKeyLocked(n)
 	if err := s.commitWithLocked(func() {
+		forget()
 		s.data.Nodes[nodeID] = n
 		s.data.NodeTokens[nodeID] = token
 		if hadRoutes {
@@ -1270,7 +1272,6 @@ func (s *Store) removeNode(nodeID string, budgeted bool) (netmap.Node, error) {
 	}
 	delete(s.pendingRoutes, nodeID)
 	s.forgetSharingLocked(nodeID)
-	s.rememberKeyLocked(n)
 	if n.EnrollmentID != "" {
 		// The removal is stored: a departure or denial has done its work.
 		delete(s.departed, n.EnrollmentID)

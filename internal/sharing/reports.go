@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -27,7 +28,15 @@ type report struct {
 	Op   string           `json:"op"`
 	Body netmap.SharingOp `json:"body"`
 	n    uint64           // which report this is, while running
+	// refused counts the answers that refused it; after is when to try again.
+	refused int
+	after   time.Time
 }
+
+// refusedTries is how often a report about a session is sent that is refused.
+// The server may not know the viewer for a moment, or not yet, and what is
+// dropped is missing from the history for good.
+const refusedTries = 5
 
 type reporter struct {
 	mu      sync.Mutex
@@ -151,7 +160,9 @@ func (r *reporter) clear() {
 
 // send works through the queue, oldest first, and ends when it is empty or
 // the server has nothing to take reports with. A report that is refused for
-// good is dropped; one that got no answer is tried again before any other.
+// good is dropped; one that got no answer is tried again before any other. One
+// about a session that is refused is tried a few times more, and holds up
+// only what comes after it about the same session.
 func (r *reporter) send(ctx context.Context, h *Host) {
 	fails := 0
 	for {
@@ -174,9 +185,14 @@ func (r *reporter) send(ctx context.Context, h *Host) {
 			r.mu.Unlock()
 			continue
 		}
-		next, list := r.queue[0], append([]report(nil), r.queue...)
+		next, later := r.nextLocked(time.Now())
+		list := append([]report(nil), r.queue...)
 		r.mu.Unlock()
 		h.keepReports(ctx, list)
+		if later > 0 {
+			r.pause(ctx, later)
+			continue
+		}
 
 		err := h.deliver(ctx, next)
 		if ctx.Err() != nil {
@@ -187,8 +203,14 @@ func (r *reporter) send(ctx context.Context, h *Host) {
 		case err == nil, status >= 400 && status < 500 && status != http.StatusUnauthorized && status != http.StatusTooManyRequests && status != http.StatusRequestTimeout:
 			fails = 0
 			r.mu.Lock()
-			if len(r.queue) > 0 && r.queue[0].n == next.n {
-				r.queue = r.queue[1:]
+			if i := slices.IndexFunc(r.queue, func(q report) bool { return q.n == next.n }); i >= 0 {
+				if q := &r.queue[i]; err != nil && q.Op == "session" && q.refused+1 < refusedTries {
+					delays := r.waits()
+					q.after = time.Now().Add(delays[min(q.refused, len(delays)-1)])
+					q.refused++
+				} else {
+					r.queue = slices.Delete(r.queue, i, i+1)
+				}
 			}
 			r.mu.Unlock()
 			continue
@@ -200,10 +222,7 @@ func (r *reporter) send(ctx context.Context, h *Host) {
 			r.mu.Unlock()
 			return
 		default:
-			delays := reportDelays
-			if r.delays != nil {
-				delays = r.delays
-			}
+			delays := r.waits()
 			asked := min(controlclient.RetryAfter(err), 5*time.Minute)
 			if status == http.StatusTooManyRequests {
 				// Nothing is wrong, only too fast: wait as long as told, and
@@ -213,15 +232,53 @@ func (r *reporter) send(ctx context.Context, h *Host) {
 			}
 			wait = max(delays[min(fails, len(delays)-1)], asked)
 		}
-		t := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-		case <-t.C:
+		if r.pause(ctx, wait) {
 			fails++ // a try cut short by a new report says nothing new
-		case <-r.wake:
 		}
-		t.Stop()
 	}
+}
+
+// nextLocked is the first report that may be sent now, or how long until
+// there is one. Caller holds mu; the queue is not empty.
+func (r *reporter) nextLocked(now time.Time) (next report, later time.Duration) {
+	waiting := map[string]bool{}
+	for _, q := range r.queue {
+		id := ""
+		if q.Op == "session" {
+			if id = q.Body.SessionID; waiting[id] {
+				continue
+			}
+			if left := q.after.Sub(now); left > 0 {
+				waiting[id] = true
+				if later == 0 || left < later {
+					later = left
+				}
+				continue
+			}
+		}
+		return q, 0
+	}
+	return report{}, later
+}
+
+func (r *reporter) waits() []time.Duration {
+	if r.delays != nil {
+		return r.delays
+	}
+	return reportDelays
+}
+
+// pause waits for d, and reports whether nothing cut it short.
+func (r *reporter) pause(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+		return true
+	case <-r.wake:
+	}
+	return false
 }
 
 func waitFor(ctx context.Context, d time.Duration) {

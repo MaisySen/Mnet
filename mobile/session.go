@@ -599,6 +599,7 @@ type activeSessionAccess struct {
 	mux     *session.Mux
 	current func() bool
 	tick    func() // runs with every look while the session is allowed
+	denied  func() // runs before the connection is closed because it is not
 	revoked atomic.Bool
 	muxMu   sync.Mutex
 }
@@ -609,6 +610,9 @@ func (a *activeSessionAccess) allowed() bool {
 	}
 	if a.current != nil && a.current() && !a.revoked.Load() {
 		return true
+	}
+	if a.denied != nil {
+		a.denied()
 	}
 	a.end()
 	return false

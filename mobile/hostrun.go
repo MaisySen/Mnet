@@ -375,6 +375,7 @@ func (r *sessionHostRun) connect(c *hostConn, m *session.Mux, name string, cb Ho
 	mayControl := func() bool {
 		return !guard.revoked.Load() && s.may(peerWithKey(r.peerLookup(), key)) >= levelControl
 	}
+	guard.denied = func() { session.CutOff(c.conn) }
 	guarded := &authorizedHostCallbacks{HostCallbacks: cb, access: guard, mayControl: mayControl, conn: c}
 	var control *session.HostControl
 	if r.controlCB != nil {

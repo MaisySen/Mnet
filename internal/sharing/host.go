@@ -440,6 +440,13 @@ func (h *Host) Observe(o Observation) {
 	h.mu.Lock()
 	wasLive := h.live
 	h.bindLocked(o.Server, o.NodeID)
+	if o.clear() && h.state.Device != "" && h.state.Device != o.Self.ID {
+		// The same device has joined again under a new enrollment, with its
+		// key and place. That one starts clean: the entries, what was lowered,
+		// what was still to report and the revisions were the old one's.
+		h.clearLocked()
+		h.bindLocked(o.Server, o.NodeID)
+	}
 	h.live = h.acceptLocked(o)
 	changes := h.live != wasLive
 	if h.live {
@@ -492,10 +499,14 @@ func (h *Host) bindLocked(server, node string) {
 	_ = h.saveLocked()
 }
 
+// clear reports whether o says completely what its device shares.
+func (o Observation) clear() bool {
+	return o.Marked && o.Self.ID != "" && o.Self.OwnerID != "" && o.Sharing != nil && !o.Sharing.Malformed
+}
+
 // acceptLocked reports whether o may decide about the entries.
 func (h *Host) acceptLocked(o Observation) bool {
-	s := o.Sharing
-	return o.Marked && o.Self.ID != "" && o.Self.OwnerID != "" && s != nil && !s.Malformed && s.Rev >= h.state.Rev &&
+	return o.clear() && o.Sharing.Rev >= h.state.Rev &&
 		(h.state.Device == "" || h.state.Device == o.Self.ID)
 }
 

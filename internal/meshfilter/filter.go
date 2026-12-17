@@ -55,7 +55,13 @@ type rules struct {
 	own     map[netip.Addr]struct{}
 	behind  []behind
 	port    uint16
+	// left are the devices that lost their view lately, with when that was.
+	left map[uint32]uint32
 }
+
+// leftFor is how many seconds a device that lost its view is still answered
+// on the session port. After that its own end has long given up.
+const leftFor = 120
 
 // behind is a network that sends through a peer.
 type behind struct {
@@ -92,8 +98,8 @@ func number(a netip.Addr) (uint32, bool) {
 }
 
 // Enforce makes r the rules from the next packet on. A device that may no
-// longer view this one loses its open connections with that packet: nothing
-// about connections others open is remembered.
+// longer view this one loses its open connections with that packet: nothing it
+// sends gets in, except that it is still receiving (answerable).
 func (t *Tunnel) Enforce(r Rules) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -118,6 +124,21 @@ func (t *Tunnel) Enforce(r Rules) {
 		}
 		for _, prefix := range p.Behind {
 			next.behind = append(next.behind, behind{prefix, p.Views})
+		}
+	}
+	if old := t.rules.Load(); old != nil && old.self == next.self {
+		now := t.flows.now()
+		next.left = map[uint32]uint32{}
+		keep := func(n, since uint32) {
+			if _, may := next.viewers[n]; !may && !moved[n] && now-since <= leftFor {
+				next.left[n] = since
+			}
+		}
+		for n, since := range old.left {
+			keep(n, since)
+		}
+		for n := range old.viewers {
+			keep(n, now)
 		}
 	}
 	old := t.rules.Swap(next)
@@ -304,6 +325,9 @@ func (t *Tunnel) inbound(r *rules, b []byte, now uint32) bool {
 			if _, may := r.viewers[p.src]; may {
 				return true
 			}
+			if since, was := r.left[p.src]; was && now-since <= leftFor && answerable(b, p) {
+				return true
+			}
 		}
 		// The other side never opens a connection on a flow this device
 		// started: it answers one.
@@ -319,6 +343,57 @@ func (t *Tunnel) inbound(r *rules, b []byte, now uint32) bool {
 		}
 	}
 	return false
+}
+
+// answerable cuts a packet of an open connection down to its header, which
+// says only what its sender has received, and reports whether there is such a
+// thing in it. Without this a device that lost its view never learns that its
+// session is over: the system here cannot finish closing a connection, or say
+// that there is none, when nothing at all arrives from the far end.
+func answerable(b []byte, p packet) bool {
+	const push = 8
+	if p.flags&flagSYN != 0 || p.flags&flagACK == 0 {
+		return false
+	}
+	total := int(binary.BigEndian.Uint16(b[2:4]))
+	head := int(b[32]>>4) * 4
+	if 20+head > total {
+		return false
+	}
+	if 20+head == total {
+		return true
+	}
+	// What follows the header is wiped and no part of the packet any more. An
+	// end that came after it cannot be taken.
+	clear(b[20+head:])
+	binary.BigEndian.PutUint16(b[2:4], uint16(20+head))
+	b[33] &^= push | flagFIN
+	binary.BigEndian.PutUint16(b[10:12], 0)
+	binary.BigEndian.PutUint16(b[10:12], checksum(b[:20], 0))
+	binary.BigEndian.PutUint16(b[36:38], 0)
+	binary.BigEndian.PutUint16(b[36:38], checksum(b[20:20+head], pseudo(b, head)))
+	return true
+}
+
+// pseudo is the sum of what TCP's checksum covers besides the segment, for
+// one of size bytes in the IPv4 packet b.
+func pseudo(b []byte, size int) uint32 {
+	sum := uint32(protoTCP) + uint32(size)
+	for i := 12; i < 20; i += 2 {
+		sum += uint32(binary.BigEndian.Uint16(b[i:]))
+	}
+	return sum
+}
+
+// checksum is the Internet checksum of b, whose length is even, added to sum.
+func checksum(b []byte, sum uint32) uint16 {
+	for i := 0; i+1 < len(b); i += 2 {
+		sum += uint32(binary.BigEndian.Uint16(b[i:]))
+	}
+	for sum > 0xffff {
+		sum = sum>>16 + sum&0xffff
+	}
+	return ^uint16(sum)
 }
 
 // quotes reports whether an ICMP error quotes a packet of a flow this device
