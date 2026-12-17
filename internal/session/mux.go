@@ -9,8 +9,11 @@ import (
 	"log"
 	"net"
 	"os"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -458,6 +461,17 @@ func (s Stream) Recv(timeout time.Duration) (Frame, error) {
 // Closed returns a channel closed when the session ends.
 func (m *Mux) Closed() <-chan struct{} { return m.closed }
 
+// endedByPeer reports whether a failed read means the far end closed the
+// connection. Closing with something unread resets it, which is the usual way
+// a viewer leaves, so a reset counts; a path that went silent does not.
+func endedByPeer(err error) bool {
+	const windowsReset = syscall.Errno(10054) // WSAECONNRESET
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) {
+		return true
+	}
+	return runtime.GOOS == "windows" && errors.Is(err, windowsReset) || strings.Contains(err.Error(), "connection reset by peer")
+}
+
 // PeerEnded reports whether the session ended because the far end closed it,
 // rather than because it was lost or closed here.
 func (m *Mux) PeerEnded() bool { return m.peerEnded.Load() }
@@ -765,7 +779,7 @@ func (m *Mux) readLoop() {
 			select {
 			case <-m.closed:
 			default:
-				m.peerEnded.Store(err == io.EOF)
+				m.peerEnded.Store(endedByPeer(err))
 			}
 			m.Close()
 			return

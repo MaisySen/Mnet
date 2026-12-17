@@ -9,6 +9,7 @@ Development only. These setup examples are not production certification. Check [
 | Check what is actually shipped or verified | [Current status](STATUS.md) |
 | Add a device without typing a server, network or key | [Invite links](#invite-links) |
 | Let people in a Multies workspace add their devices | [Joining through Multies](#joining-through-multies) |
+| See how a workspace device is shared, and the order to release in | [Device permissions](#device-permissions) |
 | Run the control service or a node | [Control plane](#control-plane), [nodes](#nodes) |
 | Recover enrollment or inspect startup | [Saved enrollment](#incomplete-saved-enrollment), [save recovery](#enrollment-response-and-local-save-recovery), [readiness wait](#bounded-cli-readiness-wait), [private JSON status](#machine-readable-private-status) |
 | Set up read-only member sign-in | [OIDC setup](#sso-login-oidc), [account flow](#account-http-flow), [explicit grants](#operator-membership-management-verified-source) |
@@ -108,6 +109,26 @@ A device that leaves, or that an operator removes, is gone at once even when its
 **Dashboard and records.** The dashboard shows the owner of each such device and "joined with Multies", and the workspace name under its network. The audit log records `multies_enroll` (also refusals), `multies_revoked`, `multies_recheck_remove`, `multies_expired_remove`, `multies_hold`, `multies_resume`, failed `multies_left_notify` and failed `multies_service_auth`. `/admin/api/metrics` adds `multies_enabled`, `multies_paused` and counters for enrollments, removals, failed checks and left notices. Everything about these devices is kept in the same registry as other devices: the state file, or the state kept by Multies (see [State held by Multies](#state-held-by-multies)).
 
 **Removing an empty network.** An operator can remove a network that has no devices with **Remove network** in the Networks table under Advanced settings, or `POST /admin/api/networks/delete` with `{"network_id": "..."}`. Its auth keys, sign-in rule and membership grants go with it. A network that still has a device, approved or waiting, is refused with 409 and nothing changes.
+
+## Device permissions
+
+In a workspace network a device is reachable only by those its owner chose. Each device has its own list: what it gives to the owner's other devices, to one of them, to a person, or to everyone in the workspace. The levels are nothing, see (it is in their list), view (watch its screen) and control (watch, tap and type). Multies keeps the lists; this server decides by them who is connected to whom; each device checks again for itself. Networks joined with an invite have none of this and behave as before.
+
+**Release order.** Multies first, then this server, then the apps. This server pairs a workspace device with nobody until Multies has sent what it shares. With a Multies from before permissions every workspace device is therefore alone. Do not move Multies back below that release while this server runs: the server would keep the lists it has and learn of no change. This server can go back by itself: the previous build reads the stored registry, ignores the lists and pairs everyone as it used to, and the new build asks Multies for them again.
+
+**Where the lists come from.** Every answer to the minute check carries what each device shares, and Multies sends a change at once to `POST /api/multies/sharing` with the service secret. A list counts only when all of it is well formed and it is not older than the one held. Anything else is passed over, the one held stays, and the rest of the answer still counts.
+
+**A change counts before it is saved.** When access is taken away the relay and the maps follow at once, in memory, also while a save is under way or fails. An unsaved change is tried again every check round and logged as "in force but not saved". After a hard stop the next check brings it back from Multies.
+
+**Who is connected.** Two devices are connected when either may view the other. One exception: a device that may not be viewed by the other side, and whose app does not say it can refuse, is not connected, because nothing would stop the other side. Apps say so with the header `X-Mnet-Caps: access1` on `/api/map` and `/api/join`. The dashboard's access rules still apply on top and can only take away.
+
+**An iPhone with an app from before permissions** (0.10.0 and earlier) is such a device: an iPhone can be seen but never viewed, so it is not connected to the owner's other devices until its app is updated. Update the iPhone app before or together with this server.
+
+**What a device asks.** `GET` and `POST /api/sharing`, with the device's own credential in the headers, pass the device's questions and changes to Multies, which decides. A device can act only for itself. Limits: 60 requests a minute for one device, and 240 a minute for all devices together, apart from the calls the checks use. When Multies cannot be reached the answer is 503 with `Retry-After: 5` and nothing changes.
+
+**On the device.** The engine drops everything from a workspace network that is not an answer to something this device started, or a session from a device that may view it. Folders, printers, ping and other services are closed to the workspace, also on a computer. A subnet a Linux device serves is still reachable through it; its own addresses on other networks are not.
+
+**Always allow** lets a chosen device or person in without asking. The list exists only on the shared device, in `always.json` in its state directory; this server and Multies hold a copy for display and cannot add to it. It covers the devices that were there when it was turned on. While the device has no clear and current word from Multies an entry lets nobody in, and it is kept. It is deleted or lowered when Multies clearly says the permission is gone or lower, the workspace forbids Always allow, or the owner stopped it in Multies, when it ends, and when the device leaves. `reports.json` holds up to 100 reports about sessions that Multies has not taken yet.
 
 ## State held by Multies
 

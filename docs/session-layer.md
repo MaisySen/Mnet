@@ -88,6 +88,22 @@ The mesh authenticates and encrypts the path; the host decides consent:
 an accept prompt/app policy or explicit auto-accept on the headless daemon, optionally narrowed by an allowlist. The desktop host records accept/refuse/end in its state-directory audit log. A symmetric audit on every viewer/platform is not guaranteed. No
 passwords on top of the mesh.
 
+## Who may open a session in a workspace network
+
+In a workspace network admission depends on what the host's owner gave the viewer, and it is asked again for as long as the session lasts:
+
+- The viewer needs view. The host looks at this before it asks anyone, after the answer, and eight times a second during the session. A session whose viewer may no longer view ends, and nothing it sent afterwards is applied.
+- Every tap and key needs control at that moment. When control is taken away the host revokes it and the picture goes on. A request for control from a viewer that has view only is declined without asking anyone.
+- What counts is the lower of what the map says and what the host's own list says, so a permission the owner lowers on the device counts before the server has heard of it.
+
+The greeting (`Hello`) has a field `user_verified`: the viewer's app confirmed its user by face, fingerprint or passcode in the last 60 seconds. It is the app's word. It opens nothing by itself; it is one more condition for a viewer the owner always allows.
+
+**Without asking.** A host started with `StartSharing` lets a viewer in without asking when an Always allow entry covers the viewer's WireGuard key, the entry is not paused, ended or suspended, the greeting says the user was confirmed, and the permission still reaches view. The app is told before the first picture (`OnUnattended`). The level is the lower of the entry and the permission. With control, the host marks the control channel as granted when it opens it; the viewer then requests control by itself and the host allows it. Once someone at the host revokes or pauses control, later requests in that session are asked about. The session ends when the entry is cleared, paused or over, but not because Multies cannot be reached.
+
+`StartSessionHost` and `StartSessionHostWithControl` never let anyone in without asking. The desktop host's `-session-auto-accept` admits nobody in a workspace network.
+
+**Reports.** The host tells Multies when a session starts, first reaches control and ends, and who ended it: the viewer, the host, a permission that ended, or a lost connection. Reports wait in order in a queue on disk and never hold up a session.
+
 ## Pieces
 
 - internal/session: framing, mux, stream types, handshake, host and

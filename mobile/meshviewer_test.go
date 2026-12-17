@@ -73,6 +73,19 @@ func TestMeshViewerRefusesADeviceThatIsNotOnTheMap(t *testing.T) {
 	}
 }
 
+// The app's own process follows what the engine's map says it may open.
+func TestMeshViewerOpensOnlyWhatIsShared(t *testing.T) {
+	v := NewMeshViewer()
+	defer v.Close()
+	for access, want := range map[string]string{"none": "This device is not shared with you.", "see": "This device is not shared with you.", "": "This device is not shared with you.", "view": "other"} {
+		v.Update(`{"up":true,"self":{"Name":"phone","IPv4":"127.0.0.1","PublicKey":"` + fixturePeerKey + `"},"peers":[{"Name":"desk","IPv4":"127.0.0.9","PublicKey":"` + fixturePeerKey + `","Workspace":true,"YourAccess":"` + access + `"}]}`)
+		_, err := v.ConnectSessionVerified("127.0.0.9", true, noViewer{}, nil)
+		if err == nil || (err.Error() == want) != (want != "other") {
+			t.Errorf("%q: %v", access, err)
+		}
+	}
+}
+
 func TestViewerMapOfAStoppedNodeHasNoNetwork(t *testing.T) {
 	n, err := NewNode(t.TempDir())
 	if err != nil {

@@ -18,6 +18,8 @@ One process stores networks, identities and policies in a JSON file. Changes use
 
 Maps contain approved, non-expired peers permitted by the current pair/route policy. Long polls carry changes; local clients cannot learn unseen server policy changes while disconnected. Newer source also enforces known map expiry timestamps locally.
 
+In a workspace network who is connected to whom follows device permissions instead of membership alone. One function, `pairOf` in `internal/control/pairing.go`, decides for the map, the endpoints and every relayed packet; the rule for what a list gives to whom is `internal/access`, which the devices use as well. See [device permissions](operations.md#device-permissions).
+
 ## Node: `mnetd` and `mnet`
 
 The daemon owns the WireGuard device, endpoint discovery, path state and map application. The CLI calls a capability-protected local API on a Unix socket or Windows loopback TCP. Private state holds both the WireGuard identity and the control-plane credential, so file permissions/DACLs are a security boundary.
@@ -27,6 +29,10 @@ The custom WireGuard bind supports ordinary UDP endpoints and `relay:<pubkey>`. 
 The relay scopes connections and packet destinations by network, revalidates current pair authorization and keeps bounded queues. Each frame contains a 32-byte key plus an encrypted WireGuard datagram. Relay encryption does not hide node/traffic metadata from its operator.
 
 Magic DNS serves map-derived `.mnet` A records on the node's mesh address and forwards other queries upstream. Host resolver configuration is still required. Addresses use `100.64.0.0/10`, which may conflict with another VPN or carrier network.
+
+In a workspace network the tunnel device is wrapped in `internal/meshfilter`: WireGuard says which key a packet came from, the filter says whether it may reach this device. It lets in answers to flows this device started, TCP to the session port from devices that may view it, and ICMP errors about its own flows. Its table of flows has a fixed size. Until the first map, and while there is none, a workspace device is closed. In any other network the filter passes everything.
+
+`internal/sharing` keeps what only the device itself knows about sharing: the Always allow list, permissions its owner lowered that Multies has not confirmed, and reports still to send. One instance serves the engine and the app's screens in a process.
 
 ## Sessions
 
@@ -40,6 +46,8 @@ There is no second session encryption layer; confidentiality depends on WireGuar
 
 - The control plane knows device public keys, credentials, addresses, endpoints, approval and topology. Its operator is trusted for mesh admission and peer-key maps.
 - With Multies configured, Multies decides who may enroll into a workspace network and whether they still may. The control plane trusts Multies' answers on the service secret, but binds each answer to the device key the device proved and to the workspace and owner recorded at enrollment. Whoever holds the service secret can read which enrolled devices are online, remove enrolled devices here and call Multies' service routes, so it is kept like a password. It cannot add a device without a code a person approved in Multies and the device's own key.
+- In a workspace network Multies and the control plane can take access away and can give what a grant covers, up to being asked at the device. They cannot make a device let someone in without asking: Always allow is decided and kept on the device, for the keys that were there when its owner turned it on. At that moment the device takes the map's word for which keys belong to a person.
+- That a viewer's user was confirmed is the viewer app's claim. A changed app could make it; it would still need a key the host's owner allowed.
 - A relay cannot decrypt WireGuard payloads, but can observe metadata or disrupt traffic.
 - Local administrators/SYSTEM and the private state owner remain trusted. A compromised endpoint can see its own plaintext.
 - HTTPS termination must sit in front of the plain HTTP control listener for non-loopback deployment.
