@@ -239,7 +239,7 @@ public class HostingActivity extends Activity {
             }
             capturePending = true;
             refreshHostingState();
-            pendingAutoAccept = autoAccept.isChecked();
+            pendingAutoAccept = autoAccept.isChecked() && !HostSessionService.inWorkspace(this);
             MediaProjectionManager mpm = getSystemService(MediaProjectionManager.class);
             try {
                 startActivityForResult(mpm.createScreenCaptureIntent(), 42);
@@ -285,7 +285,8 @@ public class HostingActivity extends Activity {
             // Android's capture prompt is still open across a rotation, fold or
             // display change. Its one result must find the Start that owns it.
             capturePending = saved.getBoolean(STATE_CAPTURE_PENDING);
-            pendingAutoAccept = saved.getBoolean(STATE_PENDING_AUTO_ACCEPT);
+            // A choice saved in a network joined with an invite is not carried into a workspace.
+            pendingAutoAccept = saved.getBoolean(STATE_PENDING_AUTO_ACCEPT) && !HostSessionService.inWorkspace(this);
         }
         refreshHostingState();
     }
@@ -320,8 +321,11 @@ public class HostingActivity extends Activity {
                 : "Android will ask which screen to share. You choose who can see it. Don't open anything private while sharing.");
         // While sharing, the page is who is viewing, one sentence and Stop.
         boolean sharing = active || starting;
-        beforeHeading.setVisibility(sharing ? android.view.View.GONE : android.view.View.VISIBLE);
-        beforeOptions.setVisibility(sharing ? android.view.View.GONE : android.view.View.VISIBLE);
+        // In a workspace there is no auto-accept: Always allow is the only way in without asking.
+        boolean workspace = HostSessionService.inWorkspace(this);
+        if (workspace) { autoAccept.setChecked(false); pendingAutoAccept = false; }
+        beforeHeading.setVisibility(sharing || workspace ? android.view.View.GONE : android.view.View.VISIBLE);
+        beforeOptions.setVisibility(sharing || workspace ? android.view.View.GONE : android.view.View.VISIBLE);
         // The question for control closes once its request is answered, cancelled or ended.
         if (controlQuestion != null && controlQuestion.isShowing() && !HostSessionService.decisionOpen(controlDecision)) controlQuestion.dismiss();
         start.setEnabled(!active && !capturePending && !starting);
@@ -437,7 +441,7 @@ public class HostingActivity extends Activity {
         // A result is owned by one explicit pending Start. A duplicate or late
         // result after decline must not reuse a projection token or start anew.
         if (req != 42 || !capturePending) return;
-        boolean autoAcceptThisHost = capturePending && pendingAutoAccept;
+        boolean autoAcceptThisHost = capturePending && pendingAutoAccept && !HostSessionService.inWorkspace(this);
         capturePending = false;
         pendingAutoAccept = false;
         autoAccept.setChecked(false);

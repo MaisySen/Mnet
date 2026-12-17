@@ -72,6 +72,21 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
 
     public static final String EXTRA_AUTO_ACCEPT = "auto_accept_for_this_host";
     private volatile boolean autoAccept;
+
+    // In a workspace (joined through Multies, or a status that names one) Always
+    // allow is the only way in without asking: nothing here answers a request by
+    // itself. Asked at every start and every request, so a phone that joined a
+    // workspace while sharing asks from then on.
+    static boolean inWorkspace(Context c) {
+        if (MultiesClient.enrolled(c)) return true;
+        String status = MnetVpnService.lastStatus();
+        if (status == null) return false;
+        try {
+            return !new org.json.JSONObject(status).optString("workspace_name").trim().isEmpty();
+        } catch (Exception unreadable) {
+            return false;
+        }
+    }
     private static final SessionConsent CONSENT = new SessionConsent();
     private static volatile HostSessionService currentHost;
     private final SessionControl control=new SessionControl();
@@ -345,7 +360,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             synchronized (hostLifecycle) {
                 keep = intent.getBooleanExtra(EXTRA_KEEP, false);
                 // Sharing left on for Always allow never lets anyone else in unasked.
-                autoAccept = !keep && intent.getBooleanExtra(EXTRA_AUTO_ACCEPT, false);
+                autoAccept = !keep && !inWorkspace(this) && intent.getBooleanExtra(EXTRA_AUTO_ACCEPT, false);
                 unattended = false;
                 awayUntil = 0;
                 running = true;
@@ -798,6 +813,11 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     @Override
     public boolean acceptSession(String peerNodeName) {
         if (!running) return false;
+        if (autoAccept && inWorkspace(this)) {
+            // Chosen in a network joined with an invite; this phone is in a workspace now.
+            autoAccept = false;
+            log("auto-accept is off in a workspace; viewing requests are asked");
+        }
         if (autoAccept) {
             synchronized(hostLifecycle){if(!running)return false;control.begin();clearWireControl();MnetAccessibilityService.setHosting(false);}
             log("accepted viewing from " + peerNodeName + " (view-only auto-accept)");
