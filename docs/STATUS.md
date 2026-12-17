@@ -14,6 +14,8 @@ Source on `claude/permissions-engine`; not merged, not released and not deployed
 
 **Not tested.** Any phone, the packaged apps, the live servers and the real Multies: every test uses a stand-in that follows the contract. A session over a direct path was ended once, by one way of taking access away, on one computer. Packets through the Android, iOS, Windows and Linux system tunnels rather than in-process ones. Memory in the iPhone's packet tunnel.
 
+**Security review, 18 December 2026.** An independent review of the source at `0ead417` found no way in without a permission, and these, all fixed with tests: a device cut off from the server went on letting in someone who had been shut out; three devices could use up the calls of every workspace; any paired device reached a served subnet; the end of an Always allow was not kept while no map arrived. Accepted and documented: a control server in wrong hands could plant a key at the moment Always allow is turned on.
+
 **Coming back to a session.** A viewer whose app went to the background or whose network was lost returns to the same session for ten minutes without anyone being asked. Tested between real engines, over the relay and once over a direct path: a lost connection, an old one that still looks alive, a wrong, used, late or someone else's ticket, an attempt that fails before the viewer has its new ticket, access lowered or lost, Stop, Always allow paused or cleared, another viewer, sharing started anew, control, pictures, a button held down, 40 rounds of Stop against a return, and an app from before on either side. Not tested: a phone that really freezes the app.
 
 ## Mnet for Multies, 16 December 2026

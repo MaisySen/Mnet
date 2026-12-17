@@ -82,6 +82,10 @@ func (h *Host) request(ctx context.Context, op *netmap.SharingOp) (*netmap.Devic
 	if err != nil {
 		return nil, err
 	}
+	h.mu.Lock()
+	h.requests++
+	number := h.requests
+	h.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, requestLimit)
 	defer cancel()
 	view, err := c.Sharing(ctx, op)
@@ -89,7 +93,8 @@ func (h *Host) request(ctx context.Context, op *netmap.SharingOp) (*netmap.Devic
 	left := h.state.Node != c.NodeID
 	if !left {
 		if h.viewFresh = err == nil; err == nil {
-			h.view, h.viewNewer = view, true
+			h.takeViewLocked(view, number)
+			view = h.view
 		}
 	}
 	generation := h.asked
@@ -107,6 +112,14 @@ func (h *Host) request(ctx context.Context, op *netmap.SharingOp) (*netmap.Devic
 		_ = writeJSON(h.dir, viewFile, view)
 	}
 	return view, nil
+}
+
+// takeViewLocked keeps the answer to a request, unless one asked for later is
+// here already.
+func (h *Host) takeViewLocked(view *netmap.DeviceView, number uint64) {
+	if number >= h.viewOf {
+		h.view, h.viewOf, h.viewNewer = view, number, true
+	}
 }
 
 // Refresh asks for the latest view.
@@ -146,26 +159,30 @@ func (h *Host) RemoveDevice(ctx context.Context, id string) error {
 	return h.ask(ctx, netmap.SharingOp{Op: "remove", EnrollmentID: id})
 }
 
-// grantedLocked is the level the target has as far as this device knows, and
-// whether it knows.
-func (h *Host) grantedLocked(kind, id string) (access.Level, bool) {
+// grantedLocked is the level the target has as far as this device has heard,
+// and what counts here of it. known is false when nothing was heard yet.
+func (h *Host) grantedLocked(kind, id string) (heard, counts access.Level, known bool) {
+	var grants []access.Grant
 	if h.known != nil {
-		for _, g := range h.limitLocked(h.known.Grants) {
-			if g.Kind == kind && g.ID == id {
-				return access.Parse(g.Level), true
-			}
-		}
-		return access.None, true
+		grants = append(grants, h.known.Grants...)
 	}
 	if h.view != nil {
 		for _, g := range h.view.Grants {
-			if g.Kind == kind && g.ID == id {
-				return access.Parse(g.Level), true
-			}
+			grants = append(grants, access.Grant{Kind: g.Kind, ID: g.ID, Level: g.Level})
 		}
-		return access.None, true
 	}
-	return access.None, false
+	for _, g := range grants {
+		if g.Kind == kind && g.ID == id {
+			heard = max(heard, access.Parse(g.Level))
+		}
+	}
+	counts = heard
+	for _, l := range h.state.Lowered {
+		if l.Kind == kind && l.ID == id {
+			counts = min(counts, access.Parse(l.Level))
+		}
+	}
+	return heard, counts, h.known != nil || h.view != nil
 }
 
 // SetGrant gives a target a level, or takes it away with "none".
@@ -181,9 +198,10 @@ func (h *Host) SetGrant(ctx context.Context, kind, id, level string) error {
 	defer h.opMu.Unlock()
 	op := netmap.SharingOp{Op: "grant", Kind: kind, TargetID: id, Level: level}
 	h.mu.Lock()
-	now, known := h.grantedLocked(kind, id)
+	heard, counts, known := h.grantedLocked(kind, id)
 	h.mu.Unlock()
-	if less := known && want < now || !known && want == access.None; less {
+	// Less than Multies last said, and not more than what counts here.
+	if less := known && want < heard && want <= counts || !known && want == access.None; less {
 		return h.lower(op, want)
 	}
 	_, err := h.request(ctx, &op)
@@ -431,7 +449,8 @@ func (h *Host) View() string {
 	if h.view != nil {
 		view = *h.view
 	}
-	if h.known != nil && !h.viewNewer {
+	fromMap := h.known != nil && !h.viewNewer
+	if fromMap {
 		// Changed in Multies since the view was asked for.
 		grants := []netmap.ViewGrant{}
 		for _, g := range h.known.Grants {
@@ -443,7 +462,11 @@ func (h *Host) View() string {
 	view.Tidy()
 	grants := []netmap.ViewGrant{}
 	for _, g := range view.Grants {
-		for _, l := range h.state.Lowered {
+		for i := range h.state.Lowered {
+			l := &h.state.Lowered[i]
+			if !fromMap && h.answered(l) {
+				continue
+			}
 			if l.Kind == g.Kind && l.ID == g.ID {
 				g.Level = min(access.Parse(g.Level), access.Parse(l.Level)).String()
 			}

@@ -320,6 +320,7 @@ func (s *Store) removeNodesLocked(match func(*netmap.Node) bool) ([]RemovedNode,
 	removed := make([]RemovedNode, 0, len(gone))
 	for _, k := range gone {
 		s.forgetSharingLocked(k.node.ID)
+		s.rememberKeyLocked(k.node)
 		// The removal is stored: the denial or departure has done its work.
 		delete(s.denied, k.node.EnrollmentID)
 		delete(s.departed, k.node.EnrollmentID)

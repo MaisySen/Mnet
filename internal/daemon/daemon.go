@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/netip"
 	"os"
 	"runtime"
@@ -143,6 +144,14 @@ type Daemon struct {
 	filter    atomic.Pointer[meshfilter.Tunnel]
 	guardMu   sync.Mutex
 	guardSelf netip.Addr
+	// answeredAt is when, by bootclock.Running, the server last answered the
+	// map poll and its answer was in force; answered, that it has in this
+	// run. Protected by mu. ask makes the poll ask at once.
+	answeredAt time.Duration
+	answered   bool
+	ask        chan struct{}
+	// ownPrefixes lists this device's interface addresses; tests replace it.
+	ownPrefixes func() ([]net.Addr, error)
 	// stopSharing ends this node's part in sharing.
 	stopSharing func()
 
@@ -183,6 +192,7 @@ func New(cfg Config) (*Daemon, error) {
 		stunTx:     map[stun.TxID]time.Time{},
 		peers:      map[string]*peerTrack{},
 		sharing:    OpenSharing(cfg.StateDir),
+		ask:        make(chan struct{}, 1),
 	}
 	d.stopSharing = d.sharing.OnChange(d.reguard)
 	return d, nil
@@ -429,6 +439,7 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 		}
 	}
 	d.applyMap(m)
+	d.noteAnswered()
 
 	// DNS listener readiness is separate from a locally active tunnel. Mobile
 	// installs this address as its resolver and must stop if it is unavailable.
@@ -466,7 +477,7 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 	}
 	d.mu.Unlock()
 
-	for _, loop := range append(d.watchNetworkChanges(), d.mapLoop, d.endpointLoop, d.pathLoop, d.relayLoop, d.expiryLoop) {
+	for _, loop := range append(d.watchNetworkChanges(), d.mapLoop, d.endpointLoop, d.pathLoop, d.relayLoop, d.expiryLoop, d.trustLoop) {
 		d.loops.Add(1)
 		go func(f func(context.Context)) { defer d.loops.Done(); f(ctx) }(loop)
 	}
@@ -964,6 +975,7 @@ func (d *Daemon) setDown() {
 	d.sharing.Suspend()
 	d.mu.Lock()
 	d.status = "down"
+	d.answered = false
 	d.cancel = nil
 	d.approvalURL = ""
 	d.mu.Unlock()

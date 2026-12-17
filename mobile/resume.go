@@ -25,14 +25,11 @@ const (
 	// resumeLimit is how long after someone at the host, or Always allow,
 	// admitted it a session can be come back to.
 	resumeLimit = 8 * time.Hour
+	// resumeWait is how long a returning viewer waits for the host's answer.
+	// Nobody is asked, but the host may have to ask its server first. A host
+	// that hears from it that this viewer is shut out answers nothing.
+	resumeWait = 20 * time.Second
 )
-
-// uptime is how long this process has been running, the time the phone slept
-// included. Nobody can set it. Tests replace it.
-var uptime = func() func() time.Duration {
-	started, boot := time.Now(), bootclock.Elapsed()
-	return func() time.Duration { return max(time.Since(started), bootclock.Elapsed()-boot) }
-}()
 
 // newTicket is 256 random bits. It is kept in memory only.
 func newTicket() string {
@@ -76,6 +73,14 @@ func (r *sessionHostRun) resume(conn net.Conn, h session.Hello, from net.Addr) (
 	if !r.allowed(s, c) {
 		return nil, ended
 	}
+	if !r.confirmed(s.peer) {
+		return nil, session.Answer{Reason: session.ReasonNotConfirmed}
+	}
+	// The answer may have changed who is allowed.
+	if !r.allowed(s, c) {
+		return nil, ended
+	}
+	level := s.may(peerWithKey(r.peerLookup(), key))
 	ticket := newTicket()
 	sessMu.Lock()
 	// Again, with the change: Stop, a goodbye or another return may have come
@@ -91,7 +96,10 @@ func (r *sessionHostRun) resume(conn net.Conn, h session.Hello, from net.Addr) (
 	c.mayControl = s.controlOn
 	s.previous, s.ticket = h.Resume, ticket
 	s.live = c
-	r.backLocked(s)
+	if !s.controlOn {
+		level = access.View
+	}
+	r.backLocked(s, level)
 	sessMu.Unlock()
 	if old != nil {
 		old.close()
@@ -106,13 +114,14 @@ func (r *sessionHostRun) canReturnLocked(s *hostedSession, key, ticket string) b
 	}
 	known := matches(s.ticket, ticket)
 	known = matches(s.previous, ticket) || known
-	now := uptime()
+	now := bootclock.Running()
 	return known && now-s.admitted < resumeLimit && (!s.away || now < s.awayUntil)
 }
 
 // presence takes what the viewer of c says about itself.
 func (r *sessionHostRun) presence(c *hostConn, m *session.Mux, state string, cb HostCallbacks) (answer bool) {
 	s := c.session
+	level := s.may(peerWithKey(r.peerLookup(), s.peer.PublicKey))
 	sessMu.Lock()
 	if s.live != c || s.over {
 		sessMu.Unlock()
@@ -123,15 +132,18 @@ func (r *sessionHostRun) presence(c *hostConn, m *session.Mux, state string, cb 
 		s.previous = "" // it has the new ticket: the one it came with is used up
 	case session.PresenceAway:
 		c.paused.Store(true)
-		if uptime()-s.admitted < resumeLimit {
+		if bootclock.Running()-s.admitted < resumeLimit {
 			r.awayLocked(s, cb)
 		}
 	case session.PresenceBack:
-		if s.away && uptime() >= s.awayUntil {
+		if s.away && bootclock.Running() >= s.awayUntil {
 			break // too late; the watcher is about to end it
 		}
 		c.input.sent = false
-		r.backLocked(s)
+		if c.gate == nil || c.gate.LastState() != "allowed" {
+			level = access.View
+		}
+		r.backLocked(s, level)
 		answer = true
 	case session.PresenceBye:
 		r.overLocked(s, "viewer")
@@ -157,7 +169,7 @@ func (r *sessionHostRun) awayLocked(s *hostedSession, cb HostCallbacks) {
 	if s.away {
 		return
 	}
-	now := uptime()
+	now := bootclock.Running()
 	left := min(awayLimit, s.admitted+resumeLimit-now)
 	s.away, s.awayTold, s.awayUntil = true, true, now+left
 	s.absence++
@@ -172,19 +184,11 @@ func (r *sessionHostRun) awayLocked(s *hostedSession, cb HostCallbacks) {
 	go r.watchAway(s, s.absence, cb)
 }
 
-// backLocked notes that the viewer is here and tells the app. Caller holds
-// sessMu.
-func (r *sessionHostRun) backLocked(s *hostedSession) {
+// backLocked notes that the viewer is here, with what it may do now, and
+// tells the app. Caller holds sessMu.
+func (r *sessionHostRun) backLocked(s *hostedSession, level access.Level) {
 	s.away, s.awayTold = false, false
 	s.absence++
-	control := s.controlOn
-	if s.live.gate != nil { // it never left
-		control = s.live.gate.LastState() == "allowed"
-	}
-	level := access.View
-	if control {
-		level = access.Control
-	}
 	viewer, device := s.names()
 	b, _ := json.Marshal(struct {
 		Session      string `json:"session"`
@@ -212,7 +216,7 @@ func (r *sessionHostRun) watchAway(s *hostedSession, absence uint64, cb HostCall
 			sessMu.Unlock()
 			return
 		}
-		late := uptime() >= s.awayUntil
+		late := bootclock.Running() >= s.awayUntil
 		if may && !late {
 			sessMu.Unlock()
 			continue
@@ -234,7 +238,13 @@ func (r *sessionHostRun) watchAway(s *hostedSession, absence uint64, cb HostCall
 }
 
 // errSessionEnded is every refusal to come back. The app offers to ask again.
+// Any other error of ResumeSession and Back can be tried again with the same
+// ticket.
 var errSessionEnded = errors.New("The session ended.")
+
+// errHostNotConfirmed is a host that has lost its server and cannot ask
+// whether this viewer is still allowed. Its text is fixed: the app matches it.
+var errHostNotConfirmed = errors.New("That device can't check who may view it right now. Try again.")
 
 // ResumeTicket is what ResumeSession needs to come back to this session, or
 // "" when the host cannot do that. Each one works once: read it again after

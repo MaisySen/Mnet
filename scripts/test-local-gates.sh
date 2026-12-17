@@ -30,6 +30,7 @@ go tool govulncheck ./...
 go test -race -count=1 -timeout=5m ./...
 go test -run ^$ -fuzz ^FuzzFrameDecoder$ -fuzztime=550000x -parallel=2 -timeout=5m ./internal/session
 go test -run ^$ -fuzz ^FuzzParseResponse$ -fuzztime=1000000x -parallel=2 -timeout=5m ./internal/stun
+go test -run ^$ -fuzz ^FuzzInbound$ -fuzztime=500000x -parallel=2 -timeout=5m ./internal/meshfilter
 MNET_MESH_STRESS=1 go test -race -count=1 -timeout=2m ./cmd/mnetd -run ^TestMeshFileStress$
 MNET_MESH_STRESS=1 MNET_MESH_LOSS=burst go test -race -count=1 -timeout=2m ./cmd/mnetd -run ^TestMeshFileStress$
 python3 scripts/test-source-gate.py

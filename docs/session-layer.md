@@ -106,6 +106,7 @@ The greeting (`Hello`) has a field `user_verified`: the viewer's app confirmed i
 
 - A viewer offers this in its hello (`resume_v1`). The host answers with a ticket of 256 random bits, kept in memory only on both sides. `ResumeTicket` gives it to the app.
 - A returning viewer sends the ticket in its hello (`resume`). The host takes it only from the same WireGuard key, for the session it belongs to, while the viewer may still view and, for a session that began without asking, while Always allow still covers it. Any refusal reads "session ended", asks nobody, and leaves a connection that still lives alone.
+- A host whose server has been silent for 3 minutes asks it first and, without an answer, refuses with "not confirmed". The ticket stays good and the app tries again.
 - A return gives a new ticket. The one shown is used up when the viewer says it has the new one; until then it works again, from the same device. A connection that fails on the way back therefore does not lock the viewer out.
 - When the old connection still looks alive the new one replaces it at once.
 - Control that was on comes back, as far as access still reaches. Control that was declined, revoked or paused, also while the viewer was away, stays off.

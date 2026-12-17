@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"fintex.au/mnet/internal/access"
+	"fintex.au/mnet/internal/bootclock"
 	"fintex.au/mnet/internal/daemon"
 	"fintex.au/mnet/internal/session"
 )
@@ -35,6 +36,9 @@ const (
 	// picture taking to finish. Afterwards it goes on: what the old one still
 	// produces is thrown away.
 	replaceWait = 2 * time.Second
+	// helloWait is how long a connection may say nothing. A viewer sends its
+	// hello with the first packet after connecting.
+	helloWait = 6 * time.Second
 )
 
 // hostConn is one connection of a session.
@@ -52,6 +56,7 @@ type hostConn struct {
 	input      *authorizedHostCallbacks
 	paused     atomic.Bool // the viewer's app is in the background
 	broken     atomic.Bool // the screen could not be captured
+	doubtful   atomic.Bool // ended because the server has been silent too long
 	done       chan struct{}
 }
 
@@ -77,38 +82,67 @@ func (r *sessionHostRun) serve(name string, cb HostCallbacks) {
 	}
 }
 
-func sourceOf(conn net.Conn) string {
-	host, _, err := net.SplitHostPort(conn.RemoteAddr().String())
+func sourceOf(addr net.Addr) string {
+	host, _, err := net.SplitHostPort(addr.String())
 	if err != nil {
 		return ""
 	}
 	return host
 }
 
+// opening is a connection that is not admitted yet.
+type opening struct {
+	source string
+	since  time.Duration
+	spoke  bool // its hello has been read
+}
+
 // open takes a connection in, so that Stop reaches it while its hello or a
-// person's answer is still awaited.
+// person's answer is still awaited. The number is bounded. The viewer of the
+// session there is keeps room: it may be coming back, and connections that
+// say nothing, or wait their turn, must not keep it out.
 func (r *sessionHostRun) open(conn net.Conn) bool {
 	if conn.SetDeadline(time.Now().Add(r.helloTimeout)) != nil {
 		return false
 	}
+	source := sourceOf(conn.RemoteAddr())
 	sessMu.Lock()
 	defer sessMu.Unlock()
-	if r.stopped || len(r.opening) >= maxOpening {
+	if r.stopped {
 		return false
 	}
-	same, source := 0, sourceOf(conn)
-	for other := range r.opening {
-		if sourceOf(other) == source {
-			same++
+	known := r.session != nil && r.session.source == source
+	same, others := 0, 0
+	var silent net.Conn // the one from here that has said nothing the longest
+	for c, o := range r.opening {
+		if o.source != source {
+			others++
+			continue
+		}
+		same++
+		if !o.spoke && (silent == nil || o.since < r.opening[silent].since) {
+			silent = c
 		}
 	}
 	if same >= maxOpeningPerSource {
+		if !known || silent == nil {
+			return false
+		}
+		delete(r.opening, silent)
+		silent.Close()
+		same--
+	}
+	limit := maxOpening
+	if !known {
+		limit -= maxOpeningPerSource
+	}
+	if same+others >= limit {
 		return false
 	}
 	if r.opening == nil {
-		r.opening = map[net.Conn]struct{}{}
+		r.opening = map[net.Conn]*opening{}
 	}
-	r.opening[conn] = struct{}{}
+	r.opening[conn] = &opening{source: source, since: bootclock.Running()}
 	return true
 }
 
@@ -122,6 +156,11 @@ func (r *sessionHostRun) running() bool {
 func (r *sessionHostRun) handle(conn net.Conn, name string, cb HostCallbacks) {
 	var c *hostConn
 	m, err := session.AcceptHello(conn, name, func(h session.Hello, from net.Addr) session.Answer {
+		sessMu.Lock()
+		if o := r.opening[conn]; o != nil {
+			o.spoke = true
+		}
+		sessMu.Unlock()
 		var a session.Answer
 		if h.Resume != "" {
 			c, a = r.resume(conn, h, from)
@@ -141,8 +180,14 @@ func (r *sessionHostRun) handle(conn net.Conn, name string, cb HostCallbacks) {
 		return
 	}
 	if err != nil {
-		// Admitted, but the answer did not reach the viewer.
+		// Admitted, but the answer did not reach the viewer. A new session then
+		// never began: there is no ticket out there to come back with.
 		conn.Close()
+		sessMu.Lock()
+		if !c.returning && c.session.live == c {
+			r.overLocked(c.session, "lost")
+		}
+		sessMu.Unlock()
 		r.connectionEnded(c, "lost", cb)
 		return
 	}
@@ -179,7 +224,11 @@ func (r *sessionHostRun) ask(conn net.Conn, h session.Hello, from net.Addr, cb H
 		return refuse("host is busy")
 	}
 	defer r.turnOver()
-	// The wait may have outlived a map update.
+	// A server that has been silent is asked now, so that a phone that only
+	// slept decides by what holds today. Without an answer someone may still
+	// be asked, by the map there is, but nothing opens by itself.
+	confirmed := r.confirmed(peerWithKey(r.peerLookup(), key))
+	// The waits may have outlived a map update.
 	peers := r.peerLookup()
 	if n, k, ok := verifiedSessionPeer(peers, h.NodeName, from); !ok || n != name || k != key {
 		return refuse("identity check failed")
@@ -191,7 +240,7 @@ func (r *sessionHostRun) ask(conn net.Conn, h session.Hello, from net.Addr, cb H
 	s := newHostedSession(peer, r.owner.sharing())
 	// Without asking: only for a viewer the owner always allows, whose app has
 	// just confirmed its user.
-	if r.sharing != nil && h.UserVerified && peer.Workspace {
+	if r.sharing != nil && h.UserVerified && peer.Workspace && confirmed {
 		if by, always := r.owner.sharing().Admit(sharingPeer(peer)); always {
 			if level := min(by.Level, peer.Theirs()); level >= access.View {
 				s.unattended, s.level, s.untilMS = true, level, by.UntilMS
@@ -227,7 +276,7 @@ func (r *sessionHostRun) ask(conn net.Conn, h session.Hello, from net.Addr, cb H
 		sessMu.Unlock()
 		return refuse("host stopped")
 	}
-	s.admitted = uptime()
+	s.admitted, s.source = bootclock.Running(), sourceOf(from)
 	if c.offers {
 		s.ticket = newTicket()
 	}
@@ -315,7 +364,7 @@ func (r *sessionHostRun) connect(c *hostConn, m *session.Mux, name string, cb Ho
 		sessMu.Lock()
 		valid := !r.stopped && hosting == r && r.session == s && !s.over && s.live == c
 		sessMu.Unlock()
-		return valid && r.allowed(s, c)
+		return valid && r.allowed(s, c) && r.trusted(s, c)
 	}}
 	mayControl := func() bool {
 		return !guard.revoked.Load() && s.may(peerWithKey(r.peerLookup(), key)) >= levelControl
@@ -400,7 +449,9 @@ func (r *sessionHostRun) connect(c *hostConn, m *session.Mux, name string, cb Ho
 	by := "lost"
 	switch {
 	case guard.revoked.Load():
-		by = "permission"
+		if !c.doubtful.Load() {
+			by = "permission"
+		}
 	case c.offers: // it says goodbye when it means it
 	case m.PeerEnded():
 		by = "viewer"
@@ -435,6 +486,39 @@ func (r *sessionHostRun) allowed(s *hostedSession, c *hostConn) bool {
 	return now.Workspace == s.peer.Workspace && now.OwnerID == s.peer.OwnerID && now.DeviceID == s.peer.DeviceID && s.may(now) >= levelView
 }
 
+// confirmed reports whether the control server has lately said who is allowed.
+// When it has not it is asked now, and the answer waited for. Networks that
+// are not a workspace's have nobody to ask.
+func (r *sessionHostRun) confirmed(peer daemon.SessionPeer) bool {
+	return !peer.Workspace || r.owner == nil || r.owner.d == nil || r.owner.d.Confirm()
+}
+
+// trusted reports whether a running session may go on, as far as the age of
+// the server's last answer goes. One a person allowed may outlive it longer,
+// and counts from when they did: they can allow it without the server. A
+// phone that slept finds the answer too old when it wakes, so the server is
+// asked first and given a moment.
+func (r *sessionHostRun) trusted(s *hostedSession, c *hostConn) bool {
+	if !s.peer.Workspace || r.owner == nil || r.owner.d == nil {
+		return true
+	}
+	now, age, limit := bootclock.Running(), r.owner.d.ConfirmedFor(), daemon.ConfirmLimit
+	if !s.unattended {
+		age, limit = min(age, now-s.admitted), daemon.AttendedConfirmLimit
+	}
+	if age < limit {
+		s.doubted.Store(0)
+		return true
+	}
+	r.owner.d.AskNow()
+	s.doubted.CompareAndSwap(0, int64(now))
+	if now-time.Duration(s.doubted.Load()) < daemon.ConfirmWait {
+		return true
+	}
+	c.doubtful.Store(true)
+	return false
+}
+
 // connectionEnded decides what the end of a connection means: the session is
 // over, or its viewer is away.
 func (r *sessionHostRun) connectionEnded(c *hostConn, by string, cb HostCallbacks) {
@@ -447,7 +531,7 @@ func (r *sessionHostRun) connectionEnded(c *hostConn, by string, cb HostCallback
 	}
 	s.live = nil
 	s.controlOn = c.gate != nil && c.gate.LastState() == "allowed"
-	stays := !s.over && by == "lost" && s.ticket != "" && !c.broken.Load() && !r.stopped && uptime()-s.admitted < resumeLimit
+	stays := !s.over && by == "lost" && !c.doubtful.Load() && s.ticket != "" && !c.broken.Load() && !r.stopped && bootclock.Running()-s.admitted < resumeLimit
 	if stays {
 		r.awayLocked(s, cb)
 	} else {
@@ -489,7 +573,7 @@ func (r *sessionHostRun) finish(s *hostedSession, cb HostCallbacks) {
 		r.told.add(cb.OnSessionEnd)
 		by := s.by
 		sessMu.Unlock()
-		if s.peer.Workspace {
+		if s.peer.Workspace && s.started.Load() {
 			s.store.SessionEnded(s.id, by)
 		}
 	})

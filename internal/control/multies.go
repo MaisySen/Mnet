@@ -92,7 +92,7 @@ type multiesBridge struct {
 	calls     *rate.Limiter // exchange and redeem calls to Multies, all callers
 	addrCalls *ipLimiters   // the same calls per client address, checked first
 
-	deviceCalls *rate.Limiter // service/device calls, all devices together
+	deviceCalls *fairBudget // service/device calls, all devices together
 
 	checking sync.Mutex // one check round at a time
 	kick     chan struct{}
@@ -119,7 +119,7 @@ func newMultiesBridge(url, secret string, service multiesService, now func() tim
 		leftPending: map[string]bool{},
 		calls:       rate.NewLimiter(rate.Every(time.Minute/multiesCallsPerMinute), multiesCallBurst),
 		addrCalls:   newIPLimiters(multiesCallsPerAddress, multiesCallsPerAddress),
-		deviceCalls: rate.NewLimiter(rate.Every(time.Minute/deviceCallsPerMinute), deviceCallBurst),
+		deviceCalls: newFairBudget(),
 	}
 }
 

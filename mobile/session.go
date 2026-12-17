@@ -97,7 +97,7 @@ type sessionHostRun struct {
 	controlCB     ControlCallbacks
 	owner         *Node
 	listener      net.Listener
-	opening       map[net.Conn]struct{} // not admitted yet
+	opening       map[net.Conn]*opening // not admitted yet
 	asking        net.Conn              // the one a person is asked about
 	stopAsked     net.Conn              // Stop was pressed while it was asked about
 	active        *SessionHost
@@ -136,7 +136,7 @@ func (n *Node) listenForSessions(cb HostCallbacks, controlCB ControlCallbacks, s
 	if err != nil {
 		return err
 	}
-	return n.startSessionHostSharing(ln, n.d.Status().NodeName, cb, 15*time.Second, n.d.SessionPeers, controlCB, sharing)
+	return n.startSessionHostSharing(ln, n.d.Status().NodeName, cb, helloWait, n.d.SessionPeers, controlCB, sharing)
 }
 
 func (n *Node) startSessionHost(ln net.Listener, name string, cb HostCallbacks) error {
@@ -342,6 +342,9 @@ func (n *Node) connectSessionControlAttempt(peerIP string, cb ViewerCallbacks, c
 		return nil, errors.New("session destination is not an authorized peer")
 	}
 	if peerWithKey(n.sessionPeers(), expectedKey).Yours() < access.View {
+		if hello.Resume != "" {
+			return nil, errSessionEnded
+		}
 		return nil, errors.New("This device is not shared with you.")
 	}
 	lookup := func() []daemon.SessionPeer {
@@ -359,7 +362,11 @@ func (n *Node) connectSessionControlAttempt(peerIP string, cb ViewerCallbacks, c
 	if err := attempt.attach(conn); err != nil {
 		return nil, err
 	}
-	return n.connectAuthorizedSessionHello(conn, self.Name, cb, 70*time.Second, lookup, controlCB, hello)
+	wait := 70 * time.Second
+	if hello.Resume != "" {
+		wait = resumeWait
+	}
+	return n.connectAuthorizedSessionHello(conn, self.Name, cb, wait, lookup, controlCB, hello)
 }
 
 // connectAuthorizedSession binds an outgoing viewer to the current mesh peer,
@@ -407,6 +414,9 @@ func (n *Node) connectAuthorizedSessionHello(conn net.Conn, name string, cb View
 	}, control, hello)
 	var refused *session.RefusedError
 	if hello.Resume != "" && errors.As(err, &refused) {
+		if refused.Reason == session.ReasonNotConfirmed {
+			return nil, errHostNotConfirmed
+		}
 		return nil, errSessionEnded
 	}
 	if err != nil {

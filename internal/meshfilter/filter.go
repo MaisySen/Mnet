@@ -25,13 +25,15 @@ import (
 type Rules struct {
 	// Self is this device's mesh address.
 	Self netip.Addr
-	// Viewers are the mesh addresses of the devices that may view this one.
-	Viewers []netip.Addr
 	// Peers are the paired devices.
 	Peers []Peer
-	// Routes are the networks behind this device that it carries traffic
-	// for. Packets to them are none of the filter's business.
+	// Routes are the networks behind this device that it carries traffic for.
+	// Only devices that may view this one, and what is behind them, reach
+	// them.
 	Routes []netip.Prefix
+	// Own are this device's other addresses. They are closed even when a
+	// route contains them.
+	Own []netip.Addr
 	// SessionPort is the one port a viewer may open.
 	SessionPort uint16
 }
@@ -40,13 +42,25 @@ type Rules struct {
 type Peer struct {
 	Addr netip.Addr
 	Key  string
+	// Views: it may view this device.
+	Views bool
+	// Behind are the networks it carries traffic for.
+	Behind []netip.Prefix
 }
 
 type rules struct {
 	self    uint32 // 0: no address yet, so nothing is for this device
 	viewers map[uint32]struct{}
 	routes  []netip.Prefix
+	own     map[netip.Addr]struct{}
+	behind  []behind
 	port    uint16
+}
+
+// behind is a network that sends through a peer.
+type behind struct {
+	prefix netip.Prefix
+	views  bool
 }
 
 // Tunnel is a tun.Device that filters what WireGuard writes to it.
@@ -83,12 +97,10 @@ func number(a netip.Addr) (uint32, bool) {
 func (t *Tunnel) Enforce(r Rules) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	next := &rules{viewers: make(map[uint32]struct{}, len(r.Viewers)), port: r.SessionPort, routes: append([]netip.Prefix(nil), r.Routes...)}
+	next := &rules{viewers: map[uint32]struct{}{}, port: r.SessionPort, routes: append([]netip.Prefix(nil), r.Routes...), own: make(map[netip.Addr]struct{}, len(r.Own))}
 	next.self, _ = number(r.Self)
-	for _, a := range r.Viewers {
-		if n, ok := number(a); ok {
-			next.viewers[n] = struct{}{}
-		}
+	for _, a := range r.Own {
+		next.own[a.Unmap().WithZone("")] = struct{}{}
 	}
 	moved := map[uint32]bool{}
 	if t.holders == nil {
@@ -100,6 +112,12 @@ func (t *Tunnel) Enforce(r Rules) {
 				moved[n] = true
 			}
 			t.holders[n] = p.Key
+			if p.Views {
+				next.viewers[n] = struct{}{}
+			}
+		}
+		for _, prefix := range p.Behind {
+			next.behind = append(next.behind, behind{prefix, p.Views})
 		}
 	}
 	old := t.rules.Swap(next)
@@ -332,37 +350,57 @@ func (t *Tunnel) quotes(r *rules, b []byte, now uint32) bool {
 }
 
 // routed reports whether a packet that is not for this device's mesh address
-// goes to a network this device carries traffic for. Any other destination
-// would be one of the device's own addresses on another network, a way round
-// the rules above.
+// may go on to a network this device carries traffic for: from a device that
+// may view this one, and never to one of this device's own addresses, which
+// would be a way round the rules above.
 func (t *Tunnel) routed(r *rules, b []byte) bool {
 	if len(r.routes) == 0 || len(b) < 20 {
 		return false
 	}
-	var dst netip.Addr
+	var src, dst netip.Addr
 	switch b[0] >> 4 {
 	case 4:
-		dst = netip.AddrFrom4([4]byte(b[16:20]))
-		if n, _ := number(dst); n == r.self {
-			return false
-		}
+		src, dst = netip.AddrFrom4([4]byte(b[12:16])), netip.AddrFrom4([4]byte(b[16:20]))
 	case 6:
 		if len(b) < 40 {
 			return false
 		}
-		dst = netip.AddrFrom16([16]byte(b[24:40])).Unmap()
-		if n, ok := number(dst); ok && n == r.self {
-			return false
-		}
+		src, dst = netip.AddrFrom16([16]byte(b[8:24])).Unmap(), netip.AddrFrom16([16]byte(b[24:40])).Unmap()
 	default:
 		return false
 	}
+	if n, ok := number(dst); ok && n == r.self {
+		return false
+	}
+	if _, own := r.own[dst]; own || dst.IsMulticast() || dst.IsLoopback() || dst.IsUnspecified() {
+		return false
+	}
+	carried := false
 	for _, p := range r.routes {
-		if p.Contains(dst) {
+		carried = carried || p.Contains(dst)
+	}
+	return carried && r.views(src)
+}
+
+// views reports whether src belongs to a device that may view this one: it is
+// that device, or is behind it. Where a device that may not view this one
+// carries the address as well, it is not known whose packet it is.
+func (r *rules) views(src netip.Addr) bool {
+	if n, ok := number(src); ok {
+		if _, may := r.viewers[n]; may {
 			return true
 		}
 	}
-	return false
+	may := false
+	for _, b := range r.behind {
+		if b.prefix.Contains(src) {
+			if !b.views {
+				return false
+			}
+			may = true
+		}
+	}
+	return may
 }
 
 // flowKey names a flow by its far end and this device's port. This device's
