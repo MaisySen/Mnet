@@ -193,7 +193,7 @@ func (s *Server) handleSharing(w http.ResponseWriter, r *http.Request) {
 	}
 	limited := func() {
 		s.metrics.bump(&s.metrics.RateLimited)
-		w.Header().Set("Retry-After", "30")
+		w.Header().Set("Retry-After", "5") // every budget here refills within seconds
 		writeErr(w, http.StatusTooManyRequests, sharingBusy)
 	}
 	if !s.sharingLim.allow(node.ID) {
