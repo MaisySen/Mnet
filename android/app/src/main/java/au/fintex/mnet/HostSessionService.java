@@ -618,6 +618,8 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
 
     @Override
     public void onViewerAway(String json) {
+        // Whatever else the report says, nobody is looking: the screen may sleep.
+        screen.letGo();
         long until;
         String who;
         try {
@@ -630,9 +632,8 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         synchronized (hostLifecycle) {
             if (!running || viewing == null || until <= 0) return;
             awayUntil = until;
-            // Nothing is shown to someone who is not there; input waits too, and the screen may sleep.
+            // Nothing is shown to someone who is not there; input waits too.
             MnetAccessibilityService.setHosting(false);
-            screen.letGo();
         }
         log(who + " is away and can come back until " + clockText(until));
         setViewing(viewing);

@@ -204,7 +204,6 @@ public class PermissionsPagesTest {
    assertFalse("a person was offered no end",shown.contains("Until I turn it off"));
    // What happens when this phone locks, for its Android version, as measured (ScreenKeeperTest has each version).
    assertTrue(shown,shown.contains(ScreenKeeper.whenLocked(android.os.Build.VERSION.SDK_INT)));
-   assertTrue(shown,shown.contains("also when the phone locks"));
    // Choosing A date: that choice is the one checked, for the eye and for TalkBack, and its last day is offered.
    android.view.View date=null,today=null;for(android.view.View v:all(a.findViewById(android.R.id.content))){if("until-date".equals(v.getTag()))date=v;if("until-today".equals(v.getTag()))today=v;}
    assertTrue("a person gets today first",((RadioButton)today).isChecked());

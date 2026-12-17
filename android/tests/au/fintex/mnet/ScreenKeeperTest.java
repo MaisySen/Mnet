@@ -113,29 +113,38 @@ public final class ScreenKeeperTest {
         after.advance(ScreenKeeper.NUDGE_MS + 1);
         yes(after.held && t4.due.size() == 1, "the viewer's hold ended with the question's moment");
 
-        // What the person is told before relying on Always allow, per Android version, as measured on
-        // stock Android 13 to 16 with a PIN (December 2026). Android 16 ends sharing when the phone
-        // locks; 13 to 15 keep it, and the viewer then sees the lock screen once Mnet turns it on.
-        for (int sdk = 24; sdk <= 35; sdk++) {
+        // What the person is told before relying on Always allow, per Android version: measured with a
+        // PIN on stock Android 13 to 16 (December 2026), and Android's own note that from Android 15
+        // QPR1 on, sharing stops when the screen locks (the Android 15 image measured was older).
+        for (int sdk = 33; sdk <= 34; sdk++) {
             String w = ScreenKeeper.whenLocked(sdk);
             yes(w.contains("also when the phone locks"), sdk + ": does not say sharing goes on when it locks: " + w);
             yes(w.contains("lock screen") && w.contains("PIN"), sdk + ": does not say the viewer meets the lock screen: " + w);
-            yes(!w.contains("ends screen sharing"), sdk + ": says sharing ends: " + w);
+            yes(!w.contains("ends"), sdk + ": says sharing ends: " + w);
         }
-        for (int sdk : new int[]{36, 37, 40}) {
+        for (int sdk = 24; sdk <= 32; sdk++) {
             String w = ScreenKeeper.whenLocked(sdk);
-            yes(w.contains("Android ends screen sharing when it locks"), sdk + ": does not say sharing ends when it locks: " + w);
+            // Not measured: no promise either way.
+            yes(!w.contains("also when the phone locks") && !w.contains("ends when"), sdk + ": claims what was not measured: " + w);
+            yes(w.contains("Some phones also stop it when they lock"), sdk + ": does not say some phones stop: " + w);
+        }
+        String fifteen = ScreenKeeper.whenLocked(35);
+        yes(fifteen.contains("Android 15") && fifteen.contains("screen sharing ends when the phone locks"), "35: does not say updated Android 15 ends sharing on lock: " + fifteen);
+        for (int sdk : new int[]{35, 36, 37, 40}) {
+            String w = ScreenKeeper.whenLocked(sdk);
+            yes(sdk == 35 || w.contains("Android ends screen sharing when it locks"), sdk + ": does not say sharing ends when it locks: " + w);
             yes(w.contains("keeps the screen on"), sdk + ": does not say what Mnet does about it: " + w);
             yes(w.contains("starts sharing again"), sdk + ": does not say what brings it back: " + w);
+            yes(!w.contains("also when the phone locks"), sdk + ": says sharing goes on: " + w);
         }
         for (int sdk = 24; sdk <= 40; sdk++) {
             String w = ScreenKeeper.whenLocked(sdk);
-            // Mnet never unlocks the phone, and other makers' phones were not measured.
+            // Mnet never unlocks the phone, and the person is told when sharing stops.
             yes(!w.toLowerCase(java.util.Locale.ROOT).contains("mnet unlocks") && !w.contains("bypass"), sdk + ": claims Mnet unlocks: " + w);
             yes(w.contains("Mnet tells you"), sdk + ": does not say the person is told when sharing stops: " + w);
             yes(w.length() <= 330, sdk + ": too long for the page's note: " + w.length());
         }
-        yes(ScreenKeeper.whenLocked(35).contains("Some phones stop sharing when they lock"), "promises more than was measured");
+        yes(ScreenKeeper.whenLocked(34).contains("Some phones stop sharing when they lock"), "promises more than was measured");
 
         System.out.println("PASS ScreenKeeperTest");
     }

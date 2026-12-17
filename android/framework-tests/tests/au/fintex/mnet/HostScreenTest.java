@@ -42,6 +42,16 @@ public class HostScreenTest{
   s.onViewerAway(away());s.onViewerGone("{\"viewer\":\"Sam\"}");assertFalse(held());
  }
 
+ // A viewer who went away lets go of the screen whatever else the report says: unreadable, or with no time to come back.
+ @Test public void anAwayReportThatCannotBeReadOrHasNoTimeStillLetsGo(){
+  s.onUnattended(UNASKED);assertTrue(held());
+  s.onViewerAway("not json");assertFalse("held after an unreadable away report",held());
+  s.onViewerBack("{\"viewer\":\"Sam\"}");assertTrue(held());
+  s.onViewerAway("{\"viewer\":\"Sam\",\"until_ms\":0}");assertFalse("held after an away report with no time",held());
+  s.onViewerBack("{\"viewer\":\"Sam\"}");assertTrue(held());
+  s.onViewerAway("{\"viewer\":\"Sam\"}");assertFalse("held after an away report without its time",held());
+ }
+
  @Test public void endingAndLosingAccessLetGo(){
   s.onUnattended(UNASKED);assertTrue(held());
   // The engine ends a session whose viewer lost access, and every other session, with OnSessionEnd.
