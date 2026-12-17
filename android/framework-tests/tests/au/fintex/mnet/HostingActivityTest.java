@@ -264,12 +264,14 @@ public class HostingActivityTest {
    Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2));
    assertFalse("the untouched question stayed on screen",dialog.isShowing());
    assertNull("the notification outlived the question",Shadows.shadowOf(nm).getNotification(3));
-   // Allow on the closed question, and the same answer by its request.
+   // Allow on the closed question, and the same answer by its request. The session log is kept for the
+   // whole app, so an earlier test's approval may already be in it: only a new one counts.
+   int approvedBefore=count(logText(),"viewing approved");
    dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();HostSessionService.answerSession(asked[1],true);
    Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
    assertFalse(HostSessionService.consentPending(asked[1]));
    String who=HostSessionService.viewing();assertTrue("a late Allow let "+who+" view",who==null||who.isEmpty());
-   assertFalse("a late Allow was taken as approval",logText().contains("viewing approved"));
+   assertTrue("a late Allow was taken as approval",count(logText(),"viewing approved")<=approvedBefore);
   }finally{HostSessionService.consentWaitMillis=wait;worker.shutdownNow();service.destroy();}
  }
 
