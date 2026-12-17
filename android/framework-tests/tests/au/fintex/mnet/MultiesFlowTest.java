@@ -338,13 +338,19 @@ public class MultiesFlowTest {
  // ---- Home --------------------------------------------------------------------
 
  private static String peer(String name,String label,String owner,String ownerName,boolean online,long lastSeen,String ip){
-  return "{\"name\":\""+name+"\",\"device_name\":\""+label+"\",\"owner_id\":\""+owner+"\",\"owner_name\":\""+ownerName+"\",\"online\":"+online+",\"last_seen_ms\":"+lastSeen+",\"ipv4\":\""+ip+"\",\"platform\":\"windows\"}";
+  return "{\"name\":\""+name+"\",\"device_name\":\""+label+"\",\"owner_id\":\""+owner+"\",\"owner_name\":\""+ownerName+"\",\"online\":"+online+",\"last_seen_ms\":"+lastSeen+",\"ipv4\":\""+ip+"\",\"platform\":\"windows\""+access(owner,name)+"}";
+ }
+ // In a workspace the engine says what this phone may do with each device it lists:
+ // here the person's own devices Control, and View for what teammates shared.
+ private static String access(String owner,String name){
+  String level="u-me".equals(owner)?"control":"view";
+  return ",\"device_id\":\"enr-"+name+"\",\"your_access\":\""+level+"\",\"their_access\":\""+level+"\",\"always_for_me\":\"none\"";
  }
  private static String phone(String name,String label,String owner,String ownerName,boolean online,String ip){
-  return "{\"name\":\""+name+"\",\"device_name\":\""+label+"\",\"owner_id\":\""+owner+"\",\"owner_name\":\""+ownerName+"\",\"online\":"+online+",\"ipv4\":\""+ip+"\",\"platform\":\"android\"}";
+  return "{\"name\":\""+name+"\",\"device_name\":\""+label+"\",\"owner_id\":\""+owner+"\",\"owner_name\":\""+ownerName+"\",\"online\":"+online+",\"ipv4\":\""+ip+"\",\"platform\":\"android\""+access(owner,name)+"}";
  }
  private static String unknownKind(String name,String label,String owner,String ownerName,String ip){
-  return "{\"name\":\""+name+"\",\"device_name\":\""+label+"\",\"owner_id\":\""+owner+"\",\"owner_name\":\""+ownerName+"\",\"online\":true,\"ipv4\":\""+ip+"\"}";
+  return "{\"name\":\""+name+"\",\"device_name\":\""+label+"\",\"owner_id\":\""+owner+"\",\"owner_name\":\""+ownerName+"\",\"online\":true,\"ipv4\":\""+ip+"\""+access(owner,name)+"}";
  }
  private String shapeOf(String label){
   for(android.view.View v:all(rowOf(label)))if(v instanceof android.widget.ImageView&&v.getTag()!=null)return String.valueOf(v.getTag());
@@ -366,9 +372,9 @@ public class MultiesFlowTest {
  @Test public void rowsSayStatusUnavailableWhileMnetCannotKnow()throws Exception{
   multiesHome();
   up(peer("sams-laptop","Sam's laptop","u-sam","Sam",true,0,"100.64.0.5"));
-  assertEquals(java.util.Arrays.asList("Team","Sam","Sam's laptop|Online"),rows(R.id.team_devices));
+  assertEquals(java.util.Arrays.asList("Shared with me","Sam","Sam's laptop|Online · View only"),rows(R.id.team_devices));
   statusJson("{\"status\":\"up\",\"paused\":true}");
-  assertEquals(java.util.Arrays.asList("Team","Sam","Sam's laptop|Status unavailable"),rows(R.id.team_devices));
+  assertEquals(java.util.Arrays.asList("Shared with me","Sam","Sam's laptop|Status unavailable"),rows(R.id.team_devices));
   assertFalse("a paused page still says Online",shownText(activity).contains("Online"));
   rowOf("Sam's laptop").performClick();idle();
   android.app.Dialog sheet=sheet();
@@ -379,10 +385,10 @@ public class MultiesFlowTest {
   sheet.dismiss();
   // The next good status brings the state back.
   up(peer("sams-laptop","Sam's laptop","u-sam","Sam",true,0,"100.64.0.5"));
-  assertEquals(java.util.Arrays.asList("Team","Sam","Sam's laptop|Online"),rows(R.id.team_devices));
+  assertEquals(java.util.Arrays.asList("Shared with me","Sam","Sam's laptop|Online · View only"),rows(R.id.team_devices));
   // Offline: the same, with its own reason.
   Connection.forced=false;up(peer("sams-laptop","Sam's laptop","u-sam","Sam",true,0,"100.64.0.5"));
-  assertEquals(java.util.Arrays.asList("Team","Sam","Sam's laptop|Status unavailable"),rows(R.id.team_devices));
+  assertEquals(java.util.Arrays.asList("Shared with me","Sam","Sam's laptop|Status unavailable"),rows(R.id.team_devices));
   rowOf("Sam's laptop").performClick();idle();
   sheet=sheet();
   assertFalse(((android.widget.Button)sheet.findViewById(R.id.sheet_view_button)).isEnabled());
@@ -402,7 +408,7 @@ public class MultiesFlowTest {
    for(android.view.View t:all(v))if(t instanceof TextView&&t.getImportantForAccessibility()!=android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO){out.add(((TextView)t).getText().toString());return;}
    return;
   }
-  if(v instanceof TextView&&!(v instanceof Button)){String t=((TextView)v).getText().toString();if(t.equals("Team")||t.equals("Devices"))out.add(t);return;}
+  if(v instanceof TextView&&!(v instanceof Button)){String t=((TextView)v).getText().toString();if(t.equals(MainActivity.SHARED_WITH_ME)||t.equals("Devices"))out.add(t);return;}
   if(v instanceof android.view.ViewGroup){android.view.ViewGroup g=(android.view.ViewGroup)v;for(int i=0;i<g.getChildCount();i++)listed(g.getChildAt(i),out);}
  }
  private java.util.List<String> rows(int id){java.util.List<String> out=new java.util.ArrayList<>();listed(activity.findViewById(id),out);return out;}
@@ -422,13 +428,13 @@ public class MultiesFlowTest {
      peer("my-old-laptop","My old laptop","u-me","Priya",false,0,"100.64.0.4"));
   assertEquals("Connected · Fintex",text(R.id.status_title));
   assertEquals(java.util.Arrays.asList("Fixture Phone|This phone","My desktop|Online","My old laptop|Offline"),rows(R.id.my_devices));
-  assertEquals(java.util.Arrays.asList("Team","Sam","Sam's phone|Online","Sam's laptop|Last seen 2h ago","Ali","Ali's PC|Last seen 3d ago"),rows(R.id.team_devices));
+  assertEquals(java.util.Arrays.asList("Shared with me","Sam","Sam's phone|Online · View only","Sam's laptop|Last seen 2h ago","Ali","Ali's PC|Last seen 3d ago"),rows(R.id.team_devices));
   // Offline is greyed.
   assertTrue("an offline device is not greyed",titleOf(rowOf("Sam's laptop")).getAlpha()<1f);
   assertEquals(1f,titleOf(rowOf("Sam's phone")).getAlpha(),0f);
   assertFalse(visible(activity.findViewById(R.id.device_search)));assertFalse(visible(activity.findViewById(R.id.add_device_button)));
   noConnectButton(activity);
-  assertTrue(visible(button(R.id.host_session_button)));assertEquals("Share my screen",button(R.id.host_session_button).getText().toString());
+  assertTrue(visible(button(R.id.host_session_button)));assertEquals("Show my screen now",button(R.id.host_session_button).getText().toString());
   // Main screens use no network words.
   assertNone(NETWORK_WORDS,"home",shownText(activity));
   // A status that says the same again rebuilds nothing.
@@ -456,9 +462,9 @@ public class MultiesFlowTest {
   String[] nine=java.util.Arrays.copyOf(eight,9);nine[8]=peer("pc-8","Kitchen PC","u-8","Zoe",true,0,"100.64.0.30");
   up(nine);assertTrue("no search above eight devices",visible(activity.findViewById(R.id.device_search)));
   ((EditText)activity.findViewById(R.id.device_search)).setText("kitchen");idle();
-  assertEquals(java.util.Arrays.asList("Team","Zoe","Kitchen PC|Online"),rows(R.id.team_devices));
+  assertEquals(java.util.Arrays.asList("Shared with me","Zoe","Kitchen PC|Online · View only"),rows(R.id.team_devices));
   ((EditText)activity.findViewById(R.id.device_search)).setText("person 3");idle();
-  assertEquals(java.util.Arrays.asList("Team","Person 3","PC 3|Online"),rows(R.id.team_devices));
+  assertEquals(java.util.Arrays.asList("Shared with me","Person 3","PC 3|Online · View only"),rows(R.id.team_devices));
  }
  private android.app.Dialog sheet()throws Exception{return (android.app.Dialog)field("sheet");}
  @Test public void aDeviceOpensASheetWithViewScreenCopyAddressAndDetails()throws Exception{
@@ -522,7 +528,7 @@ public class MultiesFlowTest {
   Intent refresh=Shadows.shadowOf(activity).getNextStartedService();
   assertNotNull(refresh);assertEquals(MnetVpnService.ACTION_REFRESH,refresh.getAction());
  }
- // Notifications are asked for at the first Share my screen, never at start.
+ // Notifications are asked for at the first Show my screen now, never at start.
  @Test @Config(sdk=33) public void notificationsAreAskedForAtTheFirstShareMyScreen()throws Exception{
   signIn();
   tap(R.id.explain_continue_button);activity.onActivityResult(1,android.app.Activity.RESULT_OK,null);idle();

@@ -85,10 +85,11 @@ public class LayoutRenderTest {
             .putBoolean(MnetVpnService.VPN_DISCLOSURE_KEY,disclosure).commit();
     }
     private static final String TEAM="{\"status\":\"up\",\"ipv4\":\"100.64.0.2\",\"workspace_name\":\"Fintex\",\"self\":{\"owner_id\":\"u-me\"},\"peers\":["
-        +"{\"name\":\"priyas-laptop\",\"device_name\":\"Priya's laptop\",\"owner_id\":\"u-me\",\"owner_name\":\"Priya\",\"ipv4\":\"100.64.0.3\",\"online\":true,\"platform\":\"windows\"},"
-        +"{\"name\":\"sams-macbook\",\"device_name\":\"Sam's MacBook\",\"owner_id\":\"u-sam\",\"owner_name\":\"Sam\",\"ipv4\":\"100.64.0.4\",\"online\":true,\"platform\":\"macos\"},"
-        +"{\"name\":\"sams-phone\",\"device_name\":\"Sam's phone\",\"owner_id\":\"u-sam\",\"owner_name\":\"Sam\",\"ipv4\":\"100.64.0.5\",\"online\":false,\"platform\":\"android\",\"last_seen_ms\":"+(System.currentTimeMillis()-7_200_000L)+"},"
-        +"{\"name\":\"a-device-with-quite-a-long-name-on-this-network\",\"device_name\":\"A reception desk computer with quite a long name\",\"owner_id\":\"u-ali\",\"owner_name\":\"Alexandra Featherstonehaugh\",\"ipv4\":\"100.64.0.6\",\"online\":true,\"relay\":true}]}";
+        +"{\"name\":\"priyas-laptop\",\"device_name\":\"Priya's laptop\",\"owner_id\":\"u-me\",\"owner_name\":\"Priya\",\"ipv4\":\"100.64.0.3\",\"online\":true,\"platform\":\"windows\",\"device_id\":\"e1\",\"your_access\":\"control\",\"always_for_me\":\"control\"},"
+        +"{\"name\":\"sams-macbook\",\"device_name\":\"Sam's MacBook\",\"owner_id\":\"u-sam\",\"owner_name\":\"Sam\",\"ipv4\":\"100.64.0.4\",\"online\":true,\"platform\":\"macos\",\"device_id\":\"e2\",\"your_access\":\"view\"},"
+        +"{\"name\":\"sams-phone\",\"device_name\":\"Sam's phone\",\"owner_id\":\"u-sam\",\"owner_name\":\"Sam\",\"ipv4\":\"100.64.0.5\",\"online\":false,\"platform\":\"android\",\"device_id\":\"e3\",\"your_access\":\"control\",\"last_seen_ms\":"+(System.currentTimeMillis()-7_200_000L)+"},"
+        +"{\"name\":\"a-device-with-quite-a-long-name-on-this-network\",\"device_name\":\"A reception desk computer with quite a long name\",\"owner_id\":\"u-ali\",\"owner_name\":\"Alexandra Featherstonehaugh\",\"ipv4\":\"100.64.0.6\",\"online\":true,\"relay\":true,\"device_id\":\"e4\",\"your_access\":\"see\"}],"
+        +"\"seen\":[{\"device_id\":\"e5\",\"device_name\":\"Meeting room PC\",\"owner_id\":\"u-maya\",\"owner_name\":\"Maya\",\"platform\":\"windows\",\"online\":true,\"your_access\":\"see\"}]}";
     // Welcome, the explanation, Home and each state, as a new person meets them.
     // A control in the fixed foot of the page is always within the window.
     private static void inWindow(String what,Activity a,View v,int height){
@@ -145,7 +146,7 @@ public class LayoutRenderTest {
             ScrollView scroll=scroll(a);
             scroll.scrollTo(0,scroll.getChildAt(0).getHeight());capture(a,prefix+"-team-bottom",width,height);scroll.scrollTo(0,0);
             Button share=a.findViewById(R.id.host_session_button);
-            inWindow("Share my screen",a,share,height);
+            inWindow("Show my screen now",a,share,height);
             // A device's sheet over the page.
             View row=firstTagged(a.findViewById(R.id.team_devices),"device-row");assertNotNull(row);row.performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
             android.app.Dialog sheet=(android.app.Dialog)field(a,"sheet");captureOver(a,sheet,prefix+"-device-sheet",width,height);sheet.dismiss();
@@ -503,6 +504,96 @@ public class LayoutRenderTest {
             assertTrue(AppUi.dark);capture(c.get(),"390-dark-viewer-asking",390,844);
         }finally{answer.countDown();MnetVpnService.node=null;}
     }
+    // ---- Who can use this phone, Always allow, notices and history ----------
+    private static final long NOW=System.currentTimeMillis();
+    private static String sharingView(boolean paused,String always,String notices,String history){
+        return "{\"device\":{\"id\":\"enr_s23\",\"name\":\"Priya's Galaxy S23\",\"platform\":\"android\"},"
+            +"\"grants\":[{\"kind\":\"mine\",\"id\":\"\",\"name\":\"\",\"level\":\"control\"},{\"kind\":\"person\",\"id\":\"u-sam\",\"name\":\"Sam\",\"level\":\"view\"},{\"kind\":\"everyone\",\"id\":\"\",\"name\":\"\",\"level\":\"see\"}],"
+            +"\"people\":[{\"id\":\"u-sam\",\"name\":\"Sam\"},{\"id\":\"u-maya\",\"name\":\"Maya\"}],"
+            +"\"devices\":[{\"id\":\"enr_pc\",\"name\":\"Priya's laptop\",\"platform\":\"windows\"}],"
+            +"\"policy\":{\"always_allowed\":true},\"always_stop\":0,\"history\":"+history+",\"notices\":"+notices+",\"always\":"+always+",\"paused\":"+paused+",\"stale\":false,\"suspended\":false}";
+    }
+    private static final String SAM_ALWAYS="[{\"kind\":\"person\",\"id\":\"u-sam\",\"name\":\"Sam\",\"level\":\"view\",\"until\":"+(NOW+3_600_000L)+",\"new_device\":false}]";
+    private static String session(String id,String viewer,String device,String level,boolean unattended,long start,long end,String by){
+        return "{\"id\":\""+id+"\",\"viewer\":\""+viewer+"\",\"viewer_device\":\""+device+"\",\"level\":\""+level+"\",\"unattended\":"+unattended+",\"started_ms\":"+start+",\"ended_ms\":"+end+",\"ended_by\":\""+by+"\"}";
+    }
+    private void permissions(String prefix,int width,int height,float fontScale)throws Exception{
+        fakes(fontScale);join(true);org.robolectric.shadows.ShadowVpnService.setPrepareResult(null);
+        RuntimeEnvironment.getApplication().getSharedPreferences("mnet",0).edit().putString(MultiesClient.OWNER_KEY,"Priya").commit();
+        SharingStore.worker=Runnable::run;SharingStore.forget();UserCheck.fake=(page,why,then)->{};MnetVpnService.node=new mobile.Node();
+        long start=NOW-40*60_000L;
+        String opened="{\"kind\":\"opened\",\"device\":\"Priya's Galaxy S23\",\"session\":"+session("s1","Sam","Sam's phone","view",true,start,start+12*60_000L,"viewer")+"}";
+        String joined="{\"kind\":\"joined\",\"id\":\"enr_new\",\"name\":\"Pixel 7\",\"at_ms\":"+(NOW-5*60_000L)+"}";
+        String history="["+session("s3","Sam","Sam's phone","control",false,NOW-20*60_000L,NOW-15*60_000L,"host")+","+session("s1","Sam","Sam's phone","view",true,start,start+12*60_000L,"viewer")+","
+            +session("s0","Priya","Priya's laptop","control",true,NOW-26*3600_000L,NOW-25*3600_000L,"viewer")+"]";
+        try{
+            mobile.Mobile.sharing.view=sharingView(true,SAM_ALWAYS,"["+opened+","+joined+"]",history);
+            try(var c=Robolectric.buildActivity(MainActivity.class).setup()){
+                MainActivity a=c.get();status(a,TEAM,false);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                capture(a,prefix+"-home-notices",width,height);
+                assertWhole(prefix+" home cards",a.findViewById(R.id.home_cards));
+                View row=firstTagged(a.findViewById(R.id.my_devices),"device-row");
+                // The device sheet of one of my own devices that opens without asking.
+                for(View v:all(a.findViewById(R.id.my_devices)))if("device-row".equals(v.getTag())&&String.valueOf(v.getContentDescription()).startsWith("Priya's laptop"))row=v;
+                row.performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                android.app.Dialog sheet=(android.app.Dialog)field(a,"sheet");captureOver(a,sheet,prefix+"-device-sheet-always",width,height);sheet.dismiss();
+                var host=Robolectric.buildService(HostSessionService.class).create();
+                try{
+                    Field running=HostSessionService.class.getDeclaredField("running");running.setAccessible(true);running.set(host.get(),true);
+                    host.get().onUnattended("{\"session\":\"x\",\"viewer\":\"Sam\",\"viewer_device\":\"Sam's phone\",\"level\":\"view\",\"until_ms\":0}");
+                    status(a,TEAM,false);capture(a,prefix+"-opened-without-asking",width,height);
+                    host.get().onViewerAway("{\"session\":\"x\",\"viewer\":\"Sam\",\"until_ms\":"+(NOW+600_000L)+"}");
+                    status(a,TEAM,false);capture(a,prefix+"-viewer-away",width,height);
+                    try(var h=Robolectric.buildActivity(HostingActivity.class).setup()){capture(h.get(),prefix+"-hosting-away",width,height);}
+                    running.set(host.get(),false);
+                }finally{host.destroy();}
+            }
+            mobile.Mobile.sharing.view=sharingView(false,SAM_ALWAYS,"[]",history);SharingStore.forget();
+            try(var c=Robolectric.buildActivity(DeviceActivity.class).setup()){
+                DeviceActivity d=c.get();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                capture(d,prefix+"-device-page",width,height);
+                ScrollView scroll=scroll(d);scroll.scrollTo(0,scroll.getChildAt(0).getHeight());capture(d,prefix+"-device-page-bottom",width,height);scroll.scrollTo(0,0);
+                View sam=firstTagged(d.findViewById(R.id.device_grants),"grant-person:u-sam");sam.performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                android.app.Dialog sheet=(android.app.Dialog)field(d,"sheet");captureOver(d,sheet,prefix+"-grant-sheet",width,height);sheet.dismiss();
+                d.findViewById(R.id.share_with_button).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                sheet=(android.app.Dialog)field(d,"sheet");captureOver(d,sheet,prefix+"-share-with",width,height);sheet.dismiss();
+                d.findViewById(R.id.always_row).performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                sheet=(android.app.Dialog)field(d,"sheet");captureOver(d,sheet,prefix+"-always-who",width,height);sheet.dismiss();
+                Connection.forced=false;field(d,"drawn");var draw=DeviceActivity.class.getDeclaredMethod("draw");draw.setAccessible(true);
+                Field drawn=DeviceActivity.class.getDeclaredField("drawn");drawn.setAccessible(true);drawn.set(d,null);draw.invoke(d);
+                capture(d,prefix+"-device-page-offline",width,height);Connection.forced=true;
+            }
+            try(var c=Robolectric.buildActivity(AlwaysActivity.class,new Intent().putExtra(AlwaysActivity.EXTRA_KIND,"person").putExtra(AlwaysActivity.EXTRA_ID,"u-sam")
+                    .putExtra(AlwaysActivity.EXTRA_NAME,"Sam").putExtra(AlwaysActivity.EXTRA_LEVEL,"view")).setup()){
+                AlwaysActivity a=c.get();capture(a,prefix+"-always-person",width,height);
+                inWindow("Turn on",a,a.findViewById(R.id.always_turn_on),height);
+                for(View v:all(root(a)))if("until-date".equals(v.getTag())){v.performClick();break;}
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();capture(a,prefix+"-always-date",width,height);
+            }
+            try(var c=Robolectric.buildActivity(AlwaysActivity.class,new Intent().putExtra(AlwaysActivity.EXTRA_KIND,"device").putExtra(AlwaysActivity.EXTRA_ID,"enr_pc")
+                    .putExtra(AlwaysActivity.EXTRA_NAME,"Priya's laptop").putExtra(AlwaysActivity.EXTRA_LEVEL,"control")).setup()){
+                capture(c.get(),prefix+"-always-device",width,height);
+            }
+            try(var c=Robolectric.buildActivity(HistoryActivity.class).setup()){
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();capture(c.get(),prefix+"-history",width,height);
+            }
+            mobile.Mobile.sharing.view="{}";mobile.Mobile.sharing.error=SharingStore.NOT_AVAILABLE;SharingStore.forget();
+            try(var c=Robolectric.buildActivity(DeviceActivity.class).setup()){
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();capture(c.get(),prefix+"-not-available",width,height);
+            }
+        }finally{
+            UserCheck.fake=null;SharingStore.forget();MnetVpnService.node=null;mobile.Mobile.reset();
+            RuntimeEnvironment.getApplication().getSharedPreferences("mnet",0).edit().clear().commit();
+        }
+    }
+    private static java.util.List<View> all(View root){
+        java.util.List<View> out=new java.util.ArrayList<>();out.add(root);
+        if(root instanceof ViewGroup){ViewGroup g=(ViewGroup)root;for(int i=0;i<g.getChildCount();i++)out.addAll(all(g.getChildAt(i)));}
+        return out;
+    }
+    @Test public void permissionsStandard()throws Exception{permissions("390-perm",390,844,1f);}
+    @Test @Config(qualifiers="w390dp-h844dp-night-mdpi") public void permissionsDark()throws Exception{permissions("390-dark-perm",390,844,1f);}
+    @Test @Config(qualifiers="w320dp-h720dp-mdpi") public void permissionsLargeText()throws Exception{permissions("320-large-perm",320,720,1.6f);}
     @Test @Config(qualifiers="w320dp-h720dp-mdpi") public void viewerLargeText()throws Exception{viewer("320-large",320,720,1.6f);}
     @Test @Config(qualifiers="w740dp-h360dp-land-mdpi") public void viewerLandscape()throws Exception{viewer("740-land",740,360,1f);}
 

@@ -28,6 +28,12 @@ public class ViewerActivity extends Activity {
     static final String EXTRA_DEVICE = "peer_device";
     // How long the owner has to answer before the page says so.
     static volatile long answerWaitMillis = 30_000;
+    // The device sheet confirmed the person with a fingerprint, face or PIN for
+    // this device just before opening the page. Whether a dial then says so to
+    // the host is decided at each dial by Verified (60 seconds, in memory only).
+    static final String EXTRA_VERIFIED = "verified_for_this_device";
+    // The engine's sentence when coming back is refused (mobile/resume.go).
+    static final String ENDED = "The session ended.";
 
     private ImageView screen;
     private TextView chat, chatFeedback;
@@ -42,6 +48,13 @@ public class ViewerActivity extends Activity {
     private boolean controlAllowed;
     private boolean controlPending;
     private final ViewerGate<SessionViewer> viewers = new ViewerGate<>();
+    // What comes back to this session without asking again (contract-resume):
+    // the host's ticket, kept in memory only, never logged or shown. Empty for a
+    // host that cannot do this; each one works once.
+    private String ticket = "";
+    private boolean askedToVerify, inFront, away, resuming, resumeWanted;
+    // A ticket kept across a recreation of this page (a dark mode switch), for the same device only.
+    private static String keptPeer, keptTicket;
     private final ViewerTap taps = new ViewerTap();
     private volatile int frameW, frameH;
 
@@ -53,6 +66,10 @@ public class ViewerActivity extends Activity {
             finish();
             return;
         }
+        askedToVerify = getIntent().getBooleanExtra(EXTRA_VERIFIED, false);
+        // The remote picture is kept out of the recent apps view.
+        if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false);
+        else getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
 
         LinearLayout footer = AppUi.column(this);
         LinearLayout root = AppUi.screen(this, footer);
@@ -292,8 +309,39 @@ public class ViewerActivity extends Activity {
             return true;
         });
 
-        connectWithRetry();
+        String kept = takeKept(peerIp);
+        if (!kept.isEmpty()) {
+            // The same session, after this page was made again: come back to it, never ask again by itself.
+            answered = true;
+            ticket = kept;
+            showPage();
+            comeBack();
+        } else {
+            connectWithRetry();
+        }
         reconnects.postDelayed(rate, 2000);
+    }
+
+    // A host keeps a session for a viewer who is away for 10 minutes; a ticket kept longer is no use.
+    static final long KEPT_MS = 10 * 60_000L;
+    private static long keptAt;
+
+    private static synchronized String takeKept(String peer) {
+        boolean fresh = android.os.SystemClock.elapsedRealtime() - keptAt < KEPT_MS;
+        String t = fresh && peer != null && peer.equals(keptPeer) && keptTicket != null ? keptTicket : "";
+        forgetKept();
+        return t;
+    }
+
+    private static synchronized void keep(String peer, String t) {
+        keptPeer = peer;
+        keptTicket = t;
+        keptAt = android.os.SystemClock.elapsedRealtime();
+    }
+
+    static synchronized void forgetKept() {
+        keptPeer = null;
+        keptTicket = null;
     }
 
     private android.widget.FrameLayout picture;
@@ -377,7 +425,7 @@ public class ViewerActivity extends Activity {
     private long lastFrameAt;
     private double frameGap = -1;
 
-    private String asking() { return "Asking " + person + "\u2026"; }
+    private String asking() { return askedToVerify ? "Opening " + deviceLabel + "\u2026" : "Asking " + person + "\u2026"; }
 
     // No answer in time: the request ends here and the page says so.
     private boolean askClock;
@@ -469,21 +517,19 @@ public class ViewerActivity extends Activity {
         final mobile.SessionConnect connecting;
         try{connecting=node.newSessionConnect();pendingConnect=connecting;}
         catch(Exception unavailable){failed(attempt,"connection unavailable");return;}
+        // True only for the dial a fingerprint, face or PIN was asked for, within its 60 seconds.
+        final boolean verified = Verified.forDial(askedToVerify, android.os.SystemClock.elapsedRealtime());
         new Thread(() -> {
             try {
-                SessionViewer connected = connecting.connectWithControl(peerIp, callbacks(attempt),stateJson->{
-                    reconnects.post(()->{
-                        if(!viewers.active(attempt))return;
-                        try{JSONObject state=new JSONObject(stateJson);applyControl(state.optString("state"),state.optString("reason"));}
-                        catch(Exception invalid){applyControl("unavailable");}
-                    });
-                });
+                SessionViewer connected = connecting.connectSessionVerified(peerIp, verified, callbacks(attempt), control(attempt));
+                String fresh = ticketOf(connected);
                 reconnects.post(() -> {
                     if(pendingConnect==connecting)pendingConnect=null;
                     if (!viewers.publish(attempt, connected)) {
                         closeViewer(connected);
                         return;
                     }
+                    ticket = fresh;
                     retryMs = 1000;
                     answered = true;
                     reconnects.removeCallbacks(noAnswer);
@@ -500,6 +546,8 @@ public class ViewerActivity extends Activity {
                 String why = e.getMessage() == null ? "" : e.getMessage();
                 // The owner said no. That is an answer, not a failure to retry.
                 boolean declined = why.endsWith("session: refused: refused");
+                // Nothing is shared with this person any more: an answer too.
+                boolean unshared = why.endsWith("session: refused: not allowed") || why.endsWith("This device is not shared with you.");
                 // The owner's device answered and nothing there shares any more
                 // (mobile/session.go errNotSharing). After viewing, that is the
                 // owner having stopped sharing: an answer too. A host that only
@@ -509,6 +557,13 @@ public class ViewerActivity extends Activity {
                     if (notSharing && answered && viewers.active(attempt)) {
                         if(pendingConnect==connecting)pendingConnect=null;
                         stoppedSharing(attempt);
+                        return;
+                    }
+                    if (unshared && viewers.active(attempt)) {
+                        if(pendingConnect==connecting)pendingConnect=null;
+                        closeViewer(viewers.end(attempt));
+                        applyControl("unavailable");
+                        settle(person + " stopped sharing this with you.", "No screen to display.");
                         return;
                     }
                     if (declined && viewers.active(attempt)) {
@@ -587,9 +642,169 @@ public class ViewerActivity extends Activity {
             }
             @Override
             public void onClosed() {
-                reconnects.post(() -> failed(attempt, "connection lost"));
+                reconnects.post(() -> lost(attempt));
             }
         };
+    }
+
+    private mobile.ControlCallbacks control(ViewerGate.Ticket attempt) {
+        return stateJson -> reconnects.post(() -> {
+            if (!viewers.active(attempt)) return;
+            try { JSONObject state = new JSONObject(stateJson); applyControl(state.optString("state"), state.optString("reason")); }
+            catch (Exception invalid) { applyControl("unavailable"); }
+        });
+    }
+
+    private static String ticketOf(SessionViewer v) {
+        try { String t = v.resumeTicket(); return t == null ? "" : t; } catch (Exception none) { return ""; }
+    }
+
+    // The connection went. With a ticket the same session is come back to, and
+    // the host is never asked again by itself. Without one (an older host) the
+    // page reconnects as it always did.
+    private void lost(ViewerGate.Ticket attempt) {
+        if (!viewers.active(attempt)) return;
+        if (!answered || ticket.isEmpty()) { failed(attempt, "connection lost"); return; }
+        viewers.abandon();
+        comeBack();
+    }
+
+    // ---- Coming back (contract-resume) --------------------------------------
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        inFront = true;
+        if (away) { away = false; back(); }
+        else if (resumeWanted) { resumeWanted = false; comeBack(); }
+    }
+
+    @Override
+    protected void onStop() {
+        inFront = false;
+        // Leaving the app, or a locked phone, is not goodbye: the host keeps the session.
+        SessionViewer v = viewers.current();
+        if (v != null && !userClosed && answered && !resuming) {
+            away = true;
+            new Thread(v::away, "session-away").start();
+        }
+        super.onStop();
+    }
+
+    // Back on screen while the connection still lives.
+    private void back() {
+        SessionViewer v = viewers.current();
+        if (v == null) { comeBack(); return; }
+        showComingBack(true);
+        new Thread(() -> {
+            boolean ok;
+            try { v.back(); ok = true; } catch (Exception gone) { ok = false; }
+            boolean lives = ok;
+            reconnects.post(() -> {
+                if (userClosed || viewers.current() != v) return;
+                if (lives) { showComingBack(false); return; }
+                viewers.abandon();
+                comeBack();
+            });
+        }, "session-back").start();
+    }
+
+    // Comes back to the same session with the ticket. A refusal ends it with
+    // Ask again; a network error tries the same ticket again a little later.
+    private void comeBack() {
+        if (userClosed || isFinishing() || resuming) return;
+        if (!inFront) { resumeWanted = true; return; }
+        String t = ticket;
+        ticket = "";
+        if (t.isEmpty()) { settle(ENDED, "No screen to display."); return; }
+        ViewerGate.Ticket attempt = viewers.begin();
+        if (attempt == null) { ticket = t; return; }
+        Node node = MnetVpnService.currentNode();
+        final mobile.SessionConnect connecting;
+        try {
+            if (node == null) throw new IllegalStateException("not connected");
+            connecting = node.newSessionConnect();
+        } catch (Exception unavailable) {
+            viewers.end(attempt);
+            ticket = t;
+            retryComingBack();
+            return;
+        }
+        pendingConnect = connecting;
+        resuming = true;
+        showComingBack(true);
+        new Thread(() -> {
+            SessionViewer back = null;
+            String why = "";
+            try { back = connecting.resumeSession(peerIp, t, callbacks(attempt), control(attempt)); }
+            catch (Exception e) { why = e.getMessage() == null ? "" : e.getMessage(); }
+            SessionViewer v = back;
+            String fresh = v == null ? "" : ticketOf(v);
+            String reason = why;
+            reconnects.post(() -> {
+                if (pendingConnect == connecting) pendingConnect = null;
+                resuming = false;
+                if (v != null) {
+                    if (!viewers.publish(attempt, v)) { closeViewer(v); return; }
+                    ticket = fresh;
+                    retryMs = 1000;
+                    showComingBack(false);
+                    sendChat.setEnabled(!chatSending);
+                    try { JSONObject state = new JSONObject(v.controlStatus()); applyControl(state.optString("state"), state.optString("reason")); }
+                    catch (Exception unavailable) { applyControl("unavailable"); }
+                    return;
+                }
+                if (!viewers.active(attempt)) return;
+                viewers.end(attempt);
+                if (reason.endsWith(ENDED)) {
+                    showComingBack(false);
+                    frameW = frameH = 0;
+                    screen.setImageDrawable(null);
+                    applyControl("unavailable");
+                    settle(ENDED, "No screen to display.");
+                } else if (reason.endsWith("session: not sharing")) {
+                    showComingBack(false);
+                    applyControl("unavailable");
+                    frameW = frameH = 0;
+                    screen.setImageDrawable(null);
+                    settle(person + " stopped sharing.", "No screen to display.");
+                } else {
+                    // The network: the same ticket may be tried again.
+                    ticket = t;
+                    retryComingBack();
+                }
+            });
+        }, "session-resume").start();
+    }
+
+    private final Runnable comeBackTask = this::comeBack;
+
+    private void retryComingBack() {
+        if (userClosed || isFinishing()) return;
+        reconnects.removeCallbacks(comeBackTask);
+        reconnects.postDelayed(comeBackTask, retryMs);
+        retryMs = Math.min(retryMs * 2, 15000);
+    }
+
+    // The last picture, dimmed, with "Coming back..." over it; End stays in reach.
+    private void showComingBack(boolean on) {
+        if (screen == null) return;
+        screen.setAlpha(on ? 0.35f : 1f);
+        taps.cancel();
+        if (on) {
+            emptyScreen.setText("Coming back\u2026");
+            emptyScreen.setVisibility(android.view.View.VISIBLE);
+            sessionStatus.setText("Coming back\u2026");
+        } else if (frameW > 0) {
+            emptyScreen.setVisibility(android.view.View.GONE);
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        // Leaving this page with Back is ending it, as End is.
+        stopViewing();
+        finish();
     }
 
     // The host stopped sharing. The page says so, with Ask again; nothing is tried by itself.
@@ -661,6 +876,7 @@ public class ViewerActivity extends Activity {
         reconnects.removeCallbacks(retryTask);
         reconnects.removeCallbacks(noAnswer);
         reconnects.removeCallbacks(rate);
+        reconnects.removeCallbacks(comeBackTask);
         retryPending=false;
         if(pendingConnect!=null){pendingConnect.cancel();pendingConnect=null;}
         closeViewer(viewers.close());
@@ -675,7 +891,17 @@ public class ViewerActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        stopViewing();
+        if (!isFinishing() && !userClosed && !ticket.isEmpty() && answered) {
+            // Made again by Android (a dark mode switch): not goodbye. The next page comes back with the ticket.
+            keep(peerIp, ticket);
+            ticket = "";
+            userClosed = true;
+            for (Runnable r : new Runnable[]{retryTask, noAnswer, rate, comeBackTask}) reconnects.removeCallbacks(r);
+            if (pendingConnect != null) { pendingConnect.cancel(); pendingConnect = null; }
+            viewers.close();
+        } else {
+            stopViewing();
+        }
         super.onDestroy();
     }
 }

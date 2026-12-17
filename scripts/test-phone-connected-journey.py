@@ -248,13 +248,13 @@ class Case(unittest.TestCase):
     def act(self):
         """The person at the phone, who does what the last request says, once."""
         ask, state = self.last_ask(), self.state()
-        if 'interrupt' in self.person and 'Share my screen' in ask:
+        if 'interrupt' in self.person and 'Show my screen now' in ask:
             self.person.discard('interrupt')
             raise KeyboardInterrupt
         if 'Join home?' in ask and 'join' in self.person and state['opened']:
             self.person.discard('join')
             self.connect('home', 'phone-1', '100.64.0.2')
-        elif 'Share my screen' in ask and 'share' in self.person:
+        elif 'Show my screen now' in ask and 'share' in self.person:
             self.person.discard('share')
             state['foreground'].append('HostSessionService')
             self.put(state)

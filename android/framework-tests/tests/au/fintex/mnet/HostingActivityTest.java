@@ -67,7 +67,8 @@ public class HostingActivityTest {
    running.set(service.get(),true);refresh.invoke(activity);
    assertFalse(start.isEnabled());assertTrue(stop.isEnabled());
    stop.performClick();Intent request=Shadows.shadowOf(activity).getNextStartedService();
-   assertEquals("stop",request.getAction());assertFalse(stop.isEnabled());
+   // The sharing page's own Stop turns sharing off, after ending a session (also one whose viewer is away) with a pause.
+   assertEquals(HostSessionService.ACTION_STOP_SHARING,request.getAction());assertFalse(stop.isEnabled());
    // It is a request, not confirmation. Service observation drives the final state.
    running.set(service.get(),false);refresh.invoke(activity);
    assertTrue(start.isEnabled());assertFalse(stop.isEnabled());
