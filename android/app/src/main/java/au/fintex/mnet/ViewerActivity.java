@@ -53,6 +53,9 @@ public class ViewerActivity extends Activity {
     // host that cannot do this; each one works once.
     private String ticket = "";
     private boolean askedToVerify, inFront, away, resuming, resumeWanted;
+    // When the connection was lost (elapsedRealtime), or 0. A host keeps the session
+    // for 10 minutes after that; past it, trying the ticket again cannot work.
+    private long lostAt;
     // A ticket kept across a recreation of this page (a dark mode switch), for the same device only.
     private static String keptPeer, keptTicket;
     private final ViewerTap taps = new ViewerTap();
@@ -666,6 +669,7 @@ public class ViewerActivity extends Activity {
         if (!viewers.active(attempt)) return;
         if (!answered || ticket.isEmpty()) { failed(attempt, "connection lost"); return; }
         viewers.abandon();
+        if (lostAt == 0) lostAt = android.os.SystemClock.elapsedRealtime();
         comeBack();
     }
 
@@ -704,6 +708,7 @@ public class ViewerActivity extends Activity {
                 if (userClosed || viewers.current() != v) return;
                 if (lives) { showComingBack(false); return; }
                 viewers.abandon();
+                if (lostAt == 0) lostAt = android.os.SystemClock.elapsedRealtime();
                 comeBack();
             });
         }, "session-back").start();
@@ -747,6 +752,7 @@ public class ViewerActivity extends Activity {
                 if (v != null) {
                     if (!viewers.publish(attempt, v)) { closeViewer(v); return; }
                     ticket = fresh;
+                    lostAt = 0;
                     retryMs = 1000;
                     showComingBack(false);
                     sendChat.setEnabled(!chatSending);
@@ -768,6 +774,13 @@ public class ViewerActivity extends Activity {
                     frameW = frameH = 0;
                     screen.setImageDrawable(null);
                     settle(person + " stopped sharing.", "No screen to display.");
+                } else if (lostAt > 0 && android.os.SystemClock.elapsedRealtime() - lostAt >= KEPT_MS) {
+                    // Not reached for longer than the host keeps a session: it has ended there.
+                    showComingBack(false);
+                    applyControl("unavailable");
+                    frameW = frameH = 0;
+                    screen.setImageDrawable(null);
+                    settle(ENDED, "No screen to display.");
                 } else {
                     // The network: the same ticket may be tried again.
                     ticket = t;

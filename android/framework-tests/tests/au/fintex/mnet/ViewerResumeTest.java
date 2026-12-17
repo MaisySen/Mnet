@@ -112,6 +112,19 @@ public class ViewerResumeTest {
   assertEquals("the host was asked again",1,asks.get());
  }
 
+ // A host that cannot be reached for longer than it keeps a session: it has ended there, and the page says so.
+ @Test public void comingBackStopsWhenTheHostsTimeHasRunOut()throws Exception{
+  session.ticket="t-1";resumeAnswer="network";open(false);connected();
+  heard.onClosed();idle();
+  until(()->node.resumes.size()==1);
+  Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMinutes(11));
+  until(()->{try{return status().equals("The session ended.");}catch(Exception e){return false;}});
+  assertEquals("the host was asked again",1,asks.get());
+  int tried=node.resumes.size();
+  Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMinutes(2));idle();
+  assertEquals("it went on trying after the session ended",tried,node.resumes.size());
+ }
+
  // An older host gives no ticket: everything is as before, and End is the only goodbye.
  @Test public void withoutATicketEndIsTheOnlyGoodbye()throws Exception{
   open(false);connected();

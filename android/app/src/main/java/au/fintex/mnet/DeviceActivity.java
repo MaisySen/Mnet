@@ -396,19 +396,24 @@ public class DeviceActivity extends Activity implements SharingStore.Listener {
 
     // See, View, Control as one row of three. off: a level that cannot be chosen now.
     private void levels(LinearLayout c, String[] list, String current, java.util.function.Predicate<String> off, java.util.function.Consumer<String> pick) {
-        LinearLayout row = AppUi.row(this);
+        // Side by side where the words fit; one above another on a narrow screen with large text,
+        // so that no word is broken.
+        android.content.res.Configuration config = getResources().getConfiguration();
+        boolean stacked = config.screenWidthDp / Math.max(1f, config.fontScale) < 300;
+        LinearLayout row = stacked ? AppUi.column(this) : AppUi.row(this);
         LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(-1, -2);
         rl.topMargin = AppUi.dp(this, 16);
         c.addView(row, rl);
         for (String l : list) {
             LinearLayout slot = AppUi.column(this);
-            LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(0, -2, 1);
-            sl.setMarginEnd(AppUi.dp(this, 6));
+            LinearLayout.LayoutParams sl = stacked ? new LinearLayout.LayoutParams(-1, -2) : new LinearLayout.LayoutParams(0, -2, 1);
+            if (stacked) sl.bottomMargin = AppUi.dp(this, 6); else sl.setMarginEnd(AppUi.dp(this, 6));
             row.addView(slot, sl);
             boolean chosen = l.equals(current);
             Button b = AppUi.button(slot, SharingView.levelWord(l), chosen ? AppUi.PRIMARY : AppUi.SECONDARY);
             ((LinearLayout.LayoutParams) b.getLayoutParams()).topMargin = 0;
             b.setTag("level-" + l);
+            b.setPadding(AppUi.dp(this, 6), b.getPaddingTop(), AppUi.dp(this, 6), b.getPaddingBottom());
             b.setEnabled(chosen || !off.test(l));
             b.setContentDescription(SharingView.levelWord(l) + (chosen ? ", chosen" : ""));
             b.setSelected(chosen);
