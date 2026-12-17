@@ -84,7 +84,15 @@ type lowered struct {
 	Rev   int64  `json:"rev"`  // the sharing known then
 	Sent  bool   `json:"sent"` // Multies has it
 	at    time.Duration
+	// sentBy is how many requests had begun when Multies confirmed it. One
+	// begun later is answered with what is shared after it.
+	sentBy uint64
 }
+
+// answered reports whether the view is from after Multies had l. The view then
+// says better than l what is shared, for showing only: what counts follows the
+// map, which may be older (settleLocked).
+func (h *Host) answered(l *lowered) bool { return l.Sent && h.viewOf > l.sentBy }
 
 type savedState struct {
 	V       int       `json:"v"`
@@ -124,7 +132,9 @@ type Host struct {
 	peers     []Peer
 	view      *netmap.DeviceView
 	viewFresh bool
-	viewNewer bool // the view is from after the last change of known
+	viewNewer bool   // the view is from after the last change of known
+	requests  uint64 // requests begun
+	viewOf    uint64 // the request the view answers
 	listeners map[int]func()
 	nextID    int
 	reports   reporter

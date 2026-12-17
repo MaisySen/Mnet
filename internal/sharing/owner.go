@@ -82,6 +82,10 @@ func (h *Host) request(ctx context.Context, op *netmap.SharingOp) (*netmap.Devic
 	if err != nil {
 		return nil, err
 	}
+	h.mu.Lock()
+	h.requests++
+	number := h.requests
+	h.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, requestLimit)
 	defer cancel()
 	view, err := c.Sharing(ctx, op)
@@ -89,7 +93,8 @@ func (h *Host) request(ctx context.Context, op *netmap.SharingOp) (*netmap.Devic
 	left := h.state.Node != c.NodeID
 	if !left {
 		if h.viewFresh = err == nil; err == nil {
-			h.view, h.viewNewer = view, true
+			h.takeViewLocked(view, number)
+			view = h.view
 		}
 	}
 	generation := h.asked
@@ -107,6 +112,14 @@ func (h *Host) request(ctx context.Context, op *netmap.SharingOp) (*netmap.Devic
 		_ = writeJSON(h.dir, viewFile, view)
 	}
 	return view, nil
+}
+
+// takeViewLocked keeps the answer to a request, unless one asked for later is
+// here already.
+func (h *Host) takeViewLocked(view *netmap.DeviceView, number uint64) {
+	if number >= h.viewOf {
+		h.view, h.viewOf, h.viewNewer = view, number, true
+	}
 }
 
 // Refresh asks for the latest view.
@@ -431,7 +444,8 @@ func (h *Host) View() string {
 	if h.view != nil {
 		view = *h.view
 	}
-	if h.known != nil && !h.viewNewer {
+	fromMap := h.known != nil && !h.viewNewer
+	if fromMap {
 		// Changed in Multies since the view was asked for.
 		grants := []netmap.ViewGrant{}
 		for _, g := range h.known.Grants {
@@ -443,7 +457,11 @@ func (h *Host) View() string {
 	view.Tidy()
 	grants := []netmap.ViewGrant{}
 	for _, g := range view.Grants {
-		for _, l := range h.state.Lowered {
+		for i := range h.state.Lowered {
+			l := &h.state.Lowered[i]
+			if !fromMap && h.answered(l) {
+				continue
+			}
 			if l.Kind == g.Kind && l.ID == g.ID {
 				g.Level = min(access.Parse(g.Level), access.Parse(l.Level)).String()
 			}

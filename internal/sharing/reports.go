@@ -248,7 +248,7 @@ func (h *Host) deliver(ctx context.Context, rep report) error {
 		h.mu.Lock()
 		for i := range h.state.Lowered {
 			if l := &h.state.Lowered[i]; l.Kind == body.Kind && l.ID == body.TargetID && access.Parse(l.Level) == access.Parse(body.Level) {
-				l.Sent, l.at = true, h.running()
+				l.Sent, l.at, l.sentBy = true, h.running(), h.requests
 			}
 		}
 		_ = h.saveLocked()

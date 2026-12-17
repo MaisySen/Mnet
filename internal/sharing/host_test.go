@@ -694,3 +694,89 @@ func TestReportsSurviveAnUnreadableCredential(t *testing.T) {
 	r.h.SessionEnded("ses_1", "viewer")
 	eventually(t, "the reports wait for the next map", func() bool { return len(r.s.sent("session_end")) == 1 })
 }
+
+// The iPhone app has no engine, so no map ever settles what its owner lowered.
+// Once Multies has it, a later answer says what is shared now.
+func TestWithoutAnEngineALaterAnswerShowsASharingGivenAgain(t *testing.T) {
+	r := newRig(t)
+	r.start() // a process that never sees a map
+	ctx := context.Background()
+	const shown = `"id":"usr_sam","name":"from server","level":"control"`
+	sam := func() bool { return strings.Contains(r.h.View(), shown) }
+	refresh := func() {
+		t.Helper()
+		if err := r.h.Refresh(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refresh()
+	if !sam() {
+		t.Fatalf("fixture: %s", r.h.View())
+	}
+	// Not sent yet: no answer that still has Sam brings him back.
+	block := make(chan struct{})
+	r.s.set(func() {
+		r.s.onOp = func(op netmap.SharingOp) {
+			if op.Op == "grant" {
+				<-block
+			}
+		}
+	})
+	if err := r.h.SetGrant(ctx, "person", "usr_sam", "none"); err != nil {
+		t.Fatal(err)
+	}
+	late := make(chan error, 1)
+	go func() { late <- r.h.Refresh(ctx) }() // asked before Multies confirmed
+	time.Sleep(50 * time.Millisecond)
+	if sam() {
+		t.Fatal("shown before Multies has it")
+	}
+	close(block)
+	if err := <-late; err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "not marked as sent", func() bool {
+		r.h.mu.Lock()
+		defer r.h.mu.Unlock()
+		return len(r.h.state.Lowered) == 1 && r.h.state.Lowered[0].Sent
+	})
+	if sam() {
+		t.Fatal("an answer asked for before the confirmation brought Sam back")
+	}
+	// The server still says control: given again in Multies.
+	refresh()
+	if !sam() {
+		t.Fatalf("still hidden: %s", r.h.View())
+	}
+	// Shown is not enforced: an engine that starts now with an older map stays
+	// at what was lowered until the map has caught up.
+	r.word(1, both, true, 0)
+	if got := access.Of(sams.Device, me, r.h.Limit(both)); got != access.None {
+		t.Fatalf("an older map counts as %v", got)
+	}
+	// Lowered once more: hidden again at once.
+	if err := r.h.SetGrant(ctx, "person", "usr_sam", "none"); err != nil {
+		t.Fatal(err)
+	}
+	if sam() {
+		t.Fatal("shown after it was lowered again")
+	}
+}
+
+// Of two answers the one asked for later stays, whichever arrives last.
+func TestALateAnswerDoesNotReplaceANewerView(t *testing.T) {
+	r := newRig(t)
+	r.start()
+	r.h.mu.Lock()
+	r.h.requests = 5
+	r.h.mu.Unlock()
+	newer := &netmap.DeviceView{Device: netmap.ViewDevice{ID: "enr_me", Name: "newer"}}
+	older := &netmap.DeviceView{Device: netmap.ViewDevice{ID: "enr_me", Name: "older"}}
+	r.h.mu.Lock()
+	r.h.takeViewLocked(newer, 5)
+	r.h.takeViewLocked(older, 4)
+	r.h.mu.Unlock()
+	if !strings.Contains(r.h.View(), `"name":"newer"`) {
+		t.Fatal(r.h.View())
+	}
+}
