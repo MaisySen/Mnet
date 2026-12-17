@@ -91,12 +91,16 @@ def main():
                 # TestFlight's own state: an internal tester sees the build only when READY or IN_BETA_TESTING.
                 detail = look('    beta state', lambda: rows(bearer, '/v1/buildBetaDetails', **{'filter[build]': b['id']}))
                 state = detail[0]['attributes'].get('internalBuildState', '-') if detail else '-'
-                print('    build', at['version'], at['processingState'], 'encryption', at.get('usesNonExemptEncryption'), 'expired', at.get('expired'), 'testflight', state)
+                outside = detail[0]['attributes'].get('externalBuildState', '-') if detail else '-'
+                print('    build', at['version'], at['processingState'], 'encryption', at.get('usesNonExemptEncryption'), 'expired', at.get('expired'), 'internal', state, 'external', outside)
             groups = look('  beta groups', lambda: rows(bearer, '/v1/betaGroups', **{
                 'filter[app]': a['id'], 'fields[betaGroups]': 'name,isInternalGroup,hasAccessToAllBuilds', 'limit': 50}))
             for g in groups or []:
                 at = g['attributes']
-                print('    group internal' if at.get('isInternalGroup') else '    group external', 'all builds' if at.get('hasAccessToAllBuilds') else 'chosen builds')
+                inside = look('      group builds', lambda: rows(bearer, f"/v1/betaGroups/{g['id']}/builds", **{'fields[builds]': 'version', 'limit': 50}))
+                testers = look('      group testers', lambda: rows(bearer, f"/v1/betaGroups/{g['id']}/betaTesters", **{'fields[betaTesters]': 'inviteType', 'limit': 200}))
+                print('    group internal' if at.get('isInternalGroup') else '    group external', 'all builds' if at.get('hasAccessToAllBuilds') else 'chosen builds',
+                      '| builds', ','.join(sorted(x['attributes']['version'] for x in inside or [])) or '-', '| testers', len(testers or []))
 
     ids = look('bundle ids', lambda: rows(bearer, '/v1/bundleIds', **{'limit': 200}))
     if ids is not None:
