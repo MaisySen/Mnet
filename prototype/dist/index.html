@@ -944,7 +944,7 @@ const COPY = Object.freeze({
   connected: ws => `Connected · ${ws}`,
   myDevices: 'My devices',
   shared: 'Shared with me',
-  share: 'Share my screen',
+  share: 'Show my screen now',
   sheet: { view: 'View screen', copy: 'Copy address', details: 'Details' },
   asking: name => `Asking ${name}…`,
   viewer: { end: 'End', control: 'Ask for control', good: 'Good', slow: 'Slow', cancel: 'Cancel' },
@@ -974,7 +974,7 @@ const COPY = Object.freeze({
   atDevice: 'Turn this on at the device.',
   wasMe: 'It was me',
   notMe: "It wasn't me",
-  nobody: 'Nobody was there',
+  nobody: 'Opened without asking',
   stoppedHere: 'Opened without asking',
   turnBackOn: 'Turn back on',
   noneShared: 'Nothing shared with you yet.',
@@ -1013,15 +1013,18 @@ function dayFromIso(iso) {
 }
 
 // When an Always allow ends, in minutes. null means "until I turn it off";
-// undefined means the choice is not one we accept.
+// undefined means the choice is not one we accept. A person always gets an
+// end, at most 90 days away. Only your own devices can be open-ended.
 const UNTILS = ['hour', 'today', 'date', 'off'];
-function endOf(now, until, date) {
+const PERSON_DAYS = 90;
+const untilsFor = to => toKind(to) === 'device' ? UNTILS : UNTILS.filter(u => u !== 'off');
+function endOf(now, until, date, to = 'device:') {
+  if (!untilsFor(to).includes(until)) return undefined;
   if (until === 'off') return null;
   if (until === 'hour') return now + 60;
   if (until === 'today') return (dayOf(now) + 1) * DAY;
-  if (until !== 'date') return undefined;
   const day = dayFromIso(date);
-  return day === null || day < dayOf(now) || day > dayOf(now) + 365 ? undefined : (day + 1) * DAY;
+  return day === null || day < dayOf(now) || day > dayOf(now) + (toKind(to) === 'device' ? 365 : PERSON_DAYS) ? undefined : (day + 1) * DAY;
 }
 function endText(now, ends) {
   if (ends === null) return 'until you turn it off';
@@ -1159,7 +1162,7 @@ function endFor(w, s, reason) {
 }
 
 // Run after every action: no session outlives the permission it rests on.
-// A screen someone offered themselves (Share my screen) rests on that offer.
+// A screen someone offered themselves (Show my screen now) rests on that offer.
 function enforce(w, reason = 'off') {
   let next = w;
   for (const s of w.sessions) {
@@ -1419,7 +1422,7 @@ function canPair(w, viewer, host) {
   return !!(v && h && v.ws === h.ws && viewer !== host && online(w, viewer) && online(w, host) && !activeSession(w, viewer) && !activeSession(w, host));
 }
 const canView = (w, viewer, host) => canPair(w, viewer, host) && rank(access(w, viewer, host).level) >= rank('view');
-// Share my screen offers this screen once, to someone this phone already
+// Show my screen now offers this screen once, to someone this phone already
 // knows: their device is in your list, or yours is in theirs.
 const canOffer = (w, target, host) => canPair(w, target, host) && (visibleTo(w, host, target) || visibleTo(w, target, host));
 
@@ -1464,7 +1467,7 @@ function proved(w, id) {
 }
 
 function turnOnAlways(w, id, { to, level, until, date }) {
-  const ends = endOf(w.now, until, date);
+  const ends = endOf(w.now, until, date, to);
   if (ends === undefined) return w;
   return setPhone(putGrant(w, id, to, { level, always: { ends } }), id, { screen: 'device', arg: id, sheet: null, toast: 'alwaysOn' });
 }
@@ -1584,7 +1587,7 @@ function worldEvent(w, a) {
     // Someone turns on Always allow at a device that is not one of the two
     // simulated phones, with that device's own PIN or password.
     case 'AT_DEVICE': {
-      const d = device(w, a.id), level = a.level || 'control', ends = endOf(w.now, a.until || 'off', a.date);
+      const d = device(w, a.id), level = a.level || 'control', ends = endOf(w.now, a.until || 'off', a.date, a.to);
       if (!d || d.simulated || !d.online || ends === undefined || !canAlways(w, a.id, a.to, level)) return undefined;
       const old = grantFor(w, a.id, a.to);
       return old && old.always ? undefined : setDevice(putGrant(w, a.id, a.to, { level, always: { ends } }), a.id, { sharing: needsSharingOn(d) });
@@ -1936,9 +1939,9 @@ function phoneAction(w, id, a) {
       const set = patch => setPhone(w, id, { arg: { ...p.arg, ...patch } });
       if (t === 'BACK') return setPhone(w, id, { screen: 'device', arg: id });
       if (t === 'PICK_LEVEL') return rank(a.level) >= rank('view') && a.level !== p.arg.level ? set({ level: a.level }) : undefined;
-      if (t === 'UNTIL') return UNTILS.includes(a.until) && a.until !== p.arg.until ? set({ until: a.until }) : undefined;
-      if (t === 'UNTIL_DATE') return a.value !== p.arg.date && endOf(w.now, 'date', a.value) !== undefined ? set({ until: 'date', date: a.value }) : undefined;
-      if (t === 'TURN_ON') return canWiden(w, id) && canAlways(w, id, p.arg.to, p.arg.level) && endOf(w.now, p.arg.until, p.arg.date) !== undefined ? prove(w, id, { type: 'always', ...p.arg }) : undefined;
+      if (t === 'UNTIL') return untilsFor(p.arg.to).includes(a.until) && a.until !== p.arg.until ? set({ until: a.until }) : undefined;
+      if (t === 'UNTIL_DATE') return a.value !== p.arg.date && endOf(w.now, 'date', a.value, p.arg.to) !== undefined ? set({ until: 'date', date: a.value }) : undefined;
+      if (t === 'TURN_ON') return canWiden(w, id) && canAlways(w, id, p.arg.to, p.arg.level) && endOf(w.now, p.arg.until, p.arg.date, p.arg.to) !== undefined ? prove(w, id, { type: 'always', ...p.arg }) : undefined;
       return undefined;
     }
     case 'battery':
@@ -2078,7 +2081,7 @@ const CATALOG = Object.freeze([
   { id: 'details', group: 'Home', label: 'Details', show: B, view: 'details', actions: [...JOINED, b('OPEN_DEVICE', { id: S }), b('DETAILS')] },
   { id: 'workspaces', group: 'Home', label: 'Switch workspace', show: B, view: 'sheet-workspaces', options: { workspaces: 'several' }, actions: [...JOINED, b('OPEN_WORKSPACES')] },
   { id: 'share-notif', group: 'Home', label: 'Notifications prompt', show: B, view: 'system-notif', actions: [...JOINED, b('SHARE')] },
-  { id: 'share-pick', group: 'Home', label: 'Share my screen', show: B, view: 'sheet-share', actions: [...JOINED, b('SHARE'), b('NOTIF_ALLOW')] },
+  { id: 'share-pick', group: 'Home', label: 'Show my screen now', show: B, view: 'sheet-share', actions: [...JOINED, b('SHARE'), b('NOTIF_ALLOW')] },
   { id: 'share-capture', group: 'Home', label: "Android's capture prompt", show: B, view: 'capture', actions: [...JOINED, b('SHARE'), b('NOTIF_ALLOW'), b('SHARE_WITH', { target: S })] },
   { id: 'share-offer', group: 'Home', label: 'Share offer on Sam\'s phone', show: S, view: 'offer', actions: SHARING },
   { id: 'share-live', group: 'Home', label: 'Sharing with Sam', show: B, view: 'home', banner: 'live', actions: [...SHARING, s('WATCH')] },
@@ -2112,7 +2115,7 @@ const CATALOG = Object.freeze([
   { id: 'always-paused', group: 'Always allow', label: 'Paused', show: B, view: 'home', actions: [...SAM_IN, b('STOP'), b('CLOSE_SHEET')] },
   { id: 'always-restart', group: 'Always allow', label: 'After a restart', show: B, view: 'home', actions: [...LEFT_HOME, world('RESTART')] },
 
-  { id: 'notice-used', group: 'Notices and history', label: 'Used while nobody was there', show: B, view: 'home', actions: SAM_WAS_IN },
+  { id: 'notice-used', group: 'Notices and history', label: 'Opened without asking', show: B, view: 'home', actions: SAM_WAS_IN },
   { id: 'notice-joined', group: 'Notices and history', label: 'A new device joined', show: B, view: 'home', actions: [...JOINED, world('NEW_DEVICE')] },
   { id: 'notice-not-me', group: 'Notices and history', label: "It wasn't me", show: B, view: 'sheet-notme', actions: [...JOINED, world('NEW_DEVICE'), b('NOTICE_NOT_ME', { notice: 'n1' })] },
   { id: 'history', group: 'Notices and history', label: 'History', show: B, view: 'history', actions: FULL_HISTORY },
@@ -2752,9 +2755,9 @@ function alwaysPage(w, id) {
     + levelSeg(level, 'PICK_LEVEL', { levels: ['view', 'control'] })
     + `<h3 class="section" id="${id}-until">Until</h3><div class="card" role="radiogroup" aria-labelledby="${id}-until">`
     + opt('hour', '1 hour', cap(endText(w.now, endOf(w.now, 'hour')))) + opt('today', 'Today', cap(endText(w.now, endOf(w.now, 'today'))))
-    + opt('date', 'A date', until === 'date' ? cap(endText(w.now, endOf(w.now, 'date', date))) : '')
-    + (until === 'date' ? `<label class="field date-field"><span>Last day</span><input type="date" data-change="UNTIL_DATE" value="${esc(date)}" min="${isoDate(w.now)}" max="${isoDate(w.now + 365 * 1440)}"></label>` : '')
-    + opt('off', 'Until I turn it off', '')
+    + opt('date', 'A date', until === 'date' ? cap(endText(w.now, endOf(w.now, 'date', date, to))) : '')
+    + (until === 'date' ? `<label class="field date-field"><span>Last day</span><input type="date" data-change="UNTIL_DATE" value="${esc(date)}" min="${isoDate(w.now)}" max="${isoDate(w.now + (untilsFor(to).includes('off') ? 365 : PERSON_DAYS) * 1440)}"></label>` : '')
+    + (untilsFor(to).includes('off') ? opt('off', 'Until I turn it off', '') : '')
     + `</div><p class="aside">${ico('cast')}<span>${esc(unattendedText(d))}</span></p></div>`
     + `<footer class="dock stack">${ok ? '' : offlineHint(w, id, 'This has to wait until you are connected.')}${btn('Turn on', 'TURN_ON', { icon: ui.opts.unlock === 'face' ? 'face' : 'fingerprint', disabled: !ok })}</footer></div>`;
 }

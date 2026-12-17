@@ -2,7 +2,7 @@
 // Draws Bidur's phone, Sam's phone and Multies on a computer from the model,
 // and turns taps into model actions. Sample data only: nothing here signs in,
 // joins a network, captures or controls a screen, or stores anything.
-import { B, S, PHONES, COPY, CATALOG, DEFAULTS, FIXTURES, ANSWER_SECONDS, CODE_SECONDS, initial, step, phoneView, viewKey, homeGroups, multiesGroups, device, person, workspace, online, connected, canRemove, allowChoices, isMember, workspacesOf, codeState, activeSession, access, alwaysAllowedIn, alwaysOf, canBeUsed, canOffer, canView, canWiden, clockText, controlChoice, dayText, endOf, endText, grantFor, grantsOf, historyOf, isAdmin, isoDate, longDate, namedTo, needsSharingOn, noticesFor, rank, toId, toKind, validTo, visibleTo } from './model.mjs';
+import { B, S, PHONES, COPY, CATALOG, DEFAULTS, FIXTURES, ANSWER_SECONDS, CODE_SECONDS, initial, step, phoneView, viewKey, homeGroups, multiesGroups, device, person, workspace, online, connected, canRemove, allowChoices, isMember, workspacesOf, codeState, activeSession, access, alwaysAllowedIn, alwaysOf, canBeUsed, canOffer, canView, canWiden, clockText, controlChoice, dayText, endOf, untilsFor, PERSON_DAYS, endText, grantFor, grantsOf, historyOf, isAdmin, isoDate, longDate, namedTo, needsSharingOn, noticesFor, rank, toId, toKind, validTo, visibleTo } from './model.mjs';
 import { qrSvg } from './qr.mjs';
 
 const PARAMS = new URLSearchParams(location.search);
@@ -489,9 +489,9 @@ function alwaysPage(w, id) {
     + levelSeg(level, 'PICK_LEVEL', { levels: ['view', 'control'] })
     + `<h3 class="section" id="${id}-until">Until</h3><div class="card" role="radiogroup" aria-labelledby="${id}-until">`
     + opt('hour', '1 hour', cap(endText(w.now, endOf(w.now, 'hour')))) + opt('today', 'Today', cap(endText(w.now, endOf(w.now, 'today'))))
-    + opt('date', 'A date', until === 'date' ? cap(endText(w.now, endOf(w.now, 'date', date))) : '')
-    + (until === 'date' ? `<label class="field date-field"><span>Last day</span><input type="date" data-change="UNTIL_DATE" value="${esc(date)}" min="${isoDate(w.now)}" max="${isoDate(w.now + 365 * 1440)}"></label>` : '')
-    + opt('off', 'Until I turn it off', '')
+    + opt('date', 'A date', until === 'date' ? cap(endText(w.now, endOf(w.now, 'date', date, to))) : '')
+    + (until === 'date' ? `<label class="field date-field"><span>Last day</span><input type="date" data-change="UNTIL_DATE" value="${esc(date)}" min="${isoDate(w.now)}" max="${isoDate(w.now + (untilsFor(to).includes('off') ? 365 : PERSON_DAYS) * 1440)}"></label>` : '')
+    + (untilsFor(to).includes('off') ? opt('off', 'Until I turn it off', '') : '')
     + `</div><p class="aside">${ico('cast')}<span>${esc(unattendedText(d))}</span></p></div>`
     + `<footer class="dock stack">${ok ? '' : offlineHint(w, id, 'This has to wait until you are connected.')}${btn('Turn on', 'TURN_ON', { icon: ui.opts.unlock === 'face' ? 'face' : 'fingerprint', disabled: !ok })}</footer></div>`;
 }

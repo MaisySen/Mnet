@@ -61,7 +61,7 @@ test('the wording matches the plan word for word', () => {
   assert.equal(COPY.vpn.text, "Android will ask to set up a VPN. That is how Mnet reaches your team's devices. Nothing else on your phone changes.");
   assert.equal(COPY.vpn.button, 'Continue');
   assert.equal(COPY.connected('Fintex'), 'Connected · Fintex');
-  assert.deepEqual([COPY.myDevices, COPY.shared, COPY.share], ['My devices', 'Shared with me', 'Share my screen']);
+  assert.deepEqual([COPY.myDevices, COPY.shared, COPY.share], ['My devices', 'Shared with me', 'Show my screen now']);
   assert.deepEqual(Object.values(COPY.levels), ['See', 'View', 'Control']);
   assert.deepEqual([COPY.askMe, COPY.always, COPY.turnBackOn, COPY.notMe], ['Ask me', 'Always allow', 'Turn back on', "It wasn't me"]);
   assert.deepEqual(Object.values(COPY.sheet), ['View screen', 'Copy address', 'Details']);
@@ -328,7 +328,7 @@ test('offline, Mnet switched off and battery saver', () => {
   assert.equal(step(w, ev('BATTERY_SAVER')), w, 'the battery card is shown once');
 });
 
-test('Share my screen asks for notifications the first time only, then Android capture', () => {
+test('Show my screen now asks for notifications the first time only, then Android capture', () => {
   let w = step(joined(), b('SHARE'));
   assert.equal(viewKey(w, B), 'system-notif');
   w = step(w, b('NOTIF_DENY'));
@@ -396,7 +396,7 @@ test('unknown, malformed and out-of-place actions change nothing', () => {
 const PC = 'bidur-pc', IPHONE = 'bidur-iphone', SAM = 'person:sam';
 const myPhone = [b('OPEN_DEVICE', { id: B })];
 const shareWith = (to, level) => [...myPhone, b('SHARE_ACCESS'), b('PICK', { to }), ...(level ? [b('PICK_LEVEL', { level })] : []), b('GRANT'), b('BACK')];
-const always = (to, until = 'off', level) => [...myPhone, b('ALWAYS_OPEN'), b('PICK', { to }), b('UNTIL', { until }), ...(level ? [b('PICK_LEVEL', { level })] : []), b('TURN_ON'), b('UNLOCK_OK'), b('CAPTURE_START'), b('BACK')];
+const always = (to, until = to === SAM ? 'date' : 'off', level) => [...myPhone, b('ALWAYS_OPEN'), b('PICK', { to }), b('UNTIL', { until }), ...(level ? [b('PICK_LEVEL', { level })] : []), b('TURN_ON'), b('UNLOCK_OK'), b('CAPTURE_START'), b('BACK')];
 const samOpens = [s('OPEN_DEVICE', { id: B }), s('VIEW'), s('UNLOCK_OK')];
 const pcAlways = (extra) => ev('AT_DEVICE', { id: PC, to: 'device:' + B, ...extra });
 const openPc = [b('OPEN_DEVICE', { id: PC }), b('VIEW'), b('UNLOCK_OK')];
@@ -514,9 +514,9 @@ test('connecting with Always allow: prove it is you, then straight to the pictur
 });
 
 test('Always allow for View still has to ask for control', () => {
-  const view = walk(joined(), ...shareWith(SAM, 'view'), ...always(SAM, 'off', 'view'), ...samOpens);
+  const view = walk(joined(), ...shareWith(SAM, 'view'), ...always(SAM, 'date', 'view'), ...samOpens);
   assert.equal(step(view, s('ASK_CONTROL')), view);
-  const control = walk(joined(), ...always(SAM, 'off', 'control'), ...samOpens, s('ASK_CONTROL'));
+  const control = walk(joined(), ...always(SAM, 'date', 'control'), ...samOpens, s('ASK_CONTROL'));
   assert.equal(activeSession(control, B).control, 'on');
   // My devices can Control with Ask me, this iPhone-like device can View always: control asks.
   const mixed = walk(joined(), pcAlways({ level: 'view' }), ...openPc, b('ASK_CONTROL'));
@@ -531,6 +531,11 @@ test('ends: 1 hour, today, a date, until I turn it off', () => {
   assert.equal(endOf(now, 'off'), null);
   for (const bad of ['2026-12-14', '2028-01-01', '2026-02-30', 'soon', '', undefined]) assert.equal(endOf(now, 'date', bad), undefined, String(bad));
   assert.equal(endOf(now, 'forever'), undefined);
+  // A person always gets an end, at most 90 days away.
+  assert.equal(endOf(now, 'off', undefined, SAM), undefined);
+  assert.ok(endOf(now, 'date', '2027-03-14', SAM) > now);
+  assert.equal(endOf(now, 'date', '2027-04-30', SAM), undefined);
+  assert.ok(endOf(now, 'date', '2027-04-30') > now);
   assert.equal(endText(now, now + 60), 'until 10:41 am');
   assert.equal(endText(now, 1440), 'until midnight');
   assert.equal(endText(now, 4 * 1440), 'until the end of 18 December');
@@ -553,7 +558,7 @@ test('expiry: it goes back to Ask me and an open session closes', () => {
   // Long after the end, history still says when it really ended.
   const late = walk(joined(), ...always(SAM, 'hour'), ...samOpens, ev('TIME', { minutes: 900 }));
   assert.equal(late.sessions.at(-1).ended, START + 60);
-  const kept = walk(joined(), ...always(SAM, 'off'), ...samOpens, ev('TIME', { minutes: 99 * 1440 }));
+  const kept = walk(joined(), ...always(SAM, 'date'), ...samOpens, ev('TIME', { minutes: 5 * 1440 }));
   assert.equal(activeSession(kept, B).status, 'live');
 });
 
@@ -599,7 +604,7 @@ test('what each device can do: Windows yes, Android while sharing is on, iPhone 
 });
 
 test('taking away ends an open session; giving less ends only what is gone', () => {
-  const live = walk(joined(), ...always(SAM, 'off', 'control'), ...samOpens, s('ASK_CONTROL'));
+  const live = walk(joined(), ...always(SAM, 'date', 'control'), ...samOpens, s('ASK_CONTROL'));
   const sheet = walk(live, ...myPhone, b('GRANT_OPEN', { to: SAM }));
   const view = step(sheet, b('SET_LEVEL', { level: 'view' }));
   assert.deepEqual([activeSession(view, B).status, activeSession(view, B).control], ['live', 'off']);
@@ -727,7 +732,7 @@ test('history: who, when, how long, viewed or controlled, and whether nobody was
   assert.deepEqual(historyOf(walk(joined(), ...shareWith(SAM), s('OPEN_DEVICE', { id: B }), s('VIEW'), b('DECLINE_VIEW')), B), []);
 });
 
-test('Share my screen is a one-time offer: it gives View, and leaves no permission behind', () => {
+test('Show my screen now is a one-time offer: it gives View, and leaves no permission behind', () => {
   const w = walk(joined(), b('SHARE'), b('NOTIF_ALLOW'), b('SHARE_WITH', { target: S }), b('CAPTURE_START'), s('WATCH'));
   assert.equal(activeSession(w, S).status, 'live');
   assert.equal(step(w, s('ASK_CONTROL')), w);
