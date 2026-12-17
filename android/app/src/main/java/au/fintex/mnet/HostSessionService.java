@@ -267,6 +267,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     private final Object hostLifecycle = new Object();
     private VirtualDisplay display;
     private ImageReader reader;
+    private Pictures pictures;
     private HandlerThread captureThread;
     private Handler captureHandler;
 
@@ -422,12 +423,9 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         captureDisplayH = devH;
         captureRotation = wm.getDefaultDisplay().getRotation();
         inputGeometryInvalid = false;
-        int scale = 1;
-        while (Math.max(devW, devH) / scale > 1280) {
-            scale++;
-        }
-        frameW = devW / scale;
-        frameH = devH / scale;
+        int[] size = CaptureEncoder.size(devW, devH);
+        frameW = size[0];
+        frameH = size[1];
 
         captureThread = new HandlerThread("capture");
         captureThread.start();
@@ -440,20 +438,69 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             stopHosting();
             stopSelf();
         });
-        reader = ImageReader.newInstance(frameW, frameH, PixelFormat.RGBA_8888, 2);
+        // Three: one held until it is encoded, two for acquireLatestImage.
+        reader = ImageReader.newInstance(frameW, frameH, PixelFormat.RGBA_8888, 3);
         // The reader is listened to before the display exists. A display made
         // first can fill both of the reader's buffers before a listener is
         // set; nobody then takes an image, the display has no buffer left to
         // draw into, and no image ever arrives (a viewer waits with no picture).
-        reader.setOnImageAvailableListener(r -> {
-            Image img = null;
+        pictures = new Pictures(captureHandler);
+        reader.setOnImageAvailableListener(pictures, captureHandler);
+        display = projection.createVirtualDisplay("mnet-session", frameW, frameH,
+                dm.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.getSurface(), null, captureHandler);
+        if (display == null) throw new IllegalStateException("Screen capture display unavailable");
+    }
+
+    /**
+     * Turns the images of one sharing session into pictures for the viewer.
+     * The screen can change 60 times a second and a viewer is sent far fewer
+     * pictures, so it encodes at their pace and always ends with the newest
+     * image: a screen that stops changing is shown as it is. Everything here
+     * runs on that session's capture thread.
+     */
+    private final class Pictures implements ImageReader.OnImageAvailableListener, Runnable {
+        private static final long EVERY_MS = 80;
+        private final Handler thread;
+        private Image held;
+        private boolean queued, closed;
+        private long last = -EVERY_MS;
+
+        Pictures(Handler thread) { this.thread = thread; }
+
+        @Override
+        public void onImageAvailable(ImageReader from) {
+            if (closed) return;
             try {
-                img = r.acquireLatestImage();
+                Image img = from.acquireLatestImage();
                 if (img == null) return;
                 captureImageSeen = true;
-                if (!running) return;
-                Image.Plane plane = img.getPlanes()[0];
-                byte[] encoded = CaptureEncoder.jpeg(plane.getBuffer(), frameW, frameH,
+                release();
+                held = img;
+            } catch (Exception ignored) {
+                captureEncodingFailed = true;
+                return;
+            }
+            queue();
+        }
+
+        private void queue() {
+            if (queued) return;
+            long wait = last + EVERY_MS - android.os.SystemClock.uptimeMillis();
+            queued = thread.postDelayed(this, Math.max(0, wait));
+        }
+
+        @Override
+        public void run() {
+            queued = false;
+            if (closed || held == null) return;
+            last = android.os.SystemClock.uptimeMillis();
+            // The first image can come before hosting is marked as running, and
+            // a still screen sends no second one. Keep it until it can be used.
+            if (!running) { queue(); return; }
+            try {
+                Image.Plane plane = held.getPlanes()[0];
+                byte[] encoded = CaptureEncoder.jpeg(plane.getBuffer(), held.getWidth(), held.getHeight(),
                         plane.getPixelStride(), plane.getRowStride());
                 synchronized (hostLifecycle) {
                     if (running) {
@@ -464,13 +511,20 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             } catch (Exception ignored) {
                 captureEncodingFailed = true;
             } finally {
-                if (img != null) img.close();
+                release();
             }
-        }, captureHandler);
-        display = projection.createVirtualDisplay("mnet-session", frameW, frameH,
-                dm.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                reader.getSurface(), null, captureHandler);
-        if (display == null) throw new IllegalStateException("Screen capture display unavailable");
+        }
+
+        private void release() {
+            Image img = held;
+            held = null;
+            if (img != null) img.close();
+        }
+
+        void close() {
+            closed = true;
+            release();
+        }
     }
 
     // HostCallbacks
@@ -740,10 +794,12 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         // thread is still encoding: closed from here, it could free that
         // image's memory while the capture thread reads it.
         ImageReader closing = reader;
+        Pictures ending = pictures;
         reader = null;
+        pictures = null;
         if (closing != null) {
             Handler capture = captureHandler;
-            if (capture == null || !capture.post(() -> { closing.setOnImageAvailableListener(null, null); closing.close(); })) closing.close();
+            if (capture == null || !capture.post(() -> { closing.setOnImageAvailableListener(null, null); if (ending != null) ending.close(); closing.close(); })) closing.close();
         }
         if (projectionGuard != null) { projectionGuard.close(); projectionGuard = null; }
         else if (projection != null) { projection.stop(); }

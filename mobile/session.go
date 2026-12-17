@@ -288,8 +288,9 @@ func (r *sessionHostRun) serve(name string, cb HostCallbacks) {
 		// Geometry is application code. Do not hold the host lifecycle lock
 		// while it or any other callback may consult the current authorization.
 		sessMu.Unlock()
-		h := session.ServeHostWithOptions(m, &appCapturer{cb: guarded}, &appInjector{cb: guarded}, 8, session.HostOptions{
+		h := session.ServeHostWithOptions(m, &appCapturer{cb: guarded}, &appInjector{cb: guarded}, hostFPS, session.HostOptions{
 			Control: control, NegotiateControl: peerControl,
+			ScreenBytesPerSecond: r.owner.screenRate(admittedSource),
 			OnChat: func(cm session.ChatMessage) { b, _ := json.Marshal(cm); guarded.OnChat(string(b)) },
 			OnFile: guarded.OnFile,
 		})
@@ -787,6 +788,43 @@ func (c *authorizedHostCallbacks) OnChat(message string) {
 func (c *authorizedHostCallbacks) OnFile(name string, size int64) {
 	if c.access.allowed() {
 		c.HostCallbacks.OnFile(name, size)
+	}
+}
+
+// hostFPS is the most screen updates a second a phone sends. The app makes a
+// new picture only when the screen changed, so a still screen sends nothing.
+const hostFPS = 12
+
+// pathCheckEvery is how long one answer about a peer's path is used.
+const pathCheckEvery = 2 * time.Second
+
+// screenRate limits the pictures sent to a viewer while it is reached through
+// the relay, whose monthly allowance every device shares. A viewer whose path
+// is not known counts as relayed.
+func (n *Node) screenRate(viewer net.Addr) func() int {
+	if n == nil || n.d == nil {
+		return nil
+	}
+	return screenRateFor(viewer, func() []daemon.PeerStatus { return n.d.Status().Peers }, time.Now)
+}
+
+func screenRateFor(viewer net.Addr, peers func() []daemon.PeerStatus, now func() time.Time) func() int {
+	ip := ""
+	if tcp, ok := viewer.(*net.TCPAddr); ok && tcp != nil {
+		ip = tcp.IP.String()
+	}
+	var checked time.Time
+	rate := session.RelayedScreenBytesPerSecond
+	return func() int {
+		if t := now(); checked.IsZero() || t.Sub(checked) >= pathCheckEvery {
+			checked, rate = t, session.RelayedScreenBytesPerSecond
+			for _, p := range peers() {
+				if p.IPv4 == ip && p.Endpoint != "" && !p.Relay {
+					rate = 0
+				}
+			}
+		}
+		return rate
 	}
 }
 

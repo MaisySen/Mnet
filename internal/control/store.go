@@ -57,6 +57,9 @@ type storeData struct {
 	AuthKeys       map[string]*netmap.AuthKey `json:"auth_keys"`
 	NodeTokens     map[string]string          `json:"node_tokens"`
 	NextIP         map[string]int             `json:"next_ip"` // network ID -> host part offset
+	// RelayUse is what the relay sent this month. It changes all the time,
+	// so it is filled in only when the registry is written.
+	RelayUse *relayUse `json:"relay_use,omitempty"`
 }
 
 // Store is the whole control-plane state, persisted as one JSON file.
@@ -113,6 +116,8 @@ type Store struct {
 	// savedSeq is its value when the registry was last stored. They differ
 	// while volatile changes wait for a save (Multies state only).
 	volatileSeq, savedSeq uint64
+	// relay counts what the relay sends this month.
+	relay relayMeter
 }
 
 // Open loads or creates the store at path.
@@ -141,11 +146,16 @@ func Open(path string) (*Store, error) {
 	if s.data, err = loadStateData(b); err != nil {
 		return nil, err
 	}
+	s.relay.adopt(s.data.RelayUse)
+	s.data.RelayUse = nil
 	return s, nil
 }
 
 func (s *Store) saveLocked() error {
-	b, err := json.MarshalIndent(&s.data, "", "  ")
+	use, _, _ := s.relay.status()
+	view := s.data
+	view.RelayUse = &use
+	b, err := json.MarshalIndent(&view, "", "  ")
 	if err != nil {
 		return err
 	}

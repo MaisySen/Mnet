@@ -46,6 +46,7 @@ func main() {
 		// No environment default here: usage output prints defaults.
 		multiesSecret = flag.String("multies-secret", "", "service secret shared with Multies (or MNET_MULTIES_SECRET, preferred so it stays out of the process list); needs -multies-url too")
 		stateStore    = flag.String("state-store", envOr("MNET_STATE_STORE", "file"), "where the registry is kept: file (the -data file) or multies (sealed with MNET_STATE_KEY and stored by Multies, for hosts without a lasting disk; needs -multies-url and the service secret) (or MNET_STATE_STORE)")
+		relayGB       = flag.String("relay-monthly-gb", envOr("MNET_RELAY_MONTHLY_GB", "0"), "gigabytes the relay may send in a calendar month (UTC), for hosts that stop or charge above an allowance; from 90% every device without a direct connection is slowed down; 0 for no limit (or MNET_RELAY_MONTHLY_GB)")
 		stateScope    = flag.String("state-scope", os.Getenv("MNET_STATE_SCOPE"), "name of this deployment's state in Multies, required with -state-store multies, for example the control server's host name (or MNET_STATE_SCOPE)")
 	)
 	flag.Parse()
@@ -116,6 +117,11 @@ func main() {
 	if err := store.SetPendingPolicy(control.PendingPolicy{MaxPerNetwork: *maxPending, MaxAge: *pendingAge}); err != nil {
 		log.Fatalf("-max-pending-per-network, -pending-max-age: %v", err)
 	}
+	allowance, err := strconv.ParseFloat(strings.TrimSpace(*relayGB), 64)
+	if err != nil || !(allowance >= 0 && allowance <= 1e6) {
+		log.Fatalf("-relay-monthly-gb must be a number of gigabytes, 0 or more")
+	}
+	store.SetRelayAllowance(int64(allowance * 1e9))
 	if *auditMax < 0 {
 		log.Fatalf("-audit-max-bytes cannot be negative; use 0 for no limit")
 	}

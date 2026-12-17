@@ -71,6 +71,7 @@ type Host struct {
 
 	control   *HostControl
 	authorize func() bool
+	byteRate  func() int
 	revoked   atomic.Bool
 	rec       *Recorder // optional session recording tap
 	stop      chan struct{}
@@ -118,6 +119,10 @@ type HostOptions struct {
 	NegotiateControl bool
 	// Authorized optionally checks current known peer authorization.
 	Authorized func() bool
+	// ScreenBytesPerSecond optionally limits screen updates to an average
+	// byte rate. It is asked before every update, so a session that moves
+	// between the relay and a direct path follows it. Zero is no limit.
+	ScreenBytesPerSecond func() int
 	// FileApprovalRequired opts into a local per-offer decision gate.
 	// Default false retains legacy configured-directory policy.
 	FileApprovalRequired bool
@@ -153,6 +158,7 @@ func ServeHostWithOptions(m *Mux, cap Capturer, inj Injector, fps int, opts Host
 	}
 	h.control = opts.Control
 	h.authorize = opts.Authorized
+	h.byteRate = opts.ScreenBytesPerSecond
 	h.onChat = opts.OnChat
 	h.onFile = opts.OnFile
 	h.rec = opts.Recorder
@@ -248,6 +254,7 @@ func (h *Host) screenLoop() {
 	adapt := time.NewTicker(5 * time.Second)
 	defer adapt.Stop()
 	var seq uint32
+	var pace pacer
 	for {
 		select {
 		case <-h.stop:
@@ -266,6 +273,14 @@ func (h *Host) screenLoop() {
 		}
 		if !h.allowed() {
 			return
+		}
+		rate := 0
+		if h.byteRate != nil {
+			rate = h.byteRate()
+		}
+		// Asked before capturing, which uses up the latest picture.
+		if !pace.ready(time.Now(), rate) {
+			continue
 		}
 		var fr ScreenFrame
 		if dc != nil {
@@ -319,6 +334,7 @@ func (h *Host) screenLoop() {
 		if err := h.Mux.SendBytes(StreamScreen, PriScreen, b); err != nil {
 			return
 		}
+		pace.sent(len(b))
 	}
 }
 

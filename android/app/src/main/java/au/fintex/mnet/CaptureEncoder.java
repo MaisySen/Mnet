@@ -8,6 +8,25 @@ import java.nio.ByteBuffer;
 // after the last row. A duplicate preserves the caller's buffer cursor/limit.
 final class CaptureEncoder {
     private CaptureEncoder() {}
+
+    /** The longest side of a shared picture, in pixels. */
+    static final int LONGEST = 1600;
+
+    /**
+     * The size a screen is shared at: its own size when it fits, otherwise
+     * scaled to exactly LONGEST on the longer side. Both sides are rounded
+     * down, so a point in the picture never maps outside the screen.
+     */
+    static int[] size(int width, int height) {
+        int longest = Math.max(width, height);
+        if (width <= 0 || height <= 0) throw new IllegalArgumentException("Screen size unavailable");
+        if (longest <= LONGEST) return new int[]{width, height};
+        int w = Math.max(1, (int) ((long) width * LONGEST / longest));
+        // From the rounded width, which is what input is scaled by.
+        int h = Math.max(1, (int) ((long) height * w / width));
+        return new int[]{w, h};
+    }
+
     static byte[] jpeg(ByteBuffer pixels, int width, int height, int pixelStride, int rowStride) {
         long rowBytes = (long) width * 4;
         long packedBytes = rowBytes * height;
