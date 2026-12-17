@@ -98,8 +98,22 @@ func (s *Store) forgetSharingLocked(nodeID string) {
 	delete(s.always, nodeID)
 }
 
+// maxFormer bounds the keys of removed devices that are remembered.
+const maxFormer = 4096
+
+func (s *Store) rememberKeyLocked(n *netmap.Node) {
+	if n.EnrollmentID == "" {
+		return
+	}
+	if s.former == nil || len(s.former) >= maxFormer {
+		s.former = map[string]string{}
+	}
+	s.former[n.NetworkID+"\x00"+n.PubKey] = n.EnrollmentID
+}
+
 // enrollmentOfKey is the enrollment of the device with this public key in
-// the same workspace network as nodeID, or "".
+// the same workspace network as nodeID, also of one removed lately, or "". It
+// only names a viewer in a report; nothing is allowed by it.
 func (s *Store) enrollmentOfKey(nodeID, pubKey string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -112,7 +126,7 @@ func (s *Store) enrollmentOfKey(nodeID, pubKey string) string {
 			return n.EnrollmentID
 		}
 	}
-	return ""
+	return s.former[self.NetworkID+"\x00"+pubKey]
 }
 
 // ownKeys gives the public keys of the owner's own devices in the

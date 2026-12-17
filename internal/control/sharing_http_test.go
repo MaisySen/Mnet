@@ -113,6 +113,13 @@ func TestDeviceOpsReachMultiesForTheCallerOnly(t *testing.T) {
 			t.Errorf("%s\n sent %v\n want %v", c[0], got, want)
 		}
 	}
+	// A viewer removed before its session was reported is still named.
+	if _, err := s.store.RemoveMultiesEnrollments([]string{"enr_0002"}); err != nil {
+		t.Fatal(err)
+	}
+	if code := post(`{"op":"session_start","session_id":"ses_2","viewer_pubkey":"` + viewer.pubKey + `","level":"view","unattended":true}`); code != 200 || fake.lastDevice(t)["viewerEnrollmentId"] != "enr_0002" {
+		t.Errorf("a removed viewer: %d, sent %v", code, fake.lastDevice(t))
+	}
 	calls := fake.count("device")
 	for _, body := range []string{
 		``, `[]`, `{}`, `{"op":"stop-always"}`, `{"op":"get","op":"grant"}`,

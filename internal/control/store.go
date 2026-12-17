@@ -117,6 +117,9 @@ type Store struct {
 	// always holds each workspace device's copy of its Always allow list, as
 	// Multies last sent it. For display only, never stored.
 	always map[string]alwaysCopy
+	// former is the enrollment of devices removed lately, by network and key:
+	// a host may report a session with one only after it is gone.
+	former map[string]string
 	// pairs caches who is paired, per network and map version (pairing.go).
 	pairs map[string]*pairSet
 	// sharingSeq counts changes of what devices share; sharingSaved is its
@@ -1266,6 +1269,7 @@ func (s *Store) removeNode(nodeID string, budgeted bool) (netmap.Node, error) {
 	}
 	delete(s.pendingRoutes, nodeID)
 	s.forgetSharingLocked(nodeID)
+	s.rememberKeyLocked(n)
 	if n.EnrollmentID != "" {
 		// The removal is stored: a departure or denial has done its work.
 		delete(s.departed, n.EnrollmentID)

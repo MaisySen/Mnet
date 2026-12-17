@@ -120,7 +120,7 @@ func (r *workspaceRig) taps(v *SessionViewer) {
 
 func (r *workspaceRig) history(starts, ends int, by string) {
 	r.t.Helper()
-	r.eventually(fmt.Sprintf("history has %d starts and %d ends, want %d and %d", len(r.multies.reported("session_start")), len(r.multies.reported("session_end")), starts, ends), 10*time.Second, func() bool {
+	r.eventually(fmt.Sprintf("history does not have %d starts and %d ends", starts, ends), 10*time.Second, func() bool {
 		return len(r.multies.reported("session_start")) == starts && len(r.multies.reported("session_end")) == ends
 	})
 	if ends > 0 {
