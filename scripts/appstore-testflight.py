@@ -112,7 +112,23 @@ def main():
                     except Exception:
                         reasons = []
                     print(f'give by hand: refused by Apple, HTTP {error.code}', '; '.join(reasons))
-        print(f'build {args.build}: VALID, internal state {state}; internal groups {len(groups)}, newly given to {given}')
+        # Each tester of the internal groups also gets the build directly, which
+        # TestFlight honours even when a group's own list lags.
+        people = set()
+        for g in groups:
+            people |= {t['id'] for t in check.look('testers', lambda: check.rows(bearer, f"/v1/betaGroups/{g['id']}/betaTesters", **{'fields[betaTesters]': 'state', 'limit': 200})) or []}
+        direct = 0
+        if people:
+            try:
+                post(bearer, f"/v1/builds/{build}/relationships/individualTesters", {'data': [{'type': 'betaTesters', 'id': i} for i in sorted(people)]})
+                direct = len(people)
+            except urllib.error.HTTPError as error:
+                try:
+                    reasons = [f"{e.get('code')}: {e.get('title')}" for e in json.load(error).get('errors', [])]
+                except Exception:
+                    reasons = []
+                print(f'give directly: refused by Apple, HTTP {error.code}', '; '.join(reasons))
+        print(f'build {args.build}: VALID, internal state {state}; internal groups {len(groups)}, newly given to {given}, testers given it directly {direct}')
         return 0
 
 
