@@ -233,7 +233,12 @@ func TestStateStoreMultiesLoadsBeforeServing(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "state.json")); !os.IsNotExist(err) {
 		t.Fatal("the -data file was written")
 	}
+	// The audit line comes through the child's output pipe, which may lag the
+	// answer to the join by a moment.
 	out := logs.String()
+	for end := time.Now().Add(5 * time.Second); !strings.Contains(out, `"event":"join"`) && time.Now().Before(end); out = logs.String() {
+		time.Sleep(20 * time.Millisecond)
+	}
 	if strings.Contains(out, key) || strings.Contains(out, fixtureMultiesSecret) {
 		t.Fatal("the state key or the service secret was printed")
 	}
