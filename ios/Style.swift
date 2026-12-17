@@ -68,21 +68,13 @@ struct Avatar: View {
     }
 }
 
-// The Multies mark, the exact geometry of brand/multies/logo-mark.svg.
+// The Mnet mark: the MnetMark image, brand/mnet/Mnet-Portal-Mark.svg in light
+// mode and Mnet-Portal-Mark-Dark.svg in dark mode, kept as vectors.
 struct BrandMark: View {
-    @Environment(\.colorScheme) private var scheme
-
     var body: some View {
-        Canvas { context, size in
-            context.scaleBy(x: size.width / 100, y: size.width / 100)
-            context.translateBy(x: 0, y: 0.75)
-            var m = Path()
-            m.addLines([CGPoint(x: 20, y: 79), CGPoint(x: 20, y: 39), CGPoint(x: 50, y: 67), CGPoint(x: 80, y: 39), CGPoint(x: 80, y: 79)])
-            let ink = scheme == .dark ? Color.white : Color(red: 29.0 / 255, green: 29.0 / 255, blue: 31.0 / 255)
-            context.stroke(m, with: .color(ink), style: StrokeStyle(lineWidth: 21, lineCap: .round, lineJoin: .round))
-            context.fill(Path(ellipseIn: CGRect(x: 39, y: 9, width: 22, height: 22)),
-                         with: .color(Color(red: 1, green: 106.0 / 255, blue: 26.0 / 255)))
-        }
-        .accessibilityHidden(true)
+        Image(decorative: "MnetMark")
+            .resizable()
+            .scaledToFit()
+            .accessibilityHidden(true)
     }
 }

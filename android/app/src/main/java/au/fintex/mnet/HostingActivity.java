@@ -69,7 +69,7 @@ public class HostingActivity extends Activity {
         LinearLayout from = AppUi.row(this);
         from.setGravity(android.view.Gravity.CENTER);
         from.setPadding(0, AppUi.dp(this, 16), 0, 0);
-        from.addView(AppUi.tile(this, 24));
+        from.addView(AppUi.mnetMark(this, 24));
         TextView app = new TextView(this);
         app.setText("Mnet");
         app.setTextSize(16);

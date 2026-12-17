@@ -267,7 +267,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             Notification.Builder builder = VpnPlatform.notification(this, REQUEST_CHANNEL, "Viewing requests", true)
                     .setContentTitle("Viewing request")
                     .setContentText(ask[0] + " wants to view this phone. Open Mnet to allow or refuse.")
-                    .setSmallIcon(R.drawable.multies_notification)
+                    .setSmallIcon(R.drawable.mnet_notification)
                     .setAutoCancel(true)
                     .setContentIntent(openHostingPage());
             // If this process dies, Android still clears it when the wait is over.
@@ -415,7 +415,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                 .setContentTitle(words[0])
                 .setContentText(words[1])
                 .setStyle(new Notification.BigTextStyle().bigText(words[1]))
-                .setSmallIcon(R.drawable.multies_notification)
+                .setSmallIcon(R.drawable.mnet_notification)
                 .setOngoing(true)
                 .setContentIntent(openHostingPage())
                 .addAction(new Notification.Action.Builder(null, "Stop", stop).build())
@@ -466,7 +466,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             Notification n = VpnPlatform.notification(this, ALERT_CHANNEL, "Opened without asking", true)
                     .setContentTitle(who + " is viewing this phone")
                     .setContentText(SharingView.OPENED_WITHOUT_ASKING + ". Tap Stop to end it and pause Always allow.")
-                    .setSmallIcon(R.drawable.multies_notification)
+                    .setSmallIcon(R.drawable.mnet_notification)
                     .setOngoing(true)
                     .setOnlyAlertOnce(true)
                     .setContentIntent(openHostingPage())
@@ -900,7 +900,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             Notification n=VpnPlatform.notification(this,REQUEST_CHANNEL,"Viewing requests",true)
                     .setContentTitle("Screen sharing has stopped")
                     .setContentText("Always allow works again when you start sharing in Mnet.")
-                    .setSmallIcon(R.drawable.multies_notification)
+                    .setSmallIcon(R.drawable.mnet_notification)
                     .setAutoCancel(true)
                     .setContentIntent(android.app.PendingIntent.getActivity(this,1,new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                             android.app.PendingIntent.FLAG_IMMUTABLE|android.app.PendingIntent.FLAG_UPDATE_CURRENT))
@@ -918,7 +918,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             Notification.Builder builder=VpnPlatform.notification(this,REQUEST_CHANNEL,"Viewing requests",true)
                     .setContentTitle("Control request")
                     .setContentText(who+" wants to control your screen. Open Mnet to allow or decline.")
-                    .setSmallIcon(R.drawable.multies_notification)
+                    .setSmallIcon(R.drawable.mnet_notification)
                     .setAutoCancel(true)
                     .setContentIntent(openHostingPage());
             getSystemService(android.app.NotificationManager.class).notify(CONTROL_NOTIF_ID,builder.build());

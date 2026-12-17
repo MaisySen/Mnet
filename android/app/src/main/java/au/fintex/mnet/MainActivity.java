@@ -295,7 +295,7 @@ public class MainActivity extends Activity {
         welcomeBrand = AppUi.column(this);
         welcomeCard.addView(welcomeBrand, new LinearLayout.LayoutParams(-1, -2));
         welcomeBrand.setPadding(dp(4), 0, dp(4), 0);
-        welcomeBrand.addView(AppUi.tile(this, 64));
+        welcomeBrand.addView(AppUi.mnetMark(this, 64));
         TextView appName = AppUi.text(welcomeBrand, "Mnet", 15, AppUi.MUTED, true);
         ((LinearLayout.LayoutParams) appName.getLayoutParams()).setMargins(0, dp(18), 0, dp(8));
         welcomeHero = AppUi.column(this);
