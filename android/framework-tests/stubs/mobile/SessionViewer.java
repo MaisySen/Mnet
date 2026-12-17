@@ -10,4 +10,9 @@ public class SessionViewer {
  public void requestControl(){requests++;controlState="pending";}
  public void cancelControlRequest(){cancels++;controlState="declined";}
  public void close(){closed=true;}
+ // mobile/resume.go. An empty ticket is a host that cannot be come back to.
+ public volatile String ticket="";public volatile int aways,backs;public volatile boolean backFails;
+ public String resumeTicket(){return ticket;}
+ public void away(){aways++;}
+ public void back()throws Exception{backs++;if(backFails)throw new Exception("The session ended.");}
 }

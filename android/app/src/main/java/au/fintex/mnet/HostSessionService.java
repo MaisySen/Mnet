@@ -30,13 +30,34 @@ import mobile.Node;
 // engine, which serves them to a connected viewer. Consent for each
 // session viewing comes from HostingActivity (view-only auto-accept or a dialog).
 // Remote input needs a separate session-scoped approval in HostingActivity.
-public class HostSessionService extends Service implements HostCallbacks, mobile.ControlCallbacks {
+public class HostSessionService extends Service implements HostCallbacks, mobile.ControlCallbacks, mobile.SharingCallbacks {
 
     public static final String ACTION_STATE = "au.fintex.mnet.HOST_STATE";
     public static boolean isHosting() { HostSessionService host = currentHost; return host != null && host.running; }
     // Who is viewing now, by the name the person knows them by, or null.
     private volatile String viewing;
     static String viewing() { HostSessionService host = currentHost; return host == null || !host.running ? null : host.viewing; }
+    // The session now running opened without anyone here being asked (Always allow).
+    private volatile boolean unattended;
+    static boolean unattended() { HostSessionService host = currentHost; return host != null && host.running && host.viewing != null && host.unattended; }
+    // The viewer left without saying goodbye and may come back until then (Unix ms), or 0.
+    private volatile long awayUntil;
+    static long awayUntil() { HostSessionService host = currentHost; return host == null || !host.running || host.viewing == null ? 0 : host.awayUntil; }
+    // Sharing is left on for Always allow: Stop ends the session, not sharing.
+    private volatile boolean keep;
+    static boolean keptForAlways() { HostSessionService host = currentHost; return host != null && host.running && host.keep; }
+    // The level an Always allow session began with; only "control" lets the engine's grant through.
+    private volatile String unattendedLevel = "none";
+    static final String EXTRA_KEEP = "keep_for_always";
+    // Ends the session now, also one whose viewer is away, and pauses Always allow.
+    // With sharing kept for Always allow, sharing goes on; otherwise it stops too.
+    static final String ACTION_STOP = "stop";
+    // The sharing page's own Stop: the session if any, then sharing itself.
+    static final String ACTION_STOP_SHARING = "stop-sharing";
+    // Keep sharing on for Always allow from now on.
+    static final String ACTION_KEEP = "keep";
+    // Sharing.View may have changed: the pages read it again.
+    static final String ACTION_SHARING = "au.fintex.mnet.SHARING_CHANGED";
 
     public static final String ACTION_LOG = "au.fintex.mnet.SESSION_LOG";
     public static final String EXTRA_LOG = "log";
@@ -286,9 +307,16 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && "stop".equals(intent.getAction())) {
+        String action = intent == null ? null : intent.getAction();
+        if (ACTION_STOP.equals(action) || ACTION_STOP_SHARING.equals(action)) {
+            if (endSession() && keep && ACTION_STOP.equals(action)) return START_NOT_STICKY;
             stopHosting();
             stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (ACTION_KEEP.equals(action)) {
+            if (running) { keep = true; autoAccept = false; publishHostingState(); }
+            else stopSelf();
             return START_NOT_STICKY;
         }
         // Never consume another single-use consent token while already hosting.
@@ -315,7 +343,11 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             }
             startCapture(resultCode, data);
             synchronized (hostLifecycle) {
-                autoAccept = intent.getBooleanExtra(EXTRA_AUTO_ACCEPT, false);
+                keep = intent.getBooleanExtra(EXTRA_KEEP, false);
+                // Sharing left on for Always allow never lets anyone else in unasked.
+                autoAccept = !keep && intent.getBooleanExtra(EXTRA_AUTO_ACCEPT, false);
+                unattended = false;
+                awayUntil = 0;
                 running = true;
                 control.end();
                 MnetAccessibilityService.setHosting(false);
@@ -328,7 +360,9 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                     if (!running) return;
                 }
                 try {
-                    current.startSessionHostWithControl(this, this);
+                    // Sharing admits a viewer the owner always allows without asking,
+                    // and tells this service so (onUnattended). Everyone else is asked.
+                    current.startSharing(this, this, this);
                 } catch (Exception e) {
                     log("session host failed; start hosting again");
                     new Handler(Looper.getMainLooper()).post(() -> {
@@ -376,10 +410,11 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     // While someone is viewing, the notification says who, with Stop always there.
     private Notification sharingNotification(android.app.PendingIntent stop) {
         String who = viewing;
+        String[] words = notificationWords(who, unattended, awayUntil, keep, clockText(awayUntil), SharingStore.view().onHold());
         return VpnPlatform.notification(this, CHANNEL, "Mnet sessions")
-                .setContentTitle(who == null ? "Mnet is sharing this screen" : who + " is viewing")
-                .setContentText(who == null ? "Tap to manage sharing. Remote control needs separate approval."
-                        : "Tap Stop to end it now. Remote control needs separate approval.")
+                .setContentTitle(words[0])
+                .setContentText(words[1])
+                .setStyle(new Notification.BigTextStyle().bigText(words[1]))
                 .setSmallIcon(R.drawable.mnet_notification)
                 .setOngoing(true)
                 .setContentIntent(openHostingPage())
@@ -387,25 +422,186 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                 .build();
     }
 
+    // What the sharing notification says: who is viewing or away, and what Stop does.
+    static String[] notificationWords(String who, boolean unattended, long awayUntil, boolean keep, String until, boolean onHold) {
+        if (who == null) return new String[]{keep ? "Screen sharing is on for Always allow" : "Mnet is sharing this screen",
+                keep && onHold ? "Always allow is on hold until Mnet is reachable again. Until then everyone is asked. Tap Stop to turn screen sharing off."
+                : keep ? "Tap Stop to turn screen sharing off. Always allow then waits until you start it again."
+                        : "Tap to manage sharing. Remote control needs separate approval."};
+        if (awayUntil > 0) return new String[]{who + " is away", "They can come back until " + until + ". Tap Stop to end it now."};
+        if (unattended) return new String[]{who + " is viewing this phone", "Opened without asking. Tap Stop to end it and pause Always allow."};
+        return new String[]{who + " is viewing", "Tap Stop to end it now. Remote control needs separate approval."};
+    }
+
+    private String clockText(long at) {
+        return at <= 0 ? "" : AlwaysUntil.clock(at, java.util.TimeZone.getDefault(), android.text.format.DateFormat.is24HourFormat(this));
+    }
+
+    private android.app.PendingIntent stopIntent() {
+        return android.app.PendingIntent.getService(this, 0,
+                new Intent(this, HostSessionService.class).setAction(ACTION_STOP), android.app.PendingIntent.FLAG_IMMUTABLE);
+    }
+
     private void setViewing(String who) {
         viewing = who;
         if (!running) return;
+        updateNotification();
+        publishHostingState();
+    }
+
+    private void updateNotification() {
         try {
-            android.app.PendingIntent stop = android.app.PendingIntent.getService(this, 0,
-                    new Intent(this, HostSessionService.class).setAction("stop"), android.app.PendingIntent.FLAG_IMMUTABLE);
-            getSystemService(android.app.NotificationManager.class).notify(NOTIF_ID, sharingNotification(stop));
+            getSystemService(android.app.NotificationManager.class).notify(NOTIF_ID, sharingNotification(stopIntent()));
         } catch (RuntimeException unavailable) {
         }
+    }
+
+    private static final String ALERT_CHANNEL = "session_unattended";
+    private static final int ALERT_NOTIF_ID = 5;
+
+    // A session that opened without asking is announced over whatever is on
+    // screen, once, and stays in the shade with Stop until it is over.
+    private void announceUnattended(String who) {
+        try {
+            Notification n = VpnPlatform.notification(this, ALERT_CHANNEL, "Opened without asking", true)
+                    .setContentTitle(who + " is viewing this phone")
+                    .setContentText(SharingView.OPENED_WITHOUT_ASKING + ". Tap Stop to end it and pause Always allow.")
+                    .setSmallIcon(R.drawable.mnet_notification)
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(true)
+                    .setContentIntent(openHostingPage())
+                    .addAction(new Notification.Action.Builder(null, "Stop", stopIntent()).build())
+                    .build();
+            getSystemService(android.app.NotificationManager.class).notify(ALERT_NOTIF_ID, n);
+        } catch (RuntimeException unavailable) {
+        }
+    }
+
+    private void clearAnnouncement() {
+        try {
+            getSystemService(android.app.NotificationManager.class).cancel(ALERT_NOTIF_ID);
+        } catch (RuntimeException unavailable) {
+        }
+    }
+
+    // Stop: the running session ends, also one whose viewer is away, and
+    // Always allow pauses first, so that the viewer cannot come straight back.
+    // Returns whether there was a session to end.
+    private boolean endSession() {
+        Node engine;
+        synchronized (hostLifecycle) {
+            if (!running || viewing == null || node == null || !hostStarted) return false;
+            engine = node;
+            control.end();
+            clearWireControl();
+            MnetAccessibilityService.setHosting(false);
+            controlAsked = false;
+        }
+        engine(() -> engine.endActiveSession(true));
+        log("you stopped the session; Always allow is paused until you turn it back on");
+        return true;
+    }
+
+    // ---- SharingCallbacks: Always allow and coming back ----------------------
+
+    @Override
+    public void onUnattended(String json) {
+        String who;
+        String level;
+        try {
+            org.json.JSONObject j = new org.json.JSONObject(json);
+            who = viewerName(j);
+            level = SharingView.level(j.optString("level"));
+        } catch (Exception unreadable) {
+            who = "Someone";
+            level = "view";
+        }
+        synchronized (hostLifecycle) {
+            if (!running) return;
+            control.begin();
+            clearWireControl();
+            MnetAccessibilityService.setHosting(false);
+            controlAsked = false;
+            unattended = true;
+            unattendedLevel = level;
+            awayUntil = 0;
+        }
+        log(who + " opened this phone without asking (Always allow)");
+        announceUnattended(who);
+        setViewing(who);
+    }
+
+    // The person, or for one of the owner's own devices that device.
+    private String viewerName(org.json.JSONObject j) {
+        String viewer = j.optString("viewer").trim(), device = j.optString("viewer_device").trim();
+        String owner = getSharedPreferences("mnet", MODE_PRIVATE).getString(MultiesClient.OWNER_KEY, "").trim();
+        if (!device.isEmpty() && (viewer.isEmpty() || viewer.equals(owner))) return clean(device);
+        return viewer.isEmpty() ? "Someone" : clean(viewer);
+    }
+
+    private static String clean(String s) {
+        s = s.length() > 64 ? s.substring(0, 64).trim() : s;
+        for (int i = 0; i < s.length(); i++) if (Character.isISOControl(s.charAt(i)) || Character.getType(s.charAt(i)) == Character.FORMAT) return "Someone";
+        return s;
+    }
+
+    @Override
+    public void onSharingChanged() {
+        SharingStore.changed(this);
+        sendBroadcast(new Intent(ACTION_SHARING).setPackage(getPackageName()));
+    }
+
+    /** The view was read again: the notification follows what it now says (on hold or not). */
+    static void viewChanged() {
+        HostSessionService host = currentHost;
+        if (host != null && host.running) host.updateNotification();
+    }
+
+    @Override
+    public void onViewerAway(String json) {
+        long until;
+        String who;
+        try {
+            org.json.JSONObject j = new org.json.JSONObject(json);
+            until = Math.max(0, j.optLong("until_ms", 0));
+            who = viewerName(j);
+        } catch (Exception unreadable) {
+            return;
+        }
+        synchronized (hostLifecycle) {
+            if (!running || viewing == null || until <= 0) return;
+            awayUntil = until;
+            // Nothing is shown to someone who is not there; input waits too.
+            MnetAccessibilityService.setHosting(false);
+        }
+        log(who + " is away and can come back until " + clockText(until));
+        setViewing(viewing);
+    }
+
+    @Override
+    public void onViewerBack(String json) {
+        synchronized (hostLifecycle) {
+            if (!running || viewing == null) return;
+            awayUntil = 0;
+            if (control.allowed() && MnetAccessibilityService.instance() != null && !inputGeometryInvalid) MnetAccessibilityService.setHosting(true);
+        }
+        log(viewing + " came back");
+        setViewing(viewing);
+    }
+
+    @Override
+    public void onViewerGone(String json) {
+        synchronized (hostLifecycle) {
+            awayUntil = 0;
+        }
+        log("the viewer did not come back");
         publishHostingState();
     }
 
     private void startFg() {
         // Whoever's screen is shared can end it from the notification shade,
         // without finding the app first. Stop takes the same path as the page's button.
-        android.app.PendingIntent stop = android.app.PendingIntent.getService(this, 0,
-                new Intent(this, HostSessionService.class).setAction("stop"),
-                android.app.PendingIntent.FLAG_IMMUTABLE);
-        Notification n = sharingNotification(stop);
+        Notification n = sharingNotification(stopIntent());
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(NOTIF_ID, n,
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
@@ -435,6 +631,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         projection = mpm.getMediaProjection(resultCode, data);
         projectionGuard = new ProjectionGuard(projection, new Handler(Looper.getMainLooper()), () -> {
             log("screen sharing stopped by Android");
+            if (keep) tellSharingStopped();
             stopHosting();
             stopSelf();
         });
@@ -650,6 +847,15 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                 org.json.JSONObject current=currentWireControl();
                 if(!session.equals(current.optString("session"))||!request.equals(current.optString("request"))||revision!=current.optLong("revision"))return;
                 if(session.equals(wireSession)&&revision<=wireRevision)return;
+                if("allowed".equals(mode)){
+                    // Control the engine gave by itself: the person here allowed it earlier in
+                    // this session and the viewer came back, or Always allow covers control.
+                    if(control.allowed()){wireSession=session;wireRequest=request;wireRevision=revision;publishHostingState();return;}
+                    if(!unattended||!"control".equals(unattendedLevel))return;
+                    wireSession=session;wireRequest=request;wireRevision=revision;controlAsked=false;
+                    grantedControl(session,request);
+                    return;
+                }
                 if(!"pending".equals(mode)&&!(session.equals(wireSession)&&request.equals(wireRequest)))return;
                 control.begin();MnetAccessibilityService.setHosting(false);
                 wireSession=session;wireRequest=request;wireRevision=revision;
@@ -664,6 +870,43 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             if(!pageInFront)notifyControlRequest();
         }else clearControlNotification();
         publishHostingState();
+    }
+
+    // Always allow covers control: input is on at once if Android lets Mnet tap.
+    // Otherwise the viewer is told a setting here must be turned on first.
+    // Called with hostLifecycle held.
+    private void grantedControl(String session,String request){
+        if(MnetAccessibilityService.instance()!=null&&!inputGeometryInvalid&&control.decide(control.current(),true)){
+            MnetAccessibilityService.setHosting(true);
+            log("control without asking (Always allow); tap Stop to end it");
+            return;
+        }
+        Node engine=node;
+        engine(()->{
+            try{
+                if(inputGeometryInvalid)engine.revokeSessionControl(session,request);
+                else engine.refuseSessionControlForSetting(session,request);
+            }catch(Exception ignored){}
+        });
+        log("Control unavailable. Enable Accessibility, then ask the viewer to request again.");
+    }
+
+    private static final int STOPPED_NOTIF_ID = 6;
+    // Android ended screen sharing that was on for Always allow (some phones do
+    // when they lock). Nobody can open this phone without asking until it is
+    // started again, and the person is told so.
+    private void tellSharingStopped(){
+        try{
+            Notification n=VpnPlatform.notification(this,REQUEST_CHANNEL,"Viewing requests",true)
+                    .setContentTitle("Screen sharing has stopped")
+                    .setContentText("Always allow works again when you start sharing in Mnet.")
+                    .setSmallIcon(R.drawable.mnet_notification)
+                    .setAutoCancel(true)
+                    .setContentIntent(android.app.PendingIntent.getActivity(this,1,new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            android.app.PendingIntent.FLAG_IMMUTABLE|android.app.PendingIntent.FLAG_UPDATE_CURRENT))
+                    .build();
+            getSystemService(android.app.NotificationManager.class).notify(STOPPED_NOTIF_ID,n);
+        }catch(RuntimeException unavailable){}
     }
 
     private static final int CONTROL_NOTIF_ID = 4;
@@ -706,8 +949,9 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
 
     @Override
     public void onSessionEnd() {
-        synchronized(hostLifecycle){control.end();clearWireControl();MnetAccessibilityService.setHosting(false);controlAsked=false;}
+        synchronized(hostLifecycle){control.end();clearWireControl();MnetAccessibilityService.setHosting(false);controlAsked=false;unattended=false;unattendedLevel="none";awayUntil=0;}
         clearControlNotification();
+        clearAnnouncement();
         setViewing(null);
         log("session ended");
     }
@@ -782,8 +1026,11 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             latestSeq = servedSeq = 0;
             CONSENT.cancel(this);
             stopping = true;
+            unattended = false;
+            awayUntil = 0;
             if (hostStarted) { stoppingNode = node; hostStarted = false; }
         }
+        clearAnnouncement();
         publishHostingState();
         if (stoppingNode != null) {
             Node engine = stoppingNode;

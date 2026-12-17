@@ -8,7 +8,11 @@ A='{http://schemas.android.com/apk/res/android}'
 # ACCESS_NETWORK_STATE: the VPN service hears when the phone changes network (Wi-Fi to mobile data), so the engine reconnects at once.
 # It reads no network names or addresses. Adding a permission here is a decision, not a fix for a failing check.
 PERMISSIONS={'android.permission.INTERNET','android.permission.ACCESS_NETWORK_STATE','android.permission.FOREGROUND_SERVICE','android.permission.FOREGROUND_SERVICE_SPECIAL_USE',
-    'android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION','android.permission.POST_NOTIFICATIONS','au.fintex.mnet.permission.PRIVATE_STATUS'}
+    'android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION','android.permission.POST_NOTIFICATIONS','au.fintex.mnet.permission.PRIVATE_STATUS',
+    # Device permissions (December 2026): Android's own fingerprint, face or screen lock check before
+    # Always allow is turned on or back on, and before a device that opens without asking is opened.
+    # A normal permission: nothing is asked, and nothing is read but "confirmed".
+    'android.permission.USE_BIOMETRIC'}
 class InviteLink(unittest.TestCase):
     def setUp(self):
         self.manifest=ET.parse(ROOT/'android/app/src/main/AndroidManifest.xml').getroot()

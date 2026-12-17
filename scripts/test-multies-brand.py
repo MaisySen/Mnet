@@ -65,8 +65,10 @@ class BrandTests(unittest.TestCase):
    self.assertNotIn('#ff6a1a',without_svg.lower())
  def test_native_tokens_and_mark_not_runtime_auth(self):
   android=(ROOT/'android/app/src/main/java/au/fintex/mnet/AppUi.java').read_text()
-  for token in ['Color.rgb(29, 29, 31)','Color.rgb(0, 102, 204)','Color.rgb(242, 242, 247)','g.setCornerRadius(dp(c, 12))','R.drawable.multies_mark']:
+  for token in ['Color.rgb(29, 29, 31)','Color.rgb(0, 102, 204)','Color.rgb(242, 242, 247)','g.setCornerRadius(dp(c, 12))']:
    self.assertIn(token,android)
+  # The app draws Mnet's own mark (scripts/test-mnet-brand.py); the unused Multies mark helper is gone.
+  self.assertNotIn('R.drawable.multies_mark',android)
   swift=(ROOT/'ios/Style.swift').read_text(encoding='utf-8')
   self.assertIn('pair(0x0066CC, 0x0071E3)',swift)
   # The welcome mark is Mnet's own (scripts/test-mnet-brand.py); the Multies

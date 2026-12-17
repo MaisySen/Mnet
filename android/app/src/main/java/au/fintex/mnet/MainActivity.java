@@ -20,7 +20,7 @@ import org.json.JSONObject;
 // MainActivity is the page a person lives on. Before this phone is on a
 // network it is Welcome: Continue with Multies, or an invite link. Once it is,
 // it is Home: the connection in one line, this person's devices, the team's
-// devices by person, and Share my screen. There is no Connect button: Mnet
+// devices shared with this person, by person, and Show my screen now. There is no Connect button: Mnet
 // starts the connection itself once it may, and the off switch is in Settings.
 // Every problem is one sentence and, where something fixes it, one button.
 public class MainActivity extends Activity {
@@ -44,6 +44,10 @@ public class MainActivity extends Activity {
     static final String BUSY = "Mnet is busy. Try again in a moment.";
     // While the control server cannot check Multies it pauses devices (403). Not removed: wait.
     static final String CHECKING = "Mnet is checking with Multies. Your devices will be back in a moment.";
+    // The owner's decision 3: everywhere, this button says what it does once.
+    static final String SHOW_MY_SCREEN = "Show my screen now";
+    static final String SHARED_WITH_ME = "Shared with me";
+    static final String NONE_SHARED = "Nothing shared with you yet.";
 
     private LinearLayout body;
     private PullScroll page;
@@ -103,7 +107,13 @@ public class MainActivity extends Activity {
                 return;
             }
             showViewingBanner();
+            showCards();
         }
+    };
+
+    // Who may use this phone changed: the cards and this phone's row follow.
+    private final SharingStore.Listener sharingChanged = view -> {
+        if (this.inFront) { showCards(); this.devicesShown = null; if (mode() == HOME) showDevices(); }
     };
 
     private final BroadcastReceiver statusReceiver = new BroadcastReceiver() {
@@ -154,7 +164,7 @@ public class MainActivity extends Activity {
 
         homeActions = AppUi.column(this);
         footer.addView(homeActions, new LinearLayout.LayoutParams(-1, -2));
-        shareScreen = AppUi.button(homeActions, "Share my screen", AppUi.TONAL);
+        shareScreen = AppUi.button(homeActions, SHOW_MY_SCREEN, AppUi.TONAL);
         shareScreen.setId(R.id.host_session_button);
         AppUi.leadIcon(shareScreen, R.drawable.ic_cast);
         shareScreen.setOnClickListener(v -> shareMyScreen());
@@ -214,8 +224,9 @@ public class MainActivity extends Activity {
         stop.setBackground(white);
         stop.setMinHeight(dp(48)); stop.setMinimumHeight(dp(48));
         stop.setPadding(dp(18), 0, dp(18), 0);
-        stop.setContentDescription("Stop sharing your screen");
-        stop.setOnClickListener(v -> startService(new Intent(this, HostSessionService.class).setAction("stop")));
+        stop.setContentDescription("Stop: end this session now");
+        stop.setFilterTouchesWhenObscured(true);
+        stop.setOnClickListener(v -> stopSession());
         viewingBanner.addView(stop, new LinearLayout.LayoutParams(-2, -2));
         viewingBanner.setVisibility(View.GONE);
         ViewGroup shell = (ViewGroup) page.getParent();
@@ -224,9 +235,30 @@ public class MainActivity extends Activity {
 
     private void showViewingBanner() {
         String who = HostSessionService.viewing();
-        if (who != null) say(viewingText, who + " is viewing");
+        if (who != null) say(viewingText, bannerText(who, HostSessionService.controlAllowed(), HostSessionService.awayUntil(),
+                HostSessionService.unattended(), AlwaysUntil.clock(HostSessionService.awayUntil(), java.util.TimeZone.getDefault(),
+                        android.text.format.DateFormat.is24HourFormat(this))));
         show(viewingBanner, who != null);
     }
+
+    // "Sam is viewing", "Sam has control", or who is away and until when.
+    static String bannerText(String who, boolean control, long awayUntil, boolean unattended, String until) {
+        if (awayUntil > 0) return who + " is away. They can come back until " + until + ".";
+        String now = control ? who + " has control" : who + " is viewing";
+        return unattended ? now + ". " + SharingView.OPENED_WITHOUT_ASKING + "." : now;
+    }
+
+    // Stop on the bar: the session ends, also one whose viewer is away, and
+    // Always allow pauses. With Always allow on, the sheet says so and offers it back.
+    private void stopSession() {
+        String who = HostSessionService.viewing();
+        startService(new Intent(this, HostSessionService.class).setAction(HostSessionService.ACTION_STOP));
+        if (who != null && MultiesClient.enrolled(this) && !SharingStore.view().always.isEmpty()) {
+            stoppedWho = who;
+            track(HomeCards.stopped(this, who), DIALOG_STOPPED);
+        }
+    }
+    private String stoppedWho;
 
     // ---- Welcome ------------------------------------------------------------
 
@@ -263,7 +295,7 @@ public class MainActivity extends Activity {
         welcomeBrand = AppUi.column(this);
         welcomeCard.addView(welcomeBrand, new LinearLayout.LayoutParams(-1, -2));
         welcomeBrand.setPadding(dp(4), 0, dp(4), 0);
-        welcomeBrand.addView(AppUi.tile(this, 64));
+        welcomeBrand.addView(AppUi.mnetMark(this, 64));
         TextView appName = AppUi.text(welcomeBrand, "Mnet", 15, AppUi.MUTED, true);
         ((LinearLayout.LayoutParams) appName.getLayoutParams()).setMargins(0, dp(18), 0, dp(8));
         welcomeHero = AppUi.column(this);
@@ -587,6 +619,10 @@ public class MainActivity extends Activity {
         });
         batteryCard.setVisibility(View.GONE);
 
+        cards = AppUi.column(this);
+        cards.setId(R.id.home_cards);
+        homeCard.addView(cards, new LinearLayout.LayoutParams(-1, -2));
+
         devicesSection = AppUi.column(this);
         homeCard.addView(devicesSection, new LinearLayout.LayoutParams(-1, -2));
         search = new EditText(this);
@@ -621,8 +657,8 @@ public class MainActivity extends Activity {
         // Only this phone so far: a picture of what to do, and Add a device.
         emptyCard = AppUi.column(this);
         devicesSection.addView(emptyCard, new LinearLayout.LayoutParams(-1, -2));
-        AppUi.section(emptyCard, "Team");
         LinearLayout box = AppUi.group(emptyCard);
+        ((LinearLayout.LayoutParams) box.getLayoutParams()).topMargin = dp(12);
         box.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
         box.setPadding(dp(16), dp(26), dp(16), dp(22));
         LinearLayout picture = AppUi.row(this);
@@ -647,6 +683,47 @@ public class MainActivity extends Activity {
         al.width = ViewGroup.LayoutParams.WRAP_CONTENT;
         al.gravity = android.view.Gravity.CENTER_HORIZONTAL;
         add.setOnClickListener(v -> addADevice());
+
+        // Nothing shared with this person yet: say so, and where it will appear.
+        noneShared = AppUi.column(this);
+        noneShared.setId(R.id.none_shared);
+        devicesSection.addView(noneShared, new LinearLayout.LayoutParams(-1, -2));
+        AppUi.section(noneShared, SHARED_WITH_ME);
+        LinearLayout none = AppUi.group(noneShared);
+        LinearLayout noneRow = AppUi.row(this);
+        noneRow.setPadding(dp(16), dp(14), dp(16), dp(14));
+        none.addView(noneRow, new LinearLayout.LayoutParams(-1, -2));
+        noneRow.addView(iconBox(R.drawable.ic_people, 40, AppUi.FILL, AppUi.MUTED));
+        LinearLayout noneWords = AppUi.column(this);
+        LinearLayout.LayoutParams nw = new LinearLayout.LayoutParams(0, -2, 1);
+        nw.setMarginStart(dp(14));
+        noneRow.addView(noneWords, nw);
+        AppUi.text(noneWords, NONE_SHARED, 16, AppUi.INK, true);
+        AppUi.text(noneWords, "When someone shares a device, it appears here.", 14, AppUi.MUTED, false);
+        noneShared.setVisibility(View.GONE);
+    }
+    private LinearLayout cards, noneShared;
+
+    // The cards at the top of Home: Always allow paused or sharing stopped, and notices.
+    // Status arrives every second: cards that would read the same are left as they are.
+    private String cardsShown;
+    private void showCards() {
+        if (cards == null) return;
+        boolean shown = mode() == HOME && MultiesClient.enrolled(this);
+        String signature = shown ? SharingStore.raw() + '|' + HostSessionService.isHosting() + '|' + canWiden() + '|' + (MnetVpnService.currentNode() != null) : "";
+        if (signature.equals(cardsShown)) return;
+        cardsShown = signature;
+        cards.removeAllViews();
+        if (!shown) return;
+        SharingView v = SharingStore.view();
+        if (!v.known()) return;
+        HomeCards.guard(this, cards, v, canWiden());
+        HomeCards.notices(this, cards, v, this::track);
+    }
+
+    // Giving more needs Multies; taking away works offline.
+    private boolean canWiden() {
+        return Connection.online(this) && "up".equals(state) && SharingStore.lastError() == null;
     }
 
     // An icon in a soft rounded square, decorative.
@@ -753,11 +830,13 @@ public class MainActivity extends Activity {
             case HOME:
                 showStatus();
                 showDevices();
+                showCards();
                 break;
             default:
                 break;
         }
         if (mode != PERMISSION) show(problemButton, true);
+        if (mode != HOME && cards != null) { cards.removeAllViews(); cardsShown = ""; }
         showBattery(mode == HOME);
         showViewingBanner();
     }
@@ -1239,6 +1318,10 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
+        if (UserCheck.onResult(this, req, res) || HomeCards.onActivityResult(this, req, res, data)) {
+            showCards();
+            return;
+        }
         if (req != 1) return;
         vpnPromptOpen = false;
         if (res == RESULT_OK && prefs().getBoolean(MnetVpnService.VPN_DISCLOSURE_KEY, false) && !LeaveNetwork.leaving()) {
@@ -1448,20 +1531,28 @@ public class MainActivity extends Activity {
         } catch (Exception unreadable) {
         }
         boolean up = st != null && "up".equals(st.optString("status"));
-        java.util.List<TeamList.Device> all = up ? TeamList.devices(st) : new java.util.ArrayList<>();
+        boolean workspace = MultiesClient.enrolled(this);
+        // In a workspace, a device this person may do nothing with is never listed.
+        java.util.List<TeamList.Device> all = up ? TeamList.devices(st, workspace) : new java.util.ArrayList<>();
         show(search, all.size() > TeamList.SEARCH_ABOVE);
         String query = search.getVisibility() == View.VISIBLE ? search.getText().toString().trim() : "";
-        java.util.List<TeamList.Group> groups = TeamList.groups(all, TeamList.selfOwner(st), query);
+        String selfOwner = TeamList.selfOwner(st);
+        java.util.List<TeamList.Group> groups = TeamList.groups(all, selfOwner, query);
         long now = System.currentTimeMillis();
         String label = selfLabel(st);
         // Offline, this phone is not connected whatever the last status said.
         boolean selfUp = up && Connection.online(this);
-        StringBuilder signature = new StringBuilder(query).append('\n').append(label).append(selfUp).append(statusUnknown()).append('\n');
+        String selfSub = selfUp ? "This phone" + alwaysState() : "This phone \u00b7 not connected";
+        StringBuilder signature = new StringBuilder(query).append('\n').append(label).append(selfSub).append(statusUnknown()).append('\n');
         for (TeamList.Group g : groups) {
             signature.append('#').append(g.title).append('\n');
-            for (TeamList.Device d : g.devices) signature.append(d.key()).append('|').append(d.label).append('|').append(TeamList.seen(d, now)).append('\n');
+            for (TeamList.Device d : g.devices) signature.append(d.key()).append('|').append(d.label).append('|').append(TeamList.rowText(d, g.mine, now)).append('|').append(d.alwaysForMe).append('\n');
         }
-        show(emptyCard, all.isEmpty() && up);
+        int own = 0, others = 0;
+        for (TeamList.Device d : all) { if (!selfOwner.isEmpty() && selfOwner.equals(d.ownerId)) own++; else others++; }
+        // Only this phone so far, and nothing shared with this person yet, each say so.
+        show(emptyCard, up && (workspace ? own == 0 && query.isEmpty() : all.isEmpty()));
+        show(noneShared, up && workspace && others == 0 && query.isEmpty());
         // The rows stay as they are when they would read the same, but what a
         // row opens (its sheet and Details, such as the route) is the latest report.
         listed.clear();
@@ -1472,19 +1563,20 @@ public class MainActivity extends Activity {
         myRows.removeAllViews();
         teamRows.removeAllViews();
         // This phone leads My devices.
-        addSelfRow(st, label, selfUp);
+        addSelfRow(st, label, selfUp, selfSub);
         for (TeamList.Group g : groups) {
             if (g.mine) {
-                for (TeamList.Device d : g.devices) addDeviceRow(myRows, d, now);
+                for (TeamList.Device d : g.devices) addDeviceRow(myRows, d, now, true);
                 continue;
             }
             if (g.devices.isEmpty()) continue;
             boolean person = !"Devices".equals(g.title);
-            if (teamRows.getChildCount() == 0 || !person) AppUi.section(teamRows, person ? "Team" : "Devices");
+            // What other people shared with this one (the prototype's Shared with me).
+            if (teamRows.getChildCount() == 0 || !person) AppUi.section(teamRows, person ? SHARED_WITH_ME : "Devices");
             LinearLayout card = AppUi.group(teamRows);
             if (teamRows.getChildCount() > 2) ((LinearLayout.LayoutParams) card.getLayoutParams()).topMargin = dp(12);
             if (person) personHead(card, g);
-            for (TeamList.Device d : g.devices) addDeviceRow(card, d, now);
+            for (TeamList.Device d : g.devices) addDeviceRow(card, d, now, false);
         }
         for (TeamList.Group g : groups) for (TeamList.Device d : g.devices) listed.put(d.key(), d);
     }
@@ -1526,8 +1618,17 @@ public class MainActivity extends Activity {
         return label;
     }
 
-    private void addSelfRow(JSONObject st, String label, boolean up) {
-        AppUi.Row r = AppUi.listRow(myRows, R.drawable.ic_phone, label, up ? "This phone" : "This phone \u00b7 not connected", true);
+    // What Always allow is doing on this phone, after "This phone".
+    private String alwaysState() {
+        if (!MultiesClient.enrolled(this)) return "";
+        SharingView v = SharingStore.view();
+        if (v.always.isEmpty()) return "";
+        return v.paused ? " \u00b7 Always allow paused" : !HostSessionService.isHosting() ? " \u00b7 Sharing stopped"
+                : v.onHold() ? " \u00b7 Always allow on hold" : " \u00b7 Always allow on";
+    }
+
+    private void addSelfRow(JSONObject st, String label, boolean up, String sub) {
+        AppUi.Row r = AppUi.listRow(myRows, R.drawable.ic_phone, label, sub, true);
         r.icon.setTag("phone");
         r.view.setTag(ROW_TAG);
         r.dot.setVisibility(up ? View.VISIBLE : View.GONE);
@@ -1540,8 +1641,12 @@ public class MainActivity extends Activity {
         } catch (org.json.JSONException impossible) {
             self = null;
         }
-        r.view.setContentDescription(label + ", this phone" + (up ? ", connected" : ", not connected"));
-        AppUi.clickable(r.view, () -> openSheet(null));
+        r.view.setContentDescription(label + ", this phone" + (up ? ", connected" : ", not connected") + sub.replace("This phone", "").replace(" \u00b7 ", ", ").replace(", not connected", ""));
+        // In a workspace this phone has a page of its own: who can use it, Always allow, history.
+        AppUi.clickable(r.view, () -> {
+            if (MultiesClient.enrolled(this)) startActivity(new Intent(this, DeviceActivity.class));
+            else openSheet(null);
+        });
     }
 
     private static int platformIcon(String platform) {
@@ -1566,10 +1671,10 @@ public class MainActivity extends Activity {
         r.title.setAlpha(0.45f);
     }
 
-    private void addDeviceRow(LinearLayout into, TeamList.Device d, long now) {
+    private void addDeviceRow(LinearLayout into, TeamList.Device d, long now, boolean own) {
         // While Mnet cannot know, no device is called Online.
         boolean unknown = statusUnknown() != null;
-        String seen = unknown ? STATUS_UNAVAILABLE : TeamList.seen(d, now);
+        String seen = unknown ? STATUS_UNAVAILABLE : TeamList.rowText(d, own, now);
         AppUi.Row r = AppUi.listRow(into, platformIcon(d.platform), d.label, seen, true);
         r.icon.setTag(TeamList.shape(d.platform));
         r.view.setTag(ROW_TAG);
@@ -1635,12 +1740,14 @@ public class MainActivity extends Activity {
             view.setEnabled(d.viewable() && unknown == null);
             view.setContentDescription("View the screen of " + d.label);
             view.setOnClickListener(v -> viewScreen(d.key()));
-            // A switched-off View screen says why.
-            TextView why = AppUi.text(content, unknown == null ? "" : unknown, 14, AppUi.MUTED, false);
+            // What happens when it is opened, or why it cannot be: the prototype's line under View screen.
+            boolean own = !d.ownerId.isEmpty() && d.ownerId.equals(selfOwner());
+            String line = unknown != null ? unknown : TeamList.hint(d, own, UserCheck.canConfirm(this));
+            TextView why = AppUi.text(content, line, 14, AppUi.MUTED, false);
             why.setId(R.id.sheet_view_reason);
             why.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
             ((LinearLayout.LayoutParams) why.getLayoutParams()).topMargin = dp(8);
-            why.setVisibility(unknown == null ? View.GONE : View.VISIBLE);
+            why.setVisibility(line.isEmpty() ? View.GONE : View.VISIBLE);
         }
         LinearLayout rows = AppUi.column(this);
         LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(-1, -2);
@@ -1665,6 +1772,14 @@ public class MainActivity extends Activity {
         sheet.show();
     }
 
+    private String selfOwner() {
+        try {
+            return lastJson == null ? "" : TeamList.selfOwner(new JSONObject(lastJson));
+        } catch (Exception unreadable) {
+            return "";
+        }
+    }
+
     private void viewScreen(String key) {
         // The second tap of a double tap would open a second session.
         long now = android.os.SystemClock.uptimeMillis();
@@ -1672,11 +1787,22 @@ public class MainActivity extends Activity {
         TeamList.Device current = listed.get(key);
         if (current == null || !current.viewable() || statusUnknown() != null) return;
         lastViewAt = now;
+        // A device that opens without asking: the person confirms it is them first,
+        // and only then may the dial say so to the host.
+        if (TeamList.confirmFirst(current, UserCheck.canConfirm(this))) {
+            UserCheck.ask(this, "To open " + current.label, () -> openViewer(current, true));
+            return;
+        }
+        openViewer(current, false);
+    }
+
+    private void openViewer(TeamList.Device current, boolean verified) {
         if (sheet != null) sheet.dismiss();
         startActivity(new Intent(this, ViewerActivity.class)
                 .putExtra("peer_ip", networkAddress(current.address)).putExtra("peer_name", current.name)
                 .putExtra(ViewerActivity.EXTRA_OWNER, current.ownerName.isEmpty() ? current.label : current.ownerName)
-                .putExtra(ViewerActivity.EXTRA_DEVICE, current.label));
+                .putExtra(ViewerActivity.EXTRA_DEVICE, current.label)
+                .putExtra(ViewerActivity.EXTRA_VERIFIED, verified));
     }
 
     // Under Details, the words the main screens leave out are fine.
@@ -1721,7 +1847,7 @@ public class MainActivity extends Activity {
         later.postDelayed(() -> refreshNote.setVisibility(View.GONE), 1500);
     }
 
-    // ---- Share my screen ----------------------------------------------------
+    // ---- Show my screen now -------------------------------------------------
 
     private static final String NOTIFICATIONS_ASKED_KEY = "notifications_asked";
 
@@ -1832,7 +1958,8 @@ public class MainActivity extends Activity {
     private static final String STATE_INVITE_OPEN = "invite_open", STATE_DIALOG = "open_dialog", STATE_TOLD = "told_text";
     private static final String STATE_PERMISSION_REFUSED = "permission_refused", STATE_BATTERY_DISMISSED = "battery_dismissed";
     private static final String DIALOG_TOLD = "told", DIALOG_INVITE = "invite",
-            DIALOG_REFUSED = "invite_refused", DIALOG_ADD = "add", DIALOG_SWITCH = "switch";
+            DIALOG_REFUSED = "invite_refused", DIALOG_ADD = "add", DIALOG_SWITCH = "switch", DIALOG_STOPPED = "stopped";
+    private static final String STATE_STOPPED_WHO = "stopped_who";
     private String toldText;
 
     // What must outlive a rotation but must never be written to the state
@@ -1889,6 +2016,7 @@ public class MainActivity extends Activity {
         if (openDialog != null && openDialog.isShowing()) {
             out.putString(STATE_DIALOG, openDialogKind);
             if (DIALOG_TOLD.equals(openDialogKind)) out.putString(STATE_TOLD, toldText);
+            if (DIALOG_STOPPED.equals(openDialogKind)) out.putString(STATE_STOPPED_WHO, stoppedWho);
         }
     }
 
@@ -1903,6 +2031,12 @@ public class MainActivity extends Activity {
         else if (DIALOG_INVITE.equals(kind) && keptAsked != null) showInvite(keptAsked);
         else if (DIALOG_ADD.equals(kind) && addLink != null) askAboutAdd(addLink);
         else if (DIALOG_SWITCH.equals(kind)) askToSwitchWorkspace();
+        else if (DIALOG_STOPPED.equals(kind)) { stoppedWho = saved.getString(STATE_STOPPED_WHO); track(HomeCards.stopped(this, stoppedWho), DIALOG_STOPPED); }
+        else if (kind != null && kind.startsWith("notme:")) {
+            for (SharingView.Notice n : SharingStore.view().shownNotices()) {
+                if (("notme:" + n.id).equals(kind)) track(HomeCards.askNotMe(this, n, this::track), kind);
+            }
+        }
         keptAsked = null;
     }
 
@@ -1911,6 +2045,7 @@ public class MainActivity extends Activity {
         // Closing with the page is not an answer, and a window must not outlive its page.
         if (openDialog != null) openDialog.dismiss();
         if (sheet != null) sheet.dismiss();
+        UserCheck.closed(this);
         later.removeCallbacksAndMessages(null);
         super.onDestroy();
     }
@@ -2190,6 +2325,7 @@ public class MainActivity extends Activity {
         VpnPlatform.registerPrivateReceiver(this, statusReceiver, f);
         IntentFilter host = new IntentFilter(HostSessionService.ACTION_STATE);
         host.addAction(HostSessionService.ACTION_CONTROL_ASK);
+        host.addAction(HostSessionService.ACTION_SHARING);
         VpnPlatform.registerPrivateReceiver(this, hostReceiver, host);
         // A request for control that came while this page was away.
         if (HostSessionService.controlAsked()) startActivity(new Intent(this, HostingActivity.class).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
@@ -2206,6 +2342,10 @@ public class MainActivity extends Activity {
         LeaveNetwork.listen(this::onLeaveEnded);
         inFront = true;
         refresh();
+        if (mode() == HOME && MultiesClient.enrolled(this)) {
+            SharingStore.listen(sharingChanged);
+            SharingStore.refresh(this, error -> { if (inFront) showCards(); });
+        }
         if (mode() == WELCOME && config == CONFIG_UNKNOWN) askConfig();
         // After the status above, so the answer fits what the device is doing.
         answerOpened();
@@ -2218,6 +2358,7 @@ public class MainActivity extends Activity {
         unregisterReceiver(hostReceiver);
         network.stop(this);
         LeaveNetwork.listen(null);
+        SharingStore.unlisten(sharingChanged);
         awaitingService = false;
         inFront = false;
         super.onPause();

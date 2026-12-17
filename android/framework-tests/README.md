@@ -1,5 +1,16 @@
 # Selected Android framework simulation
 
+## Device permissions checkpoint, 18 December 2026
+
+This section is current where it disagrees with the ones below. The selected suite runs 825 cases (3 skipped, as before) and the VPN suite 270; the plain-JVM policy tests add two files.
+
+- `PermissionsUnitsTest` reads the engine's device view (anything missing, malformed or unknown gives nothing), the words for grants, notices and history, what each Home row shows and may do, and the line under View screen.
+- `PermissionsPagesTest` runs Home, this phone's page and the Always allow page against a fake `mobile.Sharing`: see-only devices are never openable, nothing shared says so, opening without asking and turning Always allow on or back on need a confirmation first, a phone without a screen lock says so, notices are marked seen, a new device can be removed, and an older server says "Not available yet. Try again later."
+- `PermissionsHostTest` covers `StartSharing`, a session that opened without asking, Stop as `EndActiveSession(true)` with sharing kept for Always allow, control that Always allow covers, and a viewer who is away.
+- `ViewerResumeTest` covers the verified flag at each dial, leaving the app, coming back with a ticket, a refusal with Ask again, the host's 10 minutes, and a page made again.
+- `mobile.Sharing`, `SharingCallbacks` and the new `Node`, `SessionConnect` and `SessionViewer` calls are fakes that record what the pages ask. `UserCheck.fake` stands in for Android's confirmation screen: a test decides whether the person confirmed.
+- `android/tests` adds `AlwaysUntilTest` (when Always allow ends, the 90 day limit, daylight saving, the words) and `VerifiedTest` (60 seconds, only for the dial that asked).
+
 ## Mnet for Multies checkpoint, 15 December 2026
 
 This section is current where it disagrees with the ones below. The selected suite now runs 681 cases and the VPN suite 258, all passing locally on JDK 17 with Robolectric 4.18.

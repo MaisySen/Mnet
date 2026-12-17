@@ -73,12 +73,20 @@ assert 'Float.isNaN(x)' in accessibility and 'Float.isInfinite(scale)' in access
 print('PASS host pointer boundary/endpoint source checks; real accessibility dispatch not executed')
 
 assert 'node.newSessionConnect()' in text
-assert 'connecting.connectWithControl(peerIp, callbacks(attempt)' in text
-# Failure, terminal teardown, and the end of an unanswered request (no answer
-# in 30 seconds) each cancel their own pending attempt.
-assert text.count('pendingConnect.cancel()') == 3, 'failure, unanswered request and terminal teardown cancel their own pending attempt'
+# A dial says "user verified" only as Verified decides, at each dial (60 seconds after a real confirmation).
+assert 'connecting.connectSessionVerified(peerIp, verified, callbacks(attempt)' in text
+assert 'final boolean verified = Verified.forDial(askedToVerify, android.os.SystemClock.elapsedRealtime());' in text
+assert 'connectWithControl(' not in text, 'a dial that cannot say whether the person was confirmed'
+# Coming back to the same session with the host's ticket never asks the host again.
+assert 'connecting.resumeSession(peerIp, t, callbacks(attempt)' in text
+assert 'new Thread(v::away, "session-away")' in text and 'v.back();' in text
+# Failure, terminal teardown, the end of an unanswered request (no answer in
+# 30 seconds) and a page made again each cancel their own pending attempt.
+assert text.count('pendingConnect.cancel()') == 4, 'failure, unanswered request, terminal teardown and a page made again cancel their own pending attempt'
 assert 'if(pendingConnect==connecting)pendingConnect=null;' in text
-print('PASS per-attempt pending connect cancellation wiring; Go ownership tests and framework fakes are separate evidence')
+# The remote picture is kept out of the recent apps view.
+assert 'setRecentsScreenshotEnabled(false)' in text and 'FLAG_SECURE' in text
+print('PASS per-attempt pending connect cancellation, verified dials and coming back wiring; Go ownership tests and framework fakes are separate evidence')
 
 # Recreating the viewer ends the session: the host must approve viewing and
 # control again. Rotation, folding and window resizing are handled in place.
