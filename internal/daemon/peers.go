@@ -394,6 +394,7 @@ func (d *Daemon) denyMap(m *netmap.Map) {
 
 func (d *Daemon) mapLoop(ctx context.Context) {
 	changes := d.networkChanges()
+	now := false // somebody waits for the answer: do not wait for a change
 	for {
 		var since int64
 		if m := d.currentMap(); m != nil && !d.isStale() {
@@ -404,10 +405,26 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 		cc := d.client()
 		var m *netmap.Map
 		var err error
-		moved := untilChange(ctx, changes, func(ctx context.Context) { m, err = cc.WaitMap(ctx, since) })
+		var moved, asked bool
+		if now {
+			// Over a new connection: the kept one may have died unnoticed.
+			cc.ResetConnections()
+			moved = untilChange(ctx, changes, func(ctx context.Context) {
+				quick, cancel := context.WithTimeout(ctx, askedPoll)
+				defer cancel()
+				m, err = cc.Map(quick)
+			})
+			now = false
+		} else {
+			moved, asked = d.untilAsked(ctx, changes, func(ctx context.Context) { m, err = cc.WaitMap(ctx, since) })
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return
+			}
+			if asked {
+				now = true
+				continue
 			}
 			if moved {
 				// The poll was waiting on the network the machine has left,
@@ -425,8 +442,12 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 				d.rejoin(ctx, cc)
 				continue
 			}
-			// A change of network ends the wait: the new one may work.
-			pause(ctx, changes, 2*time.Second)
+			// A change of network ends the wait: the new one may work. So
+			// does somebody who needs an answer.
+			if controlclient.Transport(err) {
+				cc.ResetConnections()
+			}
+			_, now = d.untilAsked(ctx, changes, func(ctx context.Context) { waitContext(ctx, 2*time.Second) })
 			continue
 		}
 		d.setPaused(false)
@@ -438,6 +459,7 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 		} else {
 			d.denyMap(m)
 		}
+		d.noteAnswered()
 	}
 }
 
@@ -916,4 +938,3 @@ func (d *Daemon) selectPaths(stats map[string]*peerStats, now time.Time) bool {
 	}
 	return changed
 }
-

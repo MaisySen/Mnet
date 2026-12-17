@@ -204,16 +204,32 @@ func (r *reporter) send(ctx context.Context, h *Host) {
 			if r.delays != nil {
 				delays = r.delays
 			}
-			wait = max(delays[min(fails, len(delays)-1)], min(controlclient.RetryAfter(err), 5*time.Minute))
-			fails++
+			asked := min(controlclient.RetryAfter(err), 5*time.Minute)
+			if status == http.StatusTooManyRequests {
+				// Nothing is wrong, only too fast: wait as long as told, and
+				// do not let another report cut it short.
+				waitFor(ctx, max(delays[0], asked))
+				continue
+			}
+			wait = max(delays[min(fails, len(delays)-1)], asked)
 		}
 		t := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 		case <-t.C:
+			fails++ // a try cut short by a new report says nothing new
 		case <-r.wake:
 		}
 		t.Stop()
+	}
+}
+
+func waitFor(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
 	}
 }
 
@@ -248,7 +264,7 @@ func (h *Host) deliver(ctx context.Context, rep report) error {
 		h.mu.Lock()
 		for i := range h.state.Lowered {
 			if l := &h.state.Lowered[i]; l.Kind == body.Kind && l.ID == body.TargetID && access.Parse(l.Level) == access.Parse(body.Level) {
-				l.Sent, l.at = true, h.running()
+				l.Sent, l.at, l.sentBy = true, h.running(), h.requests
 			}
 		}
 		_ = h.saveLocked()

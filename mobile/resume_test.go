@@ -16,17 +16,16 @@ import (
 	"testing"
 	"time"
 
+	"fintex.au/mnet/internal/bootclock"
 	"fintex.au/mnet/internal/session"
 )
 
 // aheadBy moves the time sessions are measured by.
 func aheadBy(t *testing.T) func(time.Duration) {
 	t.Helper()
-	real := uptime
 	var ahead atomic.Int64
-	uptime = func() time.Duration { return real() + time.Duration(ahead.Load()) }
-	t.Cleanup(func() { uptime = real })
-	return func(d time.Duration) { ahead.Add(int64(d)) }
+	t.Cleanup(func() { bootclock.Skip(-time.Duration(ahead.Load())) })
+	return func(d time.Duration) { ahead.Add(int64(d)); bootclock.Skip(d) }
 }
 
 func (a *hostApp) told() []string {
@@ -120,7 +119,7 @@ func (r *workspaceRig) taps(v *SessionViewer) {
 
 func (r *workspaceRig) history(starts, ends int, by string) {
 	r.t.Helper()
-	r.eventually(fmt.Sprintf("history has %d starts and %d ends, want %d and %d", len(r.multies.reported("session_start")), len(r.multies.reported("session_end")), starts, ends), 10*time.Second, func() bool {
+	r.eventually(fmt.Sprintf("history does not have %d starts and %d ends", starts, ends), 10*time.Second, func() bool {
 		return len(r.multies.reported("session_start")) == starts && len(r.multies.reported("session_end")) == ends
 	})
 	if ends > 0 {
@@ -527,7 +526,12 @@ func TestControlOnReturn(t *testing.T) {
 
 	on := func() {
 		t.Helper()
-		r.eventually("control", 5*time.Second, func() bool { return app.control() == "allowed" || v.RequestControl() == nil && false })
+		r.eventually("control", 5*time.Second, func() bool {
+			if app.control() != "allowed" {
+				_ = v.RequestControl()
+			}
+			return app.control() == "allowed"
+		})
 	}
 	on()
 	again()
@@ -567,6 +571,11 @@ func TestControlOnReturn(t *testing.T) {
 		t.Fatal(err)
 	}
 	notMore("lowered while away", v, app)
+	r.eventually("the app is told that it may still control", 2*time.Second, func() bool {
+		all := r.app.told()
+		last := all[len(all)-1]
+		return strings.HasPrefix(last, "back ") && strings.Contains(last, `"level":"view"`)
+	})
 	// Raised again: it does not get back what it did not have when it dropped.
 	r.lose(v)
 	r.share("control")

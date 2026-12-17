@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/netip"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 
@@ -89,7 +90,8 @@ func icmp(src, dst netip.Addr, kind uint8, id uint16, body []byte) []byte {
 }
 
 func rulesFor(viewers ...netip.Addr) Rules {
-	return Rules{Self: self, Viewers: viewers, Peers: []Peer{{friend, "key-friend"}, {other, "key-other"}}, SessionPort: 5909}
+	views := func(a netip.Addr) bool { return slices.Contains(viewers, a) }
+	return Rules{Self: self, Peers: []Peer{{Addr: friend, Key: "key-friend", Views: views(friend)}, {Addr: other, Key: "key-other", Views: views(other)}}, SessionPort: 5909}
 }
 
 func send(t *testing.T, f *Tunnel, m *memoryTUN, pkt []byte) {
@@ -315,32 +317,58 @@ func TestInertWithoutRules(t *testing.T) {
 	}
 }
 
-func TestRoutedTrafficIsLeftAlone(t *testing.T) {
-	r := rulesFor()
+// A subnet this device serves: for devices that may view it and what is
+// behind them, in any protocol, and never for its own addresses there. (Until
+// the security review of December 2026 any paired device got through.)
+func TestRoutedTrafficIsForViewersOnly(t *testing.T) {
+	r := rulesFor(friend)
 	r.Routes = []netip.Prefix{netip.MustParsePrefix("192.168.7.0/24"), netip.MustParsePrefix("fd00::/64"), netip.MustParsePrefix("100.64.0.0/10")}
+	r.Own = []netip.Addr{netip.MustParseAddr("192.168.7.1"), netip.MustParseAddr("192.168.7.255"), netip.MustParseAddr("fd00::1")}
+	r.Peers[0].Behind = []netip.Prefix{netip.MustParsePrefix("10.1.0.0/16"), netip.MustParsePrefix("10.3.0.0/16"), netip.MustParsePrefix("fd01::/64")}
+	r.Peers[1].Behind = []netip.Prefix{netip.MustParsePrefix("10.2.0.0/16"), netip.MustParsePrefix("10.3.4.0/24")}
 	f, m, _ := newFilter(&r)
 	to := netip.MustParseAddr("192.168.7.9")
-	fragment := udp(other, to, 1, 2)
-	binary.BigEndian.PutUint16(fragment[6:], 0x2000)
-	v6 := make([]byte, 48)
-	v6[0] = 0x60
-	copy(v6[24:], netip.MustParseAddr("fd00::9").AsSlice())
-	for name, pkt := range map[string][]byte{"tcp": tcp(other, to, 1, 445, flagSYN), "udp": udp(other, to, 1, 2), "a piece": fragment, "ipv6": v6} {
-		if !arrives(t, f, m, pkt) {
-			t.Errorf("%s to a network behind this device is dropped", name)
+	addr := netip.MustParseAddr
+	v6 := func(src, dst string) []byte {
+		b := make([]byte, 48)
+		b[0] = 0x60
+		copy(b[8:], addr(src).AsSlice())
+		copy(b[24:], addr(dst).AsSlice())
+		return b
+	}
+	piece := udp(friend, to, 1, 2)
+	binary.BigEndian.PutUint16(piece[6:], 0x2000)
+	broken := tcp(friend, self, 1, 445, flagSYN)
+	binary.BigEndian.PutUint16(broken[2:], 2000) // not whole, but still for this device
+	for _, c := range []struct {
+		name string
+		pkt  []byte
+		want bool
+	}{
+		{"a viewer, tcp", tcp(friend, to, 1, 445, flagSYN), true},
+		{"a viewer, udp", udp(friend, to, 1, 2), true},
+		{"a viewer, a piece", piece, true},
+		{"behind a viewer", tcp(addr("10.1.2.3"), to, 1, 445, flagSYN), true},
+		{"behind a viewer, ipv6", v6("fd01::5", "fd00::9"), true},
+		{"paired only", tcp(other, to, 1, 445, flagSYN), false},
+		{"behind one that is paired only", tcp(addr("10.2.2.3"), to, 1, 445, flagSYN), false},
+		{"behind both", tcp(addr("10.3.4.5"), to, 1, 445, flagSYN), false},
+		{"a stranger", tcp(addr("100.64.9.9"), to, 1, 445, flagSYN), false},
+		{"this device's address there", tcp(friend, addr("192.168.7.1"), 1, 445, flagSYN), false},
+		{"everyone there", udp(friend, addr("192.168.7.255"), 1, 137), false},
+		{"this device's ipv6 address there", v6("fd01::5", "fd00::1"), false},
+		{"outside", udp(friend, addr("192.168.8.9"), 1, 2), false},
+		{"outside, ipv6", v6("fd01::5", "fe80::1"), false},
+		{"this device as ipv6", v6("fd01::5", "::ffff:100.64.0.1"), false},
+		{"this device, broken", broken, false},
+	} {
+		if got := arrives(t, f, m, c.pkt); got != c.want {
+			t.Errorf("%s: arrives %v, want %v", c.name, got, c.want)
 		}
 	}
-	elsewhere := append([]byte(nil), v6...)
-	copy(elsewhere[24:], netip.MustParseAddr("fe80::1").AsSlice())
-	mapped := append([]byte(nil), v6...)
-	m4 := self.As4()
-	copy(mapped[24:], netip.AddrFrom16(netip.AddrFrom4(m4).As16()).AsSlice())
-	broken := tcp(other, self, 1, 445, flagSYN)
-	binary.BigEndian.PutUint16(broken[2:], 2000) // not whole, but still for this device
-	for name, pkt := range map[string][]byte{"outside": udp(other, netip.MustParseAddr("192.168.8.9"), 1, 2), "ipv6 outside": elsewhere, "this device as ipv6": mapped, "this device, broken": broken} {
-		if arrives(t, f, m, pkt) {
-			t.Errorf("%s gets in", name)
-		}
+	f.Enforce(rulesFor(friend))
+	if arrives(t, f, m, tcp(friend, to, 1, 445, flagSYN)) {
+		t.Error("a route that is no longer served still carries")
 	}
 }
 

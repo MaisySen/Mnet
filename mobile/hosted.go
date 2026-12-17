@@ -87,9 +87,14 @@ type hostedSession struct {
 	byHost     atomic.Bool // ended at this device
 	control    sync.Once   // reported that it controlled
 	ended      sync.Once   // its end was told
+	started    atomic.Bool // its start was reported
+	// doubted is when, by bootclock.Running, a running connection of this
+	// session was first seen to go by an answer that is too old; 0 for never.
+	doubted atomic.Int64
 
 	// Guarded by sessMu. Times are by uptime.
 	live      *hostConn // nil while nobody is connected
+	source    string    // the viewer's address
 	over      bool      // it has ended, by says who ended it
 	by        string
 	admitted  time.Duration
@@ -133,6 +138,7 @@ func (h *hostedSession) may(now daemon.SessionPeer) access.Level {
 }
 
 func (h *hostedSession) start() {
+	h.started.Store(true)
 	if h.peer.Workspace {
 		h.store.SessionStarted(h.id, h.peer.PublicKey, h.level, h.unattended)
 	}

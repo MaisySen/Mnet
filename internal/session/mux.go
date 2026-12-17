@@ -53,6 +53,10 @@ type HelloReply struct {
 // ReasonSessionEnded refuses a viewer that wants to come back.
 const ReasonSessionEnded = "session ended"
 
+// ReasonNotConfirmed refuses a return for now: the host cannot ask whether
+// the viewer is still allowed. The ticket stays good.
+const ReasonNotConfirmed = "not confirmed"
+
 // Mux multiplexes typed streams over one net.Conn.
 // Frames are written with priority draining; reads dispatch to
 // per-stream handlers registered with OnStream.

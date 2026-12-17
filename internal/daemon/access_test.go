@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -12,10 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"golang.zx2c4.com/wireguard/tun"
 	"golang.zx2c4.com/wireguard/tun/tuntest"
 
 	"fintex.au/mnet/internal/access"
+	"fintex.au/mnet/internal/bootclock"
 	"fintex.au/mnet/internal/control"
+	"fintex.au/mnet/internal/meshfilter"
 	"fintex.au/mnet/internal/multies"
 	"fintex.au/mnet/internal/netmap"
 	"fintex.au/mnet/internal/relay"
@@ -449,5 +454,111 @@ func TestLeaveForgetsSharing(t *testing.T) {
 	}
 	if p.host.workspace {
 		t.Fatal("still a workspace device")
+	}
+}
+
+// written is the tunnel's far side for a filter tested alone.
+type written struct {
+	tun.Device
+	got [][]byte
+}
+
+func (w *written) Write(bufs [][]byte, offset int) (int, error) {
+	for _, b := range bufs {
+		w.got = append(w.got, append([]byte(nil), b[offset:]...))
+	}
+	return len(bufs), nil
+}
+
+// A computer that serves a subnet: only routes it offers and the owner
+// approved, only for devices that may view it, never its own addresses there.
+func TestServedSubnetIsForViewersOnly(t *testing.T) {
+	m := workspaceMap()
+	m.Peers[1].TheirAccess, m.Self.Sharing.Grants = "none", m.Self.Sharing.Grants[:1]
+	m.Self.ApprovedRoutes = []string{"192.168.7.0/24", "10.9.0.0/16"}
+	d := workspaceDaemon(t, m)
+	d.state.AdvertiseRoutes = []string{"192.168.7.0/24", "10.8.0.0/16"}
+	own := net.IPNet{IP: net.IPv4(192, 168, 7, 1), Mask: net.CIDRMask(24, 32)}
+	d.ownPrefixes = func() ([]net.Addr, error) { return []net.Addr{&own}, nil }
+	far := &written{}
+	f := meshfilter.New(far)
+	d.filter.Store(f)
+	defer d.filter.Store(nil)
+	tablet, sam := netip.MustParseAddr("100.64.0.2"), netip.MustParseAddr("100.64.0.3")
+	arrives := func(src netip.Addr, dst string) bool {
+		before := len(far.got)
+		_, _ = f.Write([][]byte{rawTCP(src, netip.MustParseAddr(dst), 1, 445, 2, 1)}, 0)
+		return len(far.got) > before
+	}
+	d.reguard()
+	for _, c := range []struct {
+		name string
+		src  netip.Addr
+		dst  string
+		want bool
+	}{
+		{"a viewer to the subnet", tablet, "192.168.7.50", true},
+		{"a device that may not view", sam, "192.168.7.50", false},
+		{"its own address there", tablet, "192.168.7.1", false},
+		{"everyone there", tablet, "192.168.7.255", false},
+		{"offered, not approved", tablet, "10.8.0.1", false},
+		{"approved, not offered", tablet, "10.9.0.1", false},
+	} {
+		if got := arrives(c.src, c.dst); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+	d.ownPrefixes = func() ([]net.Addr, error) { return nil, errors.New("refused") }
+	d.reguard()
+	if arrives(tablet, "192.168.7.50") {
+		t.Error("carries without knowing which addresses are its own")
+	}
+}
+
+// The server's answer has to be in force before it counts, and a silent
+// server is asked at once when somebody needs to know.
+func TestConfirmAsksTheServerNow(t *testing.T) {
+	p := newMeshPair(t, true)
+	p.share("control")
+	if !p.host.Confirm() || p.host.ConfirmedFor() > time.Minute {
+		t.Fatal("a running device is not confirmed")
+	}
+	bootclock.Skip(time.Hour)
+	defer bootclock.Skip(-time.Hour)
+	if p.host.ConfirmedFor() < time.Hour {
+		t.Fatal("fixture")
+	}
+	p.host.checkTrust()
+	if !strings.Contains(p.host.Sharing().View(), `"suspended":true`) {
+		t.Fatal("Always allow counts without a server")
+	}
+	// Changed meanwhile, and the poll is waiting for a change it will hear of
+	// only now, as after a sleep.
+	p.share("none")
+	began := time.Now()
+	if !p.host.Confirm() {
+		t.Fatal("no answer")
+	}
+	if took := time.Since(began); took > 5*time.Second {
+		t.Fatalf("took %s", took)
+	}
+	if got := accessOf(p.host); len(got) != 0 {
+		t.Fatalf("confirmed by a map that is not in force yet: %v", got)
+	}
+	if strings.Contains(p.host.Sharing().View(), `"suspended":true`) {
+		t.Fatal("still suspended")
+	}
+}
+
+// A map with an older sharing of this device does not widen what others may
+// do, here as everywhere.
+func TestAnOlderMapDoesNotWidenAccess(t *testing.T) {
+	m := workspaceMap()
+	d := workspaceDaemon(t, m)
+	newer := workspaceMap()
+	newer.Self.Sharing.Rev, newer.Self.Sharing.Grants = 9, []access.Grant{{Kind: "mine", Level: "view"}}
+	d.observe(newer)
+	if got := accessOf(d); got["tablet"] != "control/view" || got["sams"] != "none/none" {
+		t.Fatalf("by an older map: %v", got)
 	}
 }
