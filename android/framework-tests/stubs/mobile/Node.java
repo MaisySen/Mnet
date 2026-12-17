@@ -35,4 +35,17 @@ public class Node {
  public void stopSessionHost(){hostStops++;}
  public SessionViewer connectSession(String peer,ViewerCallbacks callback){return new SessionViewer();}
  public SessionViewer connectSessionWithControl(String peer,ViewerCallbacks callback,ControlCallbacks control){return connectSession(peer,callback);}
+ // mobile/hosted.go and mobile/session.go: the permission calls, recorded. startSharing goes through
+ // startSessionHostWithControl so tests that watch the older call still see the start.
+ public volatile SharingCallbacks sharing;
+ public final java.util.List<String> sharingCalls=new java.util.concurrent.CopyOnWriteArrayList<>();
+ public void startSharing(HostCallbacks c,ControlCallbacks control,SharingCallbacks s)throws Exception{if(s==null)throw new Exception("sharing callbacks required");sharing=s;sharingCalls.add("start");startSessionHostWithControl(c,control);}
+ public void endActiveSession(boolean pause){sharingCalls.add("end "+pause);}
+ public void pauseAlways(){sharingCalls.add("pause");}
+ // What each dial said about the person being confirmed, in order.
+ public final java.util.List<Boolean> verified=new java.util.concurrent.CopyOnWriteArrayList<>();
+ public SessionViewer connectSessionVerified(String peer,boolean userVerified,ViewerCallbacks callback,ControlCallbacks control){verified.add(userVerified);return connectSessionWithControl(peer,callback,control);}
+ // mobile/resume.go: coming back with a ticket. Tests choose the answer; every ticket is recorded.
+ public final java.util.List<String> resumes=new java.util.concurrent.CopyOnWriteArrayList<>();
+ public SessionViewer resumeSession(String peer,String ticket,ViewerCallbacks callback,ControlCallbacks control)throws Exception{resumes.add(ticket);throw new Exception("The session ended.");}
 }

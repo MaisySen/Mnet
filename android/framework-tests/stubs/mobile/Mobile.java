@@ -2,13 +2,15 @@ package mobile;
 public class Mobile {
  public static volatile java.util.function.Supplier<Node> factory=Node::new;
  public static Node newNode(String path){return factory.get();}
+ public static volatile Sharing sharing=new Sharing();
+ public static Sharing newSharing(String dir)throws Exception{if(dir==null||dir.isEmpty())throw new Exception("state dir required");return sharing;}
  // mobile/multies.go, faked. Tests choose each answer; every call is recorded.
  // An error is thrown as the Go side does: its message starts with the kind.
  public static final java.util.List<String> calls=new java.util.concurrent.CopyOnWriteArrayList<>();
  public static volatile String config,configError,beginLink,beginError,result,enrollError;
  public static volatile boolean pending;
  static{reset();}
- public static void reset(){calls.clear();config="{\"enabled\":true,\"multies_url\":\"https://multies.example\"}";configError=null;
+ public static void reset(){calls.clear();sharing=new Sharing();config="{\"enabled\":true,\"multies_url\":\"https://multies.example\"}";configError=null;
   beginLink="https://multies.example/mnet/authorize?redirectUri=mnet%3A%2F%2Fmulties%2Fcallback&state=fixture-state";beginError=null;
   result="{\"server\":\"https://control.example\",\"network\":\"net_fixture\",\"name\":\"fixture-phone\",\"device_name\":\"Fixture Phone\",\"workspace_name\":\"Fintex\",\"owner_name\":\"Priya\"}";
   enrollError=null;pending=false;}
