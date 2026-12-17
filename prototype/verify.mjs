@@ -169,6 +169,8 @@ const PAGE_CHECK = (entry, width) => `(() => {
     const words = surface.innerText.replace(/Copy address/g, '').match(/\\b(server|key|relay|peer|address)\\b/i);
     if (words) problems.push('network word on a main screen: ' + words[0]);
   }
+  const slip = surface.innerText.match(/\\b(undefined|null|NaN)\\b|\\[object/);
+  if (slip) problems.push('a missing value is shown as "' + slip[0] + '"');
   if (document.body.innerText.includes('\\u2014')) problems.push('em dash in visible text');
   return problems;
 })()`;
@@ -304,6 +306,52 @@ async function journeys(target, base, width, height, scale, motion = 'reduce') {
   for (const a of ['OPEN_IN_MNET', 'ADD_PHONE', 'VPN_OK']) await tap(`${B} [data-action="${a}"]`);
   assert.equal(await view('bidur-s23'), 'home');
   assert.equal(await view('multies'), 'dialog-added');
+  flows++;
+  await permissionJourney(width, wide, B, S, M, onSam);
+}
+
+// Share with Sam, leave the phone on Always allow, Sam walks in, Stop, and
+// what Multies on a computer may and may not do about it.
+async function permissionJourney(width, wide, B, S, M, onSam) {
+  const at = `${width}px`;
+  if (wide) await jumpTo('home'); else { await show('bidur-s23'); await jumpTo('home'); }
+  await tap(`${B} [data-focus-id="dev-bidur-s23"]`);
+  assert.equal(await view('bidur-s23'), 'device');
+  // Three taps: Share with someone, Sam, Share.
+  await tap(`${B} [data-action="SHARE_ACCESS"]`); await tap(`${B} [data-key="pk-person:sam"]`); await tap(`${B} [data-action="GRANT"]`);
+  assert.match(await text(`${B} [data-key="gr-person:sam"]`), /View · Ask me/);
+  // Always allow, confirmed with the PIN instead of the fingerprint, by keyboard.
+  await tap(`${B} [data-focus-id="gr-person:sam"]`); await tap(`${B} [data-action="ALWAYS_FOR"]`); await tap(`${B} [data-action="TURN_ON"]`);
+  assert.equal(await evaluate('document.activeElement.id'), 'unlock-h', `${at}: focus did not move to the unlock step`);
+  await key('Escape');
+  assert.equal(await view('bidur-s23'), 'always', `${at}: Escape did not cancel the unlock step`);
+  await tap(`${B} [data-action="TURN_ON"]`); await tap(`${B} [data-action="USE_PIN"]`);
+  for (const k of [1, 2, 3, 4]) await tap(`${B} [data-key="k${k}"]`);
+  await tap(`${B} [data-action="CAPTURE_START"]`);
+  assert.match(await text(`${B} [data-key="gr-person:sam"]`), /Always allow, until midnight/);
+  // Sam opens it with nobody answering, and the phone says so with Stop.
+  await onSam(async () => {
+    if (wide) await tap('[data-companion="sam"]');
+    await tap(`${S} [data-focus-id="dev-bidur-s23"]`); await tap(`${S} [data-action="VIEW"]`); await tap(`${S} [data-action="UNLOCK_OK"]`);
+    assert.equal(await evaluate(`!!document.querySelector('${S} .vbar')`), true, `${at}: Always allow did not open the picture`);
+    assert.equal(await evaluate(`document.querySelector('${S} [data-action="ASK_CONTROL"]').disabled`), true, `${at}: View only offers control`);
+  });
+  assert.equal(await text(`${B} .banner span`), 'Sam is viewing');
+  await tap(`${B} [data-action="STOP"]`);
+  assert.equal(await view('bidur-s23'), 'sheet-stopped');
+  await tap(`${B} .sheet [data-action="RESUME_ALWAYS"]`); await tap(`${B} [data-action="UNLOCK_OK"]`);
+  assert.match(await text(`${B} [data-key="gr-person:sam"]`), /until midnight/);
+  // Multies can stop it, and offers no way to turn it on.
+  if (wide) await tap('[data-companion="multies"]'); else await show('multies');
+  await tap(`${M} [data-focus-id="own-bidur-s23"]`); await tap(`${M} [data-action="STOP_ALWAYS"]`);
+  assert.equal(await evaluate(`document.querySelectorAll('${M} [data-action="STOP_ALWAYS"], ${M} [data-action="ALWAYS_FOR"], ${M} [data-action="TURN_ON"]').length`), 0);
+  assert.equal(await evaluate(`(() => { const i = document.querySelector('${M} input[name="deviceName"]'); i.value = 'Desk phone'; return true; })()`), true);
+  await tap(`${M} [data-action="RENAME_DEVICE"]`);
+  assert.equal(await text(`${M} .mx-dialog h2`), 'Desk phone');
+  await key('Escape');
+  if (!wide) await show('bidur-s23');
+  assert.match(await text(`${B} [data-key="gr-person:sam"]`), /View · Ask me/);
+  assert.equal(await text(`${B} .bar-title`), 'Desk phone');
   flows++;
 }
 
