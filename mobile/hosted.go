@@ -88,9 +88,7 @@ type hostedSession struct {
 	control    sync.Once   // reported that it controlled
 	ended      sync.Once   // its end was told
 	started    atomic.Bool // its start was reported
-	// doubted is when, by bootclock.Running, a running connection of this
-	// session was first seen to go by an answer that is too old; 0 for never.
-	doubted atomic.Int64
+	doubt      daemon.Doubt
 
 	// Guarded by sessMu. Times are by uptime.
 	live      *hostConn // nil while nobody is connected

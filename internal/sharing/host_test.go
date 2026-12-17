@@ -441,7 +441,7 @@ func TestTimeIsKeptWithoutMaps(t *testing.T) {
 	r.want("and no more", sams, "none")
 	r.h.mu.Lock()
 	defer r.h.mu.Unlock()
-	if len(r.h.state.Entries) > 0 && !r.h.ticking {
+	if len(r.h.state.Entries) > 0 && r.h.timer == nil {
 		t.Fatal("nobody writes the time down")
 	}
 }
@@ -882,4 +882,37 @@ func TestReportsWaitAsLongAsTheServerSays(t *testing.T) {
 	}
 	r.s.set(func() { r.s.status = 0 })
 	eventually(t, "the sender waits far longer", func() bool { return len(r.s.sent("session_start")) == 5 })
+}
+
+// While nothing can be saved there is one timer, which waits longer each time,
+// and afterwards the pace is the usual one. (Security review, December 2026.)
+func TestFailedSavesDoNotMultiply(t *testing.T) {
+	r := newRig(t)
+	r.always("person", "usr_sam", "view", r.now()+int64(time.Hour/time.Millisecond))
+	path := filepath.Join(r.dir, alwaysFile)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(path, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	asked := func() uint64 { r.h.mu.Lock(); defer r.h.mu.Unlock(); return r.h.asked }
+	if err := r.h.Pause(); err == nil {
+		t.Fatal("said to be saved")
+	}
+	for i := 0; i < 5; i++ { // what happens meanwhile plans nothing more
+		r.h.Tick()
+	}
+	before := asked()
+	time.Sleep(11 * time.Second)
+	if n := asked() - before; n < 1 || n > 4 {
+		t.Fatalf("%d saves tried in 11 s", n)
+	}
+	eventually(t, "fixture stays", func() bool { return os.RemoveAll(path) == nil })
+	r.h.Tick()
+	r.h.mu.Lock()
+	defer r.h.mu.Unlock()
+	if r.h.unsaved || r.h.saveFails != 0 {
+		t.Fatal("still counted as failing")
+	}
 }

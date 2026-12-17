@@ -349,7 +349,7 @@ func newRig(t *testing.T, direct bool, through func(url string) string) *workspa
 		}
 	}()
 	ln := r.listen()
-	if err := r.host.startSessionHostSharing(ln, r.host.d.Status().NodeName, r.app, 15*time.Second, r.host.d.SessionPeers, r.app, r.app); err != nil {
+	if err := r.host.startSessionHostSharing(ln, r.host.d.Status().NodeName, r.app, helloWait, r.host.d.SessionPeers, r.app, r.app); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(r.host.StopSessionHost)

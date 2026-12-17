@@ -24,6 +24,7 @@ import (
 	"golang.zx2c4.com/wireguard/tun"
 
 	"fintex.au/mnet/internal/bind"
+	"fintex.au/mnet/internal/bootclock"
 	"fintex.au/mnet/internal/controlclient"
 	"fintex.au/mnet/internal/dns"
 	"fintex.au/mnet/internal/ifacectl"
@@ -150,6 +151,8 @@ type Daemon struct {
 	answeredAt time.Duration
 	answered   bool
 	ask        chan struct{}
+	forcing    bool      // such a poll is wanted or on its way
+	forcedAt   time.Time // when the last one was begun
 	// ownPrefixes lists this device's interface addresses; tests replace it.
 	ownPrefixes func() ([]net.Addr, error)
 	// stopSharing ends this node's part in sharing.
@@ -389,6 +392,7 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 	}
 
 	// First map before the interface gets its address.
+	sent := bootclock.Running()
 	m, err := d.cc.WaitMap(ctx, 0)
 	if err != nil {
 		d.stopDevice()
@@ -439,7 +443,7 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 		}
 	}
 	d.applyMap(m)
-	d.noteAnswered()
+	d.noteAnswered(sent)
 
 	// DNS listener readiness is separate from a locally active tunnel. Mobile
 	// installs this address as its resolver and must stop if it is unavailable.

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"slices"
 
 	"fintex.au/mnet/internal/access"
 	"fintex.au/mnet/internal/multies"
@@ -75,6 +76,9 @@ func (s *Server) handleMultiesSharing(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	applied := s.store.ApplySharing(updates)
+	for id := range updates {
+		s.multies.views.forget(id)
+	}
 	if err := s.store.SaveSharing(); err != nil {
 		log.Printf("multies sharing: in force but not saved; the next check round tries again: %v", err)
 	}
@@ -214,13 +218,29 @@ func (s *Server) handleSharing(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, sharingUnreadable)
 		return
 	}
-	if !s.multies.deviceCalls.allow(node.NetworkID, node.OwnerID, s.multies.now()) {
+	reads, now := in.Op == "get", s.multies.now()
+	if reads {
+		if view := s.multies.views.get(node.EnrollmentID, now); view != nil {
+			s.writeView(w, node, view)
+			return
+		}
+	}
+	if !s.multies.deviceCalls.allow(node.NetworkID, node.OwnerID, now) {
 		limited()
 		return
 	}
+	asked := s.multies.views.begin()
 	ctx, cancel := context.WithTimeout(r.Context(), multiesEnrollTimeout)
 	view, err := s.multies.service.Device(ctx, op)
 	cancel()
+	switch {
+	case !reads:
+		// Also when it failed: Multies may have made the change. A change of
+		// one device shows in what others see, so all of the workspace's go.
+		s.multies.views.forgetWorkspace(node.NetworkID)
+	case err == nil:
+		s.multies.views.put(node.EnrollmentID, node.NetworkID, view, asked, now)
+	}
 	if err != nil {
 		var refused *multies.Refused
 		if !errors.As(err, &refused) {
@@ -237,13 +257,21 @@ func (s *Server) handleSharing(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	s.writeView(w, node, view)
+}
+
+// writeView answers with a view, which it leaves as it is: others may be
+// answered with the same one.
+func (s *Server) writeView(w http.ResponseWriter, node *netmap.Node, held *netmap.DeviceView) {
+	view := *held
 	// Multies leaves the history out while this device still waits to be
 	// seen by an older one of its owner. The keys are left out with it.
 	if view.History != nil {
 		keys := s.store.ownKeys(node.ID)
+		view.Devices = slices.Clone(view.Devices)
 		for i := range view.Devices {
 			view.Devices[i].PubKey = keys[view.Devices[i].ID]
 		}
 	}
-	writeJSON(w, http.StatusOK, view)
+	writeJSON(w, http.StatusOK, &view)
 }

@@ -73,6 +73,10 @@ func (r *sessionHostRun) resume(conn net.Conn, h session.Hello, from net.Addr) (
 	if !r.allowed(s, c) {
 		return nil, ended
 	}
+	// Asking the server may take longer than a hello may.
+	if conn.SetDeadline(time.Now().Add(resumeWait)) != nil {
+		return nil, ended
+	}
 	if !r.confirmed(s.peer) {
 		return nil, session.Answer{Reason: session.ReasonNotConfirmed}
 	}

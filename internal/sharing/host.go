@@ -134,11 +134,13 @@ type Host struct {
 	peers     []Peer
 	view      *netmap.DeviceView
 	viewFresh bool
-	viewNewer bool   // the view is from after the last change of known
-	requests  uint64 // requests begun
-	viewOf    uint64 // the request the view answers
-	ticking   bool   // the next Tick is planned
-	unsaved   bool   // the disk still allows more than this device does
+	viewNewer bool        // the view is from after the last change of known
+	requests  uint64      // requests begun
+	viewOf    uint64      // the request the view answers
+	timer     *time.Timer // the next Tick, nil when none is planned
+	retrying  bool        // timer is there because a save failed
+	unsaved   bool        // the disk does not hold the latest list
+	saveFails int         // saves failed in a row
 	closed    bool
 	listeners map[int]func()
 	nextID    int
@@ -286,13 +288,20 @@ func (h *Host) saveLocked() error {
 		h.state.Entries[i].Seen = h.timeOf(&h.state.Entries[i])
 	}
 	h.savedAt = h.running()
-	h.armLocked()
 	b, err := json.MarshalIndent(&h.state, "", "  ")
 	if err != nil {
 		return err
 	}
 	h.asked++
-	n := h.asked
+	if err = h.writeLocked(b, h.asked); err == nil {
+		h.unsaved, h.saveFails = false, 0
+	}
+	h.armLocked()
+	return err
+}
+
+// writeLocked puts the state's n-th version on disk, without mu.
+func (h *Host) writeLocked(b []byte, n uint64) error {
 	h.mu.Unlock()
 	defer h.mu.Lock()
 	h.filesMu.Lock()
@@ -307,31 +316,40 @@ func (h *Host) saveLocked() error {
 	return nil
 }
 
-// saveAgain is the wait before a list that could not be saved, nor the old
-// one removed, is tried again.
+// saveAgain is the wait before a list that could not be saved is tried again.
+// It doubles with every further failure, up to seenEvery.
 const saveAgain = 2 * time.Second
 
 func (h *Host) timedLocked() bool {
 	return slices.ContainsFunc(h.state.Entries, func(e entry) bool { return e.Until != nil })
 }
 
-// armLocked has the time written down every minute while an entry has an end,
-// maps or not. What is on disk is all that is left of it after a restart.
+// armLocked plans the next Tick: every minute while an entry has an end, maps
+// or not, since what is on disk is all that is left of it after a restart, and
+// sooner after a failed save. There is one timer. One that is pending is only
+// replaced when a failed save wants an earlier one than the minute's.
 func (h *Host) armLocked() {
-	if h.ticking && !h.unsaved || h.closed || !h.timedLocked() && !h.unsaved {
+	if h.closed || !h.timedLocked() && !h.unsaved {
 		return
 	}
-	h.ticking = true
 	wait := seenEvery
 	if h.unsaved {
-		wait = saveAgain
+		wait = min(saveAgain<<min(max(h.saveFails-1, 0), 8), seenEvery)
 	}
-	time.AfterFunc(wait, func() {
+	if h.timer != nil && (!h.unsaved || h.retrying || !h.timer.Stop()) {
+		return
+	}
+	h.retrying = h.unsaved
+	var t *time.Timer
+	t = time.AfterFunc(wait, func() {
 		h.mu.Lock()
-		h.ticking = false
+		if h.timer == t {
+			h.timer, h.retrying = nil, false
+		}
 		h.mu.Unlock()
 		h.Tick()
 	})
+	h.timer = t
 }
 
 // Tick drops entries that have ended and writes the time down for the others.
@@ -357,18 +375,17 @@ func (h *Host) Tick() {
 func (h *Host) saveLessLocked() error {
 	err := h.saveLocked()
 	if err == nil {
-		h.unsaved = false
 		return nil
 	}
 	log.Printf("mnet: what this device shares could not be saved; removing the old list instead")
+	h.unsaved = true
+	h.saveFails++
+	h.armLocked()
 	h.filesMu.Lock()
 	defer h.filesMu.Unlock()
 	if rm := os.Remove(filepath.Join(h.dir, alwaysFile)); rm == nil || errors.Is(rm, os.ErrNotExist) {
-		h.unsaved = false
-		return nil
+		return nil // nothing is allowed by what is missing
 	}
-	h.unsaved = true
-	h.armLocked()
 	return errNotSaved
 }
 
@@ -737,6 +754,9 @@ func (h *Host) Close() {
 	hostsMu.Unlock()
 	h.mu.Lock()
 	h.closed = true
+	if h.timer != nil {
+		h.timer.Stop()
+	}
 	h.mu.Unlock()
 	h.reports.close()
 }

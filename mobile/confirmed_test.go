@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -334,4 +335,103 @@ func TestAnswerThatCannotBeSentLeavesNothing(t *testing.T) {
 	v.Close()
 	r.told("end end")
 	r.history(1, 1, "viewer")
+}
+
+// The wait for the server is longer than a hello may take. The viewer still
+// hears why it is refused, or gets in when the server answers in time.
+func TestReturnWhileTheServerIsSlow(t *testing.T) {
+	for _, answers := range []bool{false, true} {
+		t.Run(map[bool]string{false: "stays away", true: "answers after 7 seconds"}[answers], func(t *testing.T) {
+			r, proxy := newCutRig(t) // at helloWait, like the app
+			pass := aheadBy(t)
+			v, _ := r.admitted(false)
+			r.waitDirect()
+			r.lose(v)
+			proxy.sever()
+			pass(daemon.ConfirmLimit)
+			if answers {
+				later := time.AfterFunc(helloWait+time.Second, proxy.restore)
+				defer later.Stop()
+			}
+			back, _, err := r.back(v.ResumeTicket())
+			if answers && err != nil {
+				t.Fatalf("the server answered in time: %v", err)
+			}
+			if !answers && !errors.Is(err, errHostNotConfirmed) {
+				t.Fatalf("the viewer hears %v", err)
+			}
+			if back != nil {
+				back.Close()
+			}
+		})
+	}
+}
+
+// A viewer nobody always allows is asked about at once, server or not.
+func TestNobodyWaitsForTheServerToBeAsked(t *testing.T) {
+	r, proxy := newCutRig(t)
+	pass := aheadBy(t)
+	r.share("view")
+	r.waitDirect()
+	proxy.sever()
+	pass(daemon.ConfirmLimit)
+	began := time.Now()
+	v, _, err := r.from(r.viewer, session.Hello{UserVerified: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	if took := time.Since(began); took > 3*time.Second || r.app.count(&r.app.asked) != 1 {
+		t.Fatalf("took %s, asked %d times", took, r.app.count(&r.app.asked))
+	}
+}
+
+// While a session doubts and its viewer taps all the time, a server that
+// cannot be reached is asked now and then, not with every tap.
+func TestDoubtDoesNotFloodTheServer(t *testing.T) {
+	var polls atomic.Int64
+	var proxy *cutProxy
+	r := newRig(t, true, func(target string) string {
+		proxy = newCutProxy(t, target)
+		u, _ := url.Parse(proxy.URL)
+		rp := httputil.NewSingleHostReverseProxy(u)
+		front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if strings.HasPrefix(req.URL.Path, "/api/map") {
+				polls.Add(1)
+			}
+			rp.ServeHTTP(w, req)
+		}))
+		t.Cleanup(front.Close)
+		return front.URL
+	})
+	pass := aheadBy(t)
+	r.share("control")
+	if err := r.sharing.SetAlways("person", "usr_sam", "control", time.Now().Add(time.Hour).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	r.waitDirect()
+	v, app, err := r.from(r.viewer, session.Hello{UserVerified: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy.sever()
+	time.Sleep(3 * time.Second)
+	pass(daemon.ConfirmLimit)
+	before := polls.Load()
+	for end := time.Now().Add(15 * time.Second); ; time.Sleep(2 * time.Millisecond) {
+		_ = v.SendInputJSON(tap)
+		select {
+		case <-app.closed:
+		default:
+			if time.Now().After(end) {
+				t.Fatal("the session goes on")
+			}
+			continue
+		}
+		break
+	}
+	// Both devices poll: each every 2 to 3.5 seconds, and once for the doubt.
+	if n := polls.Load() - before; n < 2 || n > 16 {
+		t.Fatalf("%d polls of two devices in the doubt", n)
+	}
 }

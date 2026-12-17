@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"fintex.au/mnet/internal/bind"
+	"fintex.au/mnet/internal/bootclock"
 	"fintex.au/mnet/internal/controlclient"
 	"fintex.au/mnet/internal/netmap"
 	"fintex.au/mnet/internal/stun"
@@ -395,6 +396,12 @@ func (d *Daemon) denyMap(m *netmap.Map) {
 func (d *Daemon) mapLoop(ctx context.Context) {
 	changes := d.networkChanges()
 	now := false // somebody waits for the answer: do not wait for a change
+	// A wish that an earlier loop was stopped before it could grant.
+	select {
+	case <-d.ask:
+	default:
+	}
+	d.forcedDone()
 	for {
 		var since int64
 		if m := d.currentMap(); m != nil && !d.isStale() {
@@ -407,6 +414,11 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 		var err error
 		var moved, asked bool
 		if now {
+			waitContext(ctx, spread(forcedSpread))
+			d.forcedBegins()
+		}
+		sent := bootclock.Running()
+		if now {
 			// Over a new connection: the kept one may have died unnoticed.
 			cc.ResetConnections()
 			moved = untilChange(ctx, changes, func(ctx context.Context) {
@@ -415,6 +427,7 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 				m, err = cc.Map(quick)
 			})
 			now = false
+			d.forcedDone()
 		} else {
 			moved, asked = d.untilAsked(ctx, changes, func(ctx context.Context) { m, err = cc.WaitMap(ctx, since) })
 		}
@@ -447,7 +460,7 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 			if controlclient.Transport(err) {
 				cc.ResetConnections()
 			}
-			_, now = d.untilAsked(ctx, changes, func(ctx context.Context) { waitContext(ctx, 2*time.Second) })
+			_, now = d.untilAsked(ctx, changes, func(ctx context.Context) { waitContext(ctx, 2*time.Second+spread(retrySpread)) })
 			continue
 		}
 		d.setPaused(false)
@@ -459,7 +472,10 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 		} else {
 			d.denyMap(m)
 		}
-		d.noteAnswered()
+		if asked {
+			d.forcedDone() // answered just as it was asked for
+		}
+		d.noteAnswered(sent)
 	}
 }
 
@@ -784,7 +800,7 @@ func (d *Daemon) relayLoop(ctx context.Context) {
 				continue
 			}
 			log.Printf("mnetd: relay dial failed: %v (retrying)", err)
-			pause(ctx, changes, 3*time.Second)
+			pause(ctx, changes, 3*time.Second+spread(retrySpread))
 			continue
 		}
 		d.mu.Lock()

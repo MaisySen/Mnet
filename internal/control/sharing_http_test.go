@@ -30,11 +30,12 @@ func (f *fakeMultiesService) setView(view string) {
 
 func TestDeviceViewIsPassedOnWithKeys(t *testing.T) {
 	fake := newFakeMulties(t)
-	s, _, _ := multiesServer(t, fake)
+	s, _, clock := multiesServer(t, fake)
 	phone := newFixtureDevice(t).enrollVia(t, s, fake, "fixture-code-0000000001", teamA)
 	second := newFixtureDevice(t)
 	second.enrollVia(t, s, fake, "fixture-code-0000000002", teamA)
 	get := func() *httptest.ResponseRecorder {
+		clock.Advance(viewTTL) // the last answer is not given again
 		return serve(s, http.MethodGet, "/api/sharing", nil, nodeHeadersFor(phone.JoinResponse))
 	}
 	fake.setView(fixtureView)
@@ -212,7 +213,8 @@ func TestSharingRouteRefusalsAndLimits(t *testing.T) {
 	s.sharingLim = newIPLimiters(100000, 100000)
 	calls := fake.count("device")
 	for i := 0; i < 100; i++ {
-		get(phone.JoinResponse)
+		// Not a question: the answer to one is given again for a moment.
+		serve(s, http.MethodPost, "/api/sharing", `{"op":"seen","sessions":["ses_1"]}`, nodeHeadersFor(phone.JoinResponse))
 	}
 	if n := fake.count("device") - calls; n != ownerCallBurst {
 		t.Fatalf("%d calls at once, want one person's %d", n, ownerCallBurst)
