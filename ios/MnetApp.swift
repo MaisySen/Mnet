@@ -5,16 +5,25 @@ import SwiftUI
 @main
 struct MnetApp: App {
     @StateObject private var mesh = Mesh()
+    @StateObject private var sharing = SharingStore()
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(mesh)
+                .environmentObject(sharing)
                 .tint(Ink.accentText)
                 .onOpenURL { mesh.open($0.absoluteString) }
-                .onChange(of: phase) { mesh.active($0 == .active) }
-                .onAppear { mesh.active(true) }
+                .onChange(of: phase) { now in
+                    mesh.active(now == .active)
+                    // Notices and who can see this iPhone, at most once a minute.
+                    if now == .active && mesh.joined { Task { await sharing.refresh(force: false) } }
+                }
+                .onAppear {
+                    mesh.active(true)
+                    Task { await sharing.load() }
+                }
         }
     }
 }

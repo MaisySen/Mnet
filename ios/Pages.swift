@@ -3,6 +3,7 @@ import UIKit
 
 struct RootView: View {
     @EnvironmentObject private var mesh: Mesh
+    @EnvironmentObject private var sharing: SharingStore
     @State private var name = ""
 
     var body: some View {
@@ -32,6 +33,10 @@ struct RootView: View {
         }
         .onChange(of: mesh.pendingAdd) { link in
             if link != nil { name = mesh.suggestedName }
+        }
+        // Signing out removed what this iPhone kept about its sharing.
+        .onChange(of: mesh.joined) { joined in
+            if !joined { sharing.forget() }
         }
     }
 
@@ -157,9 +162,10 @@ private struct ExplainPage: View {
 
 private struct HomePage: View {
     @EnvironmentObject private var mesh: Mesh
+    @EnvironmentObject private var sharing: SharingStore
     @State private var query = ""
-    @State private var picked: TeamDevice?
-    @State private var viewing: TeamDevice?
+    @State private var picked: TeamDevice? = nil
+    @State private var viewing: TeamDevice? = nil
     @State private var settings = false
 
     private var devices: [TeamDevice] { TeamList.devices(mesh.status) }
@@ -169,6 +175,8 @@ private struct HomePage: View {
     private var canConnect: Bool {
         mesh.switchedOff || mesh.vpn == .invalid || (mesh.vpn == .disconnected && !mesh.offline)
     }
+    // This iPhone has a page of its own in a Multies workspace.
+    private var hasPage: Bool { mesh.isWorkspace || sharing.view.loaded }
 
     var body: some View {
         NavigationStack {
@@ -179,11 +187,16 @@ private struct HomePage: View {
                 .toolbar {
                     Button { settings = true } label: { Image(systemName: "gearshape") }.accessibilityLabel("Settings")
                 }
-                .refreshable { await mesh.refresh() }
+                .refreshable {
+                    await mesh.refresh()
+                    if mesh.joined { await sharing.refresh(force: true) }
+                }
+                .task { if mesh.joined { await sharing.refresh(force: false) } }
+                .overlay(alignment: .bottom) { ToastView(text: sharing.toast) }
         }
         .sheet(isPresented: $settings) { SettingsPage() }
         .sheet(item: $picked) { device in
-            DeviceSheet(device: device) { viewing = device }
+            DeviceSheet(device: device, mine: mesh.isMine(device)) { viewing = device }
         }
         .fullScreenCover(item: $viewing) { ViewerPage(device: $0) }
     }
@@ -199,30 +212,62 @@ private struct HomePage: View {
     private var rows: some View {
         List {
             Section { connection }
+            if query.isEmpty && !mesh.removed {
+                ForEach(sharing.view.notices) { notice in
+                    Section { NoticeCard(notice: notice) }
+                }
+            }
             ForEach(groups) { group in
                 Section {
                     if group.mine && query.isEmpty { thisPhone }
                     ForEach(group.devices) { device in
-                        Button { picked = device } label: { DeviceRow(device: device) }
+                        Button { picked = device } label: { DeviceRow(device: device, mine: group.mine) }
+                    }
+                    if group.mine && query.isEmpty && mesh.connected && group.devices.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Only this phone so far.").font(.headline)
+                            Text("To add another, open Multies on a computer, then Devices, then Add a device.")
+                                .font(.subheadline).foregroundStyle(Ink.muted)
+                        }
                     }
                 } header: {
-                    HStack(spacing: 8) {
-                        if group.id.hasPrefix("p-") { Avatar(name: group.title, key: group.id, size: 22) }
-                        Text(group.title)
-                    }
-                    .textCase(nil)
+                    header(group, first: group.id == firstShared)
                 }
             }
-            if mesh.connected && devices.isEmpty {
+            if query.isEmpty && mesh.connected && mesh.isWorkspace && !groups.contains(where: { !$0.mine }) {
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Only this phone so far.").font(.headline)
-                        Text("To add another, open Multies on a computer, then Devices, then Add a device.")
-                            .font(.subheadline).foregroundStyle(Ink.muted)
+                        Text("Nothing shared with you yet.").font(.headline)
+                        Text("When someone shares a device, it appears here.").font(.subheadline).foregroundStyle(Ink.muted)
                     }
+                    .accessibilityElement(children: .combine)
+                } header: {
+                    Text("Shared with me").textCase(nil)
                 }
             }
         }
+    }
+
+    // "Shared with me" heads the first group of someone else's devices.
+    private var firstShared: String? {
+        guard mesh.isWorkspace else { return nil }
+        return groups.first(where: { !$0.mine && $0.id.hasPrefix("p-") })?.id
+    }
+
+    private func header(_ group: TeamGroup, first: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if first { Text("Shared with me").font(.footnote) }
+            HStack(spacing: 8) {
+                if group.id.hasPrefix("p-") { Avatar(name: group.title, key: group.id, size: 22) }
+                Text(group.title)
+                if group.id.hasPrefix("p-") {
+                    Spacer()
+                    Text(group.devices.count == 1 ? "1 device" : "\(group.devices.count) devices")
+                }
+            }
+        }
+        .textCase(nil)
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder private var connection: some View {
@@ -242,7 +287,15 @@ private struct HomePage: View {
         if let note = mesh.note { Text(note).font(.subheadline).foregroundStyle(Ink.muted) }
     }
 
-    private var thisPhone: some View {
+    @ViewBuilder private var thisPhone: some View {
+        if hasPage && !mesh.removed {
+            NavigationLink { ThisPhonePage() } label: { thisPhoneRow }
+        } else {
+            thisPhoneRow
+        }
+    }
+
+    private var thisPhoneRow: some View {
         HStack(spacing: 14) {
             Image(systemName: "iphone").frame(width: 28).foregroundStyle(Ink.accentText).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
@@ -256,6 +309,7 @@ private struct HomePage: View {
 
 private struct DeviceRow: View {
     let device: TeamDevice
+    let mine: Bool
 
     var body: some View {
         HStack(spacing: 14) {
@@ -263,7 +317,8 @@ private struct DeviceRow: View {
                 .foregroundStyle(device.isOnline ? Ink.accentText : Ink.muted).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(device.label).foregroundStyle(device.isOnline ? Ink.label : Ink.muted)
-                Text(device.seenNow).font(.subheadline).foregroundStyle(device.isOnline ? Ink.success : Ink.muted)
+                Text(device.subtitle(mine: mine, now: Int64(Date().timeIntervalSince1970 * 1000)))
+                    .font(.subheadline).foregroundStyle(device.isOnline ? Ink.success : Ink.muted)
             }
             Spacer()
             Image(systemName: "chevron.right").font(.footnote).foregroundStyle(Ink.muted).accessibilityHidden(true)
@@ -276,54 +331,79 @@ private struct DeviceRow: View {
 
 private struct DeviceSheet: View {
     let device: TeamDevice
+    let mine: Bool
     let view: () -> Void
+    @EnvironmentObject private var mesh: Mesh
     @Environment(\.dismiss) private var dismiss
     @State private var copied = false
 
-    private var summary: String {
-        [device.owner, device.kind, device.seenNow].filter { !$0.isEmpty }.joined(separator: " · ")
-    }
+    private var now: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
     private var route: String {
         if !device.isOnline { return "none" }
         return device.relay == true ? "through the Mnet relay" : "direct"
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text(device.label).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                Text(summary).foregroundStyle(Ink.muted)
+        NavigationStack {
+            ScrollView {
+                content.padding(24)
+            }
+            .foregroundStyle(Ink.label)
+            .background(Ink.canvas)
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private var content: some View {
+        let advice = DeviceWords.advice(device, mine: mine, connected: mesh.connected && !mesh.offline)
+        return VStack(alignment: .leading, spacing: 16) {
+            Text(device.label).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            Text(DeviceWords.summary(device, mine: mine, now: now) + (device.openNetwork ? " · " + device.kind : ""))
+                .foregroundStyle(Ink.muted)
+            if advice.showButton {
                 Button("View screen") {
                     dismiss()
                     // The viewer covers the page this sheet is closing over.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: view)
                 }
                 .buttonStyle(BigButton())
-                .disabled(!device.viewable)
-                if !device.isOnline { Text("This device is offline.").font(.subheadline).foregroundStyle(Ink.muted) }
+                .disabled(!advice.canView)
+            }
+            if let hint = advice.hint { Text(hint).font(.subheadline).foregroundStyle(Ink.muted) }
+            if mine && !device.openNetwork {
+                NavigationLink { OwnDevicePage(device: device) } label: {
+                    HStack {
+                        Label("Who can use this \(device.noun)", systemImage: "person.2")
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.footnote).foregroundStyle(Ink.muted).accessibilityHidden(true)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+            }
+            if !device.address.isEmpty {
                 Button(copied ? "Copied" : "Copy address") {
                     UIPasteboard.general.string = device.address
                     copied = true
                 }
                 .buttonStyle(BigButton(primary: false))
-                .disabled(device.address.isEmpty)
-                DisclosureGroup("Details") {
-                    VStack(alignment: .leading, spacing: 6) {
+            }
+            DisclosureGroup("Details") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Type: \(device.kind)")
+                    if !device.address.isEmpty {
                         Text("Address: \(device.address)")
                         Text("Name on the network: \(device.name)")
                         Text("Connection: \(route)")
                     }
-                    .font(.subheadline)
-                    .foregroundStyle(Ink.muted)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 8)
                 }
+                .font(.subheadline)
+                .foregroundStyle(Ink.muted)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 8)
             }
-            .padding(24)
         }
-        .foregroundStyle(Ink.label)
-        .background(Ink.canvas)
-        .presentationDetents([.medium, .large])
     }
 }
 
@@ -331,6 +411,7 @@ private struct SettingsPage: View {
     @EnvironmentObject private var mesh: Mesh
     @Environment(\.dismiss) private var dismiss
     @State private var leaving = false
+    @State private var renaming = false
 
     private var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "" }
     private var power: Binding<Bool> {
@@ -341,7 +422,13 @@ private struct SettingsPage: View {
         NavigationStack {
             Form {
                 Section {
-                    LabeledContent("This iPhone", value: mesh.deviceLabel.isEmpty ? "iPhone" : mesh.deviceLabel)
+                    if mesh.isWorkspace && !mesh.removed {
+                        Button { renaming = true } label: {
+                            LabeledContent("Device name", value: mesh.deviceLabel.isEmpty ? "iPhone" : mesh.deviceLabel).foregroundStyle(Ink.label)
+                        }
+                    } else {
+                        LabeledContent("This iPhone", value: mesh.deviceLabel.isEmpty ? "iPhone" : mesh.deviceLabel)
+                    }
                     LabeledContent("Workspace", value: mesh.workspaceName)
                     Toggle("Mnet", isOn: power).disabled(mesh.busy || mesh.removed)
                 } footer: {
@@ -378,6 +465,7 @@ private struct SettingsPage: View {
             .onChange(of: mesh.joined) { joined in
                 if !joined { dismiss() }
             }
+            .sheet(isPresented: $renaming) { RenameSheet() }
         }
     }
 }

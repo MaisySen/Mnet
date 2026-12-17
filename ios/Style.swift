@@ -17,6 +17,7 @@ enum Ink {
     static let accent = pair(0x0066CC, 0x0071E3)
     static let accentText = pair(0x0066CC, 0x5EA4FF)
     static let success = pair(0x17692C, 0x30D158)
+    static let danger = pair(0xB00017, 0xFF7A72)
     private static let people: [UInt32] = [0x5B7FA6, 0x4F8A8B, 0x5E8C61, 0xA3824A, 0xA65E5E, 0x7D6B9E]
 
     // The same person always has the same colour.
@@ -28,23 +29,27 @@ enum Ink {
 
 struct BigButton: ButtonStyle {
     var primary = true
+    // Something that cannot be undone: the danger colour on the quiet fill.
+    var danger = false
 
     func makeBody(configuration: Configuration) -> some View {
-        Face(configuration: configuration, primary: primary)
+        Face(configuration: configuration, primary: primary && !danger, danger: danger)
     }
 
     private struct Face: View {
         let configuration: Configuration
         let primary: Bool
+        let danger: Bool
         @Environment(\.isEnabled) private var enabled
 
         var body: some View {
             configuration.label
                 .font(.headline)
+                .multilineTextAlignment(.center)
                 .padding(.horizontal, 16)
                 .frame(maxWidth: .infinity, minHeight: 52)
                 .background(primary ? Ink.accent : Ink.fill)
-                .foregroundStyle(primary ? Color.white : Ink.label)
+                .foregroundStyle(primary ? Color.white : danger ? Ink.danger : Ink.label)
                 .clipShape(RoundedRectangle(cornerRadius: 14))
                 .opacity(!enabled ? 0.5 : configuration.isPressed ? 0.8 : 1)
         }

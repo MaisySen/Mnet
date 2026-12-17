@@ -54,6 +54,43 @@ class AppWiring(unittest.TestCase):
             with (ROOT / 'ios' / name).open('rb') as stream:
                 self.assertEqual({'com.apple.developer.networking.networkextension': ['packet-tunnel-provider']}, plistlib.load(stream))
 
+    def test_face_id_is_explained(self):
+        with (ROOT / 'ios' / 'Mnet-Info.plist').open('rb') as stream:
+            reason = plistlib.load(stream).get('NSFaceIDUsageDescription', '')
+        self.assertIn('Face ID', reason)
+
+    def test_user_verified_only_from_a_fresh_confirmation(self):
+        # The host lets a viewer in without asking anyone because of this word.
+        viewer = read('Viewer.swift')
+        self.assertEqual(1, viewer.count('userVerified:'))
+        self.assertIn('let verified = ticket == nil && UserCheck.shared.isFresh', viewer)
+        self.assertIn('userVerified: verified', viewer)
+        self.assertNotIn('connect(withControl', viewer)
+        check = read('SharingStore.swift')
+        self.assertIn('.deviceOwnerAuthentication', check)
+        self.assertIn('ContinuousClock', check)  # counts on while the phone sleeps
+        self.assertEqual(1, check.count('confirmed = .now'))
+
+    def test_leaving_the_app_does_not_end_viewing(self):
+        viewer = read('Viewer.swift')
+        self.assertNotIn('dismiss() }\n        }', viewer.split('onChange(of: phase)', 1)[-1][:80])
+        self.assertIn('didEnterBackgroundNotification', viewer)
+        self.assertIn('beginBackgroundTask', viewer)
+        self.assertIn('endBackgroundTask', viewer)
+        # Only End says goodbye: one Close of a session, and one of a session
+        # that arrived after End.
+        self.assertEqual(1, viewer.count('old.close()'))
+        self.assertEqual(1, viewer.count('session.close() // it arrived after End'))
+        self.assertIn('if phase != .active { cover }', viewer)
+
+    def test_sharing_calls_stay_off_the_main_thread(self):
+        store = read('SharingStore.swift')
+        self.assertEqual(1, store.count('MobileNewSharing('))
+        inside = store.split('queue.async {', 1)[1].split('\n            }\n        }', 1)[0]
+        self.assertIn('MobileNewSharing(', inside)
+        self.assertIn('try work(s)', inside)
+        self.assertIn('s.view()', inside)
+
     def test_encryption_answer_is_left_to_the_owner(self):
         # A declaration to Apple about export rules. App Store Connect asks the account holder.
         for name in ['Mnet-Info.plist', 'MnetTunnel-Info.plist']:

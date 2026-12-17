@@ -7,128 +7,334 @@ import UIKit
 // is on the network (mobile/meshviewer.go).
 @MainActor
 final class ViewerModel: ObservableObject {
-    enum Stage: Equatable { case asking, viewing, reconnecting, ended(String) }
-    @Published private(set) var stage = Stage.asking
+    @Published private(set) var stage = ViewerStage.idle
     @Published private(set) var picture: UIImage?
     @Published private(set) var slow = false
     @Published private(set) var control = "unavailable"
     @Published private(set) var controlReason = ""
+    // The last request went with a fresh confirmation to a device that lets
+    // this iPhone in without asking.
+    @Published private(set) var opensItself = false
+    @Published private(set) var broken = false
+    // End was pressed: the page goes away.
+    @Published private(set) var finished = false
 
     let device: TeamDevice
+    let mine: Bool
     private let mesh: Mesh
+    private var flow = ViewerFlow()
     private var viewer: MobileMeshViewer?
     private var pending: MobileSessionConnect?
     private var session: MobileSessionViewer?
-    private var run = 0 // a callback of an older attempt changes nothing
-    private var answered = false
-    private var retry: UInt64 = 1
+    private var run = 0 // a callback of an older attempt or session changes nothing
+    private var checkDeclined = false
     private var lastFrame = Date.distantPast
-    private var tasks: [Task<Void, Never>] = []
+    private var feeding: Task<Void, Never>?
+    private var answerTimer: Task<Void, Never>?
+    private var retryTimer: Task<Void, Never>?
+    private var hold: BackgroundHold?
+    private var backTry = 0
+    private var observers: [NSObjectProtocol] = []
+    private static let origin = ContinuousClock.now
 
-    init(device: TeamDevice, mesh: Mesh) {
+    init(device: TeamDevice, mine: Bool, mesh: Mesh) {
         self.device = device
+        self.mine = mine
         self.mesh = mesh
     }
 
-    func ask() {
-        close()
+    // The device as the latest status has it: what it allows now.
+    var current: TeamDevice { TeamList.devices(mesh.status).first { $0.id == device.id } ?? device }
+    // Who is asked: the person, or for my own device its name.
+    var who: String { mine ? device.label : device.person }
+
+    // The page opened. One MeshViewer serves the page until End, across
+    // every drop and return.
+    func open() {
+        guard viewer == nil, !finished, !broken else { return }
         guard let viewer = MobileNewMeshViewer() else {
-            stage = .ended("Something went wrong. Try again.")
+            broken = true
             return
         }
         self.viewer = viewer
-        answered = false
-        retry = 1
-        stage = .asking
-        tasks.append(Task { [weak self] in
-            // The engine trusts what it hears about the network for a few seconds only.
-            var first = true
+        observe()
+        feeding = Task { [weak self] in
+            // The engine trusts what it hears about the network for a few
+            // seconds only, so this goes on in the background too.
             while !Task.isCancelled {
                 guard let self else { return }
-                if let map = await self.mesh.ask("viewer-map") { viewer.update(map) }
-                if Task.isCancelled { return }
-                if first {
-                    first = false
-                    self.connect()
-                }
-                self.slow = Date().timeIntervalSince(self.lastFrame) > 4
+                await self.feed()
+                if self.stage == .viewing { self.slow = Date().timeIntervalSince(self.lastFrame) > 4 }
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
-        })
-        tasks.append(Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 30_000_000_000)
-            guard let self, !Task.isCancelled, !self.answered else { return }
-            self.end("No answer from \(self.device.person).")
-        })
+        }
+        start()
     }
 
-    private func connect() {
+    // Ask again, after the session ended. Never done by itself.
+    func askAgain() {
+        guard flow.isEnded else { return }
+        start()
+    }
+
+    // End, Cancel or Close: the only goodbye.
+    func end() { send(.end) }
+
+    private func start() {
+        picture = nil
+        opensItself = false
+        send(.start(needsCheck: needsCheck()))
+    }
+
+    private func needsCheck() -> Bool {
+        UserCheckWindow.needed(alwaysForMe: current.alwaysForMe, fresh: UserCheck.shared.isFresh, declined: checkDeclined)
+    }
+
+    private func send(_ event: ViewerEvent) {
+        let effects = flow.handle(event, now: Self.seconds())
+        stage = flow.stage
+        for effect in effects { perform(effect) }
+    }
+
+    // A clock that keeps counting while the phone sleeps.
+    private static func seconds() -> Double {
+        let elapsed = origin.duration(to: .now).components
+        return Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+    }
+
+    private func perform(_ effect: ViewerEffect) {
+        switch effect {
+        case .confirm:
+            let reason = ViewerWords.confirmReason(device.label)
+            Task { [weak self] in
+                let confirmed = await UserCheck.shared.confirm(reason: reason)
+                guard let self else { return }
+                // Cancelled or failed: the other side is asked instead, and
+                // Face ID is not asked for again in this viewer.
+                if !confirmed { self.checkDeclined = true }
+                self.send(.checked)
+            }
+        case .connect:
+            dial(ticket: nil)
+        case .resume(let ticket):
+            dial(ticket: ticket)
+        case .back:
+            comeBack()
+        case .away:
+            if let session { DispatchQueue.global(qos: .userInitiated).async { session.away() } }
+        case .cancelAttempt:
+            run += 1
+            let attempt = pending
+            pending = nil
+            DispatchQueue.global().async { attempt?.cancel() }
+        case .release:
+            // Its connection is gone. No goodbye: that would end the session
+            // the ticket comes back to.
+            run += 1
+            session = nil
+            control = "unavailable"
+        case .close:
+            closeAll()
+        case .startAnswerTimer:
+            answerTimer?.cancel()
+            answerTimer = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(ViewerFlow.answerSeconds * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                self?.send(.answerTimeout)
+            }
+        case .stopAnswerTimer:
+            answerTimer?.cancel()
+            answerTimer = nil
+        case .retry(let after):
+            retryTimer?.cancel()
+            retryTimer = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(after * 1_000_000_000))
+                guard let self, !Task.isCancelled else { return }
+                self.send(.retryDue(needsCheck: self.needsCheck()))
+            }
+        case .beginBackgroundTask:
+            holdOn()
+        case .endBackgroundTask:
+            letGo()
+        case .dismiss:
+            finished = true
+        }
+    }
+
+    // One attempt: a new request, or with a ticket back to the same session.
+    private func dial(ticket: String?) {
         guard let viewer else { return }
         run += 1
         let mine = run
         guard let attempt = try? viewer.newSessionConnect() else {
-            end("Something went wrong. Try again.")
+            Task { [weak self] in self?.failed(mine, "") }
             return
         }
         pending = attempt
         let events = ViewerEvents(
             frame: { [weak self] image in Task { @MainActor in self?.show(image, mine) } },
-            closed: { [weak self] in Task { @MainActor in self?.dropped(mine, "") } },
+            closed: { [weak self] in Task { @MainActor in self?.lost(mine) } },
             control: { [weak self] text in Task { @MainActor in self?.controlChanged(text, mine) } })
         let address = device.address
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            do {
-                let session = try attempt.connect(withControl: address, cb: events, controlCB: events)
-                Task { @MainActor in
-                    guard let self, self.run == mine, self.viewer != nil else {
-                        session.close()
-                        return
+        Task { [weak self] in
+            await self?.feed()
+            guard let self, self.run == mine else {
+                DispatchQueue.global().async { attempt.cancel() }
+                return
+            }
+            // Decided at the call, never earlier: true only within a minute of
+            // Face ID, Touch ID or the passcode. The other side lets this
+            // iPhone in without asking anyone there because of it.
+            let verified = ticket == nil && UserCheck.shared.isFresh
+            if ticket == nil { self.opensItself = verified && self.current.alwaysForMe >= .view }
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                do {
+                    let session: MobileSessionViewer
+                    if let ticket {
+                        session = try attempt.resumeSession(address, ticket: ticket, cb: events, control: events)
+                    } else {
+                        session = try attempt.connectSessionVerified(address, userVerified: verified, cb: events, control: events)
                     }
-                    self.started(session, mine)
+                    let next = session.resumeTicket()
+                    Task { @MainActor in
+                        guard let self, self.run == mine, self.viewer != nil else {
+                            session.close() // it arrived after End
+                            return
+                        }
+                        self.started(session, ticket: next)
+                    }
+                } catch {
+                    let why = error.localizedDescription
+                    Task { @MainActor in self?.failed(mine, why) }
                 }
-            } catch {
-                let why = error.localizedDescription
-                Task { @MainActor in self?.dropped(mine, why) }
             }
         }
     }
 
-    private func started(_ session: MobileSessionViewer, _ mine: Int) {
+    private func started(_ session: MobileSessionViewer, ticket: String) {
         pending = nil
         self.session = session
-        answered = true
-        retry = 1
-        stage = .viewing
         lastFrame = Date()
-        controlChanged(session.controlStatus(), mine)
+        controlChanged(session.controlStatus(), run)
+        send(.connected(ticket: ticket))
     }
 
-    private func dropped(_ from: Int, _ why: String) {
+    private func failed(_ from: Int, _ why: String) {
         guard from == run, viewer != nil else { return }
-        // These two endings are answers from the other side, not failures.
-        if why.hasSuffix("session: refused: refused") {
-            end("\(device.person) declined.")
-            return
-        }
-        if why.hasSuffix("session: not sharing"), answered {
-            end("\(device.person) stopped sharing.")
-            return
-        }
-        run += 1
         pending = nil
-        let old = session
+        send(.failed(ViewerFailure(why)))
+    }
+
+    private func lost(_ from: Int) {
+        guard from == run, session != nil else { return }
+        send(.lost)
+    }
+
+    // Mnet is on the screen again: the connection may still be there.
+    private func comeBack() {
+        guard let session else {
+            Task { [weak self] in self?.send(.back(ticket: nil)) }
+            return
+        }
+        let mine = run
+        backTry += 1
+        let tryNumber = backTry
+        Task { [weak self] in
+            await self?.feed()
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                var next: String?
+                do {
+                    try session.back()
+                    next = session.resumeTicket()
+                } catch {
+                    next = nil
+                }
+                Task { @MainActor in self?.backAnswered(tryNumber, mine, next) }
+            }
+            // After the phone was frozen the old connection can look alive for
+            // a while. Do not wait for it: the ticket works either way, and the
+            // new connection replaces the old one.
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            self?.backAnswered(tryNumber, mine, nil)
+        }
+    }
+
+    private func backAnswered(_ tryNumber: Int, _ from: Int, _ next: String?) {
+        guard tryNumber == backTry, from == run else { return }
+        backTry += 1 // the later of the two answers changes nothing
+        send(.back(ticket: next))
+    }
+
+    private func feed() async {
+        guard let viewer, let map = await mesh.ask("viewer-map") else { return }
+        viewer.update(map)
+    }
+
+    // The connection is held for as long as iOS allows in the background.
+    private func holdOn() {
+        guard hold == nil else { return }
+        hold = BackgroundHold("Viewing") { [weak self] in
+            guard let self else { return }
+            self.hold = nil
+            self.send(.backgroundExpired)
+        }
+    }
+
+    private func letGo() {
+        hold?.end()
+        hold = nil
+    }
+
+    // Only leaving the app counts. Face ID, Control Centre and a call coming
+    // in only make it inactive: the page is covered, nothing else happens.
+    private func observe() {
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.send(.background)
+                }
+            },
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.send(.foreground)
+                }
+            },
+        ]
+    }
+
+    private func closeAll() {
+        run += 1
+        feeding?.cancel()
+        answerTimer?.cancel()
+        retryTimer?.cancel()
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        observers = []
+        letGo()
+        let attempt = pending, old = session, oldViewer = viewer
+        pending = nil
         session = nil
-        DispatchQueue.global().async { old?.close() }
+        viewer = nil
+        picture = nil
         control = "unavailable"
-        if answered { stage = .reconnecting }
-        let wait = retry
-        retry = min(retry * 2, 15)
-        let expected = run
-        tasks.append(Task { [weak self] in
-            try? await Task.sleep(nanoseconds: wait * 1_000_000_000)
-            guard let self, !Task.isCancelled, self.run == expected else { return }
-            self.connect()
-        })
+        DispatchQueue.global().async { attempt?.cancel() }
+        guard let old else {
+            DispatchQueue.global().async { oldViewer?.close() }
+            return
+        }
+        // Close says goodbye in the background, for a few seconds. When Mnet
+        // leaves the screen right after End, iOS keeps it running that long;
+        // without the goodbye the other side shows this iPhone as away for
+        // ten minutes. The MeshViewer is closed after it, as it would cut it off.
+        let goodbye = BackgroundHold("Goodbye")
+        DispatchQueue.global().async { old.close() }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 7_000_000_000)
+            DispatchQueue.global().async { oldViewer?.close() }
+            goodbye.end()
+        }
     }
 
     private func show(_ image: UIImage, _ from: Int) {
@@ -147,7 +353,7 @@ final class ViewerModel: ObservableObject {
     }
 
     func toggleControl() {
-        guard let session else { return }
+        guard stage == .viewing, let session else { return }
         let cancel = control == "pending"
         DispatchQueue.global(qos: .userInitiated).async {
             if cancel { try? session.cancelControlRequest() } else { try? session.requestControl() }
@@ -156,7 +362,7 @@ final class ViewerModel: ObservableObject {
 
     // One finished tap, in the other screen's own pixels. Only after its owner allowed control.
     func tap(_ point: CGPoint, in size: CGSize) {
-        guard control == "allowed", let session, let picture, size.width > 0, size.height > 0 else { return }
+        guard stage == .viewing, control == "allowed", let session, let picture, size.width > 0, size.height > 0 else { return }
         let x = Int(point.x / size.width * picture.size.width)
         let y = Int(point.y / size.height * picture.size.height)
         guard x >= 0, y >= 0, x < Int(picture.size.width), y < Int(picture.size.height) else { return }
@@ -164,27 +370,28 @@ final class ViewerModel: ObservableObject {
             try? session.sendInputJSON("{\"kind\":\"pointer\",\"x\":\(x),\"y\":\(y),\"button\":\"left\",\"action\":\"click\"}")
         }
     }
+}
 
-    private func end(_ words: String) {
-        close()
-        stage = .ended(words)
+// One background task: iOS lets Mnet run on for a while after it leaves the
+// screen. It ends once, by end() or when iOS says the time is up.
+@MainActor
+final class BackgroundHold {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    init(_ name: String, expired: (@MainActor () -> Void)? = nil) {
+        id = UIApplication.shared.beginBackgroundTask(withName: name) {
+            // Called on the main thread. The task must end before this returns.
+            MainActor.assumeIsolated {
+                self.end()
+                expired?()
+            }
+        }
     }
 
-    func close() {
-        run += 1
-        tasks.forEach { $0.cancel() }
-        tasks = []
-        let oldPending = pending, oldSession = session, oldViewer = viewer
-        pending = nil
-        session = nil
-        viewer = nil
-        picture = nil
-        control = "unavailable"
-        DispatchQueue.global().async {
-            oldPending?.cancel()
-            oldSession?.close()
-            oldViewer?.close()
-        }
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }
 
@@ -213,7 +420,7 @@ private final class ViewerEvents: NSObject, MobileViewerCallbacksProtocol, Mobil
 struct ViewerPage: View {
     let device: TeamDevice
     @EnvironmentObject private var mesh: Mesh
-    var body: some View { ViewerScreen(model: ViewerModel(device: device, mesh: mesh)) }
+    var body: some View { ViewerScreen(model: ViewerModel(device: device, mine: mesh.isMine(device), mesh: mesh)) }
 }
 
 private struct ViewerScreen: View {
@@ -231,31 +438,63 @@ private struct ViewerScreen: View {
 
     var body: some View {
         Group {
-            switch model.stage {
-            case .asking: answer("Asking \(model.device.person)…", waiting: true)
-            case .ended(let words): answer(words, waiting: false)
-            case .viewing, .reconnecting: viewing
+            if model.broken {
+                answer("Something went wrong. Try again.", model.device.label, waiting: false, askAgain: false)
+            } else {
+                switch model.stage {
+                case .idle, .confirming, .asking:
+                    waiting
+                case .ended(let why):
+                    ended(why)
+                case .viewing, .away, .comingBack, .reconnecting, .closed:
+                    viewing
+                }
             }
         }
-        .onAppear { model.ask() }
-        .onDisappear { model.close() }
-        // iOS stops the app in the background, so the session ends there openly.
-        .onChange(of: phase) { now in
-            if now == .background { dismiss() }
+        // Leaving the app does not end the session. Whenever Mnet is not the
+        // active app, the other screen is covered, so the app switcher and
+        // anyone looking never see it.
+        .overlay {
+            if phase != .active { cover }
+        }
+        .onAppear { model.open() }
+        .onDisappear { model.end() }
+        .onChange(of: model.finished) { done in
+            if done { dismiss() }
         }
     }
 
-    private func answer(_ words: String, waiting: Bool) -> some View {
+    private var cover: some View {
+        ZStack {
+            Ink.canvas.ignoresSafeArea()
+            Text("Mnet").font(.largeTitle.bold()).foregroundStyle(Ink.label)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func ended(_ why: ViewerEnding) -> some View {
+        let words = ViewerWords.ending(why, who: model.who, label: model.device.label, mine: model.mine)
+        return answer(words.title, words.detail, waiting: false, askAgain: words.askAgain)
+    }
+
+    private var waiting: some View {
+        let words = model.stage == .confirming
+            ? (title: ViewerWords.confirmTitle, detail: ViewerWords.confirmReason(model.device.label))
+            : ViewerWords.asking(who: model.who, label: model.device.label, mine: model.mine, opensItself: model.opensItself)
+        return answer(words.title, words.detail, waiting: true, askAgain: false)
+    }
+
+    private func answer(_ title: String, _ detail: String, waiting: Bool, askAgain: Bool) -> some View {
         VStack(spacing: 16) {
             Spacer()
             Avatar(name: model.device.person, key: "p-" + (model.device.owner_id ?? model.device.name), size: 88, grey: !waiting)
                 .padding(18)
                 .overlay(Circle().stroke(Ink.accentText.opacity(waiting ? 0.3 : 0), lineWidth: 2))
-            Text(words).font(.title2.bold()).multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
-            Text(model.device.label).foregroundStyle(Ink.muted)
+            Text(title).font(.title2.bold()).multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
+            Text(detail).foregroundStyle(Ink.muted).multilineTextAlignment(.center)
             Spacer()
-            if !waiting { Button("Ask again") { model.ask() }.buttonStyle(BigButton()) }
-            Button(waiting ? "Cancel" : "Close") { dismiss() }.buttonStyle(BigButton(primary: false))
+            if askAgain { Button("Ask again") { model.askAgain() }.buttonStyle(BigButton()) }
+            Button(waiting ? "Cancel" : "Close") { model.end() }.buttonStyle(BigButton(primary: false))
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -263,11 +502,25 @@ private struct ViewerScreen: View {
         .background(Ink.canvas)
     }
 
+    // The picture stays, dimmed, while the session comes back.
+    private var returning: Bool { model.stage == .comingBack || model.stage == .reconnecting }
+    private var viewOnly: String? { DeviceWords.viewOnly(model.current, mine: model.mine) }
+
     private var viewing: some View {
         VStack(spacing: 8) {
             bar
             GeometryReader { space in screen(in: space.size) }
-                .overlay(Rectangle().stroke(model.control == "allowed" ? Color.green : Color.clear, lineWidth: 2))
+                .opacity(returning ? 0.35 : 1)
+                .overlay {
+                    if returning {
+                        VStack(spacing: 12) {
+                            ProgressView().tint(.white)
+                            Text(model.stage == .comingBack ? ViewerWords.comingBack : "Reconnecting…").font(.headline)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+                .overlay(Rectangle().stroke(model.control == "allowed" && !returning ? Color.green : Color.clear, lineWidth: 2))
             Text(controlHint).font(.footnote).foregroundStyle(Color.white.opacity(0.75))
                 .multilineTextAlignment(.center).padding(.horizontal, 16)
         }
@@ -276,9 +529,9 @@ private struct ViewerScreen: View {
     }
 
     private var bar: some View {
-        let poor = model.slow || model.stage == .reconnecting
+        let poor = model.slow || returning
         return HStack(spacing: 10) {
-            Button("End") { dismiss() }
+            Button("End") { model.end() }
                 .padding(.horizontal, 18)
                 .frame(minHeight: 44)
                 .background(Color(red: 0.84, green: 0, blue: 0.08))
@@ -286,7 +539,7 @@ private struct ViewerScreen: View {
                 .accessibilityLabel("End viewing")
             VStack(spacing: 2) {
                 Text(model.device.label).font(.subheadline.weight(.medium)).lineLimit(1)
-                Text(model.stage == .reconnecting ? "Reconnecting…" : model.slow ? "Slow" : "Good")
+                Text(model.stage == .comingBack ? ViewerWords.comingBack : model.stage == .reconnecting ? "Reconnecting…" : model.slow ? "Slow" : "Good")
                     .font(.caption).foregroundStyle(poor ? Color.orange : Color.green)
             }
             .frame(maxWidth: .infinity)
@@ -297,7 +550,7 @@ private struct ViewerScreen: View {
                 .frame(minHeight: 44)
                 .background(Color.white.opacity(0.16))
                 .clipShape(Capsule())
-                .disabled(!["available", "pending", "declined", "revoked"].contains(model.control))
+                .disabled(model.stage != .viewing || viewOnly != nil || !["available", "pending", "declined", "revoked"].contains(model.control))
         }
         .padding(.horizontal, 12)
     }
@@ -349,6 +602,7 @@ private struct ViewerScreen: View {
     }
 
     private var controlLabel: String {
+        if viewOnly != nil { return "View only" }
         switch model.control {
         case "pending": return "Cancel request"
         case "allowed": return "Control on"
@@ -359,6 +613,8 @@ private struct ViewerScreen: View {
     }
 
     private var controlHint: String {
+        // Control was not given: say who to ask.
+        if let text = viewOnly { return text }
         let person = model.device.person
         if model.controlReason == "host-setting", model.control == "declined" || model.control == "revoked" {
             return "\(person) needs to turn on a setting first. Viewing continues."

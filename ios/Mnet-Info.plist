@@ -45,6 +45,8 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Mnet asks for Face ID before it opens one of your devices that lets you in without asking.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Mnet connects directly to your team's devices when they are on the same Wi-Fi.</string>
 	<key>UIRequiresFullScreen</key>

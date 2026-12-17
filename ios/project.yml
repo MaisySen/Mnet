@@ -24,6 +24,11 @@ targets:
       - path: Team.swift
       - path: Pages.swift
       - path: Viewer.swift
+      - path: ViewerFlow.swift
+      - path: Access.swift
+      - path: SharingView.swift
+      - path: SharingStore.swift
+      - path: SharingPages.swift
       - path: Style.swift
       - path: Invite.swift
       - path: TunnelManagerPolicy.swift

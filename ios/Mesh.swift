@@ -47,6 +47,10 @@ final class Mesh: NSObject, ObservableObject {
         return dir.path
     }()
 
+    // The app's own folder, where it joined. Sharing (SharingStore) works on
+    // it; the extension never does.
+    nonisolated static var stateFolder: String { folder }
+
     override init() {
         super.init()
         workspace = defaults.string(forKey: Saved.workspace) ?? ""
@@ -74,6 +78,13 @@ final class Mesh: NSObject, ObservableObject {
     }
 
     var workspaceName: String { workspace.isEmpty ? "your workspace" : workspace }
+    // A Multies workspace, as far as this iPhone can tell (MeshStatus.isWorkspace).
+    var isWorkspace: Bool { status?.isWorkspace ?? false }
+
+    func isMine(_ device: TeamDevice) -> Bool {
+        let me = status?.me?.owner_id ?? ""
+        return !me.isEmpty && device.owner_id == me
+    }
     var connected: Bool { vpn == .connected && status?.status == "up" }
 
     // MARK: Joining
@@ -197,6 +208,12 @@ final class Mesh: NSObject, ObservableObject {
         Task {
             finish(await engine({ MobileMultiesAddDevice(folder, control, link, name, $0) }), adding: true)
         }
+    }
+
+    // The name was changed with Multies' agreement.
+    func renamed(_ name: String) {
+        deviceLabel = name
+        defaults.set(name, forKey: Saved.device)
     }
 
     // iOS gives an app only "iPhone", so the person can change it.
@@ -348,14 +365,15 @@ final class Mesh: NSObject, ObservableObject {
         previewing = true
         joined = page != "welcome"
         needsExplanation = page == "explain"
-        workspace = "Example team"
-        deviceLabel = "Priya's iPhone"
+        workspace = "Fintex"
+        deviceLabel = "Bidur's iPhone"
         vpn = .connected
         status = MeshStatus.parse("""
-        {"status":"up","ipv4":"100.64.0.5","self":{"owner_id":"a"},"peers":[
-        {"name":"mac","ipv4":"100.64.0.2","owner_id":"a","device_name":"Priya's MacBook","platform":"macos","online":true},
-        {"name":"sam","ipv4":"100.64.0.3","owner_id":"b","owner_name":"Sam","device_name":"Sam's Galaxy","platform":"android","online":true},
-        {"name":"pc","ipv4":"100.64.0.4","owner_id":"c","owner_name":"Alex","device_name":"Front desk PC","platform":"windows","online":false}]}
+        {"status":"up","ipv4":"100.64.0.5","workspace_name":"Fintex","self":{"owner_id":"a","owner_name":"Bidur","platform":"ios"},"peers":[
+        {"name":"pc","ipv4":"100.64.0.2","owner_id":"a","device_name":"Bidur's PC","platform":"windows","online":true,"device_id":"e2","your_access":"control","their_access":"see","always_for_me":"control"},
+        {"name":"sam","ipv4":"100.64.0.3","owner_id":"b","owner_name":"Sam","device_name":"Sam's phone","platform":"android","online":true,"device_id":"e3","your_access":"view","their_access":"none"},
+        {"name":"office","ipv4":"100.64.0.4","owner_id":"c","owner_name":"Maya","device_name":"Office laptop","platform":"windows","online":false,"last_seen_ms":0,"device_id":"e4","your_access":"control","their_access":"none"}],
+        "seen":[{"device_id":"e5","device_name":"Meeting room PC","owner_id":"c","owner_name":"Maya","platform":"windows","online":true,"last_seen_ms":0,"your_access":"see"}]}
         """)
     }
 #endif
