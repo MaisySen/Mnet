@@ -92,42 +92,6 @@ jobs:
       - name: Generate the Xcode project
         run: xcodegen --spec ios/project.yml --project ios
 
-      - name: Pictures of the pages in a simulator
-        run: |
-          xcodebuild -project "$MNET_PROJECT" -scheme Mnet -configuration Debug -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/sim ARCHS="$(uname -m)" CODE_SIGNING_ALLOWED=NO build | tail -40
-          device=$(xcrun simctl list devices available -j | python3 -c "
-          import json, sys
-          found = [d for group in json.load(sys.stdin)['devices'].values() for d in group if d['name'].startswith('iPhone')]
-          print(found[-1]['udid'])")
-          xcrun simctl bootstatus "$device" -b
-          xcrun simctl install "$device" build/sim/Build/Products/Debug-iphonesimulator/Mnet.app
-          mkdir -p build/pages
-          # Every page and state, with sample data that exists only in a debug
-          # build (ios/Pictures.swift). "-xxl": the largest accessibility text size.
-          picture() {
-            xcrun simctl launch --terminate-running-process "$device" au.fintex.mnet -mnet-preview "$1"
-            sleep 4
-            xcrun simctl io "$device" screenshot "build/pages/$1-$2.png"
-          }
-          for look in light dark; do
-            xcrun simctl ui "$device" appearance $look
-            for page in welcome explain home home-notices phone phone-alone phone-offline phone-old share own-device \
-                        see view control remove asking viewing coming-back ended cover; do
-              picture "$page" "$look"
-            done
-          done
-          xcrun simctl ui "$device" appearance light
-          for page in home-xxl phone-xxl; do
-            picture "$page" light
-          done
-
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: iphone-pages
-          retention-days: 14
-          path: build/pages/*.png
-
       - name: Archive without an identity
         run: |
           xcodebuild -version
@@ -195,3 +159,74 @@ jobs:
           trap 'rm -f "$key"' EXIT
           echo "$ASC_KEY_BASE64" | base64 --decode > "$key"
           xcrun altool --upload-app --type ios --file build/ipa/*.ipa --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+
+  # Its own job: a slow simulator cannot hold up the build, and no secret is
+  # anywhere near it.
+  pictures:
+    if: ${{ !inputs.check_only }}
+    runs-on: ${{ inputs.intel && 'macos-26-intel' || 'macos-26' }}
+    timeout-minutes: 60
+    env:
+      MNET_BUILD_NUMBER: ${{ inputs.build_number }}
+      MNET_PROJECT: ios/Mnet.xcodeproj # generated below
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+
+      - name: gomobile
+        run: |
+          mobile_version=$(go list -m -f '{{.Version}}' golang.org/x/mobile)
+          go install "golang.org/x/mobile/cmd/gomobile@$mobile_version"
+          go install "golang.org/x/mobile/cmd/gobind@$mobile_version"
+          echo "$HOME/go/bin" >> "$GITHUB_PATH"
+
+      - name: xcodegen
+        run: brew install xcodegen
+
+      - name: Build the Go xcframework
+        run: sh ios/build-go.sh
+
+      - name: Generate the Xcode project
+        run: xcodegen --spec ios/project.yml --project ios
+
+      - name: Pictures of the pages in a simulator
+        timeout-minutes: 42
+        run: |
+          xcodebuild -project "$MNET_PROJECT" -scheme Mnet -configuration Debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/sim ARCHS="$(uname -m)" CODE_SIGNING_ALLOWED=NO build | tail -40
+          device=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          found = [d for group in json.load(sys.stdin)['devices'].values() for d in group if d['name'].startswith('iPhone')]
+          print(found[-1]['udid'])")
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" build/sim/Build/Products/Debug-iphonesimulator/Mnet.app
+          mkdir -p build/pages
+          # Every page and state, with sample data that exists only in a debug
+          # build (ios/Pictures.swift). "-xxl": the largest accessibility text size.
+          picture() {
+            date +%T
+            xcrun simctl launch --terminate-running-process "$device" au.fintex.mnet -mnet-preview "$1"
+            sleep 4
+            xcrun simctl io "$device" screenshot "build/pages/$1-$2.png"
+          }
+          for look in light dark; do
+            xcrun simctl ui "$device" appearance $look
+            for page in welcome explain home home-notices phone phone-alone phone-offline phone-old share own-device \
+                        see view control remove asking viewing coming-back ended cover; do
+              picture "$page" "$look"
+            done
+          done
+          xcrun simctl ui "$device" appearance light
+          for page in home-xxl phone-xxl; do
+            picture "$page" light
+          done
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() # what there is, also when the simulator was too slow
+        with:
+          name: iphone-pages
+          retention-days: 14
+          path: build/pages/*.png
