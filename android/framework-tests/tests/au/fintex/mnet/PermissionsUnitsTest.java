@@ -165,6 +165,12 @@ public class PermissionsUnitsTest {
   assertFalse("a seen device has no address",meet.viewable());assertTrue(meet.seenOnly);assertNotEquals(meet.key(),office.key());
   assertEquals("Online · View only",TeamList.rowText(sam,false,NOW));
   assertEquals("Online",TeamList.rowText(pc,true,NOW));
+  // A server from before permissions: the engine gives the owner's own devices Control and leaves
+  // everyone else out, with no enrollment ids. One's own devices stay listed and can be opened.
+  JSONObject older=new JSONObject().put("status","up").put("self",new JSONObject().put("owner_id","usr_bidur")).put("peers",new JSONArray()
+   .put(peer("bidur-pc","Bidur's PC","usr_bidur","Bidur",true).put("your_access","control").put("their_access","control").put("always_for_me","none")));
+  java.util.List<TeamList.Device> mine=TeamList.devices(older,true);
+  assertEquals(1,mine.size());assertTrue(mine.get(0).viewable());assertFalse(mine.get(0).opensWithoutAsking());
   // An invite network has no such values and is shown as before.
   JSONObject invite=new JSONObject().put("status","up").put("peers",new JSONArray().put(peer("box","Box","","",true)));
   java.util.List<TeamList.Device> old=TeamList.devices(invite,false);

@@ -769,6 +769,14 @@ public class ViewerActivity extends Activity {
                     screen.setImageDrawable(null);
                     applyControl("unavailable");
                     settle(ENDED, "No screen to display.");
+                } else if (reason.endsWith("session: not sharing")) {
+                    // The device answered and shares nothing any more. A ticket needs sharing
+                    // still on there (contract-resume rules 3 and 5), so trying again cannot work.
+                    showComingBack(false);
+                    applyControl("unavailable");
+                    frameW = frameH = 0;
+                    screen.setImageDrawable(null);
+                    settle(person + " stopped sharing.", "No screen to display.");
                 } else if (lostAt > 0 && android.os.SystemClock.elapsedRealtime() - lostAt >= KEPT_MS) {
                     // Not reached for longer than the host keeps a session: it has ended there.
                     showComingBack(false);
@@ -777,8 +785,8 @@ public class ViewerActivity extends Activity {
                     screen.setImageDrawable(null);
                     settle(ENDED, "No screen to display.");
                 } else {
-                    // Only "The session ended." is final. Anything else (the network, a host
-                    // that does not answer yet) keeps the ticket, tried again quietly with End in reach.
+                    // Anything else (the network, a host that does not answer yet) keeps the
+                    // ticket, tried again quietly with End in reach.
                     ticket = t;
                     retryComingBack();
                 }

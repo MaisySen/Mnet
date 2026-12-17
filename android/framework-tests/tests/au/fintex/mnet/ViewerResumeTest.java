@@ -126,9 +126,20 @@ public class ViewerResumeTest {
   assertEquals("it went on trying after the session ended",tried,node.resumes.size());
  }
 
- // Only "The session ended." is final: any other answer keeps the ticket and is tried again quietly, with End in reach.
- @Test public void onlyTheSessionEndedIsFinal()throws Exception{
+ // A host that no longer shares cannot take the ticket back: said at once, with Ask again, never asked by itself.
+ @Test public void aHostThatStoppedSharingEndsTheReturn()throws Exception{
   session.ticket="t-1";resumeAnswer="not sharing";open(false);connected();
+  heard.onClosed();idle();
+  until(()->{try{return status().equals("Bidur stopped sharing.");}catch(Exception e){return false;}});
+  assertTrue(visible((android.view.View)field(activity,"askAgain")));
+  int tried=node.resumes.size();
+  Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(30));idle();
+  assertEquals("tried again after the host stopped sharing",tried,node.resumes.size());assertEquals(1,asks.get());
+ }
+
+ // "The session ended." is final; an answer from the network keeps the ticket and is tried again quietly, with End in reach.
+ @Test public void theSessionEndedIsFinalAndTheNetworkIsTriedAgain()throws Exception{
+  session.ticket="t-1";resumeAnswer="network";open(false);connected();
   heard.onClosed();idle();
   until(()->node.resumes.size()==1);
   Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(4));
