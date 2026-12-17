@@ -19,6 +19,10 @@ on:
         description: Upload the signed build to TestFlight (otherwise only prove that it signs)
         type: boolean
         default: false
+      intel:
+        description: Use an Intel Mac (when GitHub has no Apple silicon Mac free)
+        type: boolean
+        default: false
 
 # The only workflow that reads secrets. It can only be started by hand.
 permissions:
@@ -49,7 +53,7 @@ jobs:
 
   build:
     if: ${{ !inputs.check_only }}
-    runs-on: macos-26
+    runs-on: ${{ inputs.intel && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 60
     env:
       MNET_BUILD_NUMBER: ${{ inputs.build_number }}
@@ -91,7 +95,7 @@ jobs:
       - name: Pictures of the pages in a simulator
         run: |
           xcodebuild -project "$MNET_PROJECT" -scheme Mnet -configuration Debug -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/sim ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build | tail -40
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/sim ARCHS="$(uname -m)" CODE_SIGNING_ALLOWED=NO build | tail -40
           device=$(xcrun simctl list devices available -j | python3 -c "
           import json, sys
           found = [d for group in json.load(sys.stdin)['devices'].values() for d in group if d['name'].startswith('iPhone')]
