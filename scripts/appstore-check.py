@@ -100,9 +100,10 @@ def main():
             for g in groups or []:
                 at = g['attributes']
                 inside = look('      group builds', lambda: rows(bearer, f"/v1/betaGroups/{g['id']}/builds", **{'fields[builds]': 'version', 'limit': 50}))
-                testers = look('      group testers', lambda: rows(bearer, f"/v1/betaGroups/{g['id']}/betaTesters", **{'fields[betaTesters]': 'inviteType', 'limit': 200}))
+                testers = look('      group testers', lambda: rows(bearer, f"/v1/betaGroups/{g['id']}/betaTesters", **{'fields[betaTesters]': 'inviteType,state', 'limit': 200}))
                 print('    group internal' if at.get('isInternalGroup') else '    group external', 'all builds' if at.get('hasAccessToAllBuilds') else 'chosen builds',
-                      '| builds', ','.join(sorted(x['attributes']['version'] for x in inside or [])) or '-', '| testers', len(testers or []))
+                      '| builds', ','.join(sorted(x['attributes']['version'] for x in inside or [])) or '-', '| testers', len(testers or []),
+                      '| tester states', ','.join(sorted(f"{t['attributes'].get('inviteType')}/{t['attributes'].get('state')}" for t in testers or [])) or '-')
 
     ids = look('bundle ids', lambda: rows(bearer, '/v1/bundleIds', **{'limit': 200}))
     if ids is not None:
