@@ -2,7 +2,7 @@
 
 ## Device permissions checkpoint, 18 December 2026
 
-This section is current where it disagrees with the ones below. The selected suite runs 837 cases (3 skipped, as before) and the VPN suite 270; the plain-JVM policy tests add two files.
+This section is current where it disagrees with the ones below. The selected suite runs 863 cases (3 skipped, as before) and the VPN suite 270; the plain-JVM policy tests add three files.
 
 - `PermissionsUnitsTest` reads the engine's device view (anything missing, malformed or unknown gives nothing), the words for grants, notices and history, what each Home row shows and may do, and the line under View screen.
 - `PermissionsPagesTest` runs Home, this phone's page and the Always allow page against a fake `mobile.Sharing`: see-only devices are never openable, nothing shared says so, opening without asking and turning Always allow on or back on need a confirmation first, a phone without a screen lock says so, notices are marked seen, a new device can be removed, and an older server says "Not available yet. Try again later."
@@ -10,7 +10,8 @@ This section is current where it disagrees with the ones below. The selected sui
 - `WorkspaceAutoAcceptTest` keeps view-only auto-accept out of workspace networks: at start, in a running service after joining one, and from a choice the page saved.
 - `ViewerResumeTest` covers the verified flag at each dial, leaving the app, coming back with a ticket, a refusal with Ask again, the host's 10 minutes, and a page made again.
 - `mobile.Sharing`, `SharingCallbacks` and the new `Node`, `SessionConnect` and `SessionViewer` calls are fakes that record what the pages ask. `UserCheck.fake` stands in for Android's confirmation screen: a test decides whether the person confirmed.
-- `android/tests` adds `AlwaysUntilTest` (when Always allow ends, the 90 day limit, daylight saving, the words) and `VerifiedTest` (60 seconds, only for the dial that asked).
+- `HostScreenTest` keeps the sharing phone's screen on only for a viewer let in without asking or one who came back, and lets go when they go away, leave or lose access, on Stop, when Android stops sharing and when the service ends; a question with the screen off turns it on for a moment with a lock screen notice that answers nothing; a screen that is off is shown to the viewer as a notice instead of black. `HostingActivityTest` adds Start sharing and the Accessibility card that says when it is on.
+- `android/tests` adds `ScreenKeeperTest` (holding, renewing and letting go of the screen, and the Always allow words for each Android version as measured), `AlwaysUntilTest` (when Always allow ends, the 90 day limit, daylight saving, the words) and `VerifiedTest` (60 seconds, only for the dial that asked).
 
 ## Mnet for Multies checkpoint, 15 December 2026
 

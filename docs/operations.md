@@ -197,10 +197,10 @@ Measured on Linux with the real kernel interface on 2026-12-12: a device's addre
 
 These behaviors describe newer source, not the older published APK. Check [STATUS](STATUS.md) before selecting an artifact.
 
-1. Connect the mesh before starting hosting or opening a viewer. Projection consent is single-use; start hosting again after Android ends capture. A process restart does not replay consent.
+1. Connect the mesh before starting hosting or opening a viewer. Projection consent is single-use; start sharing again after Android ends capture. A process restart does not replay consent.
 2. Auto-accept applies only to the next explicitly selected hosting run. Otherwise answer the current request; an old dialog cannot approve a replacement request.
 3. Viewer touch control starts only after a decoded frame. A completed stationary release sends one click. Drag, multitouch and held-down control are unsupported; canceled or margin touches do not become clicks.
-4. If the host reports that the display changed, restart hosting and obtain fresh capture consent before controlling again. Input stays refused after a width/height/rotation mismatch. There is no dynamic rotation/capture-resize implementation.
+4. If the host reports that the display changed, stop and start sharing again, with fresh capture consent, before controlling again. Input stays refused after a width/height/rotation mismatch. There is no dynamic rotation/capture-resize implementation.
 5. A disconnected viewer clears its old frame and retries with capped backoff while open. Leaving it closes owned connection state. This has source/simulation/native transport evidence, not physical Android reconnect proof.
 
 Malformed, unsupported or out-of-capture-frame pointer events are refused. Go omitted zero coordinates remain valid. Accessibility must be enabled by the user. Earlier permission/gesture fixtures passed on API34/36 at their dated revisions. Newer private DNS and separate-control/revoke fixtures are not a passing matrix; see [current status](STATUS.md). Physical-phone behavior remains a validation gap. See [current Android evidence](android-submission-evidence.md), including prior intermittent startup failures.

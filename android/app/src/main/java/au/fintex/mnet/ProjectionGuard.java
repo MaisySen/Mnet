@@ -22,7 +22,7 @@ final class ProjectionGuard implements AutoCloseable {
     };
 
     ProjectionGuard(MediaProjection projection, Handler handler, Runnable stopped) {
-        if (projection == null) throw new IllegalStateException("Screen capture consent is unavailable. Start hosting again.");
+        if (projection == null) throw new IllegalStateException("Screen capture consent is unavailable. Start sharing again.");
         this.projection = projection;
         this.stopped = stopped;
         projection.registerCallback(callback, handler);

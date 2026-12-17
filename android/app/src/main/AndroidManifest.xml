@@ -18,6 +18,10 @@
          turned on or back on, and before a device that opens without asking is
          opened. Nothing is read from it but "confirmed". -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <!-- The screen comes on, and stays on, while a viewer who came in without
+         asking or came back is viewing, and for a moment when a question for
+         the person here arrives while it is dark. Every hold has a time limit. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <permission android:name="au.fintex.mnet.permission.PRIVATE_STATUS"
         android:protectionLevel="signature"

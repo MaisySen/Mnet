@@ -12,7 +12,11 @@ PERMISSIONS={'android.permission.INTERNET','android.permission.ACCESS_NETWORK_ST
     # Device permissions (December 2026): Android's own fingerprint, face or screen lock check before
     # Always allow is turned on or back on, and before a device that opens without asking is opened.
     # A normal permission: nothing is asked, and nothing is read but "confirmed".
-    'android.permission.USE_BIOMETRIC'}
+    'android.permission.USE_BIOMETRIC',
+    # The screen (December 2026): on, and kept on, while a viewer who came in without asking or came
+    # back is viewing, and on for a moment when a question for the person arrives with it dark. Every
+    # hold has a time limit. A normal permission: nothing is asked.
+    'android.permission.WAKE_LOCK'}
 class InviteLink(unittest.TestCase):
     def setUp(self):
         self.manifest=ET.parse(ROOT/'android/app/src/main/AndroidManifest.xml').getroot()

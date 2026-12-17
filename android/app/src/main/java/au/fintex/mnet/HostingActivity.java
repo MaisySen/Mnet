@@ -226,7 +226,7 @@ public class HostingActivity extends Activity {
         option.addView(autoAccept, new LinearLayout.LayoutParams(-1,-2));
         AppUi.text(option, "Optional. Remote control always needs separate approval.", 14, AppUi.MUTED, false);
 
-        start = AppUi.button(footer, "Start hosting", AppUi.PRIMARY);
+        start = AppUi.button(footer, "Start sharing", AppUi.PRIMARY);
         start.setId(R.id.start_hosting_button);
         AppUi.leadIcon(start, R.drawable.ic_cast);
         start.setOnClickListener(v -> {
@@ -269,9 +269,14 @@ public class HostingActivity extends Activity {
         Button control = AppUi.button(controlCard, "Review remote control", AppUi.SECONDARY);
         control.setOnClickListener(v -> reviewControl());
         AppUi.gap(controlCard, 14);
-        AppUi.text(controlCard, "To let a viewer tap and scroll on this phone, Android also needs Mnet Accessibility turned on. Opening settings is a separate choice.", 14, AppUi.MUTED, false);
-        Button accessibility = AppUi.button(controlCard, "Open accessibility settings", AppUi.SECONDARY);
-        accessibility.setOnClickListener(v -> showAccessibilityDisclosure());
+        accessibilityText = AppUi.text(controlCard, "", 14, AppUi.MUTED, false);
+        accessibilityButton = AppUi.button(controlCard, "", AppUi.SECONDARY);
+        accessibilityButton.setOnClickListener(v -> {
+            // Turning it on is explained and agreed to first; turning it off is done in Android's settings.
+            if (!MnetAccessibilityService.switchedOn(this)) { showAccessibilityDisclosure(); return; }
+            openAccessibilitySettings();
+        });
+        showAccessibility();
 
         AppUi.section(root, "Session activity");
         LinearLayout activity = AppUi.card(root);
@@ -405,6 +410,25 @@ public class HostingActivity extends Activity {
         watchControlQuestion(dialog,session);
     }
 
+    private TextView accessibilityText;
+    private Button accessibilityButton;
+    // What Android's Accessibility setting is now. It is changed in Settings, so it is read again on every return.
+    private void showAccessibility() {
+        boolean on = MnetAccessibilityService.switchedOn(this);
+        accessibilityText.setText(on
+                ? "Mnet Accessibility is on, so a viewer you give control can tap and scroll on this phone."
+                : "To let a viewer tap and scroll on this phone, Android also needs Mnet Accessibility turned on. Opening settings is a separate choice.");
+        accessibilityButton.setText(on ? "Accessibility settings" : "Open accessibility settings");
+    }
+
+    private void openAccessibilitySettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+        } catch (android.content.ActivityNotFoundException missing) {
+            android.widget.Toast.makeText(this, "Open Android Settings, then Accessibility, and turn on Mnet there.", android.widget.Toast.LENGTH_LONG).show();
+        }
+    }
+
     private AlertDialog accessibilityQuestion;
     // Separate, just-in-time consent for gesture access. Declining leaves VPN,
     // viewing and screen-sharing flows available; it never opens Settings.
@@ -420,13 +444,7 @@ public class HostingActivity extends Activity {
                         + "You can stop sharing at any time and turn off Mnet in Accessibility settings.\n\n"
                         + "If you decline, a viewer cannot tap and scroll on this phone. The VPN and viewing remain available.\n\n"
                         + "Agree to open Android Settings? You still choose there whether to turn on Mnet.")
-                .setPositiveButton("Agree", (d, w) -> {
-                    try {
-                        startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
-                    } catch (android.content.ActivityNotFoundException missing) {
-                        android.widget.Toast.makeText(this, "Open Android Settings, then Accessibility, and turn on Mnet there.", android.widget.Toast.LENGTH_LONG).show();
-                    }
-                })
+                .setPositiveButton("Agree", (d, w) -> openAccessibilitySettings())
                 .setNegativeButton("Not now", (d, w) -> { })
                 .show();
         AppUi.sheetDialog(disclosure, AppUi.PRIMARY);
@@ -498,6 +516,7 @@ public class HostingActivity extends Activity {
         if (MultiesClient.enrolled(this)) SharingStore.refresh(this, error -> { if (!isFinishing()) refreshHostingState(); });
         HostSessionService.pageInFront(true);
         starting = false;
+        showAccessibility();
         refreshHostingState();
         showLog(false);
         String[] missed = HostSessionService.pendingSessionRequest();

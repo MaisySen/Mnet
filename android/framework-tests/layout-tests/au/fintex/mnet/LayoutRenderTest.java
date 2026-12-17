@@ -364,7 +364,7 @@ public class LayoutRenderTest {
             hostScroll.scrollTo(0,hostScroll.getChildAt(0).getHeight());capture(a,prefix+"-host-bottom",width,height);
             assertTrue(a.findViewById(R.id.start_hosting_button).isEnabled());
             assertFalse(((Button)field(a,"stop")).isEnabled());
-            inWindow("Start hosting",a,a.findViewById(R.id.start_hosting_button),height);
+            inWindow("Start sharing",a,a.findViewById(R.id.start_hosting_button),height);
             var service=Robolectric.buildService(HostSessionService.class).create();
             java.util.concurrent.ExecutorService asker=java.util.concurrent.Executors.newSingleThreadExecutor();
             try{

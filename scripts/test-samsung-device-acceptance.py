@@ -62,11 +62,11 @@ def screen_nodes():
                    button('Paste', 'invite_paste_button', 1), button('Continue', 'invite_continue_button', 2)]
         else:
             top = [node('Not connected'), button('Join with an invite', 'connect_button', 0)]
-        # Share this screen is offered only once the phone has joined a network.
+        # Show my screen now is offered only once the phone has joined a network.
         # A build from before that rule shows it on the first page.
         low = [button('Advanced: set up manually', '', 1), button('Privacy and support', 'privacy_support_button', 2)]
         if state.get('old_build'):
-            low.insert(0, button('Share this screen', 'host_session_button', 0))
+            low.insert(0, button('Show my screen now', 'host_session_button', 0))
         if state.get('setup_open'):
             low += [node('', PKG + ':id/server_url', 'android.widget.EditText', bounds=(60, 900, W - 60, 1000)),
                     node(state.get('typed_key', ''), PKG + ':id/auth_key', 'android.widget.EditText', password=True, bounds=(60, 1050, W - 60, 1150))]
@@ -81,7 +81,7 @@ def screen_nodes():
         return [node('Connection request', pkg='com.android.vpndialogs')], 'com.android.vpndialogs'
     if screen == 'hosting':
         status = 'Connect to your network first' if state.get('host_refused') else 'Not sharing'
-        return [node('Share this screen'), node(status), button('Start hosting', 'start_hosting_button', 1), button('Stop hosting', '', 6)], PKG
+        return [node('Show my screen now'), node(status), button('Start sharing', 'start_hosting_button', 1), button('Stop', '', 6)], PKG
     raise SystemExit('fake adb: unknown screen ' + screen)
 def dump():
     nodes, package = screen_nodes()
@@ -384,7 +384,7 @@ class SamsungAcceptanceRunner(unittest.TestCase):
         for step in ('screen-hosting', 'hosting-start-without-network', 'vpn-foreground-service', 'vpn-notification',
                      'hosting-notification-stop', 'viewing-request-notification'):
             self.assertRegex(result.stdout, r'(?m)^NOT-RUN\s+' + step + r'\b')
-        self.assertRegex(result.stdout, r'(?m)^PASS\s+screen-home .*Share this screen is not offered')
+        self.assertRegex(result.stdout, r'(?m)^PASS\s+screen-home .*Show my screen now is not offered')
         self.assertFalse([tap for tap in self.final()['taps'] if tap[2].endswith('host_session_button')])
         self.assertNotRegex(result.stdout, r'(?m)^FAIL\b')
         self.assertIn('NOT-RUN steps are not evidence', result.stdout)
@@ -535,11 +535,11 @@ class SamsungAcceptanceRunner(unittest.TestCase):
         self.assertNotIn(PACKAGE, self.final()['packages'])
 
     def test_share_offered_before_joining_fails_and_the_sharing_page_is_never_opened(self):
-        # An older build offers Share this screen on the first page, where it
+        # An older build offers Show my screen now on the first page, where it
         # cannot work, and asks Android for capture consent without a network.
         result = self.run_runner(state={'old_build': True})
         self.assertEqual(1, result.returncode, result.stdout + result.stderr)
-        self.assertRegex(result.stdout, r'(?m)^FAIL\s+screen-home .*Share this screen')
+        self.assertRegex(result.stdout, r'(?m)^FAIL\s+screen-home .*Show my screen now')
         for step in ('screen-hosting', 'hosting-start-without-network'):
             self.assertRegex(result.stdout, r'(?m)^NOT-RUN\s+' + step + r'\b')
         final = self.final()
@@ -592,7 +592,7 @@ class SamsungAcceptanceRunner(unittest.TestCase):
         result = self.hosting_run()
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertRegex(result.stdout, r'(?m)^PASS\s+hosting-notification-stop')
-        self.assertIn('Start hosting', result.stdout, 'the operator must be told what to do on the phone')
+        self.assertIn('Start sharing', result.stdout, 'the operator must be told what to do on the phone')
         stored = b''.join(path.read_bytes() for path in self.out.iterdir() if path.is_file())
         self.assertNotIn(b'secret-text', stored, 'notification contents must not be stored')
         self.assertNotIn('secret-text', result.stdout + result.stderr)
@@ -623,7 +623,7 @@ class SamsungAcceptanceRunner(unittest.TestCase):
         result = self.run_runner(state={'hosting': True}, vpn_wait='1', hosting_wait='5')
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertRegex(result.stdout, r'(?m)^NOT-RUN\s+hosting-notification-stop')
-        self.assertNotIn('Start hosting', result.stdout, 'sharing needs the connection that was not observed')
+        self.assertNotIn('Start sharing', result.stdout, 'sharing needs the connection that was not observed')
         result = self.hosting_run(notifications=False)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertRegex(result.stdout, r'(?m)^NOT-RUN\s+hosting-notification-stop .*not allowed')
