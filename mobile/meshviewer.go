@@ -103,5 +103,11 @@ func (v *MeshViewer) NewSessionConnect() (*SessionConnect, error) {
 	return v.node.NewSessionConnect()
 }
 
+// ConnectSessionVerified views a device in one call (see
+// Node.ConnectSessionVerified).
+func (v *MeshViewer) ConnectSessionVerified(peerIP string, userVerified bool, cb ViewerCallbacks, control ControlCallbacks) (*SessionViewer, error) {
+	return v.node.ConnectSessionVerified(peerIP, userVerified, cb, control)
+}
+
 // Close ends every attempt and session. The viewer cannot be used again.
 func (v *MeshViewer) Close() { v.node.stopViewers(true) }

@@ -23,6 +23,10 @@ type Hello struct {
 	NodeName            string `json:"nodeName"`
 	ControlV1           bool   `json:"control_v1,omitempty"`
 	Want                string `json:"want"` // "screen", "shell", ... informational in v1
+	// UserVerified: the viewer's app confirmed its user by face, fingerprint
+	// or passcode in the last 60 seconds. It is the app's word, not a proof,
+	// and only ever an added condition.
+	UserVerified bool `json:"user_verified,omitempty"`
 }
 
 // HelloReply is the host's answer.
@@ -55,6 +59,7 @@ type Mux struct {
 	inboundBytes atomic.Int64 // queued DATA payloads across all streams
 	lastRead     atomic.Int64 // unixnano; any inbound frame proves liveness
 	lastRTT      atomic.Int64 // nanoseconds; last keepalive round trip
+	peerEnded    atomic.Bool  // the far end closed the connection in order
 	onStreamMu   sync.RWMutex
 	onStream     func(Stream)
 	nextID       uint32 // dynamic stream ids, partitioned by side
@@ -111,22 +116,28 @@ func DialWithPeerVerifier(conn net.Conn, nodeName string, verify func(HelloReply
 // DialWithControl explicitly opts into attended control negotiation. Legacy
 // callers do not advertise a capability they cannot enforce.
 func DialWithControl(conn net.Conn, nodeName string, verify func(HelloReply, net.Addr) error, control bool) (*Mux, error) {
-	return dialCapabilities(conn, nodeName, verify, control, false)
+	return dialCapabilities(conn, nodeName, verify, Hello{ControlV1: control})
+}
+
+// DialVerified is DialWithControl for a viewer whose app says whether it
+// confirmed its user a moment ago.
+func DialVerified(conn net.Conn, nodeName string, verify func(HelloReply, net.Addr) error, control, userVerified bool) (*Mux, error) {
+	return dialCapabilities(conn, nodeName, verify, Hello{ControlV1: control, UserVerified: userVerified})
 }
 
 // DialAttendedView requires an explicit attended-view reply. Older/headless
 // listeners cannot silently substitute their legacy acceptance policy.
 func DialAttendedView(conn net.Conn, nodeName string, verify func(HelloReply, net.Addr) error) (*Mux, error) {
-	return dialCapabilities(conn, nodeName, verify, false, true)
+	return dialCapabilities(conn, nodeName, verify, Hello{RequireAttendedView: true})
 }
 
 // DialAttendedControl is DialAttendedView for a client that also implements
 // the dedicated control stream. Advertising it requests and grants nothing: it
 // only lets the attended host open that stream and publish its status.
 func DialAttendedControl(conn net.Conn, nodeName string, verify func(HelloReply, net.Addr) error) (*Mux, error) {
-	return dialCapabilities(conn, nodeName, verify, true, true)
+	return dialCapabilities(conn, nodeName, verify, Hello{ControlV1: true, RequireAttendedView: true})
 }
-func dialCapabilities(conn net.Conn, nodeName string, verify func(HelloReply, net.Addr) error, control, attended bool) (*Mux, error) {
+func dialCapabilities(conn net.Conn, nodeName string, verify func(HelloReply, net.Addr) error, h Hello) (*Mux, error) {
 	success := false
 	defer func() {
 		if !success {
@@ -134,7 +145,7 @@ func dialCapabilities(conn net.Conn, nodeName string, verify func(HelloReply, ne
 		}
 	}()
 	m := newMux(conn, StreamFile) // client dynamic ids: 4, 6, 8, ...
-	h := Hello{Version: protoVersion, NodeName: nodeName, Want: "screen", ControlV1: control, RequireAttendedView: attended}
+	h.Version, h.NodeName, h.Want = protoVersion, nodeName, "screen"
 	if err := m.sendJSON(StreamControl, msgOpen, PriInteractive, h); err != nil {
 		return nil, err
 	}
@@ -155,7 +166,7 @@ func dialCapabilities(conn net.Conn, nodeName string, verify func(HelloReply, ne
 	if !rep.Accepted {
 		return nil, &RefusedError{Reason: remoteReasonText(rep.Reason)}
 	}
-	if attended && !rep.AttendedView {
+	if h.RequireAttendedView && !rep.AttendedView {
 		return nil, errors.New("session: host does not support required attended viewing")
 	}
 	if verify != nil {
@@ -446,6 +457,10 @@ func (s Stream) Recv(timeout time.Duration) (Frame, error) {
 
 // Closed returns a channel closed when the session ends.
 func (m *Mux) Closed() <-chan struct{} { return m.closed }
+
+// PeerEnded reports whether the session ended because the far end closed it,
+// rather than because it was lost or closed here.
+func (m *Mux) PeerEnded() bool { return m.peerEnded.Load() }
 
 // Keepalive pings the peer every interval and closes the mux when no
 // frame has arrived for timeout. NAT reboots, sleep-wake cycles and
@@ -747,6 +762,11 @@ func (m *Mux) readLoop() {
 	for {
 		f, err := readFrame(m.conn)
 		if err != nil {
+			select {
+			case <-m.closed:
+			default:
+				m.peerEnded.Store(err == io.EOF)
+			}
 			m.Close()
 			return
 		}

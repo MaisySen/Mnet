@@ -12,9 +12,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
+	"fintex.au/mnet/internal/access"
 	"fintex.au/mnet/internal/controlclient"
 	"fintex.au/mnet/internal/localapi"
 	"fintex.au/mnet/internal/version"
@@ -37,7 +39,10 @@ type Status struct {
 	ApprovalURL string          `json:"approval_url,omitempty"`
 	LastError   string          `json:"last_error,omitempty"`
 	StartRetry  *StartRetry     `json:"start_retry,omitempty"` // a failed start that will be tried again
-	Peers       []PeerStatus    `json:"peers,omitempty"`
+	// Peers leaves out, in a workspace network, devices this one may do
+	// nothing with. Seen are devices it may know about but not open.
+	Peers []PeerStatus `json:"peers,omitempty"`
+	Seen  []SeenStatus `json:"seen,omitempty"`
 	// WorkspaceName is the Multies workspace this device's network belongs
 	// to, empty for a network joined with an invite.
 	WorkspaceName string `json:"workspace_name,omitempty"`
@@ -49,6 +54,18 @@ type Status struct {
 	// Paused: the control plane refuses this device for now (403), as it
 	// does while it cannot check Multies. The device keeps its place.
 	Paused bool `json:"paused,omitempty"`
+}
+
+// SeenStatus is a device this one may know about but not open.
+type SeenStatus struct {
+	DeviceID   string `json:"device_id"`
+	DeviceName string `json:"device_name"`
+	OwnerID    string `json:"owner_id"`
+	OwnerName  string `json:"owner_name"`
+	Platform   string `json:"platform"`
+	Online     bool   `json:"online"`
+	LastSeenMS int64  `json:"last_seen_ms"`
+	YourAccess string `json:"your_access"`
 }
 
 // SelfStatus is this device as the network map names it.
@@ -128,7 +145,18 @@ func (d *Daemon) Status() *Status {
 	// Device counters are later observations, but peer identities must belong to
 	// the same immutable map as the node snapshot. Do not hold the application
 	// barrier over device IPC or block revocation on a diagnostic read.
-	st.Peers = renderPeerStatuses(snapshotMap, d.stats(), time.Now())
+	shown, workspace := d.withAccess(snapshotMap)
+	st.Peers = renderPeerStatuses(shown, d.stats(), time.Now())
+	if workspace {
+		st.Peers = slices.DeleteFunc(st.Peers, func(p PeerStatus) bool { return p.YourAccess == access.None.String() })
+		for _, s := range shown.Seen {
+			seen := SeenStatus{DeviceID: s.ID, DeviceName: s.Name, OwnerID: s.OwnerID, OwnerName: s.OwnerName, Platform: s.Platform, Online: s.Online, YourAccess: access.Parse(s.YourAccess).String()}
+			if !s.LastSeen.IsZero() {
+				seen.LastSeenMS = s.LastSeen.UnixMilli()
+			}
+			st.Seen = append(st.Seen, seen)
+		}
+	}
 	return st
 }
 

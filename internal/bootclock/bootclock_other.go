@@ -1,9 +1,10 @@
 //go:build !linux
 
-package daemon
+// Package bootclock reads how long the device has been running.
+package bootclock
 
 import "time"
 
-// bootClock has no portable reading here; the monotonic and wall clocks
+// Elapsed has no portable reading here; the monotonic and wall clocks
 // measure a map's age on their own.
-func bootClock() time.Duration { return 0 }
+func Elapsed() time.Duration { return 0 }

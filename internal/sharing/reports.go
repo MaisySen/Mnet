@@ -1,0 +1,259 @@
+package sharing
+
+// What the host has to tell Multies, through the control server, in order:
+// sessions that started, reached control and ended, the latest copy of the
+// Always allow list, and grants lowered here. Nothing waits for it.
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"fintex.au/mnet/internal/access"
+	"fintex.au/mnet/internal/controlclient"
+	"fintex.au/mnet/internal/netmap"
+)
+
+// maxReports bounds the queue. When it is full the oldest session report
+// makes room.
+const maxReports = 100
+
+// report is one queued request. For "always" the list is filled in when it
+// is sent, so the latest one goes.
+type report struct {
+	Op   string           `json:"op"`
+	Body netmap.SharingOp `json:"body"`
+	n    uint64           // which report this is, while running
+}
+
+type reporter struct {
+	mu      sync.Mutex
+	queue   []report
+	count   uint64
+	working bool
+	wake    chan struct{}
+	cancel  context.CancelFunc
+	// delays replaces the waits between tries in tests.
+	delays []time.Duration
+	dead   bool // closed
+	done   sync.WaitGroup
+}
+
+var reportDelays = []time.Duration{2 * time.Second, 5 * time.Second, 15 * time.Second, 30 * time.Second, time.Minute, 5 * time.Minute}
+
+func (r *reporter) load(dir string) {
+	var q []report
+	if readJSON(filepath.Join(dir, reportsFile), &q) && len(q) <= maxReports {
+		r.queue = q
+		for i := range r.queue {
+			r.count++
+			r.queue[i].n = r.count
+		}
+	}
+	r.wake = make(chan struct{}, 1)
+}
+
+// add queues a report and starts sending. It does no file or network work of
+// its own: the sender does.
+func (r *reporter) add(h *Host, rep report) {
+	r.mu.Lock()
+	if r.dead {
+		r.mu.Unlock()
+		return
+	}
+	if rep.Op != "session" {
+		// Only the latest list, and the latest word about a target, matter.
+		kept := r.queue[:0]
+		for _, q := range r.queue {
+			if q.Op != rep.Op || q.Body.Kind != rep.Body.Kind || q.Body.TargetID != rep.Body.TargetID {
+				kept = append(kept, q)
+			}
+		}
+		r.queue = kept
+	}
+	for len(r.queue) >= maxReports {
+		drop := 0
+		for i, q := range r.queue {
+			if q.Op == "session" {
+				drop = i
+				break
+			}
+		}
+		r.queue = append(r.queue[:drop], r.queue[drop+1:]...)
+	}
+	r.count++
+	rep.n = r.count
+	r.queue = append(r.queue, rep)
+	r.mu.Unlock()
+	r.kick(h)
+}
+
+// withdraw takes back a queued grant for a target.
+func (r *reporter) withdraw(kind, id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	kept := r.queue[:0]
+	for _, q := range r.queue {
+		if q.Op != "grant" || q.Body.Kind != kind || q.Body.TargetID != id {
+			kept = append(kept, q)
+		}
+	}
+	r.queue = kept
+}
+
+// kick starts the sender when there is something to send, or ends its wait.
+func (r *reporter) kick(h *Host) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.dead || len(r.queue) == 0 {
+		return
+	}
+	if r.working {
+		select {
+		case r.wake <- struct{}{}:
+		default:
+		}
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	r.working, r.cancel = true, cancel
+	r.done.Add(1)
+	go func() { defer r.done.Done(); r.send(ctx, h) }()
+}
+
+func (r *reporter) close() {
+	r.mu.Lock()
+	r.dead = true
+	if r.cancel != nil {
+		r.cancel()
+	}
+	r.mu.Unlock()
+	r.done.Wait()
+}
+
+func (r *reporter) clear() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.queue = nil
+	if r.cancel != nil {
+		r.cancel()
+		r.cancel = nil
+	}
+}
+
+// send works through the queue, oldest first, and ends when it is empty or
+// the server has nothing to take reports with. A report that is refused for
+// good is dropped; one that got no answer is tried again before any other.
+func (r *reporter) send(ctx context.Context, h *Host) {
+	fails := 0
+	for {
+		r.mu.Lock()
+		stop := ctx.Err() != nil || r.dead
+		if stop || len(r.queue) == 0 {
+			r.working = false
+			again := !r.dead && len(r.queue) > 0 // queued anew while this one was cancelled
+			r.saveLocked(h.dir)
+			r.mu.Unlock()
+			if again {
+				r.kick(h)
+			}
+			return
+		}
+		next := r.queue[0]
+		r.saveLocked(h.dir)
+		r.mu.Unlock()
+
+		err := h.deliver(ctx, next)
+		if ctx.Err() != nil {
+			continue
+		}
+		wait := time.Duration(0)
+		switch status := controlclient.StatusCode(err); {
+		case err == nil, status >= 400 && status < 500 && status != http.StatusUnauthorized && status != http.StatusTooManyRequests && status != http.StatusRequestTimeout:
+			fails = 0
+			r.mu.Lock()
+			if len(r.queue) > 0 && r.queue[0].n == next.n {
+				r.queue = r.queue[1:]
+			}
+			r.mu.Unlock()
+			continue
+		case errors.Is(err, controlclient.ErrNoSharing), errors.Is(err, controlclient.ErrUnauthorized), errors.Is(err, errNotJoined):
+			// Kept for when there is a server to take it; the next map, or
+			// the next report, starts again.
+			r.mu.Lock()
+			r.working = false
+			r.mu.Unlock()
+			return
+		default:
+			delays := reportDelays
+			if r.delays != nil {
+				delays = r.delays
+			}
+			wait = max(delays[min(fails, len(delays)-1)], min(controlclient.RetryAfter(err), 5*time.Minute))
+			fails++
+		}
+		t := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+		case <-t.C:
+		case <-r.wake:
+		}
+		t.Stop()
+	}
+}
+
+func (r *reporter) saveLocked(dir string) {
+	if len(r.queue) == 0 {
+		removeFile(dir, reportsFile)
+		return
+	}
+	// Best effort: a report that is not on disk is still sent.
+	_ = writeJSON(dir, reportsFile, r.queue)
+}
+
+// deliver sends one report and takes the view that answers it.
+func (h *Host) deliver(ctx context.Context, rep report) error {
+	body := rep.Body
+	body.Op = rep.Body.Op
+	if rep.Op == "always" {
+		h.mu.Lock()
+		list, paused, stop := h.copyLocked(), h.state.Paused, h.state.Stop
+		h.mu.Unlock()
+		body = netmap.SharingOp{Op: "always", Always: &list, Paused: &paused, StopSeen: &stop}
+	}
+	_, err := h.request(ctx, &body)
+	if err == nil && rep.Op == "grant" {
+		h.mu.Lock()
+		for i := range h.state.Lowered {
+			if l := &h.state.Lowered[i]; l.Kind == body.Kind && l.ID == body.TargetID && access.Parse(l.Level) == access.Parse(body.Level) {
+				l.Sent, l.at = true, h.running()
+			}
+		}
+		_ = h.saveLocked()
+		h.mu.Unlock()
+	}
+	return err
+}
+
+// SessionStarted, SessionLevel and SessionEnded report one session of this
+// host. They return at once.
+func (h *Host) SessionStarted(id, viewerKey string, level access.Level, unattended bool) {
+	h.session(netmap.SharingOp{Op: "session_start", SessionID: id, ViewerPubKey: viewerKey, Level: level.String(), Unattended: &unattended})
+}
+
+func (h *Host) SessionLevel(id string, level access.Level) {
+	h.session(netmap.SharingOp{Op: "session_level", SessionID: id, Level: level.String()})
+}
+
+func (h *Host) SessionEnded(id, by string) {
+	h.session(netmap.SharingOp{Op: "session_end", SessionID: id, EndedBy: by})
+}
+
+func (h *Host) session(op netmap.SharingOp) {
+	if h != nil {
+		h.reports.add(h, report{Op: "session", Body: op})
+	}
+}

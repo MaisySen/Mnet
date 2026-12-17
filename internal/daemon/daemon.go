@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/netip"
 	"os"
 	"runtime"
 	"strings"
@@ -25,7 +26,9 @@ import (
 	"fintex.au/mnet/internal/controlclient"
 	"fintex.au/mnet/internal/dns"
 	"fintex.au/mnet/internal/ifacectl"
+	"fintex.au/mnet/internal/meshfilter"
 	"fintex.au/mnet/internal/netmap"
+	"fintex.au/mnet/internal/sharing"
 	"fintex.au/mnet/internal/stun"
 )
 
@@ -128,6 +131,21 @@ type Daemon struct {
 	peersMu sync.Mutex
 	peers   map[string]*peerTrack
 
+	// sharing is this device's Always allow list, its reports and what its
+	// owner lowered here. Nil only in tests.
+	sharing *sharing.Host
+	// workspace: a map said this is a workspace network. Protected by mu; it
+	// stays until the device leaves.
+	workspace bool
+	// filter decides what of the mesh reaches this device (access.go).
+	// guardMu orders changes of its rules; guardSelf is the mesh address the
+	// last map gave, protected by guardMu.
+	filter    atomic.Pointer[meshfilter.Tunnel]
+	guardMu   sync.Mutex
+	guardSelf netip.Addr
+	// stopSharing ends this node's part in sharing.
+	stopSharing func()
+
 	// localAddrs is this device's own list of its addresses, given by the
 	// phone app (SetLocalAddresses). Nil until the app gives one; the
 	// operating system's interface list is read instead. interfaceAddrs
@@ -157,14 +175,17 @@ func New(cfg Config) (*Daemon, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Daemon{
+	d := &Daemon{
 		cfg:        cfg,
 		state:      st,
 		status:     "down",
 		mapChanged: make(chan struct{}, 1),
 		stunTx:     map[stun.TxID]time.Time{},
 		peers:      map[string]*peerTrack{},
-	}, nil
+		sharing:    OpenSharing(cfg.StateDir),
+	}
+	d.stopSharing = d.sharing.OnChange(d.reguard)
+	return d, nil
 }
 
 // State returns the current persisted state.
@@ -369,6 +390,7 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 	d.lastMap = m
 	d.mu.Unlock()
 	d.noteMap(m)
+	d.observe(m)
 	if d.cfg.ManagedIface {
 		if err := ifacectl.Configure(d.actualInterfaceName(), m.Self.IPv4, MTU); err != nil {
 			d.stopDevice()
@@ -819,6 +841,9 @@ func (d *Daemon) startDevice() error {
 		d.localDNS = wrapped
 		t = wrapped
 	}
+	// Outside the resolver, whose answers stay between it and this device.
+	filter := meshfilter.New(t)
+	t = filter
 	b := bind.New()
 	level := device.LogLevelError
 	if d.cfg.Verbose {
@@ -829,6 +854,9 @@ func (d *Daemon) startDevice() error {
 	d.deviceMu.Lock()
 	d.tun, d.bind, d.dev = t, b, dev
 	d.deviceMu.Unlock()
+	d.filter.Store(filter)
+	// A workspace device is closed until its first map says who may come in.
+	d.guard(nil)
 
 	b.SetStunHandler(d.onStun)
 
@@ -880,6 +908,7 @@ func (d *Daemon) stopDevice() {
 	}
 	d.meshAddr = ""
 	d.localDNS = nil
+	d.filter.Store(nil)
 }
 
 // Close permanently disposes this node. Unlike Down, later Prepare, Up and
@@ -890,6 +919,9 @@ func (d *Daemon) Close() {
 	d.closed = true
 	d.mu.Unlock()
 	d.Down()
+	if d.stopSharing != nil {
+		d.stopSharing()
+	}
 }
 
 // Down tears the mesh down.
@@ -929,6 +961,7 @@ func (d *Daemon) stopLocked() {
 }
 
 func (d *Daemon) setDown() {
+	d.sharing.Suspend()
 	d.mu.Lock()
 	d.status = "down"
 	d.cancel = nil

@@ -167,7 +167,7 @@ func (n *Node) PacketDiagnostics() string {
 			state := n.d.Status()
 			flags["read_source_self"] = src.String() == state.IPv4
 			flags["read_destination_peer"] = false
-			for _, peer := range state.Peers {
+			for _, peer := range n.d.PeerStatuses() {
 				if dst.String() == peer.IPv4 {
 					flags["read_destination_peer"] = true
 				}

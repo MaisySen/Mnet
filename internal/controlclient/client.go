@@ -181,6 +181,7 @@ func (c *Client) Join(ctx context.Context, req netmap.JoinRequest) (*netmap.Join
 		return nil, err
 	}
 	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set(netmap.CapsHeader, netmap.CapAccess1)
 	var out netmap.JoinResponse
 	if err := c.explained(r, &out, req.AuthKey, req.NodeToken); err != nil {
 		return nil, err
@@ -234,10 +235,20 @@ func (c *Client) joinStatus(ctx context.Context, nodeID, token string, inAddress
 // WaitMap long polls for the network map newer than since.
 func (c *Client) WaitMap(ctx context.Context, since int64) (*netmap.Map, error) {
 	q := url.Values{"since": {fmt.Sprint(since)}, "wait": {"1"}}
-	r, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url("/api/map?"+q.Encode()), nil)
+	return c.networkMap(ctx, "/api/map?"+q.Encode())
+}
+
+// Map asks for the network map as it is now, without waiting for a change.
+func (c *Client) Map(ctx context.Context) (*netmap.Map, error) { return c.networkMap(ctx, "/api/map") }
+
+func (c *Client) networkMap(ctx context.Context, path string) (*netmap.Map, error) {
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url(path), nil)
 	if err != nil {
 		return nil, err
 	}
+	// This build refuses every connection its map does not allow
+	// (internal/meshfilter and the session host), so it may say so.
+	r.Header.Set(netmap.CapsHeader, netmap.CapAccess1)
 	var out netmap.Map
 	if err := c.do(r, &out); err != nil {
 		return nil, err

@@ -16,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"fintex.au/mnet/internal/access"
 	"fintex.au/mnet/internal/daemon"
 	"fintex.au/mnet/internal/session"
 )
@@ -153,7 +154,7 @@ func runSessionHost(owner *sessionHostOwner, d *daemon.Daemon, stateDir string, 
 
 func runSessionHostWithUI(owner *sessionHostOwner, d *daemon.Daemon, stateDir string, autoAccept bool, allow map[string]bool, recordDir string, ui attendedUI) {
 	host := &sessionHost{
-		owner: owner, peers: d.SessionPeers, stateDir: stateDir, autoAccept: autoAccept, allow: allow, recordDir: recordDir, ui: ui,
+		owner: owner, peers: func() []daemon.SessionPeer { return daemon.SessionViewers(d.SessionPeers(), ui != nil) }, stateDir: stateDir, autoAccept: autoAccept, allow: allow, recordDir: recordDir, ui: ui,
 		audit: &sessionLogger{path: filepath.Join(stateDir, "sessions.jsonl")}, helloBudget: 15 * time.Second,
 		capturer: newCapturer, injector: newInjector,
 	}
@@ -326,6 +327,16 @@ func (s *sessionHost) serve(ln net.Listener) {
 	}
 }
 
+// mayControl reports whether the peer with this key may tap and type here.
+func mayControl(peers []daemon.SessionPeer, key string) bool {
+	for _, p := range peers {
+		if p.PublicKey == key {
+			return p.Theirs() >= access.Control
+		}
+	}
+	return false
+}
+
 // admit runs one connection from hello to a served session. handshake performs
 // the hello exchange and calls the admission decision it is given.
 func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Conn) (bool, string)) (*session.Mux, error)) {
@@ -379,7 +390,7 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 				refuseWhy = "local viewing approval unavailable, declined or retired"
 				return false, refuseWhy
 			}
-			negotiateControl = h.ControlV1
+			negotiateControl = h.ControlV1 && mayControl(s.peers(), key)
 		} else {
 			if !s.reserveSession() {
 				refuseWhy = "host already has its maximum number of sessions"
@@ -406,7 +417,7 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 	}
 	authorized := func() bool {
 		currentName, currentKey, ok := daemon.MatchSessionPeer(s.peers(), viewer, admittedSource)
-		return ok && currentName == viewer && currentKey == admittedKey && allowedViewer(allow, viewer)
+		return ok && currentName == viewer && currentKey == admittedKey && allowedViewer(allow, viewer) && (!negotiateControl || mayControl(s.peers(), admittedKey))
 	}
 	if !authorized() {
 		if admittedAttended {
