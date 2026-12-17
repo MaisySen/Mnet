@@ -122,8 +122,6 @@ In a workspace network a device is reachable only by those its owner chose. Each
 
 **Who is connected.** Two devices are connected when either may view the other. One exception: a device that may not be viewed by the other side, and whose app does not say it can refuse, is not connected, because nothing would stop the other side. This does not part one person's own devices when the only reason is that an iPhone cannot be viewed. Apps say so with the header `X-Mnet-Caps: access1` on `/api/map` and `/api/join`. The dashboard's access rules still apply on top and can only take away.
 
-**An iPhone with an app from before permissions** (0.10.0 and earlier) is such a device: an iPhone can be seen but never viewed, so it is not connected to the owner's other devices until its app is updated. Update the iPhone app before or together with this server.
-
 **What a device asks.** `GET` and `POST /api/sharing`, with the device's own credential in the headers, pass the device's questions and changes to Multies, which decides. A device can act only for itself. Limits: 60 requests a minute for one device, and 240 a minute for all devices together, apart from the calls the checks use. When Multies cannot be reached the answer is 503 with `Retry-After: 5` and nothing changes.
 
 **On the device.** The engine drops everything from a workspace network that is not an answer to something this device started, or a session from a device that may view it. Folders, printers, ping and other services are closed to the workspace, also on a computer. A subnet a Linux device serves is still reachable through it; its own addresses on other networks are not.

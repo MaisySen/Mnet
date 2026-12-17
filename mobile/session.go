@@ -84,51 +84,36 @@ type SessionViewer struct {
 	mux     *session.Mux
 	node    *Node
 	access  *activeSessionAccess
+
+	presence *session.ViewerPresence
+	ticket   string      // "" when the host cannot take this viewer back
+	closing  atomic.Bool // Close was called
 }
 
 type sessionHostRun struct {
+	cb            HostCallbacks
 	control       *session.HostControl
 	controlAccess *activeSessionAccess
 	controlCB     ControlCallbacks
 	owner         *Node
 	listener      net.Listener
-	pending       net.Conn
+	opening       map[net.Conn]struct{} // not admitted yet
+	asking        net.Conn              // the one a person is asked about
+	stopAsked     net.Conn              // Stop was pressed while it was asked about
 	active        *SessionHost
 	stopped       bool
 	done          chan struct{}
 	helloTimeout  time.Duration
 	peerLookup    func() []daemon.SessionPeer
 	sharing       SharingCallbacks // nil: Always allow lets nobody in
-	session       *hostedSession   // the admitted one, guarded by sessMu
+	session       *hostedSession   // the admitted one, also while its viewer is away
+	told          serial           // what the app is told, in order
 }
 
 var (
 	sessMu  sync.Mutex
 	hosting *sessionHostRun
 )
-
-// Accept tracks a connection even while the peer handshake or consent blocks.
-// Closing only the listener would leave that accepted connection alive.
-func (r *sessionHostRun) Accept() (net.Conn, error) {
-	conn, err := r.listener.Accept()
-	if err != nil {
-		return nil, err
-	}
-	sessMu.Lock()
-	defer sessMu.Unlock()
-	if r.stopped {
-		conn.Close()
-		return nil, net.ErrClosed
-	}
-	if err := conn.SetDeadline(time.Now().Add(r.helloTimeout)); err != nil {
-		conn.Close()
-		return nil, err
-	}
-	r.pending = conn
-	return conn, nil
-}
-func (r *sessionHostRun) Close() error   { return r.listener.Close() }
-func (r *sessionHostRun) Addr() net.Addr { return r.listener.Addr() }
 
 // StartSessionHost begins accepting on the node's mesh IP. Only this node
 // can stop its host; stale workers/consent cannot replace a newer host.
@@ -190,7 +175,7 @@ func (n *Node) startSessionHostSharing(ln net.Listener, name string, cb HostCall
 		ln.Close()
 		return errors.New("session host already running")
 	}
-	run := &sessionHostRun{controlCB: controlCB, owner: n, listener: ln, done: make(chan struct{}), helloTimeout: helloTimeout, peerLookup: lookup, sharing: sharing}
+	run := &sessionHostRun{cb: cb, controlCB: controlCB, owner: n, listener: ln, done: make(chan struct{}), helloTimeout: helloTimeout, peerLookup: lookup, sharing: sharing}
 	hosting = run
 	sessMu.Unlock()
 	if sharing != nil {
@@ -198,240 +183,6 @@ func (n *Node) startSessionHostSharing(ln net.Listener, name string, cb HostCall
 	}
 	go run.serve(name, cb)
 	return nil
-}
-
-func (r *sessionHostRun) serve(name string, cb HostCallbacks) {
-	defer close(r.done)
-	defer r.owner.stopSessionRun(r)
-	for {
-		var peerControl bool
-		var admittedName, admittedKey string
-		var admittedSource net.Addr
-		var hosted *hostedSession
-		m, err := session.Listen(r, name, func(h session.Hello, from net.Addr) (bool, string) {
-			sessMu.Lock()
-			valid := !r.stopped && hosting == r
-			sessMu.Unlock()
-			if !valid {
-				return false, "host stopped"
-			}
-			if r.peerLookup == nil {
-				return false, "identity check failed"
-			}
-			verifiedName, verifiedKey, ok := verifiedSessionPeer(r.peerLookup(), h.NodeName, from)
-			if !ok {
-				return false, "identity check failed"
-			}
-			peer := peerWithKey(r.peerLookup(), verifiedKey)
-			if peer.Theirs() < access.View {
-				return false, "not allowed"
-			}
-			// Without asking: only for a viewer the owner always allows, whose
-			// app has just confirmed its user.
-			if r.sharing != nil && h.UserVerified && peer.Workspace {
-				if by, always := r.owner.sharing().Admit(sharingPeer(peer)); always {
-					if level := min(by.Level, peer.Theirs()); level >= access.View {
-						admittedName, admittedKey, admittedSource = verifiedName, verifiedKey, from
-						peerControl = h.ControlV1
-						hosted = newHostedSession(peer, r.owner.sharing())
-						hosted.unattended, hosted.level, hosted.untilMS = true, level, by.UntilMS
-						return true, ""
-					}
-				}
-			}
-			// Android's consent UI waits up to 30 seconds. Give its reply a
-			// separate bounded write window after the initial hello deadline.
-			sessMu.Lock()
-			conn := r.pending
-			sessMu.Unlock()
-			if conn == nil || conn.SetDeadline(time.Now().Add(70*time.Second)) != nil {
-				return false, "host stopped"
-			}
-			accepted := cb.AcceptSession(verifiedName)
-			sessMu.Lock()
-			valid = !r.stopped && hosting == r
-			sessMu.Unlock()
-			if !valid {
-				return false, "host stopped"
-			}
-			if !accepted {
-				return false, "refused"
-			}
-			// Approval may outlive a map update. Resolve again before admission.
-			currentName, currentKey, current := verifiedSessionPeer(r.peerLookup(), h.NodeName, from)
-			if !current || currentName != verifiedName || currentKey != verifiedKey {
-				return false, "identity check failed"
-			}
-			if peer = peerWithKey(r.peerLookup(), currentKey); peer.Theirs() < access.View {
-				return false, "not allowed"
-			}
-			admittedName, admittedKey, admittedSource = currentName, currentKey, from
-			peerControl = h.ControlV1
-			hosted = newHostedSession(peer, r.owner.sharing())
-			return true, ""
-		})
-		sessMu.Lock()
-		pending := r.pending
-		r.pending = nil
-		if err != nil {
-			// A rejected/malformed accepted peer is not a listener failure.
-			// Keep serving after closing its connection, unless stopped.
-			retry := pending != nil && !r.stopped && hosting == r
-			sessMu.Unlock()
-			if pending != nil {
-				pending.Close()
-			}
-			if retry {
-				continue
-			}
-			return
-		}
-		if r.stopped || hosting != r {
-			sessMu.Unlock()
-			m.Close()
-			return
-		}
-		if err := pending.SetDeadline(time.Time{}); err != nil {
-			sessMu.Unlock()
-			m.Close()
-			continue
-		}
-		guard := &activeSessionAccess{mux: m, current: func() bool {
-			sessMu.Lock()
-			valid := !r.stopped && hosting == r
-			sessMu.Unlock()
-			if !valid || r.peerLookup == nil || hosted == nil {
-				return false
-			}
-			peers := r.peerLookup()
-			currentName, currentKey, ok := verifiedSessionPeer(peers, admittedName, admittedSource)
-			return ok && currentName == admittedName && currentKey == admittedKey && hosted.may(peerWithKey(peers, admittedKey)) >= levelView
-		}}
-		mayControl := func() bool {
-			return !guard.revoked.Load() && r.peerLookup != nil && hosted.may(peerWithKey(r.peerLookup(), admittedKey)) >= levelControl
-		}
-		var control *session.HostControl
-		if r.controlCB != nil {
-			tell := func(status session.ControlStatus) {
-				if guard.allowed() {
-					b, _ := json.Marshal(status)
-					r.controlCB.OnControl(string(b))
-				}
-			}
-			onRequest := func(status session.ControlStatus) {
-				if status.State == "pending" && !mayControl() {
-					// The owner shares the picture only: nobody is asked.
-					_ = control.Decide(status.Session, status.Request, false)
-					return
-				}
-				if status.State == "allowed" {
-					hosted.controls()
-				}
-				tell(status)
-			}
-			if hosted.unattended && hosted.level >= levelControl {
-				control = session.NewGrantedHostControl(onRequest, mayControl)
-			} else {
-				control = session.NewHostControl(onRequest)
-			}
-			// Control that is taken away ends at once and the viewer is told.
-			guard.tick = func() {
-				if st := control.Snapshot(); (st.State == "allowed" || st.State == "paused" || st.State == "pending") && !mayControl() {
-					if control.Revoke(st.Session, st.Request) == nil {
-						tell(control.Snapshot())
-					}
-				}
-			}
-		}
-		r.control, r.controlAccess, r.session = control, guard, hosted
-		guarded := &authorizedHostCallbacks{HostCallbacks: cb, access: guard, mayControl: mayControl}
-		// Keep the connection reachable by Stop while application geometry
-		// initializes, before the active Host exists.
-		r.pending = pending
-		go guard.watch()
-		// Geometry is application code. Do not hold the host lifecycle lock
-		// while it or any other callback may consult the current authorization.
-		sessMu.Unlock()
-		hosted.start()
-		if hosted.unattended {
-			r.sharing.OnUnattended(hosted.notice())
-		}
-		h := session.ServeHostWithOptions(m, &appCapturer{cb: guarded}, &appInjector{cb: guarded}, hostFPS, session.HostOptions{
-			Control: control, NegotiateControl: peerControl,
-			ScreenBytesPerSecond: r.owner.screenRate(admittedSource),
-			OnChat: func(cm session.ChatMessage) { b, _ := json.Marshal(cm); guarded.OnChat(string(b)) },
-			OnFile: guarded.OnFile,
-		})
-		sh := &SessionHost{control: control, host: h, mux: m, nodeName: name, access: guard}
-		sessMu.Lock()
-		if r.pending == pending {
-			r.pending = nil
-		}
-		if r.stopped || hosting != r {
-			r.session = nil
-			sessMu.Unlock()
-			h.Stop()
-			hosted.byHost.Store(true)
-			hosted.finish(m, true)
-			cb.OnSessionEnd()
-			return
-		}
-		r.active = sh
-		sessMu.Unlock()
-		<-m.Closed()
-		// Asked before anything else changes: was it still allowed?
-		allowed := !guard.revoked.Load()
-		h.Stop()
-		sessMu.Lock()
-		if r.active == sh {
-			r.active = nil
-			r.control, r.controlAccess = nil, nil
-		}
-		r.session = nil
-		stopped := r.stopped
-		sessMu.Unlock()
-		if stopped {
-			hosted.byHost.Store(true)
-		}
-		hosted.finish(m, allowed)
-		cb.OnSessionEnd()
-		if stopped {
-			return
-		}
-	}
-}
-
-// StopSessionHost closes only the host this node owns. No callback/worker wait
-// happens under sessMu, since application callbacks also use shared state.
-func (n *Node) StopSessionHost() {
-	sessMu.Lock()
-	r := hosting
-	sessMu.Unlock()
-	if r != nil && r.owner == n {
-		n.stopSessionRun(r)
-	}
-}
-func (n *Node) stopSessionRun(r *sessionHostRun) {
-	sessMu.Lock()
-	if r.owner != n || r.stopped {
-		sessMu.Unlock()
-		return
-	}
-	r.stopped = true
-	if hosting == r {
-		hosting = nil
-	}
-	pending, active := r.pending, r.active
-	r.pending = nil
-	r.active = nil
-	sessMu.Unlock()
-	r.listener.Close()
-	if pending != nil {
-		pending.Close()
-	}
-	if active != nil {
-		active.host.Stop()
-	}
 }
 
 // SendChat sends a host-side chat line.
@@ -457,6 +208,21 @@ func (n *Node) SessionControlStatus() string {
 	b, _ := json.Marshal(control.Snapshot())
 	return string(b)
 }
+
+var errControlUnavailable = errors.New("control unavailable")
+
+// controlOff answers a wish to take control back while no viewer is connected:
+// one that is away does not get control back when it returns.
+func (n *Node) controlOff(err error) error {
+	sessMu.Lock()
+	defer sessMu.Unlock()
+	r := hosting
+	if err == errControlUnavailable && r != nil && r.owner == n && r.session != nil && r.session.live == nil {
+		r.session.controlOn = false
+		return nil
+	}
+	return err
+}
 func (n *Node) hostControlFor(sessionID, request string) (*session.HostControl, error) {
 	sessMu.Lock()
 	r := hosting
@@ -467,7 +233,7 @@ func (n *Node) hostControlFor(sessionID, request string) (*session.HostControl, 
 	}
 	sessMu.Unlock()
 	if control == nil || access == nil || !access.allowed() {
-		return nil, errors.New("control unavailable")
+		return nil, errControlUnavailable
 	}
 	st := control.Snapshot()
 	if st.Session != sessionID || st.Request != request {
@@ -503,14 +269,14 @@ func (n *Node) DecideSessionControl(sessionID, request string, allow bool) error
 func (n *Node) PauseSessionControl(sessionID, request string) error {
 	c, err := n.hostControlFor(sessionID, request)
 	if err != nil {
-		return err
+		return n.controlOff(err)
 	}
 	return c.Pause(sessionID, request)
 }
 func (n *Node) RevokeSessionControl(sessionID, request string) error {
 	c, err := n.hostControlFor(sessionID, request)
 	if err != nil {
-		return err
+		return n.controlOff(err)
 	}
 	return c.Revoke(sessionID, request)
 }
@@ -523,7 +289,7 @@ func (n *Node) RevokeSessionControl(sessionID, request string) error {
 func (n *Node) RefuseSessionControlForSetting(sessionID, request string) error {
 	c, err := n.hostControlFor(sessionID, request)
 	if err != nil {
-		return err
+		return n.controlOff(err)
 	}
 	return c.Refuse(sessionID, request, session.ControlReasonHostSetting)
 }
@@ -552,7 +318,7 @@ func (n *Node) ConnectSessionVerified(peerIP string, userVerified bool, cb Viewe
 	}
 	return attempt.ConnectSessionVerified(peerIP, userVerified, cb, control)
 }
-func (n *Node) connectSessionControlAttempt(peerIP string, cb ViewerCallbacks, controlCB ControlCallbacks, attempt *SessionConnect, userVerified bool) (*SessionViewer, error) {
+func (n *Node) connectSessionControlAttempt(peerIP string, cb ViewerCallbacks, controlCB ControlCallbacks, attempt *SessionConnect, hello session.Hello) (*SessionViewer, error) {
 	sessMu.Lock()
 	closed := n.sessionClosed
 	sessMu.Unlock()
@@ -593,7 +359,7 @@ func (n *Node) connectSessionControlAttempt(peerIP string, cb ViewerCallbacks, c
 	if err := attempt.attach(conn); err != nil {
 		return nil, err
 	}
-	return n.connectAuthorizedSessionVerified(conn, self.Name, cb, 70*time.Second, lookup, controlCB, userVerified)
+	return n.connectAuthorizedSessionHello(conn, self.Name, cb, 70*time.Second, lookup, controlCB, hello)
 }
 
 // connectAuthorizedSession binds an outgoing viewer to the current mesh peer,
@@ -605,6 +371,9 @@ func (n *Node) connectAuthorizedSessionControl(conn net.Conn, name string, cb Vi
 	return n.connectAuthorizedSessionVerified(conn, name, cb, timeout, lookup, controlCB, false)
 }
 func (n *Node) connectAuthorizedSessionVerified(conn net.Conn, name string, cb ViewerCallbacks, timeout time.Duration, lookup func() []daemon.SessionPeer, controlCB ControlCallbacks, userVerified bool) (*SessionViewer, error) {
+	return n.connectAuthorizedSessionHello(conn, name, cb, timeout, lookup, controlCB, session.Hello{UserVerified: userVerified})
+}
+func (n *Node) connectAuthorizedSessionHello(conn net.Conn, name string, cb ViewerCallbacks, timeout time.Duration, lookup func() []daemon.SessionPeer, controlCB ControlCallbacks, hello session.Hello) (*SessionViewer, error) {
 	if lookup == nil || cb == nil {
 		conn.Close()
 		return nil, errors.New("viewer authorization unavailable")
@@ -635,7 +404,11 @@ func (n *Node) connectAuthorizedSessionVerified(conn net.Conn, name string, cb V
 			return errors.New("session host identity changed or was denied")
 		}
 		return nil
-	}, control, userVerified)
+	}, control, hello)
+	var refused *session.RefusedError
+	if hello.Resume != "" && errors.As(err, &refused) {
+		return nil, errSessionEnded
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -676,9 +449,9 @@ func (n *Node) connectSessionWithVerifier(conn net.Conn, name string, cb ViewerC
 	return n.connectSessionWithControlVerifier(conn, name, cb, timeout, verify, nil)
 }
 func (n *Node) connectSessionWithControlVerifier(conn net.Conn, name string, cb ViewerCallbacks, timeout time.Duration, verify func(session.HelloReply, net.Addr) error, control *session.ViewerControl) (*SessionViewer, error) {
-	return n.connectVerifiedSession(conn, name, cb, timeout, verify, control, false)
+	return n.connectVerifiedSession(conn, name, cb, timeout, verify, control, session.Hello{})
 }
-func (n *Node) connectVerifiedSession(conn net.Conn, name string, cb ViewerCallbacks, timeout time.Duration, verify func(session.HelloReply, net.Addr) error, control *session.ViewerControl, userVerified bool) (*SessionViewer, error) {
+func (n *Node) connectVerifiedSession(conn net.Conn, name string, cb ViewerCallbacks, timeout time.Duration, verify func(session.HelloReply, net.Addr) error, control *session.ViewerControl, hello session.Hello) (*SessionViewer, error) {
 	sessMu.Lock()
 	if n.sessionClosed || cb == nil || verify == nil {
 		sessMu.Unlock()
@@ -700,7 +473,8 @@ func (n *Node) connectVerifiedSession(conn net.Conn, name string, cb ViewerCallb
 	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
 		return nil, err
 	}
-	m, err := session.DialVerified(conn, name, verify, control != nil, userVerified)
+	hello.ControlV1, hello.ResumeV1 = control != nil, true
+	m, ticket, err := session.DialHello(conn, name, verify, hello)
 	if err != nil {
 		return nil, err
 	}
@@ -717,10 +491,16 @@ func (n *Node) connectVerifiedSession(conn net.Conn, name string, cb ViewerCallb
 		m.Close()
 		return nil, err
 	}
-	v := session.ConnectViewerWithOptions(m, session.ViewerOptions{
-		Control: control,
-		OnFrame: func(fr session.ScreenFrame) { cb.OnFrame(fr.Image) },
-		OnChat:  func(cm session.ChatMessage) { b, _ := json.Marshal(cm); cb.OnChat(string(b)) },
+	presence := session.NewViewerPresence()
+	viewer := &SessionViewer{control: control, mux: m, node: n, presence: presence, ticket: ticket}
+	viewer.viewer = session.ConnectViewerWithOptions(m, session.ViewerOptions{
+		Control: control, Presence: presence,
+		OnFrame: func(fr session.ScreenFrame) {
+			if !viewer.closing.Load() {
+				cb.OnFrame(fr.Image)
+			}
+		},
+		OnChat: func(cm session.ChatMessage) { b, _ := json.Marshal(cm); cb.OnChat(string(b)) },
 	})
 	failed = false
 	go func() {
@@ -731,7 +511,7 @@ func (n *Node) connectVerifiedSession(conn net.Conn, name string, cb ViewerCallb
 		n.releaseViewer(conn)
 		cb.OnClosed()
 	}()
-	return &SessionViewer{control: control, viewer: v, mux: m, node: n}, nil
+	return viewer, nil
 }
 
 func (n *Node) releaseViewer(conn net.Conn) { sessMu.Lock(); delete(n.viewers, conn); sessMu.Unlock() }
@@ -754,7 +534,7 @@ func (n *Node) stopViewers(permanent bool) {
 }
 
 func (v *SessionViewer) RequestControl() error {
-	if v.control == nil || v.access == nil || !v.access.allowed() {
+	if v.control == nil || v.access == nil || v.closing.Load() || !v.access.allowed() {
 		return errors.New("control unavailable")
 	}
 	return v.control.Request()
@@ -775,7 +555,7 @@ func (v *SessionViewer) ControlStatus() string {
 
 // SendInputJSON sends one input event, JSON-encoded session.InputEvent.
 func (v *SessionViewer) SendInputJSON(evJSON string) error {
-	if v.access != nil && !v.access.allowed() {
+	if v.closing.Load() || v.access != nil && !v.access.allowed() {
 		return errors.New("session authorization ended")
 	}
 	var ev session.InputEvent
@@ -801,10 +581,6 @@ func (v *SessionViewer) SendFile(path string) error {
 	}
 	return session.SendFile(v.mux, path)
 }
-
-// Close ends the session.
-func (v *SessionViewer) Close() { v.mux.Close() }
-
 
 // activeSessionAccess rechecks only the current standalone mesh authorization.
 // Once observed invalid it cannot revive, even if a later map restores the key.
@@ -881,39 +657,6 @@ func (c *authorizedViewerCallbacks) OnFrame(frame []byte) {
 func (c *authorizedViewerCallbacks) OnChat(message string) {
 	if c.access.allowed() {
 		c.ViewerCallbacks.OnChat(message)
-	}
-}
-
-type authorizedHostCallbacks struct {
-	HostCallbacks
-	access     *activeSessionAccess
-	mayControl func() bool // asked for every event; nil in tests of access alone
-}
-
-func (c *authorizedHostCallbacks) Capture() ([]byte, error) {
-	if !c.access.allowed() {
-		return nil, errors.New("session authorization ended")
-	}
-	frame, err := c.HostCallbacks.Capture()
-	// Do not publish a frame whose platform capture outlived authorization.
-	if !c.access.allowed() {
-		return nil, errors.New("session authorization ended")
-	}
-	return frame, err
-}
-func (c *authorizedHostCallbacks) Inject(event string) {
-	if c.access.allowed() && (c.mayControl == nil || c.mayControl()) {
-		c.HostCallbacks.Inject(event)
-	}
-}
-func (c *authorizedHostCallbacks) OnChat(message string) {
-	if c.access.allowed() {
-		c.HostCallbacks.OnChat(message)
-	}
-}
-func (c *authorizedHostCallbacks) OnFile(name string, size int64) {
-	if c.access.allowed() {
-		c.HostCallbacks.OnFile(name, size)
 	}
 }
 

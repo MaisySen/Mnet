@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -674,4 +675,22 @@ func TestTurningOnRightAfterGiving(t *testing.T) {
 	r.want("the older map again", sams, "none")
 	r.word(5, both, true, 0)
 	r.want("the newer map", sams, "view")
+}
+
+// The credential cannot be read for a moment, as while the file is replaced:
+// reports wait for the next try, not for the next map.
+func TestReportsSurviveAnUnreadableCredential(t *testing.T) {
+	r := newRig(t)
+	var failing atomic.Int32
+	failing.Store(3)
+	good := r.h.credentials
+	r.h.credentials = func() (Credential, bool) {
+		if failing.Add(-1) >= 0 {
+			return Credential{}, false
+		}
+		return good()
+	}
+	r.h.SessionStarted("ses_1", sams.Key, access.View, false)
+	r.h.SessionEnded("ses_1", "viewer")
+	eventually(t, "the reports wait for the next map", func() bool { return len(r.s.sent("session_end")) == 1 })
 }

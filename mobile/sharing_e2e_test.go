@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -175,6 +177,14 @@ type hostApp struct {
 	answer                    bool
 	node                      *Node
 	autoDecide                bool
+
+	events []string // what it was told about the viewer and the end, in order
+	inputs []string // what was injected
+	still  []byte   // the screen: handed out once, as by a screen that does not change
+	moving bool     // or every time
+	served bool
+	fails  bool          // the screen can no longer be captured
+	hold   chan struct{} // a question waits for it
 }
 
 func (a *hostApp) with(f func()) { a.mu.Lock(); defer a.mu.Unlock(); f() }
@@ -183,26 +193,52 @@ func (a *hostApp) count(n *int) int {
 	defer a.mu.Unlock()
 	return *n
 }
-func (a *hostApp) Capture() ([]byte, error) { return nil, nil }
-func (a *hostApp) ScreenWidth() int         { return 16 }
-func (a *hostApp) ScreenHeight() int        { return 16 }
-func (a *hostApp) Inject(string)            { a.with(func() { a.taps++ }) }
-func (a *hostApp) AcceptSession(string) bool {
+func (a *hostApp) Capture() ([]byte, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.fails {
+		return nil, errors.New("no screen")
+	}
+	if a.still == nil || a.served && !a.moving {
+		return nil, nil
+	}
+	a.served = true
+	return a.still, nil
+}
+func (a *hostApp) ScreenWidth() int  { return 16 }
+func (a *hostApp) ScreenHeight() int { return 16 }
+func (a *hostApp) Inject(event string) {
+	a.with(func() { a.taps++; a.inputs = append(a.inputs, event) })
+}
+func (a *hostApp) AcceptSession(string) bool {
+	a.mu.Lock()
 	a.asked++
+	hold := a.hold
+	a.hold = nil
+	a.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	return a.answer
 }
 func (a *hostApp) OnChat(string)        {}
 func (a *hostApp) OnFile(string, int64) {}
-func (a *hostApp) OnSessionEnd()        { a.with(func() { a.ends++ }) }
+func (a *hostApp) OnSessionEnd()        { a.with(func() { a.ends++; a.events = append(a.events, "end") }) }
 func (a *hostApp) OnUnattended(json string) {
 	a.with(func() { a.unattended = append(a.unattended, json) })
 }
-func (a *hostApp) OnViewerAway(string) {}
-func (a *hostApp) OnViewerBack(string) {}
-func (a *hostApp) OnViewerGone(string) {}
-func (a *hostApp) OnSharingChanged()   { a.with(func() { a.change++ }) }
+func (a *hostApp) OnViewerAway(json string) {
+	a.with(func() { a.events = append(a.events, "away "+json) })
+}
+func (a *hostApp) OnViewerBack(json string) {
+	a.with(func() { a.events = append(a.events, "back "+json) })
+}
+func (a *hostApp) OnViewerGone(json string) {
+	a.with(func() { a.events = append(a.events, "gone "+json) })
+}
+func (a *hostApp) OnSharingChanged() { a.with(func() { a.change++ }) }
 func (a *hostApp) OnControl(state string) {
 	var st session.ControlStatus
 	json.Unmarshal([]byte(state), &st)
@@ -214,13 +250,15 @@ func (a *hostApp) OnControl(state string) {
 
 type viewerApp struct {
 	mu     sync.Mutex
+	frames int
 	state  string
 	closed chan struct{}
 	once   sync.Once
 }
 
 func newViewerApp() *viewerApp      { return &viewerApp{closed: make(chan struct{})} }
-func (v *viewerApp) OnFrame([]byte) {}
+func (v *viewerApp) pictures() int  { v.mu.Lock(); defer v.mu.Unlock(); return v.frames }
+func (v *viewerApp) OnFrame([]byte) { v.mu.Lock(); v.frames++; v.mu.Unlock() }
 func (v *viewerApp) OnChat(string)  {}
 func (v *viewerApp) OnClosed()      { v.once.Do(func() { close(v.closed) }) }
 func (v *viewerApp) OnControl(s string) {
@@ -246,6 +284,7 @@ type workspaceRig struct {
 	host, viewer *rigNode
 	app          *hostApp
 	sharing      *Sharing
+	arrivals     chan net.Conn
 	direct       bool // the devices may reach each other without the relay
 }
 
@@ -258,7 +297,7 @@ func newWorkspaceRigWith(t *testing.T, direct bool) *workspaceRig {
 	servers := stun.DefaultServers
 	stun.DefaultServers = nil
 	t.Cleanup(func() { stun.DefaultServers = servers })
-	r := &workspaceRig{t: t, direct: direct, multies: newFakeMultiesWorkspace(t), app: &hostApp{answer: true}}
+	r := &workspaceRig{t: t, direct: direct, arrivals: make(chan net.Conn), multies: newFakeMultiesWorkspace(t), app: &hostApp{answer: true}}
 	var err error
 	if r.store, err = control.Open(t.TempDir() + "/control.json"); err != nil {
 		t.Fatal(err)
@@ -283,16 +322,55 @@ func newWorkspaceRigWith(t *testing.T, direct bool) *workspaceRig {
 		t.Fatal(err)
 	}
 	r.app.node = r.host.Node
-	ln, err := r.host.net.ListenTCPAddrPort(netip.AddrPortFrom(r.host.ip, SessionPort))
+	port, err := r.host.net.ListenTCPAddrPort(netip.AddrPortFrom(r.host.ip, SessionPort))
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { port.Close() })
+	go func() {
+		for {
+			conn, err := port.Accept()
+			if err != nil {
+				return
+			}
+			select {
+			case r.arrivals <- conn:
+			case <-time.After(time.Second):
+				conn.Close() // nobody shares
+			}
+		}
+	}()
+	ln := r.listen()
 	if err := r.host.startSessionHostSharing(ln, r.host.d.Status().NodeName, r.app, 15*time.Second, r.host.d.SessionPeers, r.app, r.app); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(r.host.StopSessionHost)
 	return r
 }
+
+// listen is the session port for one run of a host. The port itself stays
+// open: the userspace network keeps one taken for a minute after use.
+func (r *workspaceRig) listen() net.Listener {
+	return &sharedPort{arrivals: r.arrivals, addr: net.TCPAddrFromAddrPort(netip.AddrPortFrom(r.host.ip, SessionPort)), closed: make(chan struct{})}
+}
+
+type sharedPort struct {
+	arrivals chan net.Conn
+	addr     net.Addr
+	closed   chan struct{}
+	once     sync.Once
+}
+
+func (p *sharedPort) Accept() (net.Conn, error) {
+	select {
+	case conn := <-p.arrivals:
+		return conn, nil
+	case <-p.closed:
+		return nil, net.ErrClosed
+	}
+}
+func (p *sharedPort) Close() error   { p.once.Do(func() { close(p.closed) }); return nil }
+func (p *sharedPort) Addr() net.Addr { return p.addr }
 
 func (r *workspaceRig) join(url, enrollment string) *rigNode {
 	r.t.Helper()
@@ -311,7 +389,7 @@ func (r *workspaceRig) join(url, enrollment string) *rigNode {
 		r.t.Fatal(err)
 	}
 	ip := netip.MustParseAddr(done.Node.IPv4)
-	tun, net, err := proofnet.CreateNetTUN([]netip.Addr{ip}, nil, 1280)
+	tun, stack, err := proofnet.CreateNetTUN([]netip.Addr{ip}, nil, 1280)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -319,7 +397,7 @@ func (r *workspaceRig) join(url, enrollment string) *rigNode {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	n := &rigNode{Node: &Node{d: d}, dir: dir, net: net, ip: ip}
+	n := &rigNode{Node: &Node{d: d}, dir: dir, net: stack, ip: ip}
 	r.t.Cleanup(func() { n.Close(); d.Sharing().Close() })
 	if !r.direct {
 		d.SetLocalAddresses(nil) // the relay is the only way
@@ -346,14 +424,14 @@ func (r *workspaceRig) eventually(what string, limit time.Duration, ok func() bo
 func (r *workspaceRig) share(level string) {
 	r.t.Helper()
 	r.multies.change(rigHost, func(d *rigDevice) {
-		d.Grants = d.Grants[:1]
+		d.Grants = slices.DeleteFunc(d.Grants, func(g map[string]any) bool { return g["id"] == "usr_sam" })
 		if level != "none" {
 			d.Grants = append(d.Grants, map[string]any{"kind": "person", "id": "usr_sam", "level": level})
 		}
 	})
 	r.eventually("the engines do not know of the change", 10*time.Second, func() bool {
-		p := peerOf(r.viewer)
-		h := peerOf(r.host)
+		p := peerOf(r.viewer, rigHost)
+		h := peerOf(r.host, rigViewer)
 		if level == "none" || level == "see" {
 			return p == nil && h == nil
 		}
@@ -361,9 +439,11 @@ func (r *workspaceRig) share(level string) {
 	})
 }
 
-func peerOf(n *rigNode) *daemon.SessionPeer {
-	if p := n.d.SessionPeers(); len(p) == 1 {
-		return &p[0]
+func peerOf(n *rigNode, device string) *daemon.SessionPeer {
+	for _, p := range n.d.SessionPeers() {
+		if p.DeviceID == device {
+			return &p
+		}
 	}
 	return nil
 }
@@ -669,10 +749,7 @@ func TestOldHostCallAlwaysAsks(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.host.StopSessionHost()
-	ln, err := r.host.net.ListenTCPAddrPort(netip.AddrPortFrom(r.host.ip, SessionPort))
-	if err != nil {
-		t.Fatal(err)
-	}
+	ln := r.listen()
 	r.app.with(func() { r.app.answer = false })
 	if err := r.host.startSessionHostWithControlLookup(ln, r.host.d.Status().NodeName, r.app, 15*time.Second, r.host.d.SessionPeers, r.app); err != nil {
 		t.Fatal(err)
