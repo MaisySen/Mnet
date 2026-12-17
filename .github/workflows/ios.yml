@@ -20,7 +20,7 @@ on:
         type: boolean
         default: false
       intel:
-        description: Use an Intel Mac (when GitHub has no Apple silicon Mac free)
+        description: Use an Intel Mac when no Apple silicon Mac is free. It has only an older Xcode, so it can check the build but never upload it
         type: boolean
         default: false
 
@@ -53,13 +53,32 @@ jobs:
 
   build:
     if: ${{ !inputs.check_only }}
-    runs-on: ${{ inputs.intel && 'macos-26-intel' || 'macos-26' }}
+    runs-on: ${{ inputs.intel && 'macos-26-intel' || 'xcode-27' }}
     timeout-minutes: 60
     env:
       MNET_BUILD_NUMBER: ${{ inputs.build_number }}
       MNET_PROJECT: ios/Mnet.xcodeproj # generated below
+      # Apple asks for the newest SDK (ITMS-90725). An upload with an older one
+      # is refused here; a check on an older Mac only warns.
+      MNET_MIN_IOS_SDK: 27
+      MNET_UPLOAD: ${{ inputs.upload }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Use the newest Xcode on this Mac
+        run: |
+          newest=$(ls -d /Applications/Xcode_[0-9]*.app | grep -v -i beta | sort -V | tail -1)
+          sudo xcode-select -s "$newest/Contents/Developer"
+          xcodebuild -version
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iOS SDK $sdk"
+          if [ "${sdk%%.*}" -lt "$MNET_MIN_IOS_SDK" ]; then
+            if [ "$MNET_UPLOAD" = true ]; then
+              echo "iOS SDK $sdk is older than $MNET_MIN_IOS_SDK: not uploading. Run without the Intel option." >&2
+              exit 1
+            fi
+            echo "::warning::iOS SDK $sdk is older than $MNET_MIN_IOS_SDK; fine for a check, not for an upload"
+          fi
 
       # Secrets and the dispatch input reach scripts only as environment
       # variables, never as text pasted into the shell program.
@@ -164,7 +183,7 @@ jobs:
   # anywhere near it.
   pictures:
     if: ${{ !inputs.check_only }}
-    runs-on: ${{ inputs.intel && 'macos-26-intel' || 'macos-26' }}
+    runs-on: ${{ inputs.intel && 'macos-26-intel' || 'xcode-27' }}
     timeout-minutes: 60
     env:
       MNET_BUILD_NUMBER: ${{ inputs.build_number }}
