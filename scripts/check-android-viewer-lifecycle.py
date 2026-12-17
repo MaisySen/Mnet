@@ -34,7 +34,13 @@ assert 'HostSessionService.EXTRA_AUTO_ACCEPT, autoAcceptThisHost' in activity
 print('PASS host-run auto-accept default-false/reset and capture-request snapshot source checks; no consent/UI runtime proof')
 
 assert 'CaptureEncoder.jpeg(' in host
-assert host.index('Image img = null;') < host.index('try {', host.index('Image img = null;')) < host.index('img = r.acquireLatestImage();')
+# One image is held at a time. It is released before the next takes its place,
+# after encoding whatever happened, and when sharing ends.
+pictures = host[host.index('private final class Pictures'):host.index('// HostCallbacks', host.index('private final class Pictures'))]
+assert pictures.count('acquireLatestImage()') == host.count('acquireLatestImage()') - host[:host.index('private final class Pictures')].count('acquireLatestImage()') == 1
+assert pictures.index('from.acquireLatestImage()') < pictures.index('release();') < pictures.index('held = img;')
+assert pictures.index('CaptureEncoder.jpeg(') < pictures.index('finally {') < pictures.index('release();', pictures.index('finally {'))
+assert 'closed = true;\n            release();' in pictures and 'if (closed) return;' in pictures
 assert 'if (img != null) img.close();' in host
 encoder = (Path(__file__).resolve().parents[1] / 'android/app/src/main/java/au/fintex/mnet/CaptureEncoder.java').read_text()
 assert 'finally {' in encoder and 'pixels.duplicate()' in encoder and 'frame.recycle()' in encoder
