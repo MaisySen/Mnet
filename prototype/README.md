@@ -51,7 +51,7 @@ All of them are also under "Jump to a screen".
 
 - `model.mjs` is the state model: pure functions over plain data, with two simulated phones, the Multies device list, view sessions and one-use add codes. Its catalog lists every screen and state as a path of ordinary actions from the start, so the review controls, the tests and the browser check all reach a screen the way a person would. Its copy table holds every sentence the plan fixes.
 - `app.mjs` draws every surface from the model and patches the page in place, so typing, focus and scrolling survive updates. It also runs the shortened clocks: answers from people who are not on screen, messages that fade, and the five-minute code.
-- `qr.mjs` draws the QR-shaped picture. `style.css` takes its colours, type, corners and motion from `brand/multies/tokens.json`: native values on the phone, web values in Multies, light and dark.
+- `qr.mjs` draws the QR-shaped picture. `style.css` takes its colours, type, corners and motion from `brand/multies/tokens.json`: native values on the phone, web values in Multies, light and dark. Mnet's tile and the tab icon come from the Portal kit in `brand/mnet`; Multies' own pages keep the Multies mark.
 - `bundle.mjs` writes `dist/index.html`.
 
 ## Check it

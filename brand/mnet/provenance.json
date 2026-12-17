@@ -1,0 +1,97 @@
+{
+  "source": {
+    "name": "Mnet Portal brand kit",
+    "archive": "Mnet-Portal-Brand-Kit.zip",
+    "archive_sha256": "26a25d67073d1464a6ad474e7a197514c341d47cbe212ad817f0bba421028c7d",
+    "received": "2026-12-17",
+    "selected_design": "Portal",
+    "status": "Chosen by the product owner. Geometry, colours and wordmark are final: files are copied unchanged and never redrawn."
+  },
+  "palette": {
+    "charcoal": "#1D1D1F",
+    "white": "#FFFFFF",
+    "spark": "#FF6A1A"
+  },
+  "copied_sha256": {
+    "Mnet-Portal-Adaptive-Background.png": "6fb57aaf50df387a196d0c5ce289d56e6d7a382bdcf05bd1c06fcef0e818ecca",
+    "Mnet-Portal-Adaptive-Background.svg": "60c02ce3ccf1e921481c18ee03ff88dd507aa0427a238647e3fd24e3fe09b2a4",
+    "Mnet-Portal-Adaptive-Foreground.png": "78314605adebb08f7a93da60fc304760e2826641aa5f271371a0cd6672d153f3",
+    "Mnet-Portal-Adaptive-Foreground.svg": "089843547807959c737008f5660dbc0a978dbc9c47e25b278ef9fb5c8b90eb88",
+    "Mnet-Portal-AppIcon-1024.png": "8fb0ada5a907ae44ce795502957876b12a67d70feca05a576e5fcaeabf1ab510",
+    "Mnet-Portal-AppIcon-512.png": "39ac0108210066bcdb0a99a1629ba4b0ad8ea61c3921e8c3faf64b7b22b25c9a",
+    "Mnet-Portal-AppIcon.svg": "622651be38a8bbf51ca33164d668a5fd4c9e04514637c20911414a024a6b63e7",
+    "Mnet-Portal-Brand-Preview.png": "4f94f46a08a917575260d5020362739173ac49a489171f55a52fb7b1c6c5aa23",
+    "Mnet-Portal-Brand-Preview.svg": "d7188918f7209522bfa6526e65dffa951323ea0aeb925c86b8db74fbe8359fa5",
+    "Mnet-Portal-Favicon-16.png": "4a16ebb4acfc3a63a5d47eef6466e52cad7a118fa4677362473a5338cbebe074",
+    "Mnet-Portal-Favicon-32.png": "103e85bcec47315b9d2a95f7b023908bae98d74543e5869fd2f08584d37614b5",
+    "Mnet-Portal-Logo-Dark.png": "4108faae7848eaab03d7f3bcc75025ed2b9b996a2170534d1f6bd88678b7e30a",
+    "Mnet-Portal-Logo-Dark.svg": "4a51a9d0cd89575a429d157eec8f0b7a50f5658d712391243ca21f119f4d80fb",
+    "Mnet-Portal-Logo-Light.png": "aa55e22f2c467ed9fa86d0ae782776106b4217d7c8958a9e2c2d47c2a8ce373d",
+    "Mnet-Portal-Logo-Light.svg": "0e413fa147cf6985c511b115eaf035104332ae73c77936580da9d406fae45490",
+    "Mnet-Portal-Mark-Dark.png": "9209624525f02239589491b7f978c026fd94e85569244be8803ab8301cad583b",
+    "Mnet-Portal-Mark-Dark.svg": "f89419ce6bc1ea4b2df887ee95c1802e665ae4808938dae2ed7b06c7ee97c589",
+    "Mnet-Portal-Mark-Light.png": "d3590116d861f0e5e53a4ab83274927bb90f39251630ab9752cdc414eb784796",
+    "Mnet-Portal-Mark-Mono.svg": "2470fb9fb652335dbe8b2b45f4cb7300b503afe2bbacf5ba4bed5ec8315bea37",
+    "Mnet-Portal-Mark.svg": "da8882ddccee7b6f7367cf3702d2a864a7688442edc676e44259980174e781c4",
+    "Mnet-Portal-Monochrome.png": "e06d6fcfbc2df4399eb09997a33e78837ad1a13bbd260153423e6dae5c27a42f",
+    "Mnet-Portal-Tile.svg": "ce5a2da3bc457c0bc4a0599eac691f15e8aad486acf0b9db312060c1e99b56c4"
+  },
+  "not_copied": {
+    "README.md": {
+      "sha256": "36a722f203281dc234ab2b0c1742f210727483b9083450a69c5267a731a95d7d",
+      "why": "Its heading uses a dash the repository's style gate refuses. Its facts are restated in README.md beside this file."
+    }
+  },
+  "unchanged_copies": {
+    "ios/Assets.xcassets/AppIcon.appiconset/icon-1024.png": "Mnet-Portal-AppIcon-1024.png",
+    "ios/Assets.xcassets/MnetMark.imageset/Mnet-Portal-Mark.svg": "Mnet-Portal-Mark.svg",
+    "ios/Assets.xcassets/MnetMark.imageset/Mnet-Portal-Mark-Dark.svg": "Mnet-Portal-Mark-Dark.svg",
+    "android/app/src/main/res/drawable/mnet_mark.xml": "Mnet-Portal-Mark.svg (path data, stroke and colours as written)",
+    "android/app/src/main/res/drawable-night/mnet_mark.xml": "Mnet-Portal-Mark-Dark.svg (path data, stroke and colours as written)",
+    "android/app/src/main/res/drawable/mnet_notification.xml": "Mnet-Portal-Mark-Mono.svg (path data, stroke and colours as written)",
+    "android/app/src/main/res/drawable/ic_launcher_background.xml": "Mnet-Portal-Adaptive-Background.svg",
+    "android/app/src/main/res/drawable/ic_launcher_foreground.xml": "Mnet-Portal-Adaptive-Foreground.svg (path data, scale and colours as written)",
+    "android/app/src/main/res/drawable/ic_launcher_monochrome.xml": "Mnet-Portal-Mark-Mono.svg colours on the paths and scale of Mnet-Portal-Adaptive-Foreground.svg",
+    "internal/control/brand_page.go": "Mnet-Portal-Mark.svg paths for page headers; Mnet-Portal-Favicon-16.png and -32.png as data URLs",
+    "prototype/index.html": "Mnet-Portal-Tile.svg geometry for the header tile; Mnet-Portal-Favicon-16.png and -32.png as data URLs",
+    "prototype/app.mjs": "Mnet-Portal-Tile.svg geometry for the Mnet tile"
+  },
+  "derived": {
+    "android/app/src/main/res/mipmap-hdpi/ic_launcher.png": {
+      "from": "Mnet-Portal-Tile.svg rendered at 72 px",
+      "sha256": "bb1f3f47ff5a5dbd7ed1d8b22a70c0117db94ea0594440c04b1172dc3a861f95"
+    },
+    "android/app/src/main/res/mipmap-mdpi/ic_launcher.png": {
+      "from": "Mnet-Portal-Tile.svg rendered at 48 px",
+      "sha256": "adda35da7e0ff8f3ab561f33f1a2ab0397ab06590ac3e1666bfc6d578e70ccfa"
+    },
+    "android/app/src/main/res/mipmap-xhdpi/ic_launcher.png": {
+      "from": "Mnet-Portal-Tile.svg rendered at 96 px",
+      "sha256": "51bf6921fd151474484680a18187cfeb0657650bb82438b462ab34b54405d983"
+    },
+    "android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png": {
+      "from": "Mnet-Portal-Tile.svg rendered at 144 px",
+      "sha256": "59338accb29f7abfa222a7e12caeb97f11c1fed032511b6ab02892ceea9d1202"
+    },
+    "android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png": {
+      "from": "Mnet-Portal-Tile.svg rendered at 192 px",
+      "sha256": "9914024d3e6ada585d08af0625aa21134086b3cfccb64888221b92e78e78f5f0"
+    },
+    "brand/mnet/store/play-feature-graphic-1024x500.png": {
+      "from": "Mnet-Portal-Logo-Dark.svg, 560 px wide, centred on #1D1D1F, rendered at 1024 x 500, no alpha",
+      "sha256": "79529a28236206cf29250dbce2f6c26b772952c1a8e722fa13d5bc587d923878"
+    },
+    "brand/mnet/store/play-icon-512.png": {
+      "from": "Mnet-Portal-AppIcon-512.png with an opaque alpha channel",
+      "sha256": "0412521e40e817f1fde05274080b0ab139e8418e483515ed4d5fcf6c6c6f8f9b"
+    },
+    "ios/Assets.xcassets/AppIcon.appiconset/icon-1024-dark.png": {
+      "from": "Mnet-Portal-AppIcon.svg without its background square, rendered at 1024 px",
+      "sha256": "658b080a67e34b5982405d25d25325549a7bc9e5aa2232c6038fd065b3a59bab"
+    },
+    "ios/Assets.xcassets/AppIcon.appiconset/icon-1024-tinted.png": {
+      "from": "Mnet-Portal-AppIcon.svg in Mnet-Portal-Mark-Mono.svg colours on black, rendered at 1024 px, grayscale",
+      "sha256": "d783074f74e50768a3781533e8f767d52e7a91776753e6f6d371381c76b9980b"
+    }
+  }
+}

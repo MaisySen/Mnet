@@ -153,10 +153,10 @@ final class AppUi {
         return mark;
     }
 
-    // The Mnet app tile (brand/multies/logo-mark-tile.svg), decorative.
+    // The Mnet mark (brand/mnet/Mnet-Portal-Mark.svg, white in dark mode), decorative.
     static android.widget.ImageView tile(Context c, int sizeDp) {
         android.widget.ImageView t = new android.widget.ImageView(c);
-        t.setImageResource(R.drawable.mnet_tile);
+        t.setImageResource(R.drawable.mnet_mark);
         t.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
         t.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         t.setLayoutParams(new LinearLayout.LayoutParams(dp(c, sizeDp), dp(c, sizeDp)));

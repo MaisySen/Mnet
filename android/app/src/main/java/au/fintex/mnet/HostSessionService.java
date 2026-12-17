@@ -246,7 +246,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             Notification.Builder builder = VpnPlatform.notification(this, REQUEST_CHANNEL, "Viewing requests", true)
                     .setContentTitle("Viewing request")
                     .setContentText(ask[0] + " wants to view this phone. Open Mnet to allow or refuse.")
-                    .setSmallIcon(R.drawable.multies_notification)
+                    .setSmallIcon(R.drawable.mnet_notification)
                     .setAutoCancel(true)
                     .setContentIntent(openHostingPage());
             // If this process dies, Android still clears it when the wait is over.
@@ -380,7 +380,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                 .setContentTitle(who == null ? "Mnet is sharing this screen" : who + " is viewing")
                 .setContentText(who == null ? "Tap to manage sharing. Remote control needs separate approval."
                         : "Tap Stop to end it now. Remote control needs separate approval.")
-                .setSmallIcon(R.drawable.multies_notification)
+                .setSmallIcon(R.drawable.mnet_notification)
                 .setOngoing(true)
                 .setContentIntent(openHostingPage())
                 .addAction(new Notification.Action.Builder(null, "Stop", stop).build())
@@ -675,7 +675,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             Notification.Builder builder=VpnPlatform.notification(this,REQUEST_CHANNEL,"Viewing requests",true)
                     .setContentTitle("Control request")
                     .setContentText(who+" wants to control your screen. Open Mnet to allow or decline.")
-                    .setSmallIcon(R.drawable.multies_notification)
+                    .setSmallIcon(R.drawable.mnet_notification)
                     .setAutoCancel(true)
                     .setContentIntent(openHostingPage());
             getSystemService(android.app.NotificationManager.class).notify(CONTROL_NOTIF_ID,builder.build());

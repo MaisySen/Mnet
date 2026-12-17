@@ -73,10 +73,6 @@
     "tokens.json": "ebce093ecc882351c9dd3dd64ec86ba4960de3b40b078c4ef3385ae310d3e269",
     "logo-mark-tile.svg": "bb02095bb826bdc35abab7f920dd31975ac4bf9089e8a49e03473feda97f9d64"
   },
-  "android_artwork_sha256": {
-    "multies_launcher.png": "418cce2bf0c92f07037e9cd5d3fddfa79f83757154884ffbffa5650b6f49e0b8",
-    "multies_notification.png": "66940462c4f1808b153bb91febffe28fe4c0f8b3323ce1b480cdb0d86dd78005"
-  },
   "native_mapping": {
     "background": "#F2F2F7",
     "surface": "#FFFFFF",

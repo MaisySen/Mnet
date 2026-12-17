@@ -652,7 +652,7 @@ public class MnetVpnService extends VpnService {
                 getString(R.string.notification_channel))
                 .setContentTitle(getString(R.string.app_name))
                 .setContentText(text)
-                .setSmallIcon(R.drawable.multies_notification)
+                .setSmallIcon(R.drawable.mnet_notification)
                 // Tapping it brings Mnet forward as it was, like the app's icon does.
                 // A viewing or sharing page open above the home page stays open.
                 .setContentIntent(android.app.PendingIntent.getActivity(this, 0,

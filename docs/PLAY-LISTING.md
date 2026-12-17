@@ -51,4 +51,5 @@ This is a test release.
 
 - Screenshots must come from version 17: Welcome, Home with a team, the device sheet, the request to see a screen, and Settings. The layout pictures come from `sh scripts/render-android-layouts.sh`, and the [layouts guide](android-ui-layouts.md) describes the emulator screenshots. Do not show real names, addresses or keys.
 - Every claim above is true of version 17 as built, tested on emulators and covered by the code's tests, including a one-computer test with the real Multies and control servers that passed on 16 December 2026. The live Multies and hosted control server have not run it yet; do not publish this text beyond the internal track until they have.
+- The Play icon (512 x 512) and feature graphic (1024 x 500) are in `brand/mnet/store`, made from Mnet's Portal kit; the old blue graphics in `store-assets` were removed. Screenshots taken before 18 December 2026 show the Multies mark as Mnet's logo and need taking again.
 - The older text (Android 0.8.2 and 0.8.3-dev, an operator-managed mesh VPN) is in the history of this file.
