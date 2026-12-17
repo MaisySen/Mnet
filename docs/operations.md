@@ -120,7 +120,7 @@ In a workspace network a device is reachable only by those its owner chose. Each
 
 **A change counts before it is saved.** When access is taken away the relay and the maps follow at once, in memory, also while a save is under way or fails. An unsaved change is tried again every check round and logged as "in force but not saved". After a hard stop the next check brings it back from Multies.
 
-**Who is connected.** Two devices are connected when either may view the other. One exception: a device that may not be viewed by the other side, and whose app does not say it can refuse, is not connected, because nothing would stop the other side. Apps say so with the header `X-Mnet-Caps: access1` on `/api/map` and `/api/join`. The dashboard's access rules still apply on top and can only take away.
+**Who is connected.** Two devices are connected when either may view the other. One exception: a device that may not be viewed by the other side, and whose app does not say it can refuse, is not connected, because nothing would stop the other side. This does not part one person's own devices when the only reason is that an iPhone cannot be viewed. Apps say so with the header `X-Mnet-Caps: access1` on `/api/map` and `/api/join`. The dashboard's access rules still apply on top and can only take away.
 
 **An iPhone with an app from before permissions** (0.10.0 and earlier) is such a device: an iPhone can be seen but never viewed, so it is not connected to the owner's other devices until its app is updated. Update the iPhone app before or together with this server.
 

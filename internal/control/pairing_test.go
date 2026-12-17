@@ -77,7 +77,11 @@ func TestPairingTable(t *testing.T) {
 											wantBA := give(&a, b, bToA)
 											wantAB := give(&b, a, aToB)
 											p := pairOf(a, b)
-											paired, sees := expectPair(wantAB, wantBA, aRefuses, bRefuses, aActive, bActive)
+											// One person's own devices: an iPhone's cap alone never parts them.
+											ownCap := func(platform string, level int) bool {
+												return sameOwner && platform == "ios" && level >= 2 && kind != "person"
+											}
+											paired, sees := expectPair(wantAB, wantBA, aRefuses || ownCap(platformA, bToA), bRefuses || ownCap(platformB, aToB), aActive, bActive)
 											id := fmt.Sprintf("same=%v kind=%s %s/%s ab=%s ba=%s refuses=%v/%v active=%v/%v", sameOwner, kind, platformA, platformB, names[aToB], names[bToA], aRefuses, bRefuses, aActive, bActive)
 											if p.paired != paired {
 												t.Fatalf("%s: paired %v, want %v", id, p.paired, paired)
@@ -117,11 +121,11 @@ func TestPairingNamedCases(t *testing.T) {
 	}{
 		{"two old phones of one person", samsung, device("enr_t", "usr_b", "android", false, mine), true},
 		{"new iphone and any samsung of one person", device("enr_i", "usr_b", "ios", true, mine), samsung, true},
-		// Section 7 as it is written: an iPhone is capped at see, so the
-		// Samsung may not open it, and an app from before permissions cannot
-		// refuse. Section 10 says an old app's own devices keep working. The
-		// two disagree here; this row records which one the server follows.
-		{"iphone app from before permissions and a samsung of one person", device("enr_i", "usr_b", "ios", false, mine), samsung, false},
+		// An iPhone is capped at see and an app from before permissions cannot
+		// refuse, but an old app's own devices keep working.
+		{"iphone app from before permissions and a samsung of one person", device("enr_i", "usr_b", "ios", false, mine), samsung, true},
+		{"the same when the iphone's owner gives it only see", device("enr_i", "usr_b", "ios", false, []access.Grant{{Kind: "mine", Level: "see"}}), samsung, false},
+		{"the same with a teammate's samsung", device("enr_i", "usr_b", "ios", false, []access.Grant{{Kind: "everyone", Level: "control"}}), device("enr_t", "usr_c", "android", true, []access.Grant{{Kind: "everyone", Level: "control"}}), false},
 		{"another workspace", samsung, func() party { p := device("enr_t", "usr_b", "android", true, mine); p.workspace = "other"; return p }(), false},
 		{"no workspace", func() party { p := samsung; p.workspace = ""; return p }(), func() party { p := device("enr_t", "usr_b", "android", true, mine); p.workspace = ""; return p }(), false},
 		{"nothing known about one side", device("enr_i", "usr_b", "android", true, nil), device("enr_t", "usr_b", "android", true, nil), false},
@@ -222,7 +226,19 @@ func pairingSequence(t *testing.T, seed int64) {
 				rate := func(viewer, host *shareModel) int {
 					return int(access.Of(access.Device{ID: viewer.enrollment, OwnerID: viewer.owner}, access.Device{ID: host.enrollment, OwnerID: host.owner, Platform: host.platform}, host.grants))
 				}
-				paired, sees := expectPair(rate(a, b), rate(b, a), a.caps, b.caps, usable(a), usable(b))
+				// One person's own devices: an iPhone's cap alone never parts them.
+				ownCap := func(host, viewer *shareModel) bool {
+					if host.owner != viewer.owner || host.platform != "ios" {
+						return false
+					}
+					for _, g := range host.grants {
+						if (g.Kind == "mine" || g.Kind == "everyone" || g.Kind == "device" && g.ID == viewer.enrollment) && g.Level != "see" {
+							return true
+						}
+					}
+					return false
+				}
+				paired, sees := expectPair(rate(a, b), rate(b, a), a.caps || ownCap(a, b), b.caps || ownCap(b, a), usable(a), usable(b))
 				if relayed := st.RelayAllowed(a.node, b.key); relayed != paired {
 					t.Fatalf("%s: relay %v, the rule says %v: %+v -> %+v", step, relayed, paired, a, b)
 				}

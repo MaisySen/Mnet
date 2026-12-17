@@ -36,7 +36,8 @@ type pairing struct {
 // pairOf decides about a and b. They are paired when either may view the
 // other. One exception: a device that may not be viewed by the other side
 // and does not say it can refuse it is not paired, since nothing would stop
-// the other side.
+// the other side. That exception does not count between one person's own
+// devices when only the platform's cap is in the way (see capOnly).
 func pairOf(a, b party) pairing {
 	if !a.active || !b.active || a.workspace == "" || a.workspace != b.workspace {
 		return pairing{}
@@ -45,11 +46,19 @@ func pairOf(a, b party) pairing {
 	if p.yours < access.View && p.theirs < access.View {
 		return p
 	}
-	if p.theirs < access.View && !a.enforces || p.yours < access.View && !b.enforces {
+	if p.theirs < access.View && !a.enforces && !capOnly(a, b) || p.yours < access.View && !b.enforces && !capOnly(b, a) {
 		return p
 	}
 	p.paired = true
 	return p
+}
+
+// capOnly reports whether the host's owner lets this device of their own view
+// the host, and only the host's platform, which has no screen to offer,
+// lowers that. An app from before permissions then keeps reaching its owner's
+// other devices, and nobody gains anything the owner did not give.
+func capOnly(host, viewer party) bool {
+	return host.OwnerID == viewer.OwnerID && access.Granted(viewer.Device, host.Device, host.grants) >= access.View
 }
 
 // pairSet holds the answers already worked out for one map version of a

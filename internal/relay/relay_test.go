@@ -278,3 +278,38 @@ func TestAttachScopedCheckedDropsAnUnadmittedConnection(t *testing.T) {
 		t.Fatal("admitted connection not listed as online")
 	}
 }
+
+// Some proxies answer pings themselves, so a client behind one hears nothing
+// on a quiet connection. Data must reach it too, and must not be a packet.
+func TestQuietConnectionGetsDataNotOnlyPings(t *testing.T) {
+	previous := pingEvery
+	pingEvery = 20 * time.Millisecond
+	defer func() { pingEvery = previous }()
+	h := NewHub()
+	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))
+	attached := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(attached)
+		ws, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		h.Attach("node", key, ws, nil)
+	}))
+	defer srv.Close()
+	c, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { c.Close(); <-attached }()
+	for i := 0; i < 2; i++ {
+		c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		kind, msg, err := c.ReadMessage()
+		if err != nil {
+			t.Fatalf("a quiet connection got no data: %v", err)
+		}
+		if kind != websocket.BinaryMessage || len(msg) >= KeyLen+1 {
+			t.Fatalf("got kind %d with %d bytes; a client could take it for a packet", kind, len(msg))
+		}
+	}
+}
