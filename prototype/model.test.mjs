@@ -561,7 +561,8 @@ test('Stop pauses Always allow on that device, and only a fingerprint there turn
   let w = walk(joined(), ...always(SAM), ...samOpens, b('STOP'));
   assert.equal(activeSession(w, B), null);
   assert.equal(viewKey(w, B), 'sheet-stopped');
-  assert.deepEqual(noticesFor(w, B), [], 'whoever pressed Stop was there');
+  assert.equal(noticesFor(w, B)[0].type, 'used', 'a stopped visit is still reported: whoever pressed Stop may not be the owner');
+  assert.equal(historyOf(w, B)[0].always, true, 'and history still says nobody allowed it');
   assert.deepEqual([access(w, S, B).always, access(w, S, B).blocked, access(w, S, B).level], ['none', 'paused', 'view']);
   const asks = walk(w, s('OPEN_DEVICE', { id: B }), s('VIEW'));
   assert.equal(viewKey(asks, S), 'viewing');

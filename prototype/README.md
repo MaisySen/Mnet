@@ -42,7 +42,7 @@ Every device has its own list, and nothing else gives access. A new device's lis
 | Open my PC from away | Review controls: "At Bidur's PC: always allow this phone". Then Home, Bidur's PC, View screen, fingerprint. |
 | Look back | Bidur's Galaxy S23, History. A visit that nobody approved is marked "Nobody was there". |
 | From a computer | Multies, Manage next to one of your devices: rename, share, change See, View or Control, stop Always allow. |
-| As an admin | Multies, below the devices: Workspace settings. Teammates' devices show a name, an owner and Remove. |
+| As an admin | Multies, below the devices: Workspace settings (also in the review controls). Teammates' devices show a name, an owner and Remove. |
 
 The rules the model holds, and the tests check:
 
@@ -108,7 +108,7 @@ These checks cover the prototype only. They say nothing about the real app, Mult
 - **Screen capture:** Android asks for capture permission every time a phone shares its screen, so being viewed is Allow, then Android's Start now. While sharing is left on for Always allow, Android does not ask again.
 - **Your own computer asks too.** It used to open without asking. Under the permission plan it does so only after Always allow is turned on there for this phone.
 - **Shared with me** replaces Team on Home, and lists only what was shared.
-- **"Nobody was there"** means nobody tapped Allow. Mnet cannot know whether someone was in the room. A visit ended with Stop on the device says "Stopped from here" instead.
+- **"Nobody was there"** means nobody tapped Allow. Mnet cannot know whether someone was in the room. When someone there pressed Stop, the visit says "Opened without asking" and "stopped here" instead.
 - **Share my screen** on Home is a one-time offer to show the screen now. It leaves nothing on the list.
 - **Notices** are drawn as cards in the app. The real ones would also be phone notifications on the owner's other devices, which are not drawn.
 - **Notifications:** Android's notifications prompt appears at the first Share my screen, or right after the first incoming request has been answered, so the request itself is never held up.

@@ -114,6 +114,7 @@ export const COPY = Object.freeze({
   wasMe: 'It was me',
   notMe: "It wasn't me",
   nobody: 'Nobody was there',
+  stoppedHere: 'Opened without asking',
   turnBackOn: 'Turn back on',
   noneShared: 'Nothing shared with you yet.',
 });
@@ -882,8 +883,6 @@ function phoneAction(w, id, a) {
     }
     if (t === 'STOP') {
       let next = setSession(w, s.id, { status: s.status === 'live' ? 'ended' : 'cancelled', control: 'off', reason: 'host' });
-      // Whoever pressed Stop here saw it, so this device does not report it as well.
-      next = { ...next, notices: next.notices.map(n => n.session === s.id ? { ...n, except: id } : n) };
       // Stop also pauses Always allow on this device, and says so.
       if (s.status === 'live' && alwaysOf(w, id).length) next = setPhone(setDevice(next, id, { paused: true }), id, { browser: null, sheet: { type: 'stopped', who: s.who } });
       return s.status === 'live' && next.phones[s.viewer] ? setPhone(next, s.viewer, { toast: 'shareStopped' }) : next;
@@ -1247,6 +1246,8 @@ export const CATALOG = Object.freeze([
   { id: 'connect-face', group: 'Always allow', label: 'Open my PC, face', show: B, view: 'system-unlock', options: { unlock: 'face' }, actions: OPEN_PC },
   { id: 'always-viewed', group: 'Always allow', label: 'Sam opened this phone', show: B, view: 'home', banner: 'live', actions: SAM_IN },
   { id: 'always-stopped', group: 'Always allow', label: 'After Stop', show: B, view: 'sheet-stopped', actions: [...SAM_IN, b('STOP')] },
+  { id: 'always-resume', group: 'Always allow', label: 'Turn back on, fingerprint', show: B, view: 'system-unlock', actions: [...SAM_IN, b('STOP'), b('RESUME_ALWAYS')] },
+  { id: 'always-raise', group: 'Always allow', label: 'Give Sam more, fingerprint', show: B, view: 'system-unlock', actions: [...ALWAYS_SAM, ...TURNED_ON, b('GRANT_OPEN', { to: 'person:sam' }), b('SET_LEVEL', { level: 'control' })] },
   { id: 'always-paused', group: 'Always allow', label: 'Paused', show: B, view: 'home', actions: [...SAM_IN, b('STOP'), b('CLOSE_SHEET')] },
   { id: 'always-restart', group: 'Always allow', label: 'After a restart', show: B, view: 'home', actions: [...LEFT_HOME, world('RESTART')] },
 
@@ -1254,6 +1255,7 @@ export const CATALOG = Object.freeze([
   { id: 'notice-joined', group: 'Notices and history', label: 'A new device joined', show: B, view: 'home', actions: [...JOINED, world('NEW_DEVICE')] },
   { id: 'notice-not-me', group: 'Notices and history', label: "It wasn't me", show: B, view: 'sheet-notme', actions: [...JOINED, world('NEW_DEVICE'), b('NOTICE_NOT_ME', { notice: 'n1' })] },
   { id: 'history', group: 'Notices and history', label: 'History', show: B, view: 'history', actions: FULL_HISTORY },
+  { id: 'history-stopped', group: 'Notices and history', label: 'History after Stop', show: B, view: 'history', actions: [...SAM_IN, world('TIME', { minutes: 2 }), b('STOP'), b('CLOSE_SHEET'), b('OPEN_DEVICE', { id: B }), b('HISTORY')] },
   { id: 'history-pc', group: 'Notices and history', label: "History of Bidur's PC", show: B, view: 'history', actions: [...JOINED, b('OPEN_DEVICE', { id: 'bidur-pc' }), b('WHO_CAN'), b('HISTORY')] },
   { id: 'history-empty', group: 'Notices and history', label: 'Nothing yet', show: B, view: 'history', actions: [...MY_PHONE, b('HISTORY')] },
 
@@ -1297,6 +1299,8 @@ export const CATALOG = Object.freeze([
   { id: 'signout', group: 'Settings', label: 'Sign out', show: B, view: 'sheet-signout', actions: [...JOINED, b('SETTINGS'), b('SIGN_OUT_ASK')] },
 
   { id: 'multies-devices', group: 'Multies', label: 'Devices, admin', show: 'multies', view: 'devices', actions: JOINED },
+  { id: 'multies-settings', group: 'Multies', label: 'Workspace settings', show: 'multies', view: 'devices', scroll: 'mx-settings', actions: JOINED },
+  { id: 'multies-settings-off', group: 'Multies', label: 'Workspace settings, changed', show: 'multies', view: 'devices', scroll: 'mx-settings', actions: [...JOINED, m('POLICY_ALWAYS'), m('POLICY_FRESH', { value: 'see' })] },
   { id: 'multies-member', group: 'Multies', label: 'Devices, member', show: 'multies', view: 'devices', options: { role: 'member' }, actions: JOINED },
   { id: 'multies-empty', group: 'Multies', label: 'No devices yet', show: 'multies', view: 'empty', options: { team: 'empty' }, actions: [] },
   { id: 'multies-add', group: 'Multies', label: 'Add a device (QR)', show: 'multies', view: 'dialog-add', actions: [m('OPEN_ADD')] },
@@ -1311,6 +1315,7 @@ export const CATALOG = Object.freeze([
   { id: 'multies-device', group: 'Multies', label: 'Who can use my phone', show: 'multies', view: 'dialog-device', actions: [...SHARED_SAM, m('OPEN_OWN', { id: B })] },
   { id: 'multies-always', group: 'Multies', label: 'Always allow, stop only', show: 'multies', view: 'dialog-device', actions: [...ALWAYS_SAM, ...TURNED_ON, m('OPEN_OWN', { id: B })] },
   { id: 'multies-share', group: 'Multies', label: 'Share from the computer', show: 'multies', view: 'dialog-share', actions: [...MY_PHONE, m('OPEN_OWN', { id: B }), m('SHARE_OPEN'), m('SHARE_PICK', { to: 'person:sam' })] },
+  { id: 'multies-forbidden', group: 'Multies', label: 'Always allow not allowed', show: 'multies', view: 'dialog-device', actions: [...SHARED_SAM, m('POLICY_ALWAYS'), m('OPEN_OWN', { id: B })] },
   { id: 'multies-iphone', group: 'Multies', label: 'An iPhone', show: 'multies', view: 'dialog-device', actions: [...JOINED, m('OPEN_OWN', { id: 'bidur-iphone' })] },
   { id: 'multies-forbid', group: 'Multies', label: 'Turn Always allow off', show: 'multies', view: 'dialog-forbid', actions: [...LEFT_HOME, m('POLICY_ALWAYS')] },
 

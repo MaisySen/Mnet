@@ -424,7 +424,7 @@ function noticeCards(w, id) {
     if (n.type === 'used') {
       const s = w.sessions.find(x => x.id === n.session), host = info(w, s.host);
       const who = s.who === host.owner ? s.name : nameOf(s.who);
-      return alertCard('n-' + n.id, { mark: avatar(s.who), title: `${who} ${s.controlled ? 'controlled' : 'viewed'} ${s.host === id ? 'this phone' : host.name}`, text: `${when(s.at)}, for ${duration(s.ended - s.at)}. Nobody was there.`, close: arg, buttons: btn('See history', 'NOTICE_HISTORY', { kind: 'secondary', block: false, arg }) });
+      return alertCard('n-' + n.id, { mark: avatar(s.who), title: `${who} ${s.controlled ? 'controlled' : 'viewed'} ${s.host === id ? 'this phone' : host.name}`, text: `${when(s.at)}, for ${duration(s.ended - s.at)}. ${s.reason === 'host' ? `${COPY.stoppedHere}, then stopped here` : COPY.nobody}.`, close: arg, buttons: btn('See history', 'NOTICE_HISTORY', { kind: 'secondary', block: false, arg }) });
     }
     if (n.type === 'joined') {
       const d = info(w, n.device);
@@ -503,8 +503,8 @@ function historyPage(w, id) {
   const days = [...new Set(list.map(x => dayText(w.now, x.at)))];
   const item = x => {
     const own = x.who === d.owner, live = x.status === 'live';
-    const did = live ? (x.controlled ? 'Controlling now' : 'Viewing now') : `${x.controlled ? 'Controlled' : 'Viewed'} · ${duration(x.ended - x.at)}`;
-    return `<li class="row hist" data-key="h-${x.id}">${own ? toMark(w, 'device:' + x.viewer) : avatar(x.who)}<span class="row-text"><span class="row-title">${esc(own ? x.name : nameOf(x.who))}</span><span class="row-sub wrap">${esc(did)}</span>${x.always ? `<span class="flag">${ico('lock')}${esc(x.reason === 'host' ? 'Stopped from here' : COPY.nobody)}</span>` : ''}</span><span class="row-value">${clockText(x.at)}</span></li>`;
+    const did = live ? (x.controlled ? 'Controlling now' : 'Viewing now') : `${x.controlled ? 'Controlled' : 'Viewed'} · ${duration(x.ended - x.at)}${x.reason === 'host' ? ', stopped here' : ''}`;
+    return `<li class="row hist" data-key="h-${x.id}">${own ? toMark(w, 'device:' + x.viewer) : avatar(x.who)}<span class="row-text"><span class="row-title">${esc(own ? x.name : nameOf(x.who))}</span><span class="row-sub wrap">${esc(did)}</span>${x.always ? `<span class="flag">${ico('lock')}${esc(x.reason === 'host' ? COPY.stoppedHere : COPY.nobody)}</span>` : ''}</span><span class="row-value">${clockText(x.at)}</span></li>`;
   };
   return `<div class="screen" data-key="history-${d.id}">${appBar(id, 'History')}<div class="content">`
     + `<p class="lead small">Who used ${esc(d.id === id ? 'this phone' : d.name)}.</p>`
@@ -1326,6 +1326,8 @@ function jump(id) {
   ui.sig = null;
   render();
   schedule();
+  const main = document.querySelector('.mx-main');
+  if (main) main.scrollTop = scene.scroll ? main.scrollHeight : 0;
   if (!NARROW.matches) surfaceEl(scene.show === 'multies' ? 'multies' : scene.show).scrollIntoView({ block: 'nearest' });
 }
 

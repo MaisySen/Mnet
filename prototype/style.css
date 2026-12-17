@@ -736,7 +736,7 @@ button.radio-row:disabled:hover { background: transparent; }
   .sample { margin-right: 124px; }
 }
 @media (max-width: 719.98px) {
-  .fab { right: 2px; top: var(--fab-y, 58%); width: 48px; height: 48px; background: transparent; color: #fff; }
+  .fab { right: 2px; top: var(--fab-y, 30%); width: 48px; height: 48px; background: transparent; color: #fff; }
   .fab::before { content: ""; position: absolute; inset: 6px; border-radius: 50%; background: rgba(29, 29, 31, 0.5); backdrop-filter: blur(6px); transition: background-color 150ms; }
   .fab:hover::before, .fab:focus-visible::before, .fab.is-dragging::before { background: rgba(29, 29, 31, 0.82); }
   .fab .ico { position: relative; width: 20px; height: 20px; }
