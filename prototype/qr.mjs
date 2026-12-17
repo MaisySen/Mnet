@@ -39,7 +39,9 @@ function qrModules(seedText) {
   return grid;
 }
 
-export function qrSvg(seedText, label) {
+// The middle of a code shows whose screen it is on: the Multies mark on
+// Multies' pages, Mnet's tile (brand/mnet/Mnet-Portal-Tile.svg) in Mnet.
+export function qrSvg(seedText, label, brand = 'multies') {
   const grid = qrModules(seedText);
   const q = 3; // quiet zone
   const size = QR_SIZE + q * 2;
@@ -57,6 +59,8 @@ export function qrSvg(seedText, label) {
   const c = size / 2;
   return `<svg class="qr" viewBox="0 0 ${size} ${size}" role="img" aria-label="${label}" shape-rendering="crispEdges">`
     + `<rect width="${size}" height="${size}" rx="1.5" fill="#fff"/><path d="${d}" fill="#1d1d1f"/>`
-    + `<g shape-rendering="geometricPrecision"><rect x="${c - 3.2}" y="${c - 3.2}" width="6.4" height="6.4" rx="1.6" fill="#1d1d1f"/>`
-    + `<g transform="translate(${c - 2.3} ${c - 2.3}) scale(0.046)"><g transform="translate(0 0.75)"><polyline points="20,79 20,39 50,67 80,39 80,79" fill="none" stroke="#fff" stroke-width="21" stroke-linecap="round" stroke-linejoin="round"/><circle cx="50" cy="20" r="11" fill="#FF6A1A"/></g></g></g></svg>`;
+    + (brand === 'mnet'
+      ? `<g shape-rendering="geometricPrecision" transform="translate(${c - 3.2} ${c - 3.2}) scale(0.064)"><rect width="100" height="100" rx="22.5" fill="#1D1D1F"/><g transform="translate(50 50) scale(.72) translate(-50 -50)"><path d="M43 22 H27 Q20 22 20 29 V47" fill="none" stroke="#FFFFFF" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/><path d="M57 78 H73 Q80 78 80 71 V53" fill="none" stroke="#FFFFFF" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/><path d="M41 37 L59 50 L41 63" fill="none" stroke="#FF6A1A" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/></g></g></svg>`
+      : `<g shape-rendering="geometricPrecision"><rect x="${c - 3.2}" y="${c - 3.2}" width="6.4" height="6.4" rx="1.6" fill="#1d1d1f"/>`
+        + `<g transform="translate(${c - 2.3} ${c - 2.3}) scale(0.046)"><g transform="translate(0 0.75)"><polyline points="20,79 20,39 50,67 80,39 80,79" fill="none" stroke="#fff" stroke-width="21" stroke-linecap="round" stroke-linejoin="round"/><circle cx="50" cy="20" r="11" fill="#FF6A1A"/></g></g></g></svg>`);
 }

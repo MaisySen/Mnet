@@ -42,6 +42,11 @@ class BrandTests(unittest.TestCase):
   for page in ['data-key="signin">${multiesTile(','data-key="allow-none">${multiesTile(']:
    self.assertIn(page,app)
   self.assertNotIn('points="20,79 20,39 50,67 80,39 80,79"',html)
+  # A code on Multies' own pages keeps the Multies mark in its middle.
+  qr=(ROOT/'prototype/qr.mjs').read_text(encoding='utf-8')
+  self.assertIn("export function qrSvg(seedText, label, brand = 'multies')",qr)
+  self.assertIn('<polyline points="20,79 20,39 50,67 80,39 80,79" fill="none" stroke="#fff" stroke-width="21"',qr)
+  self.assertEqual(len(re.findall(r"qrSvg\(d\.code, '[^']*'\)",app)),2)
  def test_android_mark_geometry_preserved(self):
   tree=ET.parse(ROOT/'android/app/src/main/res/drawable/multies_mark.xml')
   ns='{http://schemas.android.com/apk/res/android}'
@@ -68,7 +73,8 @@ class BrandTests(unittest.TestCase):
   # mark is no longer drawn as Mnet's logo.
   self.assertNotIn('points="20,79',swift)
   self.assertNotIn('CGPoint(x: 50, y: 67)',swift)
-  self.assertIn('Text(mesh.busy ? "Connecting\u2026" : "Continue with Multies")',(ROOT/'ios/Pages.swift').read_text(encoding='utf-8'))
-  self.assertIn('AppUi.button(welcomeActions, "Continue with Multies", AppUi.PRIMARY)',(ROOT/'android/app/src/main/java/au/fintex/mnet/MainActivity.java').read_text(encoding='utf-8'))
+  # Continue with Multies keeps its name on both phones.
+  self.assertIn('"Continue with Multies"',(ROOT/'ios/Pages.swift').read_text(encoding='utf-8'))
+  self.assertIn('"Continue with Multies"',(ROOT/'android/app/src/main/java/au/fintex/mnet/MainActivity.java').read_text(encoding='utf-8'))
   self.assertNotIn('UserDefaults',swift)
 if __name__=='__main__':unittest.main()

@@ -409,6 +409,11 @@ class PrototypeTests(unittest.TestCase):
         self.assertIn('.app-tile { display: inline-grid; place-items: center; flex: none; background: #1d1d1f; color: #fff; border-radius: 22.5%; }', css)
         self.assertIn('.app-tile .mark-mnet { width: 100%; height: 100%; }', css)
         self.assertIn('MNET_MARK', (ROOT / 'prototype/dist/index.html').read_text(encoding='utf-8'))
+        # The code on Mnet's own Add a device sheet has Mnet's tile in its middle.
+        self.assertIn("qrSvg(sh.code, 'QR code for adding a device', 'mnet')", app)
+        qr = (ROOT / 'prototype/qr.mjs').read_text(encoding='utf-8')
+        inner = re.fullmatch(r'<svg [^>]*>(.*)</svg>\s*', tile, re.S).group(1)
+        self.assertIn(f'scale(0.064)">{inner}</g></svg>`', qr)
 
 
 class StoreTests(unittest.TestCase):

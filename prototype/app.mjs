@@ -423,7 +423,7 @@ function countdownText(code) {
 function addQrSheet(w, id, sh) {
   const state = codeState(w, sh.code);
   const body = state === 'live'
-    ? `<p class="sheet-lead">Scan this code with the camera on your other device.</p><div class="qr-still">${qrSvg(sh.code, 'QR code for adding a device')}</div><p class="countdown">Works once. Expires in <span data-countdown="${sh.code}">${countdownText(sh.code)}</span></p>`
+    ? `<p class="sheet-lead">Scan this code with the camera on your other device.</p><div class="qr-still">${qrSvg(sh.code, 'QR code for adding a device', 'mnet')}</div><p class="countdown">Works once. Expires in <span data-countdown="${sh.code}">${countdownText(sh.code)}</span></p>`
     : '<p class="sheet-lead">This code expired.</p>';
   return sheet('sheet-add-qr', COPY.pathB.add, body, { phone: id });
 }
