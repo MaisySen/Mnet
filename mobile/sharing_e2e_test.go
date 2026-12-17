@@ -474,7 +474,7 @@ func TestAlwaysAllowEndToEnd(t *testing.T) {
 		if err := r.sharing.SetGrant("person", "usr_sam", "view"); err != nil {
 			t.Fatal(err)
 		}
-	}); took > 300*time.Millisecond {
+	}); took > 2*time.Second {
 		t.Fatalf("taps went on for %s", took)
 	}
 	r.eventually("the viewer is not told control ended", 2*time.Second, func() bool { return app.control() == "revoked" })

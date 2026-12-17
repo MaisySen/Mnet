@@ -64,6 +64,13 @@ func (r *reporter) add(h *Host, rep report) {
 		r.mu.Unlock()
 		return
 	}
+	r.putLocked(rep)
+	r.mu.Unlock()
+	r.kick(h)
+}
+
+// putLocked adds to the queue. Caller holds mu.
+func (r *reporter) putLocked(rep report) {
 	if rep.Op != "session" {
 		// Only the latest list, and the latest word about a target, matter.
 		kept := r.queue[:0]
@@ -87,8 +94,6 @@ func (r *reporter) add(h *Host, rep report) {
 	r.count++
 	rep.n = r.count
 	r.queue = append(r.queue, rep)
-	r.mu.Unlock()
-	r.kick(h)
 }
 
 // withdraw takes back a queued grant for a target.
@@ -151,20 +156,27 @@ func (r *reporter) send(ctx context.Context, h *Host) {
 	fails := 0
 	for {
 		r.mu.Lock()
-		stop := ctx.Err() != nil || r.dead
-		if stop || len(r.queue) == 0 {
+		if ctx.Err() != nil || r.dead {
 			r.working = false
-			again := !r.dead && len(r.queue) > 0 // queued anew while this one was cancelled
-			r.saveLocked(h.dir)
 			r.mu.Unlock()
-			if again {
-				r.kick(h)
-			}
+			r.kick(h) // for what was queued while this one was ending
 			return
 		}
-		next := r.queue[0]
-		r.saveLocked(h.dir)
+		if len(r.queue) == 0 {
+			r.mu.Unlock()
+			h.keepReports(ctx, nil)
+			r.mu.Lock()
+			if len(r.queue) == 0 {
+				r.working = false
+				r.mu.Unlock()
+				return
+			}
+			r.mu.Unlock()
+			continue
+		}
+		next, list := r.queue[0], append([]report(nil), r.queue...)
 		r.mu.Unlock()
+		h.keepReports(ctx, list)
 
 		err := h.deliver(ctx, next)
 		if ctx.Err() != nil {
@@ -205,13 +217,20 @@ func (r *reporter) send(ctx context.Context, h *Host) {
 	}
 }
 
-func (r *reporter) saveLocked(dir string) {
-	if len(r.queue) == 0 {
-		removeFile(dir, reportsFile)
+// keepReports writes the queue down, without holding up anyone who adds to
+// it. Best effort: a report that is not on disk is still sent. Once ctx has
+// ended the queue is another membership's, or nobody's.
+func (h *Host) keepReports(ctx context.Context, list []report) {
+	h.filesMu.Lock()
+	defer h.filesMu.Unlock()
+	if ctx.Err() != nil {
 		return
 	}
-	// Best effort: a report that is not on disk is still sent.
-	_ = writeJSON(dir, reportsFile, r.queue)
+	if len(list) == 0 {
+		removeFile(h.dir, reportsFile)
+		return
+	}
+	_ = writeJSON(h.dir, reportsFile, list)
 }
 
 // deliver sends one report and takes the view that answers it.

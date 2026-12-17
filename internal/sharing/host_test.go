@@ -512,6 +512,31 @@ func TestRaisingNeedsAnAnswer(t *testing.T) {
 	}
 }
 
+// A slow disk does not hold up the engine, and the latest state is what ends
+// up on it.
+func TestASlowDiskHoldsNothingUp(t *testing.T) {
+	r := newRig(t)
+	r.both()
+	r.h.filesMu.Lock() // a write that does not end
+	done := make(chan error, 2)
+	go func() { done <- r.h.SetGrant(context.Background(), "person", "usr_sam", "none") }()
+	eventually(t, "taking access away waits for the disk", func() bool { _, ok := r.h.Admit(sams); return !ok })
+	go func() { done <- r.h.Pause() }()
+	eventually(t, "the pause waits for the disk", func() bool { _, ok := r.h.Holds(tablet); return !ok })
+	r.h.filesMu.Unlock()
+	for i := 0; i < 2; i++ {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.start()
+	r.word(2, both, true, 0)
+	r.want("after a restart", tablet, "none")
+	if strings.Contains(r.h.View(), "Sam's") || r.admits(sams) != "none" {
+		t.Fatal("an older state was written last")
+	}
+}
+
 // Taken away in Multies while the owner is turning it on here: taken away wins.
 func TestStopWhileTurningOn(t *testing.T) {
 	r := newRig(t)

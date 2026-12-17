@@ -86,16 +86,26 @@ func (h *Host) request(ctx context.Context, op *netmap.SharingOp) (*netmap.Devic
 	defer cancel()
 	view, err := c.Sharing(ctx, op)
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.state.Node != c.NodeID {
+	left := h.state.Node != c.NodeID
+	if !left {
+		if h.viewFresh = err == nil; err == nil {
+			h.view, h.viewNewer = view, true
+		}
+	}
+	generation := h.asked
+	h.mu.Unlock()
+	if left {
 		return nil, errNotJoined // left while the answer was on its way
 	}
 	if err != nil {
-		h.viewFresh = false
 		return nil, err
 	}
-	h.view, h.viewFresh, h.viewNewer = view, true, true
-	_ = writeJSON(h.dir, viewFile, view) // only for showing something at the next start
+	// Only for showing something at the next start.
+	h.filesMu.Lock()
+	defer h.filesMu.Unlock()
+	if h.written <= generation { // not left since
+		_ = writeJSON(h.dir, viewFile, view)
+	}
 	return view, nil
 }
 
@@ -194,19 +204,25 @@ func (h *Host) SetGrant(ctx context.Context, kind, id, level string) error {
 // engine's listeners have run when it returns, so the next packet and the
 // next tap are judged by it.
 func (h *Host) lower(op netmap.SharingOp, want access.Level) error {
-	if _, err := h.client(); err != nil {
-		return err
-	}
 	h.mu.Lock()
+	if h.state.Node == "" {
+		h.mu.Unlock()
+		if _, err := h.client(); err != nil {
+			return err
+		}
+		h.mu.Lock()
+	}
 	rev := h.state.Rev
 	h.state.Lowered = slices.DeleteFunc(h.state.Lowered, func(l lowered) bool { return l.Kind == op.Kind && l.ID == op.TargetID })
 	h.state.Lowered = append(h.state.Lowered, lowered{Kind: op.Kind, ID: op.TargetID, Level: want.String(), Rev: rev, at: h.running()})
 	before := h.copyLocked()
 	h.fitLocked()
 	less := !sameCopy(before, h.copyLocked())
+	h.mu.Unlock()
+	h.changed() // in force from here on; the disk comes after
+	h.mu.Lock()
 	err := h.saveLocked()
 	h.mu.Unlock()
-	h.changed()
 	h.reports.add(h, report{Op: "grant", Body: op})
 	if less {
 		h.reports.add(h, report{Op: "always"})
@@ -290,12 +306,11 @@ func (h *Host) SetAlways(ctx context.Context, kind, id, level string, untilMS in
 	h.mu.Lock()
 	// Whatever was taken away while Multies was asked stays taken away.
 	current := slices.DeleteFunc(slices.Clone(h.state.Entries), func(x entry) bool { return x.Kind == kind && x.ID == id })
-	before = h.state.Entries
 	gone := h.state.Node != c.NodeID || h.state.Stop != stop || h.known != nil && (!h.known.AlwaysAllowed || h.targetLocked(kind, id) < want)
 	if !gone {
 		h.state.Entries = append(current, e)
 		if h.saveLocked() != nil {
-			h.state.Entries = before
+			h.state.Entries = slices.DeleteFunc(h.state.Entries, func(x entry) bool { return x.Kind == kind && x.ID == id })
 			gone, err = true, errNotSaved
 		}
 	} else {

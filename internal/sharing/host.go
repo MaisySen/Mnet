@@ -108,6 +108,13 @@ type Host struct {
 
 	opMu sync.Mutex // one request of the owner at a time
 
+	// filesMu orders writes to the directory. It may be taken while mu is
+	// held, never the other way round, and mu is not held during a write:
+	// every packet, tap and admission waits for mu.
+	filesMu sync.Mutex
+	asked   uint64 // writes of the state asked for; under mu
+	written uint64 // the latest one on disk; under filesMu
+
 	mu        sync.Mutex
 	state     savedState
 	savedAt   time.Duration
@@ -178,6 +185,16 @@ func newHost(dir string, credentials func() (Credential, bool), wall func() time
 		h.view = &v
 	}
 	h.reports.load(dir)
+	if h.state.Device != "" {
+		// Whatever the last run did not get to tell, or to write down that it
+		// had to: what was lowered here, and the list as it is.
+		for _, l := range h.state.Lowered {
+			if !l.Sent {
+				h.reports.putLocked(report{Op: "grant", Body: netmap.SharingOp{Op: "grant", Kind: l.Kind, TargetID: l.ID, Level: l.Level}})
+			}
+		}
+		h.reports.putLocked(report{Op: "always"})
+	}
 	return h
 }
 
@@ -199,6 +216,10 @@ func writeJSON(dir, name string, v any) error {
 	if err != nil {
 		return err
 	}
+	return writeFile(dir, name, b)
+}
+
+func writeFile(dir, name string, b []byte) error {
 	if err := privatefs.EnsureDir(dir); err != nil {
 		return err
 	}
@@ -243,13 +264,32 @@ func (h *Host) doubtful(e *entry) bool {
 	return e.back
 }
 
-// saveLocked writes the state. Caller holds mu.
+// saveLocked writes the state as it is now. Caller holds mu, which is let go
+// during the write and held again on return: what was changed before it
+// counts already. Of two writes at once the later state stays.
 func (h *Host) saveLocked() error {
 	for i := range h.state.Entries {
 		h.state.Entries[i].Seen = h.timeOf(&h.state.Entries[i])
 	}
 	h.savedAt = h.running()
-	return writeJSON(h.dir, alwaysFile, &h.state)
+	b, err := json.MarshalIndent(&h.state, "", "  ")
+	if err != nil {
+		return err
+	}
+	h.asked++
+	n := h.asked
+	h.mu.Unlock()
+	defer h.mu.Lock()
+	h.filesMu.Lock()
+	defer h.filesMu.Unlock()
+	if n <= h.written {
+		return nil // a later state is there
+	}
+	if err := writeFile(h.dir, alwaysFile, b); err != nil {
+		return err
+	}
+	h.written = n
+	return nil
 }
 
 // saveLessLocked writes a state that allows less than the one on disk. If
@@ -260,6 +300,8 @@ func (h *Host) saveLessLocked() error {
 		return nil
 	}
 	log.Printf("mnet: what this device shares could not be saved; removing the old list instead")
+	h.filesMu.Lock()
+	defer h.filesMu.Unlock()
 	if rm := os.Remove(filepath.Join(h.dir, alwaysFile)); rm == nil || errors.Is(rm, os.ErrNotExist) {
 		return nil
 	}
@@ -624,6 +666,10 @@ func (h *Host) clearLocked() {
 	h.state = savedState{V: 1}
 	h.live, h.known, h.self, h.peers, h.view, h.viewFresh = false, nil, access.Device{}, nil, nil, false
 	h.reports.clear()
+	h.filesMu.Lock()
+	defer h.filesMu.Unlock()
+	h.asked++
+	h.written = h.asked // a write still under way is of the old membership
 	for _, name := range []string{alwaysFile, reportsFile, viewFile} {
 		if err := os.Remove(filepath.Join(h.dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			// The new membership is another device to these: they name this
