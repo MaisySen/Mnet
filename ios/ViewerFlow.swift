@@ -73,6 +73,7 @@ enum ViewerEvent: Equatable {
     case foreground                  // the app is active again
     case back(ticket: String?)       // Back worked (with the new ticket), or nil
     case backgroundExpired           // iOS gives no more time in the background
+    case accessGone                  // this iPhone knows it may no longer view the device
     case end                         // End, Cancel or Close
 }
 
@@ -253,6 +254,16 @@ struct ViewerFlow {
             guard holding else { return [] }
             holding = false
             return [.endBackgroundTask]
+
+        case .accessGone:
+            // No ticket brings back a session to a device this iPhone may no
+            // longer view, or that is gone: say so now, not in ten minutes.
+            switch stage {
+            case .comingBack, .away, .reconnecting:
+                return end(.sessionEnded, [.cancelAttempt, .release])
+            default:
+                return [] // while viewing, the engine ends the session itself
+            }
 
         case .end:
             guard stage != .closed else { return [] }

@@ -204,13 +204,29 @@ jobs:
           xcrun simctl bootstatus "$device" -b
           xcrun simctl install "$device" build/sim/Build/Products/Debug-iphonesimulator/Mnet.app
           mkdir -p build/pages
+          xcrun swiftc -O scripts/check-iphone-pictures.swift -o build/check-pictures
           # Every page and state, with sample data that exists only in a debug
           # build (ios/Pictures.swift). "-xxl": the largest accessibility text size.
+          # The app writes the page's name to its caches folder once the page is
+          # on the screen; the picture is taken then, and a blank one fails.
+          ready=""
           picture() {
             date +%T
+            [ -z "$ready" ] || rm -f "$ready"
             xcrun simctl launch --terminate-running-process "$device" au.fintex.mnet -mnet-preview "$1"
-            sleep 4
+            ready="$(xcrun simctl get_app_container "$device" au.fintex.mnet data)/Library/Caches/mnet-picture-ready"
+            tries=0
+            until [ "$(cat "$ready" 2>/dev/null)" = "$1" ]; do
+              tries=$((tries + 1))
+              if [ "$tries" -gt 120 ]; then
+                echo "::error::$1 ($2) was not on the screen after 60 seconds"
+                exit 1
+              fi
+              sleep 0.5
+            done
             xcrun simctl io "$device" screenshot "build/pages/$1-$2.png"
+            rm -f "$ready"
+            build/check-pictures "build/pages/$1-$2.png"
           }
           for look in light dark; do
             xcrun simctl ui "$device" appearance $look

@@ -65,7 +65,9 @@ The app and the extension have separate private folders, and no app group.
   allows. On return it carries on, or comes back with the host's ticket within
   ten minutes, showing the last picture dimmed with "Coming back…" and End.
   Only "The session ended." stops it, with Ask again; any other error keeps the
-  ticket and tries again quietly. Nothing asks by itself.
+  ticket and tries again quietly. When this iPhone itself learns that it may no
+  longer view the device, or that the device is gone, it says "The session
+  ended." at once. Nothing asks by itself.
 - **Notices**: a new device on the account ("It was me", "It wasn't me") and a
   device opened without asking.
 - **An older server** answers "Not available yet. Try again later." on these
@@ -102,7 +104,9 @@ The workflow also takes pictures of every page and state in a simulator, light
 and dark, and Home and this iPhone's page at the largest accessibility text
 size (`build/pages`). A debug build started with `-mnet-preview <page>` shows
 one page with sample data from `Pictures.swift`, which exists only in debug
-builds; it asks the engine, Multies and the network nothing. The [unsigned simulator linked-build check](../docs/ios-unsigned-linked-build.md) validates packaging without signing.
+builds; it asks the engine, Multies and the network nothing. Each picture is
+taken once the page says it is on the screen, and the step fails for a blank
+one (`scripts/check-iphone-pictures.swift`). The [unsigned simulator linked-build check](../docs/ios-unsigned-linked-build.md) validates packaging without signing.
 
 ## Release
 

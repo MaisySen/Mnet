@@ -227,6 +227,18 @@ enum TeamList {
         return order == .orderedSame ? a.id < b.id : order == .orderedAscending
     }
 
+    // This iPhone knows it may no longer view the device: it was removed
+    // itself, or the network is up and current and the device is gone from it
+    // or may now only be seen. Without a current word nothing is known.
+    static func lostAccess(to device: TeamDevice, in status: MeshStatus?) -> Bool {
+        guard let status else { return false }
+        if status.removed == true { return true }
+        guard status.status == "up", status.paused != true else { return false }
+        let id = device.device_id ?? ""
+        guard let now = devices(status).first(where: { id.isEmpty ? $0.id == device.id : $0.device_id == id }) else { return true }
+        return now.onlySeen || now.yours < .view
+    }
+
     // A name the network accepts. Without one there is nothing honest to list.
     static func listable(_ name: String) -> Bool {
         name.range(of: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", options: .regularExpression) != nil

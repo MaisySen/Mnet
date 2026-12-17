@@ -70,6 +70,25 @@ enum Pictures {
     }
 }
 
+extension Pictures {
+    // Tells the picture step that the page is on the screen and has had time
+    // to be drawn: a file in this app's own caches folder, holding the page's
+    // name. The step waits for it instead of a fixed time.
+    static func appeared() {
+        guard let page else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
+            try? Data(page.utf8).write(to: caches.appendingPathComponent("mnet-picture-ready"), options: .atomic)
+        }
+    }
+}
+
+struct PictureReady: ViewModifier {
+    func body(content: Content) -> some View {
+        content.onAppear { Pictures.appeared() }
+    }
+}
+
 // One page or state, alone on the screen.
 struct PictureScreen: View {
     let page: String

@@ -107,6 +107,12 @@ class AppWiring(unittest.TestCase):
         pictures_step = workflow.split('Pictures of the pages in a simulator', 1)[1].split('- uses:', 1)[0]
         self.assertIn('-configuration Debug', pictures_step)
         self.assertIn('-mnet-preview', pictures_step)
+        # A picture is taken once the page says it is on the screen, and a blank one fails.
+        self.assertIn('mnet-picture-ready', read('Pictures.swift'))
+        self.assertIn('mnet-picture-ready', pictures_step)
+        self.assertNotIn('sleep 4', pictures_step)
+        self.assertIn('build/check-pictures "build/pages/', pictures_step)
+        self.assertIn('.modifier(PictureReady())', read('Pages.swift'))
 
     def test_sharing_calls_stay_off_the_main_thread(self):
         store = read('SharingStore.swift')

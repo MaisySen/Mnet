@@ -10,8 +10,9 @@ struct IPhoneCard: View {
     var text = SharingWords.iPhoneText
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        SymbolRow(width: 32, spacing: 12, alignment: .top) {
             Image(systemName: "iphone.slash").font(.title3).foregroundStyle(Ink.muted).accessibilityHidden(true)
+        } content: {
             VStack(alignment: .leading, spacing: 4) {
                 Text(SharingWords.iPhoneTitle).font(.headline)
                 Text(text).font(.subheadline).foregroundStyle(Ink.muted)
@@ -33,7 +34,7 @@ struct TargetMark: View {
         if kind == "person" {
             Avatar(name: name, key: "p-" + target, size: 32)
         } else {
-            Image(systemName: symbol).frame(width: 32).foregroundStyle(Ink.accentText).accessibilityHidden(true)
+            Image(systemName: symbol).foregroundStyle(Ink.accentText).accessibilityHidden(true)
         }
     }
 
@@ -106,8 +107,11 @@ struct ThisPhonePage: View {
                     ForEach(view.grants) { grant in
                         Button { changing = grant } label: {
                             HStack(spacing: 12) {
-                                TargetMark(kind: grant.kind, target: grant.target, name: view.name(of: grant, workspace: mesh.workspace))
-                                TwoLines(title: view.name(of: grant, workspace: mesh.workspace), detail: SharingWords.seeOnly)
+                                SymbolRow(width: 32, spacing: 12) {
+                                    TargetMark(kind: grant.kind, target: grant.target, name: view.name(of: grant, workspace: mesh.workspace))
+                                } content: {
+                                    TwoLines(title: view.name(of: grant, workspace: mesh.workspace), detail: SharingWords.seeOnly)
+                                }
                                 Image(systemName: "chevron.right").font(.footnote).foregroundStyle(Ink.muted).accessibilityHidden(true)
                             }
                             .accessibilityElement(children: .combine)
@@ -213,8 +217,9 @@ struct ShareSheet: View {
     private func row(_ choice: SharingView.Choice) -> some View {
         let given = sharing.view.grant(choice.kind, choice.target)
         let platform = sharing.view.devices.first(where: { $0.id == choice.target })?.platform ?? ""
-        return HStack(spacing: 12) {
+        return SymbolRow(width: 32, spacing: 12) {
             TargetMark(kind: choice.kind, target: choice.target, name: choice.name, platform: platform)
+        } content: {
             TwoLines(title: choice.name, detail: given != nil ? SharingWords.seeOnly : choice.kind == "everyone" ? SharingWords.everyoneLater : nil)
         }
         .accessibilityElement(children: .combine)
@@ -256,8 +261,9 @@ struct SharingHead: View {
     let detail: String
 
     var body: some View {
-        HStack(spacing: 14) {
+        SymbolRow(width: 32) {
             TargetMark(kind: kind, target: target, name: name)
+        } content: {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
                 Text(detail).font(.subheadline).foregroundStyle(Ink.muted)
@@ -443,8 +449,9 @@ struct OwnDevicePage: View {
                 }
             } else {
                 Section {
-                    HStack(spacing: 12) {
-                        Image(systemName: "iphone").frame(width: 32).foregroundStyle(Ink.accentText).accessibilityHidden(true)
+                    SymbolRow(width: 32, spacing: 12) {
+                        Image(systemName: "iphone").foregroundStyle(Ink.accentText).accessibilityHidden(true)
+                    } content: {
                         TwoLines(title: mesh.deviceLabel.isEmpty ? "This iPhone" : mesh.deviceLabel, detail: DeviceWords.allows(device))
                     }
                     .accessibilityElement(children: .combine)
@@ -504,13 +511,16 @@ struct NoticeCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 12) {
-                mark
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(SharingWords.noticeTitle(notice, me: me)).font(.headline)
-                    Text(SharingWords.noticeText(notice, now: now, zone: .current)).font(.subheadline).foregroundStyle(Ink.muted)
+                SymbolRow(width: 36, spacing: 12, alignment: .top) {
+                    mark
+                } content: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(SharingWords.noticeTitle(notice, me: me)).font(.headline)
+                        Text(SharingWords.noticeText(notice, now: now, zone: .current)).font(.subheadline).foregroundStyle(Ink.muted)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityElement(children: .combine)
                 if let session = opened {
                     Button { seen(sessions: [session.id], joins: []) } label: {
                         Image(systemName: "xmark").font(.footnote.weight(.semibold)).foregroundStyle(Ink.muted)
@@ -522,11 +532,10 @@ struct NoticeCard: View {
                 }
             }
             if let device = joined {
-                HStack(spacing: 10) {
-                    Button(SharingWords.wasMe) { seen(sessions: [], joins: [device.id]) }
-                        .buttonStyle(BigButton(primary: false))
-                    Button(SharingWords.notMe) { removing = true }
-                        .buttonStyle(BigButton(danger: true))
+                // Side by side when they fit, one above the other at large text sizes.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { answers(device.id) }
+                    VStack(spacing: 10) { answers(device.id) }
                 }
                 .disabled(sharing.busy)
             }
@@ -536,6 +545,13 @@ struct NoticeCard: View {
         .sheet(isPresented: $removing) {
             if let device = joined { RemoveSheet(id: device.id, name: device.name) }
         }
+    }
+
+    @ViewBuilder private func answers(_ id: String) -> some View {
+        Button(SharingWords.wasMe) { seen(sessions: [], joins: [id]) }
+            .buttonStyle(BigButton(primary: false))
+        Button(SharingWords.notMe) { removing = true }
+            .buttonStyle(BigButton(danger: true))
     }
 
     @ViewBuilder private var mark: some View {
@@ -576,11 +592,9 @@ struct RemoveSheet: View {
                 Text(SharingWords.removeText)
                 if mesh.offline { Text(SharingWords.offlineRemove).foregroundStyle(Ink.muted) }
                 if let failure { Text(failure).foregroundStyle(Ink.muted) }
-                HStack(spacing: 10) {
-                    Button("Cancel") { dismiss() }.buttonStyle(BigButton(primary: false))
-                    Button("Remove") { remove() }
-                        .buttonStyle(BigButton(danger: true))
-                        .disabled(mesh.offline || sharing.busy)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { choices }
+                    VStack(spacing: 10) { choices }
                 }
             }
             .padding(24)
@@ -588,6 +602,13 @@ struct RemoveSheet: View {
         .foregroundStyle(Ink.label)
         .background(Ink.canvas)
         .presentationDetents([.medium, .large])
+    }
+
+    @ViewBuilder private var choices: some View {
+        Button("Cancel") { dismiss() }.buttonStyle(BigButton(primary: false))
+        Button("Remove") { remove() }
+            .buttonStyle(BigButton(danger: true))
+            .disabled(mesh.offline || sharing.busy)
     }
 
     private func remove() {

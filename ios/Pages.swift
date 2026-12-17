@@ -17,6 +17,7 @@ struct RootView: View {
             }
         }
         .foregroundStyle(Ink.label)
+        .modifier(PictureReady())
         // A link from outside joins nothing until the person agrees.
         .alert("Add this iPhone to a Multies workspace?", isPresented: asking($mesh.pendingAdd), presenting: mesh.pendingAdd) { link in
             TextField("Name of this iPhone", text: $name)
@@ -311,8 +312,9 @@ struct HomePage: View {
     }
 
     private var thisPhoneRow: some View {
-        HStack(spacing: 14) {
-            Image(systemName: "iphone").frame(width: 28).foregroundStyle(Ink.accentText).accessibilityHidden(true)
+        SymbolRow {
+            Image(systemName: "iphone").foregroundStyle(Ink.accentText).accessibilityHidden(true)
+        } content: {
             VStack(alignment: .leading, spacing: 2) {
                 Text(mesh.deviceLabel.isEmpty ? "This iPhone" : mesh.deviceLabel)
                 Text(mesh.connected ? "This phone" : "This phone · not connected").font(.subheadline).foregroundStyle(Ink.muted)
@@ -328,12 +330,15 @@ private struct DeviceRow: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            Image(systemName: device.symbol).frame(width: 28)
-                .foregroundStyle(device.isOnline ? Ink.accentText : Ink.muted).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(device.label).foregroundStyle(device.isOnline ? Ink.label : Ink.muted)
-                Text(device.subtitle(mine: mine, now: Int64(Date().timeIntervalSince1970 * 1000)))
-                    .font(.subheadline).foregroundStyle(device.isOnline ? Ink.success : Ink.muted)
+            SymbolRow {
+                Image(systemName: device.symbol)
+                    .foregroundStyle(device.isOnline ? Ink.accentText : Ink.muted).accessibilityHidden(true)
+            } content: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(device.label).foregroundStyle(device.isOnline ? Ink.label : Ink.muted)
+                    Text(device.subtitle(mine: mine, now: Int64(Date().timeIntervalSince1970 * 1000)))
+                        .font(.subheadline).foregroundStyle(device.isOnline ? Ink.success : Ink.muted)
+                }
             }
             Spacer()
             Image(systemName: "chevron.right").font(.footnote).foregroundStyle(Ink.muted).accessibilityHidden(true)

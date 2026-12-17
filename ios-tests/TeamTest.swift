@@ -154,6 +154,25 @@ struct TeamTest {
         check(listed[0].subtitle(mine: false, now: 0) == "Online", "no level on the row")
         check(DeviceWords.viewOnly(listed[0], mine: false) == nil, "control can be asked for")
 
+        // Coming back stops at once when this iPhone knows it may no longer view the device.
+        check(!TeamList.lostAccess(to: sam, in: status), "still shared")
+        check(!TeamList.lostAccess(to: sam, in: nil), "no status: nothing is known")
+        let gone = """
+        {"status":"up","workspace_name":"Fintex","self":{"owner_id":"bidur"},"peers":[
+        {"name":"pc","ipv4":"100.64.0.3","owner_id":"bidur","device_name":"Bidur's PC","platform":"windows","online":true,"device_id":"e1","your_access":"control"},
+        {"name":"sam-phone-2","ipv4":"100.64.0.40","owner_id":"sam","owner_name":"Sam","device_name":"Sam's phone","platform":"android","online":true,"device_id":"e3","your_access":"see"}]}
+        """
+        check(TeamList.lostAccess(to: sam, in: MeshStatus.parse(gone)), "may only see it now, at another address")
+        check(TeamList.lostAccess(to: office, in: MeshStatus.parse(gone)), "removed from the network")
+        check(!TeamList.lostAccess(to: pc, in: MeshStatus.parse(gone)), "the same device by its enrollment")
+        let ranOut = gone.replacingOccurrences(of: "\"status\":\"up\"", with: "\"status\":\"up\",\"paused\":true")
+        check(!TeamList.lostAccess(to: office, in: MeshStatus.parse(ranOut)), "a map that ran out says nothing")
+        let down = gone.replacingOccurrences(of: "\"status\":\"up\"", with: "\"status\":\"down\"")
+        check(!TeamList.lostAccess(to: office, in: MeshStatus.parse(down)), "a network that is down says nothing")
+        check(TeamList.lostAccess(to: office, in: MeshStatus.parse("{\"status\":\"down\",\"removed\":true}")), "this iPhone was removed")
+        let invite = TeamList.devices(plain)[0]
+        check(!TeamList.lostAccess(to: invite, in: plain), "a network that is not a workspace's: by name and address")
+
         // An old server marks nothing: the engine lists own devices only, as control.
         check(MeshStatus.parse("{\"status\":\"up\",\"self\":{\"owner_id\":\"bidur\"}}")!.isWorkspace, "an owner means a workspace")
     }

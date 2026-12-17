@@ -123,6 +123,7 @@ final class ViewerModel: ObservableObject {
                 guard let self else { return }
                 await self.feed()
                 if self.stage == .viewing { self.slow = Date().timeIntervalSince(self.lastFrame) > 4 }
+                if TeamList.lostAccess(to: self.device, in: self.mesh.status) { self.send(.accessGone) }
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
         }
@@ -545,7 +546,10 @@ private struct ViewerScreen: View {
     private var cover: some View {
         ZStack {
             Ink.canvas.ignoresSafeArea()
-            Text("Mnet").font(.largeTitle.bold()).foregroundStyle(Ink.label)
+            VStack(spacing: 16) {
+                BrandMark().frame(width: 96, height: 96)
+                Text("Mnet").font(.largeTitle.bold()).foregroundStyle(Ink.label)
+            }
         }
         .accessibilityHidden(true)
     }

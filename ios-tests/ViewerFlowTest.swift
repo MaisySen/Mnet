@@ -166,6 +166,23 @@ struct ViewerFlowTest {
         _ = f.handle(.failed(.notSharing), now: 101)
         check(f.handle(.failed(.ended), now: 103) == [] && f.stage == .ended(.sessionEnded), "refused: ended")
 
+        // This iPhone knows it may no longer view the device, or the device is
+        // gone: The session ended. at once, not after ten minutes.
+        f = viewing()
+        _ = f.handle(.lost, now: 100)
+        check(f.handle(.accessGone, now: 101) == [.cancelAttempt, .release] && f.stage == .ended(.sessionEnded) && f.ticket.isEmpty, "coming back: ended at once")
+        f = viewing()
+        _ = f.handle(.background, now: 100)
+        check(f.handle(.accessGone, now: 101) == [.cancelAttempt, .release, .endBackgroundTask] && f.stage == .ended(.sessionEnded), "away: ended, task let go")
+        f = viewing(ticket: "")
+        _ = f.handle(.lost, now: 100)
+        check(f.handle(.accessGone, now: 101) == [.cancelAttempt, .release] && f.stage == .ended(.sessionEnded), "reconnecting to an older host")
+        f = viewing()
+        check(f.handle(.accessGone, now: 101) == [] && f.stage == .viewing, "while viewing the engine ends it")
+        f = ViewerFlow()
+        _ = f.handle(.start(needsCheck: false), now: 0)
+        check(f.handle(.accessGone, now: 1) == [] && f.stage == .asking, "asking: the answer says it")
+
         // An older host: ask again, as before, confirming first when needed.
         f = viewing(ticket: "")
         check(f.handle(.lost, now: 100) == [.release, .retry(after: 1)] && f.stage == .reconnecting, "no ticket: as before")
@@ -216,7 +233,7 @@ struct ViewerFlowTest {
             for step in 0..<60 {
                 now += Double(next(120))
                 let event: ViewerEvent
-                switch next(13) {
+                switch next(14) {
                 case 0: event = .start(needsCheck: next(2) == 0)
                 case 1: event = .checked
                 case 2: event = .connected(ticket: next(3) == 0 ? "" : "t\(step)")
@@ -229,6 +246,7 @@ struct ViewerFlowTest {
                 case 9: event = .back(ticket: next(2) == 0 ? nil : "b\(step)")
                 case 10: event = .backgroundExpired
                 case 11: event = next(8) == 0 ? .end : .foreground
+                case 12: event = .accessGone
                 default: event = .lost
                 }
                 let hadTicket = !f.ticket.isEmpty && f.stage != .reconnecting

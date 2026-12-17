@@ -83,3 +83,45 @@ struct BrandMark: View {
             .accessibilityHidden(true)
     }
 }
+
+// A symbol beside its text. At the accessibility text sizes the symbol grows
+// with the text, so it goes above the text, where it cannot press against it.
+struct SymbolRow<Symbol: View, Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var size
+    private let width: CGFloat
+    private let spacing: CGFloat
+    private let alignment: VerticalAlignment
+    private let symbol: Symbol
+    private let content: Content
+
+    init(width: CGFloat = 28, spacing: CGFloat = 14, alignment: VerticalAlignment = .center,
+         @ViewBuilder symbol: () -> Symbol, @ViewBuilder content: () -> Content) {
+        self.width = width
+        self.spacing = spacing
+        self.alignment = alignment
+        self.symbol = symbol()
+        self.content = content()
+    }
+
+    var body: some View {
+        if size.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 8) {
+                symbol
+                content
+            }
+        } else {
+            HStack(alignment: alignment, spacing: spacing) {
+                symbol.frame(width: width)
+                content
+            }
+        }
+    }
+}
+
+#if !DEBUG
+// Debug builds tell the simulator picture step when a page is on the screen.
+// A release build has nothing to tell.
+struct PictureReady: ViewModifier {
+    func body(content: Content) -> some View { content }
+}
+#endif
