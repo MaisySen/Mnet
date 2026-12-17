@@ -63,8 +63,9 @@ The app and the extension have separate private folders, and no app group.
   covered as soon as Mnet is not the active app. In the background Mnet tells
   the other side it is away and holds the connection for as long as iOS
   allows. On return it carries on, or comes back with the host's ticket within
-  ten minutes, showing the last picture dimmed with "Coming back…" and End. A
-  refusal says "The session ended." with Ask again; nothing asks by itself.
+  ten minutes, showing the last picture dimmed with "Coming back…" and End.
+  Only "The session ended." stops it, with Ask again; any other error keeps the
+  ticket and tries again quietly. Nothing asks by itself.
 - **Notices**: a new device on the account ("It was me", "It wasn't me") and a
   device opened without asking.
 - **An older server** answers "Not available yet. Try again later." on these
@@ -95,7 +96,13 @@ gomobile init
 sh ios/build-go.sh
 ```
 
-`ios/project.yml` is the XcodeGen spec; its paths are relative to `ios/`. The [unsigned simulator linked-build check](../docs/ios-unsigned-linked-build.md) validates packaging without signing.
+`ios/project.yml` is the XcodeGen spec; its paths are relative to `ios/`.
+
+The workflow also takes pictures of every page and state in a simulator, light
+and dark, and Home and this iPhone's page at the largest accessibility text
+size (`build/pages`). A debug build started with `-mnet-preview <page>` shows
+one page with sample data from `Pictures.swift`, which exists only in debug
+builds; it asks the engine, Multies and the network nothing. The [unsigned simulator linked-build check](../docs/ios-unsigned-linked-build.md) validates packaging without signing.
 
 ## Release
 

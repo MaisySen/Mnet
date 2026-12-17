@@ -153,15 +153,18 @@ struct ViewerFlowTest {
         check(f.handle(.failed(.other), now: 699) == [.retry(after: 2)], "within ten minutes")
         check(f.handle(.failed(.other), now: 700) == [] && f.stage == .ended(.sessionEnded), "ten minutes after the drop it has ended")
 
+        // Anything but "The session ended." keeps the ticket and tries again,
+        // also a host that cannot reach its server for now.
+        for failure in [ViewerFailure.notSharing, .notAllowed, .declined, .other] {
+            f = viewing()
+            _ = f.handle(.lost, now: 100)
+            check(f.handle(.failed(failure), now: 101) == [.retry(after: 1)] && f.stage == .comingBack && f.ticket == "t1", "only The session ended. is final")
+            check(f.handle(.retryDue(needsCheck: false), now: 102) == [.resume("t1")], "the same ticket")
+        }
         f = viewing()
         _ = f.handle(.lost, now: 100)
-        check(f.handle(.failed(.notSharing), now: 101) == [] && f.stage == .ended(.stoppedSharing), "stopped sharing")
-        f = viewing()
-        _ = f.handle(.lost, now: 100)
-        check(f.handle(.failed(.notAllowed), now: 101) == [] && f.stage == .ended(.unshared), "access lost")
-        f = viewing()
-        _ = f.handle(.lost, now: 100)
-        check(f.handle(.failed(.declined), now: 101) == [] && f.stage == .ended(.sessionEnded), "refused")
+        _ = f.handle(.failed(.notSharing), now: 101)
+        check(f.handle(.failed(.ended), now: 103) == [] && f.stage == .ended(.sessionEnded), "refused: ended")
 
         // An older host: ask again, as before, confirming first when needed.
         f = viewing(ticket: "")

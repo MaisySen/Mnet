@@ -43,6 +43,61 @@ final class ViewerModel: ObservableObject {
         self.mesh = mesh
     }
 
+    // The page is covered: Mnet is not the active app.
+    var covered: Bool {
+#if DEBUG
+        return pictureCovered
+#else
+        return false
+#endif
+    }
+
+#if DEBUG
+    // Pictures of the viewer's stages in a simulator (Pictures.swift). Nothing
+    // connects: open() does nothing for these.
+    private var picturing = false
+    @Published private(set) var pictureCovered = false
+
+    convenience init(picture page: String, device: TeamDevice, mine: Bool, mesh: Mesh) {
+        self.init(device: device, mine: mine, mesh: mesh)
+        picturing = true
+        picture = Self.samplePicture()
+        switch page {
+        case "asking":
+            stage = .asking
+            picture = nil
+        case "coming-back":
+            stage = .comingBack
+        case "ended":
+            stage = .ended(.sessionEnded)
+            picture = nil
+        default:
+            stage = .viewing
+            control = "allowed"
+        }
+        pictureCovered = page == "cover"
+    }
+
+    // A made-up desktop: a window with lines of text, and a task bar.
+    private static func samplePicture() -> UIImage {
+        let size = CGSize(width: 1280, height: 800)
+        return UIGraphicsImageRenderer(size: size).image { context in
+            UIColor(red: 0.16, green: 0.32, blue: 0.55, alpha: 1).setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 140, y: 90, width: 1000, height: 560))
+            UIColor(white: 0.9, alpha: 1).setFill()
+            context.fill(CGRect(x: 140, y: 90, width: 1000, height: 56))
+            UIColor(white: 0.8, alpha: 1).setFill()
+            for row in 0..<8 {
+                context.fill(CGRect(x: 190, y: 190 + row * 52, width: 900 - (row % 3) * 160, height: 22))
+            }
+            UIColor(white: 0.1, alpha: 0.9).setFill()
+            context.fill(CGRect(x: 0, y: 740, width: 1280, height: 60))
+        }
+    }
+#endif
+
     // The device as the latest status has it: what it allows now.
     var current: TeamDevice { TeamList.devices(mesh.status).first { $0.id == device.id } ?? device }
     // Who is asked: the person, or for my own device its name.
@@ -51,6 +106,9 @@ final class ViewerModel: ObservableObject {
     // The page opened. One MeshViewer serves the page until End, across
     // every drop and return.
     func open() {
+#if DEBUG
+        if picturing { return }
+#endif
         guard viewer == nil, !finished, !broken else { return }
         guard let viewer = MobileNewMeshViewer() else {
             broken = true
@@ -372,6 +430,24 @@ final class ViewerModel: ObservableObject {
     }
 }
 
+#if DEBUG
+// One stage of the viewer, for a picture (Pictures.swift).
+struct ViewerPicture: View {
+    let page: String
+    let device: TeamDevice
+    let mine: Bool
+    @EnvironmentObject private var mesh: Mesh
+
+    init(page: String, device: TeamDevice, mine: Bool) {
+        self.page = page
+        self.device = device
+        self.mine = mine
+    }
+
+    var body: some View { ViewerScreen(model: ViewerModel(picture: page, device: device, mine: mine, mesh: mesh)) }
+}
+#endif
+
 // One background task: iOS lets Mnet run on for a while after it leaves the
 // screen. It ends once, by end() or when iOS says the time is up.
 @MainActor
@@ -395,13 +471,15 @@ final class BackgroundHold {
     }
 }
 
-// The engine calls these on its own threads.
-private final class ViewerEvents: NSObject, MobileViewerCallbacksProtocol, MobileControlCallbacksProtocol {
-    private let frame: (UIImage) -> Void
-    private let closed: () -> Void
-    private let control: (String) -> Void
+// The engine calls these on its own threads. Nothing in it changes after it is
+// made, and each closure only hands its value to the main actor, so it is
+// Sendable and can go to the queue that dials.
+private final class ViewerEvents: NSObject, MobileViewerCallbacksProtocol, MobileControlCallbacksProtocol, Sendable {
+    private let frame: @Sendable (UIImage) -> Void
+    private let closed: @Sendable () -> Void
+    private let control: @Sendable (String) -> Void
 
-    init(frame: @escaping (UIImage) -> Void, closed: @escaping () -> Void, control: @escaping (String) -> Void) {
+    init(frame: @escaping @Sendable (UIImage) -> Void, closed: @escaping @Sendable () -> Void, control: @escaping @Sendable (String) -> Void) {
         self.frame = frame
         self.closed = closed
         self.control = control
@@ -455,7 +533,7 @@ private struct ViewerScreen: View {
         // active app, the other screen is covered, so the app switcher and
         // anyone looking never see it.
         .overlay {
-            if phase != .active { cover }
+            if phase != .active || model.covered { cover }
         }
         .onAppear { model.open() }
         .onDisappear { model.end() }

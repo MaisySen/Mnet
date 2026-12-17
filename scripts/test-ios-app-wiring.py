@@ -81,7 +81,32 @@ class AppWiring(unittest.TestCase):
         # that arrived after End.
         self.assertEqual(1, viewer.count('old.close()'))
         self.assertEqual(1, viewer.count('session.close() // it arrived after End'))
-        self.assertIn('if phase != .active { cover }', viewer)
+        self.assertIn('if phase != .active || model.covered { cover }', viewer)
+
+    def test_pictures_exist_only_in_debug_builds(self):
+        # Sample data for the simulator pictures must never reach a release build.
+        pictures = read('Pictures.swift').strip().splitlines()
+        self.assertEqual('#if DEBUG', pictures[0])
+        self.assertEqual('#endif', pictures[-1])
+        self.assertEqual(2, sum(1 for line in pictures if line.startswith('#')), 'one #if DEBUG block, no #else')
+        words = ['Pictures.', 'PictureScreen', 'ViewerPicture', 'mnet-preview', 'picturing', 'pictureCovered', 'samplePicture']
+        for source in (ROOT / 'ios').glob('*.swift'):
+            if source.name == 'Pictures.swift':
+                continue
+            debug = False
+            for number, line in enumerate(source.read_text(encoding='utf-8').splitlines(), 1):
+                bare = line.strip()
+                if bare == '#if DEBUG':
+                    debug = True
+                elif bare in ('#else', '#endif'):
+                    debug = False
+                elif any(word in line for word in words):
+                    self.assertTrue(debug, f'{source.name}:{number} outside #if DEBUG')
+        # The picture step launches the debug build only.
+        workflow = (ROOT / '.github/workflows/ios.yml').read_text(encoding='utf-8')
+        pictures_step = workflow.split('Pictures of the pages in a simulator', 1)[1].split('- uses:', 1)[0]
+        self.assertIn('-configuration Debug', pictures_step)
+        self.assertIn('-mnet-preview', pictures_step)
 
     def test_sharing_calls_stay_off_the_main_thread(self):
         store = read('SharingStore.swift')

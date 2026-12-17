@@ -359,7 +359,8 @@ final class Mesh: NSObject, ObservableObject {
     // MARK: Status
 
 #if DEBUG
-    // Pictures of the pages in a simulator, which cannot run a VPN. Not in a release build.
+    // Pictures of the pages in a simulator, which cannot run a VPN
+    // (Pictures.swift). Not in a release build.
     private var previewing = false
     private func preview(_ page: String) {
         previewing = true
@@ -368,13 +369,8 @@ final class Mesh: NSObject, ObservableObject {
         workspace = "Fintex"
         deviceLabel = "Bidur's iPhone"
         vpn = .connected
-        status = MeshStatus.parse("""
-        {"status":"up","ipv4":"100.64.0.5","workspace_name":"Fintex","self":{"owner_id":"a","owner_name":"Bidur","platform":"ios"},"peers":[
-        {"name":"pc","ipv4":"100.64.0.2","owner_id":"a","device_name":"Bidur's PC","platform":"windows","online":true,"device_id":"e2","your_access":"control","their_access":"see","always_for_me":"control"},
-        {"name":"sam","ipv4":"100.64.0.3","owner_id":"b","owner_name":"Sam","device_name":"Sam's phone","platform":"android","online":true,"device_id":"e3","your_access":"view","their_access":"none"},
-        {"name":"office","ipv4":"100.64.0.4","owner_id":"c","owner_name":"Maya","device_name":"Office laptop","platform":"windows","online":false,"last_seen_ms":0,"device_id":"e4","your_access":"control","their_access":"none"}],
-        "seen":[{"device_id":"e5","device_name":"Meeting room PC","owner_id":"c","owner_name":"Maya","platform":"windows","online":true,"last_seen_ms":0,"your_access":"see"}]}
-        """)
+        offline = page == "phone-offline"
+        status = MeshStatus.parse(Pictures.status)
     }
 #endif
 

@@ -429,6 +429,10 @@ struct OwnDevicePage: View {
     let device: TeamDevice
     @EnvironmentObject private var mesh: Mesh
 
+    init(device: TeamDevice) {
+        self.device = device
+    }
+
     var body: some View {
         List {
             if device.isIPhone {
@@ -559,6 +563,11 @@ struct RemoveSheet: View {
     @EnvironmentObject private var sharing: SharingStore
     @Environment(\.dismiss) private var dismiss
     @State private var failure: String? = nil
+
+    init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
 
     var body: some View {
         ScrollView {

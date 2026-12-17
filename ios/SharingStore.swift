@@ -26,6 +26,20 @@ final class SharingStore: ObservableObject {
     private let queue = DispatchQueue(label: "au.fintex.mnet.sharing", qos: .userInitiated)
     private var refreshed: ContinuousClock.Instant?
 
+#if DEBUG
+    // Pictures of the pages (Pictures.swift): sample data, and the engine is
+    // never asked anything.
+    private var picturing = false
+
+    init() {
+        guard Pictures.page != nil else { return }
+        picturing = true
+        let sample = Pictures.sharing
+        view = sample.view
+        problem = sample.problem
+    }
+#endif
+
     // Shows what is kept on this iPhone without asking Multies.
     func load() async {
         _ = await call { _ in }
@@ -34,6 +48,9 @@ final class SharingStore: ObservableObject {
     // At most once a minute unless asked for: the server allows a device
     // 60 requests a minute, and the extension uses them too.
     func refresh(force: Bool) async {
+#if DEBUG
+        if picturing { return }
+#endif
         if !force, let refreshed, refreshed.duration(to: .now) < .seconds(60) { return }
         guard !refreshing else { return }
         refreshing = true
@@ -92,6 +109,9 @@ final class SharingStore: ObservableObject {
 
     // Runs work, then reads the view, off the main thread. nil: it worked.
     private func call(_ work: @escaping @Sendable (MobileSharing) throws -> Void) async -> String? {
+#if DEBUG
+        if picturing { return nil }
+#endif
         let folder = Mesh.stateFolder, existing = sharing, queue = queue
         let (opened, text, failure): (MobileSharing?, String, String?) = await withCheckedContinuation { done in
             queue.async {

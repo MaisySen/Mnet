@@ -283,12 +283,14 @@ struct ViewerFlow {
             default: return retry()
             }
         case .comingBack:
-            switch failure {
-            case .notAllowed: return end(.unshared, [])
-            case .notSharing: return end(.stoppedSharing, [])
-            case .other where now - (droppedAt ?? now) < Self.comeBackSeconds: return retry()
-            default: return end(.sessionEnded, [])
+            // Only "The session ended." is final. Anything else may be the
+            // network, or a host that cannot reach its server for now: the
+            // same ticket is tried again, quietly, for as long as the other
+            // side keeps the session.
+            if failure == .ended || now - (droppedAt ?? now) >= Self.comeBackSeconds {
+                return end(.sessionEnded, [])
             }
+            return retry()
         default:
             return []
         }

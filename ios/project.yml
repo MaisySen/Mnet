@@ -29,6 +29,7 @@ targets:
       - path: SharingView.swift
       - path: SharingStore.swift
       - path: SharingPages.swift
+      - path: Pictures.swift
       - path: Style.swift
       - path: Invite.swift
       - path: TunnelManagerPolicy.swift

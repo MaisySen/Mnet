@@ -99,13 +99,23 @@ jobs:
           xcrun simctl bootstatus "$device" -b
           xcrun simctl install "$device" build/sim/Build/Products/Debug-iphonesimulator/Mnet.app
           mkdir -p build/pages
+          # Every page and state, with sample data that exists only in a debug
+          # build (ios/Pictures.swift). "-xxl": the largest accessibility text size.
+          picture() {
+            xcrun simctl launch --terminate-running-process "$device" au.fintex.mnet -mnet-preview "$1"
+            sleep 4
+            xcrun simctl io "$device" screenshot "build/pages/$1-$2.png"
+          }
           for look in light dark; do
             xcrun simctl ui "$device" appearance $look
-            for page in welcome explain home; do
-              xcrun simctl launch --terminate-running-process "$device" au.fintex.mnet -mnet-preview $page
-              sleep 6
-              xcrun simctl io "$device" screenshot "build/pages/$page-$look.png"
+            for page in welcome explain home home-notices phone phone-alone phone-offline phone-old share own-device \
+                        see view control remove asking viewing coming-back ended cover; do
+              picture "$page" "$look"
             done
+          done
+          xcrun simctl ui "$device" appearance light
+          for page in home-xxl phone-xxl; do
+            picture "$page" light
           done
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -13,7 +13,7 @@ struct RootView: View {
             } else if mesh.needsExplanation {
                 ExplainPage()
             } else {
-                HomePage()
+                home
             }
         }
         .foregroundStyle(Ink.label)
@@ -39,6 +39,15 @@ struct RootView: View {
             if !joined { sharing.forget() }
         }
     }
+
+#if DEBUG
+    // A picture of one page or state, in a simulator (Pictures.swift).
+    @ViewBuilder private var home: some View {
+        if let page = Pictures.page { PictureScreen(page: page) } else { HomePage() }
+    }
+#else
+    private var home: some View { HomePage() }
+#endif
 
     private func asking<T>(_ value: Binding<T?>) -> Binding<Bool> {
         Binding(get: { value.wrappedValue != nil }, set: { if !$0 { value.wrappedValue = nil } })
@@ -160,7 +169,7 @@ private struct ExplainPage: View {
     }
 }
 
-private struct HomePage: View {
+struct HomePage: View {
     @EnvironmentObject private var mesh: Mesh
     @EnvironmentObject private var sharing: SharingStore
     @State private var query = ""
@@ -242,7 +251,7 @@ private struct HomePage: View {
                     }
                     .accessibilityElement(children: .combine)
                 } header: {
-                    Text("Shared with me").textCase(nil)
+                    Text("Shared with me").textCase(nil).accessibilityAddTraits(.isHeader)
                 }
             }
         }
@@ -254,20 +263,26 @@ private struct HomePage: View {
         return groups.first(where: { !$0.mine && $0.id.hasPrefix("p-") })?.id
     }
 
-    private func header(_ group: TeamGroup, first: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if first { Text("Shared with me").font(.footnote) }
-            HStack(spacing: 8) {
-                if group.id.hasPrefix("p-") { Avatar(name: group.title, key: group.id, size: 22) }
-                Text(group.title)
-                if group.id.hasPrefix("p-") {
+    // "My devices" and "Shared with me" are the same kind of heading, in the
+    // list's own heading style. A person under "Shared with me" is one step
+    // smaller, with how many devices in the quiet colour.
+    @ViewBuilder private func header(_ group: TeamGroup, first: Bool) -> some View {
+        if group.id.hasPrefix("p-") {
+            VStack(alignment: .leading, spacing: 12) {
+                if first { Text("Shared with me").accessibilityAddTraits(.isHeader) }
+                HStack(spacing: 8) {
+                    Avatar(name: group.title, key: group.id, size: 22)
+                    Text(group.title).font(.subheadline.weight(.semibold)).foregroundStyle(Ink.label)
                     Spacer()
                     Text(group.devices.count == 1 ? "1 device" : "\(group.devices.count) devices")
+                        .font(.footnote).foregroundStyle(Ink.muted)
                 }
+                .accessibilityElement(children: .combine)
             }
+            .textCase(nil)
+        } else {
+            Text(group.title).textCase(nil).accessibilityAddTraits(.isHeader)
         }
-        .textCase(nil)
-        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder private var connection: some View {
@@ -329,13 +344,19 @@ private struct DeviceRow: View {
     }
 }
 
-private struct DeviceSheet: View {
+struct DeviceSheet: View {
     let device: TeamDevice
     let mine: Bool
     let view: () -> Void
     @EnvironmentObject private var mesh: Mesh
     @Environment(\.dismiss) private var dismiss
     @State private var copied = false
+
+    init(device: TeamDevice, mine: Bool, view: @escaping () -> Void) {
+        self.device = device
+        self.mine = mine
+        self.view = view
+    }
 
     private var now: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
     private var route: String {
