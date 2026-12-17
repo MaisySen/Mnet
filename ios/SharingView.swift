@@ -182,8 +182,8 @@ struct SharingView: Equatable {
 }
 
 enum SharingWords {
-    static let iPhoneTitle = "An iPhone can't be opened"
-    static let iPhoneText = "Apple doesn't let anyone open an iPhone's screen from another device. You can still use this iPhone to open your other devices."
+    static let iPhoneTitle = "An iPhone can't be viewed yet"
+    static let iPhoneText = "Mnet can't show an iPhone's screen yet. You can still use this iPhone to open your other devices."
     static let notAvailable = "Not available yet. Try again later."
     static let offlineShare = "You're offline. Nothing has been shared yet. Try again when you are connected."
     static let offlineRemove = "You're offline. Connect to remove it."

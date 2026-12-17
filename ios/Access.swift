@@ -85,7 +85,7 @@ struct ViewAdvice: Equatable {
 
 enum DeviceWords {
     static let offline = "You're offline. Mnet will reconnect by itself."
-    static let iPhoneClosed = "An iPhone's screen can't be opened from another device. Apple doesn't allow it."
+    static let iPhoneClosed = "Mnet can't show an iPhone's screen yet."
 
     // Whose it is: a person, or for my own devices "the PC".
     static func who(_ d: TeamDevice, mine: Bool) -> String { mine ? "the " + d.noun : d.person }
@@ -138,7 +138,7 @@ enum DeviceWords {
     // What the device can do when nobody is there, in plain words.
     static func unattended(_ d: TeamDevice) -> String {
         switch (d.platform ?? "").lowercased() {
-        case "ios": return "Apple doesn't let anyone open an iPhone's screen from another device. You can still use that iPhone to open your other devices."
+        case "ios": return "Mnet can't show an iPhone's screen yet. You can still use that iPhone to open your other devices."
         case "android": return "Android keeps screen sharing on for this. After a restart, it has to be started again on that phone. Some phones also stop it when they lock, and Mnet tells you."
         default: return "Works when the \(d.noun) is locked. It has to be awake."
         }

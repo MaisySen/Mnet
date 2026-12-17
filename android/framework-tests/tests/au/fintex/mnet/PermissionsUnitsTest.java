@@ -196,7 +196,7 @@ public class PermissionsUnitsTest {
   assertEquals("This phone has no screen lock, so someone there has to tap Allow.",TeamList.hint(pc,true,false));
   assertEquals("Someone at the PC has to tap Allow. To skip that, turn on Always allow there.",TeamList.hint(ownAsk,true,true));
   assertEquals("Nobody can open this device right now. Change that on the device.",TeamList.hint(ownNone,true,true));
-  assertEquals("An iPhone's screen can't be opened from another device. Apple doesn't allow it.",TeamList.hint(iphone,true,true));
+  assertEquals("Mnet can't show an iPhone's screen yet.",TeamList.hint(iphone,true,true));
   assertTrue("confirm first only when it opens without asking and the phone can confirm",TeamList.confirmFirst(pc,true));
   assertFalse(TeamList.confirmFirst(pc,false));assertFalse(TeamList.confirmFirst(ownAsk,true));
  }

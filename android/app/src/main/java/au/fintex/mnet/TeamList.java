@@ -172,7 +172,7 @@ final class TeamList {
     static String hint(Device d, boolean own, boolean canConfirm) {
         String noun = noun(d.platform);
         String who = own ? "the " + noun : d.ownerName.isEmpty() ? "its owner" : d.ownerName;
-        if ("ios".equalsIgnoreCase(d.platform) && own) return "An iPhone's screen can't be opened from another device. Apple doesn't allow it.";
+        if ("ios".equalsIgnoreCase(d.platform) && own) return "Mnet can't show an iPhone's screen yet.";
         if (!d.workspace()) return "";
         if (!d.mayView()) return own ? "Nobody can open this device right now. Change that on the device." : "You can see this " + noun + " is there. To view it, ask " + who + ".";
         if (d.opensWithoutAsking()) return canConfirm ? "Opens without asking. You only confirm it's you." : "This phone has no screen lock, so someone there has to tap Allow.";

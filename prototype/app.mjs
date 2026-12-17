@@ -442,7 +442,7 @@ function noticeCards(w, id) {
 
 // What this kind of device can do when nobody is there, in plain words.
 function unattendedText(d) {
-  if (!canBeUsed(d)) return "Apple doesn't let anyone open an iPhone's screen from another device. You can still use this iPhone to open your other devices.";
+  if (!canBeUsed(d)) return "Mnet can't show an iPhone's screen yet. You can still use this iPhone to open your other devices.";
   if (needsSharingOn(d)) return 'Android keeps screen sharing on for this. After a restart, start it again here. Some phones also stop it when they lock, and Mnet tells you.';
   return `Works when the ${nounOf(d)} is locked. It has to be awake.`;
 }
@@ -467,7 +467,7 @@ function devicePage(w, id) {
   const list = grantsOf(w, d.id);
   const more = (canBeUsed(d) ? row({ icon: 'clock', title: 'History', sub: 'Who used it, and when', action: 'HISTORY', focus: 'history' }) : '') + row({ icon: 'info', title: COPY.sheet.details, action: 'DETAILS', focus: 'details' });
   const head = `<div class="screen" data-key="device-${d.id}">${appBar(id, d.name)}<div class="content">`;
-  if (!canBeUsed(d)) return `${head}${alertCard('no-iphone', { icon: 'phone', title: "An iPhone can't be opened", text: unattendedText(d) })}<div class="card gap">${more}</div></div></div>`;
+  if (!canBeUsed(d)) return `${head}${alertCard('no-iphone', { icon: 'phone', title: "An iPhone can't be viewed yet", text: unattendedText(d) })}<div class="card gap">${more}</div></div></div>`;
   const item = g => {
     const inner = `${toMark(w, g.to)}<span class="row-text"><span class="row-title">${esc(toName(w, g.to, d.ws))}</span><span class="row-sub wrap">${esc(grantSub(w, g, d))}</span></span>`;
     return self ? `<button type="button" class="row" data-key="gr-${g.to}" data-action="GRANT_OPEN"${argAttr({ to: g.to })} data-focus-id="gr-${g.to}">${inner}${ico('chevronRight', 'chev')}</button>` : `<div class="row" data-key="gr-${g.to}">${inner}</div>`;
@@ -569,7 +569,7 @@ function deviceSheet(w, id, sh) {
   const a = access(w, id, d.id);
   let view = '', hint = '';
   if (d.asleep) hint = `It has to be awake. Someone there can wake it, or turn on Keep awake in Mnet on the ${noun}.`;
-  else if (own && !canBeUsed(d)) hint = "An iPhone's screen can't be opened from another device. Apple doesn't allow it.";
+  else if (own && !canBeUsed(d)) hint = "Mnet can't show an iPhone's screen yet.";
   else if (!self && on) {
     const may = rank(a.level) >= rank('view');
     view = btn(COPY.sheet.view, 'VIEW', { icon: 'eye', disabled: !canView(w, id, d.id) });

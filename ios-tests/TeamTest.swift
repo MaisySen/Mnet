@@ -121,7 +121,7 @@ struct TeamTest {
         check(DeviceWords.advice(sam, mine: false, connected: true).hint == "Opens without asking. You only confirm it's you.", "a person's Always allow")
         check(DeviceWords.advice(tablet, mine: true, connected: true) == ViewAdvice(showButton: true, canView: false, hint: "Nobody can open this device right now. Change that on the device."), "my device, see only")
         check(DeviceWords.advice(meeting, mine: false, connected: true) == ViewAdvice(showButton: true, canView: false, hint: "You can see this PC is there. To view it, ask Maya."), "see only")
-        check(DeviceWords.advice(iphone, mine: false, connected: true) == ViewAdvice(showButton: false, canView: false, hint: "An iPhone's screen can't be opened from another device. Apple doesn't allow it."), "an iPhone")
+        check(DeviceWords.advice(iphone, mine: false, connected: true) == ViewAdvice(showButton: false, canView: false, hint: "Mnet can't show an iPhone's screen yet."), "an iPhone")
         check(DeviceWords.advice(away, mine: false, connected: true) == ViewAdvice(showButton: false, canView: false, hint: nil), "offline device: no button")
         check(DeviceWords.advice(sam, mine: false, connected: false) == ViewAdvice(showButton: true, canView: false, hint: "You're offline. Mnet will reconnect by itself."), "this iPhone offline")
         var mineAsk = pc
