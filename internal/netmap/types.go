@@ -66,6 +66,19 @@ type Node struct {
 	OwnerName    string `json:"owner_name,omitempty"`
 	DeviceName   string `json:"device_name,omitempty"`
 	Platform     string `json:"platform,omitempty"`
+	// Device permissions, workspace networks only. Sharing is what this
+	// device shares; it is sent to the device itself and to nobody else. The
+	// rest are filled in for the device a map is for: DeviceID is the
+	// enrollment, YourAccess what the receiver may do with this device,
+	// TheirAccess what this device may do with the receiver, and AlwaysForMe
+	// what the receiver may do with it without anyone being asked.
+	Sharing     *Sharing `json:"sharing,omitempty"`
+	DeviceID    string   `json:"device_id,omitempty"`
+	YourAccess  string   `json:"your_access,omitempty"`
+	TheirAccess string   `json:"their_access,omitempty"`
+	AlwaysForMe string   `json:"always_for_me,omitempty"`
+	// Caps is set only in the stored registry (see CapsHeader).
+	Caps string `json:"caps,omitempty"`
 }
 
 // KeyExpired reports whether the node's key has passed its expiry.
@@ -103,6 +116,11 @@ type Map struct {
 	// ValidForSeconds: how long a workspace device may use this map without
 	// a newer one before it drops its peers (contract Addendum 3, item 8).
 	ValidForSeconds int `json:"valid_for_s,omitempty"`
+	// Access is 1 in every workspace map from a server that knows device
+	// permissions. A missing access field then means none.
+	Access int `json:"access,omitempty"`
+	// Seen lists devices this one may know about but not open.
+	Seen []SeenDevice `json:"seen,omitempty"`
 }
 
 // JoinRequest is what a client sends to join a network.

@@ -66,6 +66,8 @@ type Server struct {
 	multies        *multiesBridge // nil: enrollment through Multies is off
 	multiesLim     *ipLimiters    // enrollment begin and finish, per address
 	serviceAuthLim *ipLimiters    // failed Multies service authentication, per address
+	sharingLim     *ipLimiters    // per device: requests about what it shares, each a call to Multies
+	capsLim        *ipLimiters    // per device: changes of its caps, each waking its whole workspace
 
 	// The state kept by Multies (nil store.remote: the state file).
 	auditStdout     bool // also write each audit event as one JSON line to standard output
@@ -165,6 +167,8 @@ func NewServerWithOptions(store *Store, hub *relay.Hub, publicBase, adminPasswor
 
 		multiesLim:     newIPLimiters(60, 20),
 		serviceAuthLim: newIPLimiters(10, 5),
+		sharingLim:     newIPLimiters(sharingPerMinute, sharingBurst),
+		capsLim:        newIPLimiters(6, 6),
 	}
 	if opts.MultiesURL != "" && opts.MultiesSecret != "" {
 		client, err := multies.NewClient(opts.MultiesURL, opts.MultiesSecret)
@@ -212,6 +216,8 @@ func NewServerWithOptions(store *Store, hub *relay.Hub, publicBase, adminPasswor
 	}
 	// Keyed by device, not address: only devices in the store have a bucket.
 	s.endpointLim.maxBuckets = math.MaxInt
+	s.sharingLim.maxBuckets = math.MaxInt
+	s.capsLim.maxBuckets = math.MaxInt
 	return s, generated, nil
 }
 
@@ -245,6 +251,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/multies/enroll", s.multiesLim.limit(s.handleMultiesEnroll))
 	mux.HandleFunc("/api/multies/presence", s.handleMultiesPresence)
 	mux.HandleFunc("/api/multies/revoked", s.handleMultiesRevoked)
+	mux.HandleFunc("/api/multies/sharing", s.handleMultiesSharing)
+	mux.HandleFunc("/api/sharing", s.handleSharing)
 	mux.HandleFunc("/admin/api/login", s.loginLim.limit(s.handleAdminLogin))
 	mux.HandleFunc("/admin/api/logout", s.adminOnly(s.handleAdminLogout))
 	mux.HandleFunc("/admin/api/state", s.adminOnly(s.handleAdminState))
@@ -365,6 +373,9 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if node, err := s.store.AuthorizeNode(resp.NodeID, resp.NodeToken); err == nil {
+		s.noteCaps(node, r)
+	}
 	s.audit(r, "join", req.Name, req.Network, true)
 	s.metrics.bump(&s.metrics.JoinsOK)
 	if !resp.Approved {
@@ -404,6 +415,7 @@ func (s *Server) handleMap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.store.Touch(node.ID)
+	s.noteCaps(node, r)
 	var since int64
 	if v := r.URL.Query().Get("since"); v != "" {
 		fmt_Sscanf(v, &since)
@@ -442,6 +454,12 @@ func (s *Server) handleMap(w http.ResponseWriter, r *http.Request) {
 		// later request would say, so the device learns it now.
 		writeErr(w, http.StatusUnauthorized, "unknown node or token")
 		return
+	}
+	if len(m.Seen) > 0 && s.hub != nil {
+		online := s.hub.OnlineNodes()
+		for i := range m.Seen {
+			m.Seen[i].Online = online[m.Seen[i].NodeID]
+		}
 	}
 	m.RelayURL = s.relayURL + "?node_id=" + node.ID + "&token=" + r.URL.Query().Get("token")
 	if tok := r.Header.Get("X-Node-Token"); tok != "" {

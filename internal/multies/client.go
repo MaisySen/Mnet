@@ -27,8 +27,13 @@ const (
 	MinSecretLength = 16
 	maxSecretLength = 1024
 	maxEnrollBody   = 16 << 10
-	maxCheckBody    = 256 << 10
-	maxRequestBody  = 64 << 10
+	// A check answer carries each device's sharing: up to 50 grants and 8 KB
+	// of Always allow entries for each of MaxCheckBatch enrollments. An answer
+	// refused for its size would count as no answer, and enough of those
+	// pause every device.
+	maxCheckBody   = 8 << 20
+	maxDeviceBody  = 1 << 20
+	maxRequestBody = 64 << 10
 )
 
 // Client calls one configured Multies origin. Build it with NewClient.
@@ -145,18 +150,30 @@ func (e *Unreachable) Is(target error) bool { return target == ErrUnavailable }
 // 5xx, redirects and broken answers are Unreachable: they say nothing about
 // the device. Other 4xx are Refused.
 func (c *Client) call(ctx context.Context, op, path string, body, out any, limit int64) error {
+	data, err := c.fetch(ctx, op, path, body, limit)
+	if err != nil {
+		return err
+	}
+	if DecodeAnswer(data, out) != nil {
+		return &Unreachable{Op: op, Reason: "answer not in the agreed shape"}
+	}
+	return nil
+}
+
+// fetch is call without the decoding: the body of a 2xx answer.
+func (c *Client) fetch(ctx context.Context, op, path string, body any, limit int64) ([]byte, error) {
 	if c == nil || c.http == nil || ctx == nil {
-		return &Unreachable{Op: op, Reason: "not configured"}
+		return nil, &Unreachable{Op: op, Reason: "not configured"}
 	}
 	raw, err := json.Marshal(body)
 	if err != nil || len(raw) > maxRequestBody {
-		return &Unreachable{Op: op, Reason: "request too large"}
+		return nil, &Unreachable{Op: op, Reason: "request too large"}
 	}
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+path, bytes.NewReader(raw))
 	if err != nil {
-		return &Unreachable{Op: op, Reason: "request could not be built"}
+		return nil, &Unreachable{Op: op, Reason: "request could not be built"}
 	}
 	req.Header.Set("Authorization", "Bearer "+c.secret)
 	req.Header.Set("Content-Type", "application/json")
@@ -169,26 +186,23 @@ func (c *Client) call(ctx context.Context, op, path string, body, out any, limit
 		if errors.Is(err, context.DeadlineExceeded) {
 			reason = "timed out"
 		}
-		return &Unreachable{Op: op, Reason: reason}
+		return nil, &Unreachable{Op: op, Reason: reason}
 	}
 	defer res.Body.Close()
 	switch {
 	case res.StatusCode >= 200 && res.StatusCode < 300:
 	case res.StatusCode == http.StatusUnauthorized, res.StatusCode == http.StatusNotFound, res.StatusCode == http.StatusRequestTimeout, res.StatusCode == http.StatusTooManyRequests, res.StatusCode >= 500, res.StatusCode < 400:
 		io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
-		return &Unreachable{Op: op, Status: res.StatusCode}
+		return nil, &Unreachable{Op: op, Status: res.StatusCode}
 	default:
 		body, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
-		return &Refused{Op: op, Status: res.StatusCode, Code: refusalCode(body)}
+		return nil, &Refused{Op: op, Status: res.StatusCode, Code: refusalCode(body)}
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil || int64(len(data)) > limit {
-		return &Unreachable{Op: op, Reason: "answer unreadable or too large"}
+		return nil, &Unreachable{Op: op, Reason: "answer unreadable or too large"}
 	}
-	if DecodeAnswer(data, out) != nil {
-		return &Unreachable{Op: op, Reason: "answer not in the agreed shape"}
-	}
-	return nil
+	return data, nil
 }
 
 // Enroll implements Enroller: service/exchange for a handoff, service/redeem
@@ -217,16 +231,20 @@ type CheckResult struct {
 	UserName    string `json:"userName"`
 	WorkspaceID string `json:"workspaceId"`
 	Role        string `json:"role"`
+	// Sharing is what the device shares, or nil when Multies sent none or
+	// one that is not well formed. That never makes the answer unusable.
+	Sharing *Sharing `json:"-"`
 }
 
 type checkAnswer struct {
 	Results []struct {
-		ID          string `json:"id" mnet:"required"`
-		Allowed     *bool  `json:"allowed" mnet:"required"`
-		UserID      string `json:"userId"`
-		UserName    string `json:"userName"`
-		WorkspaceID string `json:"workspaceId"`
-		Role        string `json:"role"`
+		ID          string          `json:"id" mnet:"required"`
+		Allowed     *bool           `json:"allowed" mnet:"required"`
+		UserID      string          `json:"userId"`
+		UserName    string          `json:"userName"`
+		WorkspaceID string          `json:"workspaceId"`
+		Role        string          `json:"role"`
+		Sharing     json.RawMessage `json:"sharing"`
 	} `json:"results" mnet:"required"`
 }
 
@@ -254,7 +272,11 @@ func (c *Client) Check(ctx context.Context, ids []string) (map[string]CheckResul
 		if _, twice := out[r.ID]; twice {
 			return nil, &Unreachable{Op: "check", Reason: "answer not in the agreed shape"}
 		}
-		out[r.ID] = CheckResult{ID: r.ID, Allowed: *r.Allowed, UserID: r.UserID, UserName: CleanLabel(r.UserName, maxLabel), WorkspaceID: r.WorkspaceID, Role: r.Role}
+		result := CheckResult{ID: r.ID, Allowed: *r.Allowed, UserID: r.UserID, UserName: CleanLabel(r.UserName, maxLabel), WorkspaceID: r.WorkspaceID, Role: r.Role}
+		if *r.Allowed && len(r.Sharing) > 0 {
+			result.Sharing, _ = ParseSharing(r.Sharing)
+		}
+		out[r.ID] = result
 	}
 	if len(out) != len(asked) {
 		return nil, &Unreachable{Op: "check", Reason: "answer left enrollments out"}

@@ -110,6 +110,20 @@ type Store struct {
 	// again, so it would otherwise keep 8 routes until it restarts.
 	pendingRoutes map[string][]string
 
+	// caps holds what each workspace device says it can do with (see
+	// netmap.CapsHeader), by device ID. It is kept like a last-seen time:
+	// stored with the next save, never worth one of its own.
+	caps map[string]string
+	// always holds each workspace device's copy of its Always allow list, as
+	// Multies last sent it. For display only, never stored.
+	always map[string]alwaysCopy
+	// pairs caches who is paired, per network and map version (pairing.go).
+	pairs map[string]*pairSet
+	// sharingSeq counts changes of what devices share; sharingSaved is its
+	// value when they were last stored. A change counts at once, stored or
+	// not; every check round tries to store what is not.
+	sharingSeq, sharingSaved uint64
+
 	// remote is set for -state-store multies, nil for the state file.
 	remote *remoteState
 	// volatileSeq counts changes to last-seen times and endpoints;
@@ -148,6 +162,7 @@ func Open(path string) (*Store, error) {
 	}
 	s.relay.adopt(s.data.RelayUse)
 	s.data.RelayUse = nil
+	s.takeCapsLocked()
 	return s, nil
 }
 
@@ -558,7 +573,11 @@ func (s *Store) Join(req netmap.JoinRequest, from ...changeOrigin) (*netmap.Join
 	if err := s.commitWithLocked(func() {
 		restoreApprovals()
 		if existed {
+			// What the device shares may have changed while the save was
+			// under way, and that does not depend on this save.
+			sharing, deviceName := node.Sharing, node.DeviceName
 			*node = previousNode
+			node.Sharing, node.DeviceName = sharing, deviceName
 		} else {
 			delete(s.data.Nodes, node.ID)
 			delete(s.data.NodeTokens, node.ID)
@@ -973,6 +992,7 @@ func (s *Store) sharedNodeLocked(n *netmap.Node) netmap.Node {
 	c.Routes = append([]string(nil), s.data.ApprovedRoutes[n.ID]...)
 	c.ExitNode = false
 	c.EnrollmentID = ""
+	c.Sharing = nil // a device's own business: nobody else is told
 	if n.KeyExpiry != nil {
 		expiry := *n.KeyExpiry
 		c.KeyExpiry = &expiry
@@ -1030,9 +1050,15 @@ func (s *Store) Map(nodeID string) (*netmap.Map, error) {
 	// as a peer or to decide a rule carries approved routes only.
 	viewer := s.sharedNodeLocked(self)
 	peers := make([]netmap.Node, 0, len(s.data.Nodes))
-	for _, n := range s.data.Nodes {
-		if n.NetworkID == self.NetworkID && n.ID != self.ID && n.Approved && !n.KeyExpired() && !s.heldLocked(n) {
-			peers = append(peers, s.sharedNodeLocked(n))
+	if network.WorkspaceID != "" {
+		m.Access = 1
+		m.Self.DeviceID = self.EnrollmentID
+		peers, m.Seen = s.workspacePeersLocked(self, peers, time.Now())
+	} else {
+		for _, n := range s.data.Nodes {
+			if n.NetworkID == self.NetworkID && n.ID != self.ID && n.Approved && !n.KeyExpired() && !s.heldLocked(n) {
+				peers = append(peers, s.sharedNodeLocked(n))
+			}
 		}
 	}
 	s.mu.Unlock()
@@ -1239,6 +1265,7 @@ func (s *Store) removeNode(nodeID string, budgeted bool) (netmap.Node, error) {
 		return netmap.Node{}, err
 	}
 	delete(s.pendingRoutes, nodeID)
+	s.forgetSharingLocked(nodeID)
 	if n.EnrollmentID != "" {
 		// The removal is stored: a departure or denial has done its work.
 		delete(s.departed, n.EnrollmentID)
@@ -1334,6 +1361,7 @@ func (s *Store) Snapshot() *Snapshot {
 			continue // the operator or the device removed it; only the save waits
 		}
 		c := cloneNode(n)
+		c.Sharing = nil // not the operator's to read
 		snap.Nodes = append(snap.Nodes, &c)
 	}
 	for id, routes := range s.data.ApprovedRoutes {
@@ -1379,6 +1407,9 @@ func (s *Store) RelayAllowed(sourceID, dstKey string) bool {
 	}
 	network := s.data.Networks[source.NetworkID]
 	if network == nil {
+		return false
+	}
+	if network.WorkspaceID != "" && !s.pairLocked(source, dst).paired {
 		return false
 	}
 	if network.ACL == nil || len(network.ACL.Rules) == 0 {

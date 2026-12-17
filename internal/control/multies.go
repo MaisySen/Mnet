@@ -66,6 +66,7 @@ type multiesService interface {
 	multies.Enroller
 	Check(ctx context.Context, ids []string) (map[string]multies.CheckResult, error)
 	Left(ctx context.Context, ids []string) (int, error)
+	Device(ctx context.Context, body any) (*netmap.DeviceView, error)
 }
 
 type enrollAttempt struct {
@@ -90,6 +91,8 @@ type multiesBridge struct {
 
 	calls     *rate.Limiter // exchange and redeem calls to Multies, all callers
 	addrCalls *ipLimiters   // the same calls per client address, checked first
+
+	deviceCalls *rate.Limiter // service/device calls, all devices together
 
 	checking sync.Mutex // one check round at a time
 	kick     chan struct{}
@@ -116,6 +119,7 @@ func newMultiesBridge(url, secret string, service multiesService, now func() tim
 		leftPending: map[string]bool{},
 		calls:       rate.NewLimiter(rate.Every(time.Minute/multiesCallsPerMinute), multiesCallBurst),
 		addrCalls:   newIPLimiters(multiesCallsPerAddress, multiesCallsPerAddress),
+		deviceCalls: rate.NewLimiter(rate.Every(time.Minute/deviceCallsPerMinute), deviceCallBurst),
 	}
 }
 
@@ -611,6 +615,7 @@ func (s *Server) multiesRecheck(ctx context.Context) {
 	}
 	reached := true
 	var deny, allowedIDs []string
+	sharing := map[string]*multies.Sharing{}
 	var renew []MultiesTarget
 	for start := 0; start < len(ids); start += multies.MaxCheckBatch {
 		batch := ids[start:min(start+multies.MaxCheckBatch, len(ids))]
@@ -649,6 +654,9 @@ func (s *Server) multiesRecheck(ctx context.Context) {
 		renew = append(renew, allowed...)
 		for _, t := range allowed {
 			allowedIDs = append(allowedIDs, t.EnrollmentID)
+			if sh := results[t.EnrollmentID].Sharing; sh != nil {
+				sharing[t.EnrollmentID] = sh
+			}
 		}
 	}
 	if len(allowedIDs) > 0 {
@@ -676,6 +684,13 @@ func (s *Server) multiesRecheck(ctx context.Context) {
 		log.Printf("multies check: the removal of devices that left is not saved; tried again next round: %v", err)
 	} else if len(removed) > 0 {
 		log.Printf("multies check: stored the removal of %d devices that left", len(removed))
+	}
+	// Before anybody is confirmed below, so that a restored device never
+	// meets a peer its owner has stopped sharing with. Also stores what an
+	// earlier round or a notice from Multies could not.
+	s.store.ApplySharing(sharing)
+	if err := s.store.SaveSharing(); err != nil {
+		log.Printf("multies check: what devices share is in force but not saved; tried again next round: %v", err)
 	}
 	s.retryLeft(ctx)
 	if len(renew) > 0 && ctx.Err() == nil {

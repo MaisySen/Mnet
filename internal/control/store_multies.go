@@ -215,6 +215,11 @@ func (s *Store) EnrollMulties(e MultiesEnrollment) (*MultiesEnrolled, error) {
 	delete(s.data.PendingSince, node.ID)
 	node.Approved = true
 	node.LastSeen = now
+	// A new enrollment shares nothing until Multies says what. Its revision
+	// starts again, so the old one's must not stay to outrank it.
+	node.Sharing = nil
+	s.forgetSharingLocked(node.ID)
+	delete(s.pairs, network.ID)
 	node.EnrollmentID = e.EnrollmentID
 	node.OwnerID = e.OwnerID
 	node.OwnerName = e.OwnerName
@@ -314,6 +319,7 @@ func (s *Store) removeNodesLocked(match func(*netmap.Node) bool) ([]RemovedNode,
 	s.relayIndex = nil
 	removed := make([]RemovedNode, 0, len(gone))
 	for _, k := range gone {
+		s.forgetSharingLocked(k.node.ID)
 		// The removal is stored: the denial or departure has done its work.
 		delete(s.denied, k.node.EnrollmentID)
 		delete(s.departed, k.node.EnrollmentID)

@@ -51,6 +51,46 @@ type fakeMultiesService struct {
 	next        int
 
 	state *fakeStateStore // GET and PUT /api/mnet/service/state
+
+	sharing map[string]json.RawMessage // enrollment ID -> sharing in a check; absent: see sharingOfLocked
+	noShare bool                       // answer checks the way Multies did before permissions
+	device  []map[string]any           // bodies of service/device, oldest first
+	view    string                     // the device view it answers
+}
+
+const ownGrant = `{"kind":"mine","id":"","level":"control"}`
+
+// sharingJSON is a device's sharing as Multies writes it.
+func sharingJSON(rev int, name, grants string) string {
+	return fmt.Sprintf(`{"rev":%d,"deviceName":%q,"grants":[%s],"alwaysAllowed":true,"alwaysStop":0,"always":[],"paused":false}`, rev, name, grants)
+}
+
+// sharingOfLocked is what Multies says id shares: what a test set, else what a new
+// device shares, which is everything with its owner's other devices.
+func (f *fakeMultiesService) sharingOfLocked(id string) json.RawMessage {
+	if set, ok := f.sharing[id]; ok {
+		return set
+	}
+	return json.RawMessage(sharingJSON(1, f.enrollments[id].DeviceName, ownGrant))
+}
+
+func (f *fakeMultiesService) share(id, sharing string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.sharing == nil {
+		f.sharing = map[string]json.RawMessage{}
+	}
+	f.sharing[id] = json.RawMessage(sharing)
+}
+
+func (f *fakeMultiesService) lastDevice(t *testing.T) map[string]any {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.device) == 0 {
+		t.Fatal("no service/device call")
+	}
+	return f.device[len(f.device)-1]
 }
 
 func newFakeMulties(t *testing.T) *fakeMultiesService {
@@ -158,12 +198,13 @@ func (f *fakeMultiesService) serve(w http.ResponseWriter, r *http.Request) {
 		answer(e)
 	case "check":
 		type result struct {
-			ID          string  `json:"id"`
-			Allowed     bool    `json:"allowed"`
-			UserID      *string `json:"userId"`
-			UserName    *string `json:"userName"`
-			WorkspaceID *string `json:"workspaceId"`
-			Role        *string `json:"role"`
+			ID          string          `json:"id"`
+			Allowed     bool            `json:"allowed"`
+			UserID      *string         `json:"userId"`
+			UserName    *string         `json:"userName"`
+			WorkspaceID *string         `json:"workspaceId"`
+			Role        *string         `json:"role"`
+			Sharing     json.RawMessage `json:"sharing,omitempty"`
 		}
 		out := struct {
 			Results []result `json:"results"`
@@ -180,7 +221,11 @@ func (f *fakeMultiesService) serve(w http.ResponseWriter, r *http.Request) {
 			if swap := f.ownerSwap[id]; swap != "" {
 				user = swap
 			}
-			out.Results = append(out.Results, result{ID: id, Allowed: true, UserID: &user, UserName: &e.UserName, WorkspaceID: &e.WorkspaceID, Role: &e.Role})
+			r := result{ID: id, Allowed: true, UserID: &user, UserName: &e.UserName, WorkspaceID: &e.WorkspaceID, Role: &e.Role}
+			if !f.noShare {
+				r.Sharing = f.sharingOfLocked(id)
+			}
+			out.Results = append(out.Results, r)
 		}
 		answer(out)
 	case "left":
@@ -193,6 +238,10 @@ func (f *fakeMultiesService) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		f.left = append(f.left, ids)
 		answer(map[string]int{"removed": len(ids)})
+	case "device":
+		f.device = append(f.device, body)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, f.view)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -363,11 +412,45 @@ func (d fixtureDevice) enrollVia(t *testing.T, s *Server, fake *fakeMultiesServi
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
+	settle(t, s, fake, out.NodeID)
 	return out
 }
 
+func enrollmentOf(s *Server, nodeID string) string {
+	s.store.mu.Lock()
+	defer s.store.mu.Unlock()
+	if n := s.store.data.Nodes[nodeID]; n != nil {
+		return n.EnrollmentID
+	}
+	return ""
+}
+
+// settle is what happens in the moments after an enrollment: a check says
+// what the device shares, and the device asks for its map.
+func settle(t *testing.T, s *Server, fake *fakeMultiesService, nodeID string) {
+	t.Helper()
+	id := enrollmentOf(s, nodeID)
+	fake.mu.Lock()
+	raw := fake.sharingOfLocked(id)
+	fake.mu.Unlock()
+	s.store.ApplySharing(map[string]*multies.Sharing{id: mustSharing(t, string(raw))})
+	if err := s.store.SaveSharing(); err != nil {
+		t.Logf("sharing not saved: %v", err)
+	}
+	s.store.SetCaps(nodeID, netmap.CapAccess1, nil)
+}
+
+func mustSharing(t *testing.T, raw string) *multies.Sharing {
+	t.Helper()
+	sh, ok := multies.ParseSharing([]byte(raw))
+	if !ok {
+		t.Fatalf("not a sharing: %s", raw)
+	}
+	return sh
+}
+
 func nodeHeadersFor(j netmap.JoinResponse) map[string]string {
-	return map[string]string{"X-Node-ID": j.NodeID, "X-Node-Token": j.NodeToken}
+	return map[string]string{"X-Node-ID": j.NodeID, "X-Node-Token": j.NodeToken, netmap.CapsHeader: netmap.CapAccess1}
 }
 
 func mapFor(t *testing.T, s *Server, j netmap.JoinResponse) (int, *netmap.Map) {

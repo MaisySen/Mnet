@@ -153,6 +153,8 @@ func DecodeAnswer(raw []byte, out any) error {
 	return nil
 }
 
+var rawMessageType = reflect.TypeOf(json.RawMessage(nil))
+
 // maxAnswerDepth bounds nesting in an answer, skipped values included.
 const maxAnswerDepth = 16
 
@@ -161,6 +163,16 @@ const maxAnswerDepth = 16
 func answerValue(d *json.Decoder, t reflect.Type, depth int, w *bytes.Buffer) bool {
 	if depth > maxAnswerDepth {
 		return false
+	}
+	if t == rawMessageType {
+		// Kept as it is, for a reader of its own: a value there that is not
+		// what was agreed must not make the rest of the answer unusable.
+		var raw json.RawMessage
+		if d.Decode(&raw) != nil {
+			return false
+		}
+		w.Write(raw)
+		return true
 	}
 	nullable := false
 	for t.Kind() == reflect.Pointer {
