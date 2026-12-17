@@ -30,6 +30,13 @@ type Hello struct {
 	// or passcode in the last 60 seconds. It is the app's word, not a proof,
 	// and only ever an added condition.
 	UserVerified bool `json:"user_verified,omitempty"`
+	// ResumeV1: the viewer can come back to this session with a ticket.
+	ResumeV1 bool `json:"resume_v1,omitempty"`
+	// Resume is the ticket of a viewer that comes back. It opens nothing by
+	// itself and must never be logged. Such a hello also sets
+	// RequireAttendedView, so that a host that does not know this field
+	// refuses it without asking anyone.
+	Resume string `json:"resume,omitempty"`
 }
 
 // HelloReply is the host's answer.
@@ -39,7 +46,12 @@ type HelloReply struct {
 	NodeName     string `json:"nodeName"`
 	Accepted     bool   `json:"accepted"`
 	Reason       string `json:"reason,omitempty"`
+	// Ticket lets this viewer come back to the session. Never log it.
+	Ticket string `json:"ticket,omitempty"`
 }
+
+// ReasonSessionEnded refuses a viewer that wants to come back.
+const ReasonSessionEnded = "session ended"
 
 // Mux multiplexes typed streams over one net.Conn.
 // Frames are written with priority draining; reads dispatch to
@@ -140,6 +152,20 @@ func DialAttendedView(conn net.Conn, nodeName string, verify func(HelloReply, ne
 func DialAttendedControl(conn net.Conn, nodeName string, verify func(HelloReply, net.Addr) error) (*Mux, error) {
 	return dialCapabilities(conn, nodeName, verify, Hello{ControlV1: true, RequireAttendedView: true})
 }
+
+// DialHello is DialWithControl with a hello of the caller's. Version, name and
+// what is wanted are filled in. ticket is the host's, or "".
+func DialHello(conn net.Conn, nodeName string, verify func(HelloReply, net.Addr) error, h Hello) (m *Mux, ticket string, err error) {
+	h.RequireAttendedView = h.RequireAttendedView || h.Resume != ""
+	m, err = dialCapabilities(conn, nodeName, func(rep HelloReply, from net.Addr) error {
+		ticket = rep.Ticket
+		if verify == nil {
+			return nil
+		}
+		return verify(rep, from)
+	}, h)
+	return m, ticket, err
+}
 func dialCapabilities(conn net.Conn, nodeName string, verify func(HelloReply, net.Addr) error, h Hello) (*Mux, error) {
 	success := false
 	defer func() {
@@ -239,6 +265,29 @@ func AcceptAttended(conn net.Conn, nodeName string, accept func(Hello, net.Addr)
 	return acceptCapabilities(conn, nodeName, accept, true)
 }
 func acceptCapabilities(conn net.Conn, nodeName string, accept func(Hello, net.Addr) (bool, string), attended bool) (*Mux, error) {
+	return AcceptHello(conn, nodeName, func(h Hello, from net.Addr) Answer {
+		// This host gave no ticket and knows no session to come back to.
+		if h.Resume != "" {
+			return Answer{Reason: ReasonSessionEnded}
+		}
+		if h.RequireAttendedView && !attended {
+			return Answer{Reason: "attended viewing requires a local approval host"}
+		}
+		ok, reason := accept(h, from)
+		return Answer{OK: ok, Reason: reason, Attended: attended}
+	})
+}
+
+// Answer is a host's answer to a hello.
+type Answer struct {
+	OK       bool
+	Reason   string
+	Attended bool
+	Ticket   string // given to the viewer when OK
+}
+
+// AcceptHello is Accept for a host that answers every kind of hello itself.
+func AcceptHello(conn net.Conn, nodeName string, accept func(Hello, net.Addr) Answer) (*Mux, error) {
 	m := newMux(conn, StreamFile+1) // host dynamic ids: 5, 7, 9, ...
 	f, err := m.readOne()
 	if err != nil {
@@ -258,11 +307,12 @@ func acceptCapabilities(conn net.Conn, nodeName string, accept func(Hello, net.A
 		conn.Close()
 		return nil, fmt.Errorf("session: protocol version %d, want %d", h.Version, protoVersion)
 	}
-	ok, reason := false, "attended viewing requires a local approval host"
-	if !h.RequireAttendedView || attended {
-		ok, reason = accept(h, conn.RemoteAddr())
+	a := accept(h, conn.RemoteAddr())
+	ok := a.OK
+	rep := HelloReply{Version: protoVersion, NodeName: nodeName, Accepted: ok, Reason: a.Reason, AttendedView: a.Attended && ok}
+	if ok {
+		rep.Ticket = a.Ticket
 	}
-	rep := HelloReply{Version: protoVersion, NodeName: nodeName, Accepted: ok, Reason: reason, AttendedView: attended && ok}
 	if err := m.sendJSON(StreamControl, msgData, PriInteractive, rep); err != nil {
 		conn.Close()
 		return nil, err

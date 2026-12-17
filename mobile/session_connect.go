@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net"
 	"sync"
+
+	"fintex.au/mnet/internal/session"
 )
 
 // SessionConnect owns exactly one pending connection attempt. Cancel interrupts
@@ -99,7 +101,7 @@ func (a *SessionConnect) ConnectWithControl(peerIP string, cb ViewerCallbacks, c
 	if err := a.begin(); err != nil {
 		return nil, err
 	}
-	v, err := a.node.connectSessionControlAttempt(peerIP, cb, controlCB, a, false)
+	v, err := a.node.connectSessionControlAttempt(peerIP, cb, controlCB, a, session.Hello{})
 	return a.complete(v, err)
 }
 
@@ -109,6 +111,6 @@ func (a *SessionConnect) ConnectSessionVerified(peerIP string, userVerified bool
 	if err := a.begin(); err != nil {
 		return nil, err
 	}
-	v, err := a.node.connectSessionControlAttempt(peerIP, cb, control, a, userVerified)
+	v, err := a.node.connectSessionControlAttempt(peerIP, cb, control, a, session.Hello{UserVerified: userVerified})
 	return a.complete(v, err)
 }

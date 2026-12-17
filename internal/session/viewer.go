@@ -18,6 +18,7 @@ import (
 type Viewer struct {
 	Mux     *Mux
 	control *ViewerControl
+	present *ViewerPresence
 
 	vmu     sync.RWMutex
 	onFrame func(ScreenFrame)
@@ -52,6 +53,8 @@ func (v *Viewer) SetOnChat(f func(ChatMessage)) {
 // ViewerOptions installs callbacks before dispatching already queued streams.
 type ViewerOptions struct {
 	Control *ViewerControl
+	// Presence, when set, lets the viewer say that it is away, back or done.
+	Presence *ViewerPresence
 	OnFrame func(ScreenFrame)
 	OnChat  func(ChatMessage)
 }
@@ -62,7 +65,7 @@ func ConnectViewer(m *Mux) *Viewer {
 
 func ConnectViewerWithOptions(m *Mux, opts ViewerOptions) *Viewer {
 	m.Keepalive(15*time.Second, 45*time.Second)
-	v := &Viewer{Mux: m, onFrame: opts.OnFrame, onChat: opts.OnChat, control: opts.Control}
+	v := &Viewer{Mux: m, onFrame: opts.OnFrame, onChat: opts.OnChat, control: opts.Control, present: opts.Presence}
 	m.OnStream(v.handleStream)
 	return v
 }
@@ -83,6 +86,14 @@ func (v *Viewer) handleStream(s Stream) {
 	if isControlStream(s) {
 		if v.control != nil {
 			go v.control.Handle(s)
+		} else {
+			s.release()
+		}
+		return
+	}
+	if isPresenceStream(s) {
+		if v.present != nil {
+			go v.present.handle(s)
 		} else {
 			s.release()
 		}

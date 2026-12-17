@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -175,6 +176,14 @@ type hostApp struct {
 	answer                    bool
 	node                      *Node
 	autoDecide                bool
+
+	events []string // what it was told about the viewer and the end, in order
+	inputs []string // what was injected
+	still  []byte   // the screen: handed out once, as by a screen that does not change
+	moving bool     // or every time
+	served bool
+	fails  bool          // the screen can no longer be captured
+	hold   chan struct{} // a question waits for it
 }
 
 func (a *hostApp) with(f func()) { a.mu.Lock(); defer a.mu.Unlock(); f() }
@@ -183,26 +192,52 @@ func (a *hostApp) count(n *int) int {
 	defer a.mu.Unlock()
 	return *n
 }
-func (a *hostApp) Capture() ([]byte, error) { return nil, nil }
-func (a *hostApp) ScreenWidth() int         { return 16 }
-func (a *hostApp) ScreenHeight() int        { return 16 }
-func (a *hostApp) Inject(string)            { a.with(func() { a.taps++ }) }
-func (a *hostApp) AcceptSession(string) bool {
+func (a *hostApp) Capture() ([]byte, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.fails {
+		return nil, errors.New("no screen")
+	}
+	if a.still == nil || a.served && !a.moving {
+		return nil, nil
+	}
+	a.served = true
+	return a.still, nil
+}
+func (a *hostApp) ScreenWidth() int  { return 16 }
+func (a *hostApp) ScreenHeight() int { return 16 }
+func (a *hostApp) Inject(event string) {
+	a.with(func() { a.taps++; a.inputs = append(a.inputs, event) })
+}
+func (a *hostApp) AcceptSession(string) bool {
+	a.mu.Lock()
 	a.asked++
+	hold := a.hold
+	a.hold = nil
+	a.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	return a.answer
 }
 func (a *hostApp) OnChat(string)        {}
 func (a *hostApp) OnFile(string, int64) {}
-func (a *hostApp) OnSessionEnd()        { a.with(func() { a.ends++ }) }
+func (a *hostApp) OnSessionEnd()        { a.with(func() { a.ends++; a.events = append(a.events, "end") }) }
 func (a *hostApp) OnUnattended(json string) {
 	a.with(func() { a.unattended = append(a.unattended, json) })
 }
-func (a *hostApp) OnViewerAway(string) {}
-func (a *hostApp) OnViewerBack(string) {}
-func (a *hostApp) OnViewerGone(string) {}
-func (a *hostApp) OnSharingChanged()   { a.with(func() { a.change++ }) }
+func (a *hostApp) OnViewerAway(json string) {
+	a.with(func() { a.events = append(a.events, "away "+json) })
+}
+func (a *hostApp) OnViewerBack(json string) {
+	a.with(func() { a.events = append(a.events, "back "+json) })
+}
+func (a *hostApp) OnViewerGone(json string) {
+	a.with(func() { a.events = append(a.events, "gone "+json) })
+}
+func (a *hostApp) OnSharingChanged() { a.with(func() { a.change++ }) }
 func (a *hostApp) OnControl(state string) {
 	var st session.ControlStatus
 	json.Unmarshal([]byte(state), &st)
@@ -214,13 +249,15 @@ func (a *hostApp) OnControl(state string) {
 
 type viewerApp struct {
 	mu     sync.Mutex
+	frames int
 	state  string
 	closed chan struct{}
 	once   sync.Once
 }
 
 func newViewerApp() *viewerApp      { return &viewerApp{closed: make(chan struct{})} }
-func (v *viewerApp) OnFrame([]byte) {}
+func (v *viewerApp) pictures() int  { v.mu.Lock(); defer v.mu.Unlock(); return v.frames }
+func (v *viewerApp) OnFrame([]byte) { v.mu.Lock(); v.frames++; v.mu.Unlock() }
 func (v *viewerApp) OnChat(string)  {}
 func (v *viewerApp) OnClosed()      { v.once.Do(func() { close(v.closed) }) }
 func (v *viewerApp) OnControl(s string) {
@@ -346,14 +383,14 @@ func (r *workspaceRig) eventually(what string, limit time.Duration, ok func() bo
 func (r *workspaceRig) share(level string) {
 	r.t.Helper()
 	r.multies.change(rigHost, func(d *rigDevice) {
-		d.Grants = d.Grants[:1]
+		d.Grants = slices.DeleteFunc(d.Grants, func(g map[string]any) bool { return g["id"] == "usr_sam" })
 		if level != "none" {
 			d.Grants = append(d.Grants, map[string]any{"kind": "person", "id": "usr_sam", "level": level})
 		}
 	})
 	r.eventually("the engines do not know of the change", 10*time.Second, func() bool {
-		p := peerOf(r.viewer)
-		h := peerOf(r.host)
+		p := peerOf(r.viewer, rigHost)
+		h := peerOf(r.host, rigViewer)
 		if level == "none" || level == "see" {
 			return p == nil && h == nil
 		}
@@ -361,9 +398,11 @@ func (r *workspaceRig) share(level string) {
 	})
 }
 
-func peerOf(n *rigNode) *daemon.SessionPeer {
-	if p := n.d.SessionPeers(); len(p) == 1 {
-		return &p[0]
+func peerOf(n *rigNode, device string) *daemon.SessionPeer {
+	for _, p := range n.d.SessionPeers() {
+		if p.DeviceID == device {
+			return &p
+		}
 	}
 	return nil
 }

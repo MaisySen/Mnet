@@ -79,6 +79,19 @@ type HostControl struct {
 	// always allows this viewer to control. One decision made at the host
 	// against it ends that for the session.
 	granted func() bool
+	// last is the state when the connection ended.
+	last string
+}
+
+// LastState is the state control was in when the connection ended, or is in
+// now: what may come back with a viewer that returns.
+func (c *HostControl) LastState() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ended {
+		return c.last
+	}
+	return c.status.State
 }
 
 // NewGrantedHostControl is for a viewer the host's owner always allows to
@@ -142,6 +155,9 @@ func (c *HostControl) emitLocked() error {
 	}
 	err := c.mux.controlJSON(c.stream, controlMessage{Kind: controlKind, Session: c.status.Session, Request: c.status.Request, State: c.status.State, Revision: c.status.Revision, Scope: c.status.Scope, PointerV1: c.status.PointerV1, Reason: c.status.Reason})
 	if err != nil {
+		if !c.ended {
+			c.last = c.status.State
+		}
 		c.ended = true
 		c.status.State = "unavailable"
 		c.mux.Close()
@@ -301,6 +317,9 @@ func (c *HostControl) Revoke(sessionID, request string) error {
 }
 func (c *HostControl) End() {
 	c.mu.Lock()
+	if !c.ended {
+		c.last = c.status.State
+	}
 	c.ended = true
 	c.status.State = "unavailable"
 	c.status.Reason = ""

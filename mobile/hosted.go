@@ -7,10 +7,10 @@ import (
 	"errors"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"fintex.au/mnet/internal/access"
 	"fintex.au/mnet/internal/daemon"
-	"fintex.au/mnet/internal/session"
 	"fintex.au/mnet/internal/sharing"
 )
 
@@ -57,32 +57,6 @@ func (n *Node) PauseAlways() error {
 	return n.sharing().Pause()
 }
 
-// EndActiveSession is Stop: it ends the running session, and one still being
-// answered, and the device goes on waiting for the next. With pause it also
-// pauses Always allow, first, so that the viewer cannot come straight back.
-func (n *Node) EndActiveSession(pause bool) {
-	if h := n.hostedSession(); h != nil {
-		h.byHost.Store(true)
-	}
-	if pause {
-		_ = n.PauseAlways()
-	}
-	sessMu.Lock()
-	r := hosting
-	if r == nil || r.owner != n || r.stopped {
-		sessMu.Unlock()
-		return
-	}
-	pending, access := r.pending, r.controlAccess
-	sessMu.Unlock()
-	if access != nil {
-		access.end()
-	}
-	if pending != nil {
-		pending.Close()
-	}
-}
-
 func (n *Node) sharing() *sharing.Host {
 	if n == nil || n.d == nil {
 		return nil
@@ -110,7 +84,30 @@ type hostedSession struct {
 	store      *sharing.Host
 	byHost     atomic.Bool // ended at this device
 	control    sync.Once   // reported that it controlled
-	ended      sync.Once
+	ended      sync.Once   // its end was told
+
+	// Guarded by sessMu. Times are by uptime.
+	live      *hostConn // nil while nobody is connected
+	over      bool      // it has ended, by says who ended it
+	by        string
+	admitted  time.Duration
+	ticket    string // lets the viewer come back; "" when it cannot
+	previous  string // the one it last came back with, until it has the new one
+	away      bool
+	awayTold  bool
+	awayUntil time.Duration
+	absence   uint64 // changes whenever the viewer goes or comes
+	controlOn bool   // control was on when the viewer was last connected
+	picture   []byte // the latest one, for a viewer that comes back
+}
+
+// names is how the app names the viewer and its device.
+func (h *hostedSession) names() (viewer, device string) {
+	viewer, device = h.peer.OwnerName, h.peer.DeviceName
+	if device == "" {
+		device = h.peer.Name
+	}
+	return viewer, device
 }
 
 func newHostedSession(peer daemon.SessionPeer, store *sharing.Host) *hostedSession {
@@ -151,30 +148,8 @@ func (h *hostedSession) controls() {
 	})
 }
 
-// finish reports the end once. allowed says whether the viewer still had
-// access then.
-func (h *hostedSession) finish(m *session.Mux, allowed bool) {
-	h.ended.Do(func() {
-		by := "lost"
-		switch {
-		case h.byHost.Load():
-			by = "host"
-		case !allowed:
-			by = "permission"
-		case m.PeerEnded():
-			by = "viewer"
-		}
-		if h.peer.Workspace {
-			h.store.SessionEnded(h.id, by)
-		}
-	})
-}
-
 func (h *hostedSession) notice() string {
-	viewer, device := h.peer.OwnerName, h.peer.DeviceName
-	if device == "" {
-		device = h.peer.Name
-	}
+	viewer, device := h.names()
 	b, _ := json.Marshal(struct {
 		Session      string `json:"session"`
 		Viewer       string `json:"viewer"`
@@ -183,16 +158,6 @@ func (h *hostedSession) notice() string {
 		UntilMS      int64  `json:"until_ms"`
 	}{h.id, viewer, device, h.level.String(), h.untilMS})
 	return string(b)
-}
-
-// peerWithKey is the peer that holds key, as it is now.
-func peerWithKey(peers []daemon.SessionPeer, key string) daemon.SessionPeer {
-	for _, p := range peers {
-		if p.PublicKey == key {
-			return p
-		}
-	}
-	return daemon.SessionPeer{Workspace: true} // nobody: no access
 }
 
 // watchSharing tells the app about changes while the host runs, one call for
