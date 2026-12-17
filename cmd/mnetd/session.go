@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"fintex.au/mnet/internal/access"
+	"fintex.au/mnet/internal/bootclock"
 	"fintex.au/mnet/internal/daemon"
 	"fintex.au/mnet/internal/session"
 )
@@ -154,7 +156,7 @@ func runSessionHost(owner *sessionHostOwner, d *daemon.Daemon, stateDir string, 
 
 func runSessionHostWithUI(owner *sessionHostOwner, d *daemon.Daemon, stateDir string, autoAccept bool, allow map[string]bool, recordDir string, ui attendedUI) {
 	host := &sessionHost{
-		owner: owner, peers: func() []daemon.SessionPeer { return daemon.SessionViewers(d.SessionPeers(), ui != nil) }, stateDir: stateDir, autoAccept: autoAccept, allow: allow, recordDir: recordDir, ui: ui,
+		owner: owner, peers: func() []daemon.SessionPeer { return daemon.SessionViewers(d.SessionPeers(), ui != nil) }, trusted: d.Trusted, stateDir: stateDir, autoAccept: autoAccept, allow: allow, recordDir: recordDir, ui: ui,
 		audit: &sessionLogger{path: filepath.Join(stateDir, "sessions.jsonl")}, helloBudget: 15 * time.Second,
 		capturer: newCapturer, injector: newInjector,
 	}
@@ -195,9 +197,11 @@ func runSessionHostWithUI(owner *sessionHostOwner, d *daemon.Daemon, stateDir st
 // sessionHost is one running session listener: the admission policy it was
 // started with and the sessions it currently owns.
 type sessionHost struct {
-	owner       *sessionHostOwner
-	nodeName    string
-	peers       func() []daemon.SessionPeer
+	owner    *sessionHostOwner
+	nodeName string
+	peers    func() []daemon.SessionPeer
+	// trusted is daemon.Trusted. Without it no workspace session goes on.
+	trusted     func(doubt *daemon.Doubt, attended bool, admitted time.Duration) bool
 	stateDir    string
 	autoAccept  bool
 	allow       map[string]bool
@@ -337,6 +341,23 @@ func mayControl(peers []daemon.SessionPeer, key string) bool {
 	return false
 }
 
+// stillAllowed is asked all the time while a session runs. The viewer must be
+// the one admitted and may view, and control when it was offered. In a
+// workspace network the server must also have answered lately, as on a phone:
+// this session was allowed by a person, so for ten minutes it need not.
+func (s *sessionHost) stillAllowed(viewer, key string, source net.Addr, control bool) func() bool {
+	admitted, doubt := bootclock.Running(), &daemon.Doubt{}
+	return func() bool {
+		peers := s.peers()
+		name, current, ok := daemon.MatchSessionPeer(peers, viewer, source)
+		if !ok || name != viewer || current != key || !allowedViewer(s.allow, viewer) || control && !mayControl(peers, key) {
+			return false
+		}
+		workspace := slices.ContainsFunc(peers, func(p daemon.SessionPeer) bool { return p.PublicKey == key && p.Workspace })
+		return !workspace || s.trusted != nil && s.trusted(doubt, true, admitted)
+	}
+}
+
 // admit runs one connection from hello to a served session. handshake performs
 // the hello exchange and calls the admission decision it is given.
 func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Conn) (bool, string)) (*session.Mux, error)) {
@@ -415,10 +436,7 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 		}
 		return
 	}
-	authorized := func() bool {
-		currentName, currentKey, ok := daemon.MatchSessionPeer(s.peers(), viewer, admittedSource)
-		return ok && currentName == viewer && currentKey == admittedKey && allowedViewer(allow, viewer) && (!negotiateControl || mayControl(s.peers(), admittedKey))
-	}
+	authorized := s.stillAllowed(viewer, admittedKey, admittedSource, negotiateControl)
 	if !authorized() {
 		if admittedAttended {
 			s.attendedBusy.Store(false)

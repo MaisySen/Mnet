@@ -224,10 +224,16 @@ func (r *sessionHostRun) ask(conn net.Conn, h session.Hello, from net.Addr, cb H
 		return refuse("host is busy")
 	}
 	defer r.turnOver()
-	// A server that has been silent is asked now, so that a phone that only
-	// slept decides by what holds today. Without an answer someone may still
-	// be asked, by the map there is, but nothing opens by itself.
-	confirmed := r.confirmed(peerWithKey(r.peerLookup(), key))
+	// Nothing opens by itself on an old answer. So when Always allow could let
+	// this viewer in, a server that has been silent is asked first, and a
+	// phone that only slept decides by what holds today. Otherwise a person
+	// decides, who can do that without the server and is not kept waiting.
+	confirmed := false
+	if p := peerWithKey(r.peerLookup(), key); r.sharing != nil && h.UserVerified && p.Workspace {
+		if _, could := r.owner.sharing().Holds(sharingPeer(p)); could {
+			confirmed = r.confirmed(p)
+		}
+	}
 	// The waits may have outlived a map update.
 	peers := r.peerLookup()
 	if n, k, ok := verifiedSessionPeer(peers, h.NodeName, from); !ok || n != name || k != key {
@@ -240,7 +246,7 @@ func (r *sessionHostRun) ask(conn net.Conn, h session.Hello, from net.Addr, cb H
 	s := newHostedSession(peer, r.owner.sharing())
 	// Without asking: only for a viewer the owner always allows, whose app has
 	// just confirmed its user.
-	if r.sharing != nil && h.UserVerified && peer.Workspace && confirmed {
+	if confirmed && peer.Workspace {
 		if by, always := r.owner.sharing().Admit(sharingPeer(peer)); always {
 			if level := min(by.Level, peer.Theirs()); level >= access.View {
 				s.unattended, s.level, s.untilMS = true, level, by.UntilMS
@@ -494,25 +500,12 @@ func (r *sessionHostRun) confirmed(peer daemon.SessionPeer) bool {
 }
 
 // trusted reports whether a running session may go on, as far as the age of
-// the server's last answer goes. One a person allowed may outlive it longer,
-// and counts from when they did: they can allow it without the server. A
-// phone that slept finds the answer too old when it wakes, so the server is
-// asked first and given a moment.
+// the server's last answer goes (daemon.Trusted).
 func (r *sessionHostRun) trusted(s *hostedSession, c *hostConn) bool {
 	if !s.peer.Workspace || r.owner == nil || r.owner.d == nil {
 		return true
 	}
-	now, age, limit := bootclock.Running(), r.owner.d.ConfirmedFor(), daemon.ConfirmLimit
-	if !s.unattended {
-		age, limit = min(age, now-s.admitted), daemon.AttendedConfirmLimit
-	}
-	if age < limit {
-		s.doubted.Store(0)
-		return true
-	}
-	r.owner.d.AskNow()
-	s.doubted.CompareAndSwap(0, int64(now))
-	if now-time.Duration(s.doubted.Load()) < daemon.ConfirmWait {
+	if r.owner.d.Trusted(&s.doubt, !s.unattended, s.admitted) {
 		return true
 	}
 	c.doubtful.Store(true)

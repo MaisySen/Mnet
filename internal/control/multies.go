@@ -93,6 +93,7 @@ type multiesBridge struct {
 	addrCalls *ipLimiters   // the same calls per client address, checked first
 
 	deviceCalls *fairBudget // service/device calls, all devices together
+	views       viewCache   // answers to a device's questions, for a moment
 
 	checking sync.Mutex // one check round at a time
 	kick     chan struct{}
@@ -689,6 +690,9 @@ func (s *Server) multiesRecheck(ctx context.Context) {
 	// meets a peer its owner has stopped sharing with. Also stores what an
 	// earlier round or a notice from Multies could not.
 	s.store.ApplySharing(sharing)
+	for id := range sharing {
+		s.multies.views.forget(id)
+	}
 	if err := s.store.SaveSharing(); err != nil {
 		log.Printf("multies check: what devices share is in force but not saved; tried again next round: %v", err)
 	}

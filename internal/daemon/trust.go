@@ -7,12 +7,19 @@ package daemon
 // server that answered just now: any answer to the map poll counts, also one
 // that says nothing has changed.
 //
-// The poll answers at least every 50 seconds. A poll that died unnoticed is
-// given up after 70 and tried again every 2, so a server that restarts or
-// takes a minute to wake stays well inside the limits.
+// The poll answers at least every 50 seconds, so an answer is at most about 100
+// seconds old when the next one is due. A failed poll is tried again after 2
+// to 3.5 seconds. A server that restarts, or takes a minute to wake, stays
+// inside the limits.
+//
+// What the server confirms is its own view. When only its link to Multies is
+// down it goes on answering, for up to 15 minutes by its own rule, with what
+// Multies said last.
 
 import (
 	"context"
+	"math/rand/v2"
+	"sync/atomic"
 	"time"
 
 	"fintex.au/mnet/internal/bootclock"
@@ -31,15 +38,17 @@ const (
 	askedPoll = 4 * time.Second
 )
 
-// noteAnswered records that the server answered and its answer is in force.
-func (d *Daemon) noteAnswered() {
+// noteAnswered records that the server answered a poll sent at sent, by
+// bootclock.Running, and that its answer is in force. The age of an answer
+// counts from the question: how long it was on its way is not known.
+func (d *Daemon) noteAnswered(sent time.Duration) {
 	d.mu.Lock()
-	d.answeredAt, d.answered = bootclock.Running(), true
+	d.answeredAt, d.answered = sent, true
 	d.mu.Unlock()
 }
 
-// ConfirmedFor is how long ago the server last answered, or far too long when
-// it has not in this run.
+// ConfirmedFor is how long ago the poll the server last answered was sent, or
+// far too long when it has answered none in this run.
 func (d *Daemon) ConfirmedFor() time.Duration {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -49,33 +58,86 @@ func (d *Daemon) ConfirmedFor() time.Duration {
 	return bootclock.Running() - d.answeredAt
 }
 
+const (
+	// forcedEvery is the shortest time between two polls that do not wait
+	// their turn, whoever wants them and however many do.
+	forcedEvery = time.Second
+	// forcedSpread and retrySpread are how far such a poll, and a poll after
+	// a failed one, is put off at random: a server that comes back must not
+	// meet every phone in the same moment.
+	forcedSpread = 400 * time.Millisecond
+	retrySpread  = 1500 * time.Millisecond
+)
+
+func spread(most time.Duration) time.Duration { return rand.N(most) }
+
 // AskNow makes the map poll ask at once instead of waiting for a change. It
-// returns at once.
+// returns at once, and does nothing while such a poll is on its way or was
+// begun less than forcedEvery ago.
 func (d *Daemon) AskNow() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.forcing || !d.forcedAt.IsZero() && time.Since(d.forcedAt) < forcedEvery {
+		return
+	}
 	select {
 	case d.ask <- struct{}{}:
+		d.forcing, d.forcedAt = true, time.Now()
 	default:
 	}
+}
+
+// forcedBegins has forcedEvery count from when the poll is really sent.
+func (d *Daemon) forcedBegins() {
+	d.mu.Lock()
+	d.forcedAt = time.Now()
+	d.mu.Unlock()
+}
+
+// forcedDone ends what AskNow began.
+func (d *Daemon) forcedDone() {
+	d.mu.Lock()
+	d.forcing = false
+	d.mu.Unlock()
 }
 
 // Confirm reports whether the server has answered within ConfirmLimit. When
 // it has not, it is asked now and waited for up to ConfirmWait: a phone that
 // only slept gets its answer, and the map with it, before anything is decided.
 func (d *Daemon) Confirm() bool {
-	if d.ConfirmedFor() < ConfirmLimit {
-		return true
-	}
-	end := time.Now().Add(ConfirmWait)
-	for asked := (time.Time{}); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
-		if now := time.Now(); now.Sub(asked) > time.Second {
-			d.AskNow()
-			asked = now
-		}
+	for end := time.Now().Add(ConfirmWait); ; time.Sleep(20 * time.Millisecond) {
 		if d.ConfirmedFor() < ConfirmLimit {
 			return true
 		}
+		if time.Now().After(end) {
+			return false
+		}
+		d.AskNow()
 	}
-	return false
+}
+
+// Doubt belongs to one running session: since when it goes by an answer that
+// is too old.
+type Doubt struct{ since atomic.Int64 }
+
+// Trusted reports whether a running session may go on, as far as the age of
+// the server's last answer goes. One a person allowed may outlive it longer,
+// and counts from when they did, admitted by bootclock.Running: they can
+// allow it without the server. A device that slept finds the answer too old
+// when it wakes, so the server is asked, once, and given a moment.
+func (d *Daemon) Trusted(doubt *Doubt, attended bool, admitted time.Duration) bool {
+	now, age, limit := bootclock.Running(), d.ConfirmedFor(), ConfirmLimit
+	if attended {
+		age, limit = min(age, now-admitted), AttendedConfirmLimit
+	}
+	if age < limit {
+		doubt.since.Store(0)
+		return true
+	}
+	if doubt.since.CompareAndSwap(0, max(int64(now), 1)) {
+		d.AskNow()
+	}
+	return now-time.Duration(doubt.since.Load()) < ConfirmWait
 }
 
 // trustLoop keeps Always allow suspended while the server is silent, and the
