@@ -29,7 +29,9 @@ type SharingCallbacks interface {
 	// about. Show who is away, with Stop. json:
 	// {"session","viewer","viewer_device","until_ms"}
 	OnViewerAway(json string)
-	// OnViewerBack: it came back. json:
+	// OnViewerBack: it came back, also without OnViewerAway before when the
+	// old connection still looked alive. The engine sends the latest picture
+	// again by itself. json:
 	// {"session","viewer","viewer_device","level"}
 	OnViewerBack(json string)
 	// OnViewerGone: a viewer that was away will not come back: its time ran
