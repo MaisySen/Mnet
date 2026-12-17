@@ -19,6 +19,9 @@ on:
         description: Upload the signed build to TestFlight (otherwise only prove that it signs)
         type: boolean
         default: false
+      testers_build:
+        description: With check_only, give this already uploaded build to the internal TestFlight groups
+        default: ''
       intel:
         description: Use an Intel Mac when no Apple silicon Mac is free. It has only an older Xcode, so it can check the build but never upload it
         type: boolean
@@ -50,6 +53,14 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 }}
         run: python3 scripts/appstore-check.py
+      - name: Give an uploaded build to the internal testers
+        if: inputs.testers_build != ''
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 }}
+          MNET_TESTERS_BUILD: ${{ inputs.testers_build }}
+        run: python3 scripts/appstore-testflight.py "$MNET_TESTERS_BUILD"
 
   build:
     if: ${{ !inputs.check_only }}
@@ -178,6 +189,24 @@ jobs:
           trap 'rm -f "$key"' EXIT
           echo "$ASC_KEY_BASE64" | base64 --decode > "$key"
           xcrun altool --upload-app --type ios --file build/ipa/*.ipa --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+
+  # Apple does not always hand a new build to the groups that should get every
+  # build. Once Apple has processed it, this gives it to the internal testers.
+  testers:
+    needs: build
+    if: inputs.upload
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      MNET_BUILD_NUMBER: ${{ inputs.build_number }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Give the build to the internal testers
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 }}
+        run: python3 scripts/appstore-testflight.py "$MNET_BUILD_NUMBER" --wait 35
 
   # Its own job: a slow simulator cannot hold up the build, and no secret is
   # anywhere near it.
