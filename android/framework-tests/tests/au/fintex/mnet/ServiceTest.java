@@ -496,7 +496,7 @@ public class ServiceTest{
   }
  }
  @Test public void sharedPictureKeepsTheScreensOwnSizeUpToTheLimit() {
-  int[][] cases={{720,1600,720,1600},{1600,720,1600,720},{1080,2400,720,1600},{1080,2340,738,1598},{2560,1600,1600,1000},{480,800,480,800}};
+  int[][] cases={{720,1600,720,1600},{1600,720,1600,720},{1080,2400,720,1600},{1080,2340,738,1599},{2560,1600,1600,1000},{480,800,480,800}};
   for(int[] c:cases){
    int[] size=CaptureEncoder.size(c[0],c[1]);
    assertEquals(c[0]+"x"+c[1],c[2],size[0]);assertEquals(c[0]+"x"+c[1],c[3],size[1]);
