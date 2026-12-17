@@ -278,7 +278,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest, macos-26-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     # Steps that also run on Windows use PowerShell, where only the last

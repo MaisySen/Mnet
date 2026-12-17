@@ -523,11 +523,17 @@ func TestConfirmAsksTheServerNow(t *testing.T) {
 	if !p.host.Confirm() || p.host.ConfirmedFor() > time.Minute {
 		t.Fatal("a running device is not confirmed")
 	}
-	bootclock.Skip(time.Hour)
-	defer bootclock.Skip(-time.Hour)
-	if p.host.ConfirmedFor() < time.Hour {
-		t.Fatal("fixture")
+	// An answer may arrive by itself at any moment, so time is moved until the
+	// last one is too old.
+	var skipped time.Duration
+	defer func() { bootclock.Skip(-skipped) }()
+	outOfTouch := func() {
+		for p.host.ConfirmedFor() < ConfirmLimit {
+			bootclock.Skip(time.Hour)
+			skipped += time.Hour
+		}
 	}
+	outOfTouch()
 	p.host.checkTrust()
 	if !strings.Contains(p.host.Sharing().View(), `"suspended":true`) {
 		t.Fatal("Always allow counts without a server")
@@ -535,6 +541,8 @@ func TestConfirmAsksTheServerNow(t *testing.T) {
 	// Changed meanwhile, and the poll is waiting for a change it will hear of
 	// only now, as after a sleep.
 	p.share("none")
+	// From here only a poll sent after the change can confirm.
+	outOfTouch()
 	began := time.Now()
 	if !p.host.Confirm() {
 		t.Fatal("no answer")
