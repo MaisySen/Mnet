@@ -65,9 +65,11 @@ def main():
             return 1
         build = builds[0]['id']
         groups = check.look('groups', lambda: check.rows(bearer, '/v1/betaGroups', **{
-            'filter[app]': app, 'filter[isInternalGroup]': 'true', 'fields[betaGroups]': 'isInternalGroup'})) or []
+            'filter[app]': app, 'filter[isInternalGroup]': 'true', 'fields[betaGroups]': 'isInternalGroup,hasAccessToAllBuilds'})) or []
         given = 0
         for group in groups:
+            if group['attributes'].get('hasAccessToAllBuilds'):
+                continue  # Apple gives these every build itself, and refuses a hand-given one
             held = check.look('group builds', lambda: check.rows(bearer, f"/v1/betaGroups/{group['id']}/builds", **{'fields[builds]': 'version', 'limit': 200})) or []
             if any(b['id'] == build for b in held):
                 continue
@@ -83,8 +85,46 @@ def main():
                 status = None
             if status in (200, 201, 204):
                 given += 1
-        print(f'build {args.build}: VALID; internal groups {len(groups)}, newly given to {given}')
+        # Apple sometimes leaves a new build out of a group that should get every
+        # build, and then refuses to add it by hand. A second internal group,
+        # filled by hand with the same testers, takes it instead.
+        detail = check.look('beta state', lambda: check.rows(bearer, '/v1/buildBetaDetails', **{'filter[build]': build})) or []
+        state = detail[0]['attributes'].get('internalBuildState') if detail else None
+        manual = []
+        if state != 'IN_BETA_TESTING' and all(g['attributes'].get('hasAccessToAllBuilds') for g in groups):
+            testers = []
+            for g in groups:
+                testers += check.look('testers', lambda: check.rows(bearer, f"/v1/betaGroups/{g['id']}/betaTesters", **{'fields[betaTesters]': 'inviteType', 'limit': 200})) or []
+            made = check.look('new group', lambda: create_group(bearer, app))
+            if made:
+                manual = [made]
+                ids = sorted({t['id'] for t in testers})
+                if ids:
+                    check.look('add testers', lambda: post(bearer, f"/v1/betaGroups/{made['id']}/relationships/betaTesters", {'data': [{'type': 'betaTesters', 'id': i} for i in ids]}))
+                print(f'made an internal group filled by hand, with {len(ids)} testers')
+            for g in manual:
+                try:
+                    post(bearer, f"/v1/betaGroups/{g['id']}/relationships/builds", {'data': [{'type': 'builds', 'id': build}]})
+                    given += 1
+                except urllib.error.HTTPError as error:
+                    try:
+                        reasons = [f"{e.get('code')}: {e.get('title')}" for e in json.load(error).get('errors', [])]
+                    except Exception:
+                        reasons = []
+                    print(f'give by hand: refused by Apple, HTTP {error.code}', '; '.join(reasons))
+        print(f'build {args.build}: VALID, internal state {state}; internal groups {len(groups)}, newly given to {given}')
         return 0
+
+
+def create_group(bearer, app):
+    request = urllib.request.Request(check.API + '/v1/betaGroups', method='POST', headers={
+        'Authorization': 'Bearer ' + bearer, 'Content-Type': 'application/json'}, data=json.dumps({'data': {
+            'type': 'betaGroups',
+            'attributes': {'name': 'Mnet builds', 'isInternalGroup': True, 'hasAccessToAllBuilds': False},
+            'relationships': {'app': {'data': {'type': 'apps', 'id': app}}}}}).encode())
+    opener = urllib.request.build_opener(check.NoRedirect())
+    with opener.open(request, timeout=20) as reply:
+        return json.load(reply)['data']
 
 
 if __name__ == '__main__':
