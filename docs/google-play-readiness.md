@@ -2,6 +2,16 @@
 
 Updated 2026-12-16 (version 17 section); the rest as of 2026-11-17. This is an engineering and submission-preparation checklist, not a compliance certification or permission to publish. Keep account identifiers, tester addresses, credentials and private artifacts out of this document.
 
+## Version 20 (0.11.0): what changes in the Play answers
+
+Added 18 December 2026. Version 20 brings device permissions (who may see, view or control each device, Always allow) and returning to a session after leaving the app.
+
+- **Privacy policy URL:** https://multies.si/mnet/privacy (a page of the Multies website, decided by the owner on 18 December 2026).
+- **Data safety, App activity: App interactions (new, Yes).** A device that shares its screen reports each session to Multies: who viewed or controlled it, from which device, when it started and ended, the level, and whether it opened without asking. Collected: Yes. Shared: No (Multies keeps it on Fintex's behalf, and only the device's owner reads it). Processed ephemerally: No. Required. Purposes: App functionality; Fraud prevention, security and compliance. Kept 90 days.
+- **Personal info: User IDs** and the other rows stay as below.
+- **Permissions:** `USE_BIOMETRIC` (confirm it's you before Always allow and before opening a device that opens without asking) and `WAKE_LOCK` (keep the screen on while someone views a phone let in by Always allow). Neither needs a declaration form.
+- **Accessibility declaration:** unchanged in purpose; a viewer with Always allow at Control can tap and scroll without a second question, only after the owner set that up at the phone.
+
 ## Version 17: Play Console answers
 
 Added 16 December 2026 for version 17 (0.10.0, version code 17), the first release with sign-in through Multies. Each form below says what changes from the version 15 and 16 internal releases and gives the answer to enter. Internal-only testing is exempt from the Data safety section today, and no Data safety form was completed for the earlier internal releases. The answers are given in full so that they are ready when the audience widens; enter them now if Play Console asks. Where Play's definitions leave a choice, the answer discloses more rather than less. Answers this repository has no record of are marked "confirm in Play Console".

@@ -1,5 +1,18 @@
 # Releases
 
+## 0.11.0, build 20 (Android and iPhone): device permissions, coming back to a session, Portal logo
+
+18 December 2026. Merged as #10.
+
+- Each device decides who may see, view or control it, and for how long. Always allow opens a device without anyone there; it is turned on only at that device, after a fingerprint, face or PIN check. The control server pairs workspace devices only when one may view the other, and each device checks again itself.
+- Leaving the viewing app for up to 10 minutes keeps the session; only End, or Stop at the other device, ends it.
+- Android keeps the screen on while a viewer let in by Always allow watches. From Android 15 (December 2024 update) Android ends screen sharing when the phone locks.
+- The Portal logo and icons on both phones, the web pages and the Play graphics.
+- iPhone builds use the newest Xcode (27.3 for build 20) and refuse an upload with an older SDK.
+- Security: three independent review rounds of the server and engine; the last found nothing that lets anyone in without a grant.
+- iPhone build 19 could close the viewer at once; build 20 opens it only after the device card has closed.
+- Needs Multies with device permissions (multies #128) live before this control server.
+
 ## 69cc original hosted checkpoint accounted, installed removal refused
 
 Original69cc5605a454af23d9d645b06183556c336ee224 CI failed only session-validation: https://github.com/MaisySen/Mnet/actions/runs/44801276238 . Its final installed-prefix removal encountered a same-user process whose executable could not be inspected and refused before deleting anything. The exact hosted process/cause is unknown. Diagnostics: https://github.com/MaisySen/Mnet/actions/runs/44801276238/artifacts/14661578012 . The final device-window step was skipped. No rerun or relaxed safety check counts as repair of that original attempt.
