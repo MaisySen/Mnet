@@ -88,6 +88,37 @@ The mesh authenticates and encrypts the path; the host decides consent:
 an accept prompt/app policy or explicit auto-accept on the headless daemon, optionally narrowed by an allowlist. The desktop host records accept/refuse/end in its state-directory audit log. A symmetric audit on every viewer/platform is not guaranteed. No
 passwords on top of the mesh.
 
+## Who may open a session in a workspace network
+
+In a workspace network admission depends on what the host's owner gave the viewer, and it is asked again for as long as the session lasts:
+
+- The viewer needs view. The host looks at this before it asks anyone, after the answer, and eight times a second during the session. A session whose viewer may no longer view ends, and nothing it sent afterwards is applied.
+- Every tap and key needs control at that moment. When control is taken away the host revokes it and the picture goes on. A request for control from a viewer that has view only is declined without asking anyone.
+- What counts is the lower of what the map says and what the host's own list says, so a permission the owner lowers on the device counts before the server has heard of it.
+
+The greeting (`Hello`) has a field `user_verified`: the viewer's app confirmed its user by face, fingerprint or passcode in the last 60 seconds. It is the app's word. It opens nothing by itself; it is one more condition for a viewer the owner always allows.
+
+**Without asking.** A host started with `StartSharing` lets a viewer in without asking when an Always allow entry covers the viewer's WireGuard key, the entry is not paused, ended or suspended, the greeting says the user was confirmed, and the permission still reaches view. The app is told before the first picture (`OnUnattended`). The level is the lower of the entry and the permission. With control, the host marks the control channel as granted when it opens it; the viewer then requests control by itself and the host allows it. Once someone at the host revokes or pauses control, later requests in that session are asked about. The session ends when the entry is cleared, paused or over, but not because Multies cannot be reached.
+
+`StartSessionHost` and `StartSessionHostWithControl` never let anyone in without asking. The desktop host's `-session-auto-accept` admits nobody in a workspace network. A desktop session in a workspace network ends, like one on a phone, when the server has been silent for 10 minutes. In a network joined with an invite it does not depend on the server.
+
+**Coming back.** A viewer that disappears without a goodbye, because its app is in the background or its network was lost, may return to the same session for ten minutes, and for at most eight hours after the session was admitted. Nobody is asked.
+
+- A viewer offers this in its hello (`resume_v1`). The host answers with a ticket of 256 random bits, kept in memory only on both sides. `ResumeTicket` gives it to the app.
+- A returning viewer sends the ticket in its hello (`resume`). The host takes it only from the same WireGuard key, for the session it belongs to, while the viewer may still view and, for a session that began without asking, while Always allow still covers it. Any refusal reads "session ended", asks nobody, and leaves a connection that still lives alone.
+- A host whose server has been silent for 3 minutes asks it first and, without an answer, refuses with "not confirmed". The ticket stays good and the app tries again. The wait is up to 10 seconds, longer than a hello otherwise may take.
+- A return gives a new ticket. The one shown is used up when the viewer says it has the new one; until then it works again, from the same device. A connection that fails on the way back therefore does not lock the viewer out.
+- When the old connection still looks alive the new one replaces it at once.
+- Control that was on comes back, as far as access still reaches. Control that was declined, revoked or paused, also while the viewer was away, stays off.
+- While the viewer is away no picture is sent and no input counts, and what it held down is let go. On return the host sends its latest picture again even if the screen has not changed.
+- Stop, a goodbye (`Close`), access lost, sharing stopped, Always allow paused or over, and another admitted viewer end the session and the way back together. The app hears of the end once, and the history has one entry.
+- On a connection that lives on, `Away` and `Back` do the same over a small presence channel that the host opens.
+- A returning hello also asks for attended viewing, which a phone host from before refuses without asking. Hosts that give no tickets refuse it as well.
+
+**Access taken away.** The host ends the session by itself within a fraction of a second and resets the connection, so pictures still waiting to be sent are thrown away. The viewer hears of it at once, also when its own map has not changed because Multies cannot be told yet.
+
+**Reports.** The host tells Multies when a session starts, first reaches control and ends, and who ended it: the viewer, the host, a permission that ended, or a lost connection. Reports wait in order in a queue on disk and never hold up a session.
+
 ## Pieces
 
 - internal/session: framing, mux, stream types, handshake, host and

@@ -53,4 +53,26 @@
     <item name="back_button" type="id" />
     <item name="sheet_handle" type="id" />
     <item name="sheet_view_reason" type="id" />
+    <item name="home_cards" type="id" />
+    <item name="none_shared" type="id" />
+    <item name="resume_always_button" type="id" />
+    <item name="start_sharing_button" type="id" />
+    <item name="device_state_text" type="id" />
+    <item name="device_retry_button" type="id" />
+    <item name="device_offline_hint" type="id" />
+    <item name="device_grants" type="id" />
+    <item name="share_with_button" type="id" />
+    <item name="always_row" type="id" />
+    <item name="history_row" type="id" />
+    <item name="sheet_title" type="id" />
+    <item name="level_line" type="id" />
+    <item name="grant_share_button" type="id" />
+    <item name="ask_me_radio" type="id" />
+    <item name="always_radio" type="id" />
+    <item name="stop_sharing_button" type="id" />
+    <item name="always_says" type="id" />
+    <item name="always_last_day" type="id" />
+    <item name="always_turn_on" type="id" />
+    <item name="history_state" type="id" />
+    <item name="rename_field" type="id" />
 </resources>

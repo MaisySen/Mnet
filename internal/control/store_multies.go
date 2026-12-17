@@ -215,6 +215,11 @@ func (s *Store) EnrollMulties(e MultiesEnrollment) (*MultiesEnrolled, error) {
 	delete(s.data.PendingSince, node.ID)
 	node.Approved = true
 	node.LastSeen = now
+	// A new enrollment shares nothing until Multies says what. Its revision
+	// starts again, so the old one's must not stay to outrank it.
+	node.Sharing = nil
+	s.forgetSharingLocked(node.ID)
+	delete(s.pairs, network.ID)
 	node.EnrollmentID = e.EnrollmentID
 	node.OwnerID = e.OwnerID
 	node.OwnerName = e.OwnerName
@@ -270,6 +275,7 @@ func (s *Store) removeNodesLocked(match func(*netmap.Node) bool) ([]RemovedNode,
 		identity  ApprovalIdentity
 		hadIdent  bool
 		hadRoutes bool
+		forget    func()
 	}
 	var gone []kept
 	for id, n := range s.data.Nodes {
@@ -285,8 +291,9 @@ func (s *Store) removeNodesLocked(match func(*netmap.Node) bool) ([]RemovedNode,
 	if len(gone) == 0 {
 		return nil, nil
 	}
-	for _, k := range gone {
+	for i, k := range gone {
 		id := k.node.ID
+		gone[i].forget = s.rememberKeyLocked(k.node)
 		delete(s.data.Nodes, id)
 		delete(s.data.NodeTokens, id)
 		delete(s.data.PendingSince, id)
@@ -296,6 +303,7 @@ func (s *Store) removeNodesLocked(match func(*netmap.Node) bool) ([]RemovedNode,
 	if err := s.commitLocked(func() {
 		for _, k := range gone {
 			id := k.node.ID
+			k.forget()
 			s.data.Nodes[id] = k.node
 			s.data.NodeTokens[id] = k.token
 			if k.pending {
@@ -314,6 +322,7 @@ func (s *Store) removeNodesLocked(match func(*netmap.Node) bool) ([]RemovedNode,
 	s.relayIndex = nil
 	removed := make([]RemovedNode, 0, len(gone))
 	for _, k := range gone {
+		s.forgetSharingLocked(k.node.ID)
 		// The removal is stored: the denial or departure has done its work.
 		delete(s.denied, k.node.EnrollmentID)
 		delete(s.departed, k.node.EnrollmentID)

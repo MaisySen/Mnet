@@ -48,7 +48,7 @@ Changed: the short description, the full description and the release notes in [t
 
 ### Privacy policy
 
-URL unchanged: https://maisysen.github.io/Mnet/ (source `docs/index.html`). Its content changes in version 17: the new section "Joining through Multies" and new sentences on the sign-in record, what teammates see, the sealed registry copy in Multies, signing out and Multies' own records. Publish the updated page before the version 17 release reaches testers; it says version 17 and is dated 16 December 2026. The [archived review draft](android-privacy-notice-draft.md) is not used.
+URL from version 19 (0.11.0): https://multies.si/mnet/privacy, a page of the Multies website (decided by the owner on 18 December 2026). Earlier versions linked https://maisysen.github.io/Mnet/, which is not published. The text below describes `docs/index.html`, the earlier draft. Its content changes in version 17: the new section "Joining through Multies" and new sentences on the sign-in record, what teammates see, the sealed registry copy in Multies, signing out and Multies' own records. Publish the updated page before the version 17 release reaches testers; it says version 17 and is dated 16 December 2026. The [archived review draft](android-privacy-notice-draft.md) is not used.
 
 ### VPN service declaration
 
@@ -84,7 +84,7 @@ Internal testing can begin before full store setup and supports up to100 testers
 
 The immediate path is supported Create app certifications, a valid upload-signed bundle, Play App Signing, the single approved internal tester and the actual console release validation. Internal testing can start before full app setup. A production listing, production-access closed-test requirements, physical/OEM/soak completion and a precisely known provider-log duration are not automatically owner-test upload gates. Those wider checks continue independently. A real console validation error or unsupported factual certification remains a gate.
 
-The published Android internal-test privacy policy is https://maisysen.github.io/Mnet/ . It states actual handling and manual-request/provider-retention limits without inventing a duration.
+The privacy policy is https://multies.si/mnet/privacy from version 19 (0.11.0). Earlier versions linked https://maisysen.github.io/Mnet/, which is not published. It states actual handling and manual-request/provider-retention limits without inventing a duration.
 
 ## Evidence and remaining work
 

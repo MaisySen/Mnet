@@ -8,13 +8,57 @@ import (
 	"net/netip"
 	"strings"
 	"time"
+
+	"fintex.au/mnet/internal/access"
 )
 
 // SessionPeer is private identity evidence for session admission, available
 // in-process and through the capability-protected local daemon API only.
 // It is not part of Status, public peer-map responses or a display-name login.
 // Callers must bind the source address and recheck the full key after consent.
-type SessionPeer struct{ Name, IPv4, PublicKey string }
+type SessionPeer struct {
+	Name, IPv4, PublicKey string
+	// Workspace is set for a device of a workspace network. Only then do the
+	// fields below mean anything, and a missing access means none. In any
+	// other network every peer may view and control, once it is accepted.
+	Workspace   bool   `json:",omitempty"`
+	DeviceID    string `json:",omitempty"`
+	OwnerID     string `json:",omitempty"`
+	OwnerName   string `json:",omitempty"`
+	DeviceName  string `json:",omitempty"`
+	YourAccess  string `json:",omitempty"` // what this device may do with the peer
+	TheirAccess string `json:",omitempty"` // what the peer may do with this device
+}
+
+// Theirs is what the peer may do with this device.
+func (p SessionPeer) Theirs() access.Level {
+	if !p.Workspace {
+		return access.Control
+	}
+	return access.Parse(p.TheirAccess)
+}
+
+// Yours is what this device may do with the peer.
+func (p SessionPeer) Yours() access.Level {
+	if !p.Workspace {
+		return access.Control
+	}
+	return access.Parse(p.YourAccess)
+}
+
+// SessionViewers keeps the peers whose sessions a host here may admit. asks
+// says whether the host asks someone at the device each time. A workspace
+// device that cannot ask admits nobody this way: only Always allow may let a
+// viewer in without asking.
+func SessionViewers(peers []SessionPeer, asks bool) []SessionPeer {
+	var out []SessionPeer
+	for _, p := range peers {
+		if !p.Workspace || asks && p.Theirs() >= access.View {
+			out = append(out, p)
+		}
+	}
+	return out
+}
 
 func (d *Daemon) SessionPeers() []SessionPeer {
 	d.mu.Lock()
@@ -27,10 +71,19 @@ func (d *Daemon) SessionPeers() []SessionPeer {
 		return nil
 	}
 	var peers []SessionPeer
-	for _, peer := range d.lastMap.Peers {
-		if peer.Approved && !expiredAt(peer, now) {
-			peers = append(peers, SessionPeer{Name: peer.Name, IPv4: peer.IPv4, PublicKey: peer.PubKey})
+	workspace := d.workspaceLocked(d.lastMap)
+	for i := range d.lastMap.Peers {
+		peer := &d.lastMap.Peers[i]
+		if !peer.Approved || expiredAt(*peer, now) {
+			continue
 		}
+		p := SessionPeer{Name: peer.Name, IPv4: peer.IPv4, PublicKey: peer.PubKey}
+		if workspace {
+			yours, theirs := d.accessIn(d.lastMap, peer)
+			p.Workspace, p.DeviceID, p.OwnerID, p.OwnerName, p.DeviceName = true, peer.DeviceID, peer.OwnerID, peer.OwnerName, peer.DeviceName
+			p.YourAccess, p.TheirAccess = yours.String(), theirs.String()
+		}
+		peers = append(peers, p)
 	}
 	return peers
 }

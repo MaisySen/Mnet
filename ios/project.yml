@@ -10,7 +10,7 @@ options:
 settings:
   base:
     CURRENT_PROJECT_VERSION: $(MNET_BUILD_NUMBER)
-    MARKETING_VERSION: 0.10.0
+    MARKETING_VERSION: 0.11.0
     SWIFT_VERSION: "5.0"
     GENERATE_INFOPLIST_FILE: NO
     TARGETED_DEVICE_FAMILY: "1"
@@ -24,6 +24,12 @@ targets:
       - path: Team.swift
       - path: Pages.swift
       - path: Viewer.swift
+      - path: ViewerFlow.swift
+      - path: Access.swift
+      - path: SharingView.swift
+      - path: SharingStore.swift
+      - path: SharingPages.swift
+      - path: Pictures.swift
       - path: Style.swift
       - path: Invite.swift
       - path: TunnelManagerPolicy.swift

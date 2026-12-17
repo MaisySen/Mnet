@@ -34,6 +34,9 @@ type ControlStatus struct {
 	Reason    string `json:"reason,omitempty"`
 }
 type controlMessage struct {
+	// Granted is sent once, when the host opens the channel: it will allow a
+	// request without asking anyone. The viewer then makes one by itself.
+	Granted   bool   `json:"granted,omitempty"`
 	Scope     string `json:"scope,omitempty"`
 	PointerV1 bool   `json:"pointer_v1,omitempty"`
 	Kind      string `json:"kind"`
@@ -72,6 +75,32 @@ type HostControl struct {
 	stream    uint32
 	onRequest func(ControlStatus)
 	seen      map[string]bool
+	// granted, when set, answers a request in place of a person: the owner
+	// always allows this viewer to control. One decision made at the host
+	// against it ends that for the session.
+	granted func() bool
+	// last is the state when the connection ended.
+	last string
+}
+
+// LastState is the state control was in when the connection ended, or is in
+// now: what may come back with a viewer that returns.
+func (c *HostControl) LastState() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ended {
+		return c.last
+	}
+	return c.status.State
+}
+
+// NewGrantedHostControl is for a viewer the host's owner always allows to
+// control: the channel starts allowed. granted is asked for every request and
+// must not block; when it says no the request goes to onRequest as usual.
+func NewGrantedHostControl(onRequest func(ControlStatus), granted func() bool) *HostControl {
+	c := newHostControl(onRequest, false)
+	c.granted = granted
+	return c
 }
 
 func NewHostControl(onRequest func(ControlStatus)) *HostControl {
@@ -126,6 +155,9 @@ func (c *HostControl) emitLocked() error {
 	}
 	err := c.mux.controlJSON(c.stream, controlMessage{Kind: controlKind, Session: c.status.Session, Request: c.status.Request, State: c.status.State, Revision: c.status.Revision, Scope: c.status.Scope, PointerV1: c.status.PointerV1, Reason: c.status.Reason})
 	if err != nil {
+		if !c.ended {
+			c.last = c.status.State
+		}
 		c.ended = true
 		c.status.State = "unavailable"
 		c.mux.Close()
@@ -139,7 +171,7 @@ func (c *HostControl) Start(m *Mux) {
 		return
 	}
 	c.mux = m
-	s, err := m.open(PriInteractive, controlMessage{Kind: controlKind, Session: c.status.Session, PointerV1: c.status.PointerV1}, false)
+	s, err := m.open(PriInteractive, controlMessage{Kind: controlKind, Session: c.status.Session, PointerV1: c.status.PointerV1, Granted: c.granted != nil}, false)
 	if err != nil {
 		c.mu.Unlock()
 		m.Close()
@@ -197,6 +229,9 @@ func (c *HostControl) receive(s Stream) {
 			c.status.Request = msg.Request
 			c.status.Scope = msg.Scope
 			c.status.State = "pending"
+			if c.granted != nil && c.granted() {
+				c.status.State = "allowed"
+			}
 			c.status.Reason = ""
 			notify = true
 		case "cancel":
@@ -232,7 +267,7 @@ func (c *HostControl) Decide(sessionID, request string, allow bool) error {
 	if allow {
 		c.status.State = "allowed"
 	} else {
-		c.status.State = "declined"
+		c.status.State, c.granted = "declined", nil
 	}
 	c.status.Reason = ""
 	return c.emitLocked()
@@ -257,7 +292,7 @@ func (c *HostControl) Refuse(sessionID, request, reason string) error {
 	default:
 		return errors.New("stale control decision")
 	}
-	c.status.Reason = reason
+	c.status.Reason, c.granted = reason, nil
 	return c.emitLocked()
 }
 func (c *HostControl) Pause(sessionID, request string) error {
@@ -266,7 +301,7 @@ func (c *HostControl) Pause(sessionID, request string) error {
 	if c.ended || sessionID != c.status.Session || request != c.status.Request || c.status.State != "allowed" {
 		return errors.New("control is not granted")
 	}
-	c.status.State = "paused"
+	c.status.State, c.granted = "paused", nil
 	c.status.Reason = ""
 	return c.emitLocked()
 }
@@ -276,12 +311,15 @@ func (c *HostControl) Revoke(sessionID, request string) error {
 	if c.ended || sessionID != c.status.Session || request == "" || request != c.status.Request {
 		return errors.New("stale control revocation")
 	}
-	c.status.State = "revoked"
+	c.status.State, c.granted = "revoked", nil
 	c.status.Reason = ""
 	return c.emitLocked()
 }
 func (c *HostControl) End() {
 	c.mu.Lock()
+	if !c.ended {
+		c.last = c.status.State
+	}
 	c.ended = true
 	c.status.State = "unavailable"
 	c.status.Reason = ""
@@ -341,6 +379,7 @@ func (c *ViewerControl) Handle(s Stream) {
 	c.stream = s.ID
 	c.status.Session = open.Session
 	c.status.PointerV1 = open.PointerV1
+	granted := open.Granted
 	c.mu.Unlock()
 	defer s.release()
 	defer s.Mux.Close()
@@ -387,6 +426,11 @@ func (c *ViewerControl) Handle(s Stream) {
 		}
 		c.mu.Unlock()
 		c.notify()
+		if granted && msg.State == "available" {
+			// The host allows it without asking: make the request it needs.
+			granted = false
+			_ = c.Request()
+		}
 	}
 }
 func (c *ViewerControl) Request() error        { return c.request("") }

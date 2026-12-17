@@ -19,6 +19,10 @@ on:
         description: Upload the signed build to TestFlight (otherwise only prove that it signs)
         type: boolean
         default: false
+      intel:
+        description: Use an Intel Mac when no Apple silicon Mac is free. It has only an older Xcode, so it can check the build but never upload it
+        type: boolean
+        default: false
 
 # The only workflow that reads secrets. It can only be started by hand.
 permissions:
@@ -49,13 +53,32 @@ jobs:
 
   build:
     if: ${{ !inputs.check_only }}
-    runs-on: macos-26
+    runs-on: ${{ inputs.intel && 'macos-26-intel' || 'xcode-27' }}
     timeout-minutes: 60
     env:
       MNET_BUILD_NUMBER: ${{ inputs.build_number }}
       MNET_PROJECT: ios/Mnet.xcodeproj # generated below
+      # Apple asks for the newest SDK (ITMS-90725). An upload with an older one
+      # is refused here; a check on an older Mac only warns.
+      MNET_MIN_IOS_SDK: 27
+      MNET_UPLOAD: ${{ inputs.upload }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Use the newest Xcode on this Mac
+        run: |
+          newest=$(ls -d /Applications/Xcode_[0-9]*.app | grep -v -i beta | sort -V | tail -1)
+          sudo xcode-select -s "$newest/Contents/Developer"
+          xcodebuild -version
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iOS SDK $sdk"
+          if [ "${sdk%%.*}" -lt "$MNET_MIN_IOS_SDK" ]; then
+            if [ "$MNET_UPLOAD" = true ]; then
+              echo "iOS SDK $sdk is older than $MNET_MIN_IOS_SDK: not uploading. Run without the Intel option." >&2
+              exit 1
+            fi
+            echo "::warning::iOS SDK $sdk is older than $MNET_MIN_IOS_SDK; fine for a check, not for an upload"
+          fi
 
       # Secrets and the dispatch input reach scripts only as environment
       # variables, never as text pasted into the shell program.
@@ -87,32 +110,6 @@ jobs:
 
       - name: Generate the Xcode project
         run: xcodegen --spec ios/project.yml --project ios
-
-      - name: Pictures of the pages in a simulator
-        run: |
-          xcodebuild -project "$MNET_PROJECT" -scheme Mnet -configuration Debug -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/sim ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build | tail -40
-          device=$(xcrun simctl list devices available -j | python3 -c "
-          import json, sys
-          found = [d for group in json.load(sys.stdin)['devices'].values() for d in group if d['name'].startswith('iPhone')]
-          print(found[-1]['udid'])")
-          xcrun simctl bootstatus "$device" -b
-          xcrun simctl install "$device" build/sim/Build/Products/Debug-iphonesimulator/Mnet.app
-          mkdir -p build/pages
-          for look in light dark; do
-            xcrun simctl ui "$device" appearance $look
-            for page in welcome explain home; do
-              xcrun simctl launch --terminate-running-process "$device" au.fintex.mnet -mnet-preview $page
-              sleep 6
-              xcrun simctl io "$device" screenshot "build/pages/$page-$look.png"
-            done
-          done
-
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: iphone-pages
-          retention-days: 14
-          path: build/pages/*.png
 
       - name: Archive without an identity
         run: |
@@ -181,3 +178,90 @@ jobs:
           trap 'rm -f "$key"' EXIT
           echo "$ASC_KEY_BASE64" | base64 --decode > "$key"
           xcrun altool --upload-app --type ios --file build/ipa/*.ipa --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+
+  # Its own job: a slow simulator cannot hold up the build, and no secret is
+  # anywhere near it.
+  pictures:
+    if: ${{ !inputs.check_only }}
+    runs-on: ${{ inputs.intel && 'macos-26-intel' || 'xcode-27' }}
+    timeout-minutes: 60
+    env:
+      MNET_BUILD_NUMBER: ${{ inputs.build_number }}
+      MNET_PROJECT: ios/Mnet.xcodeproj # generated below
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+
+      - name: gomobile
+        run: |
+          mobile_version=$(go list -m -f '{{.Version}}' golang.org/x/mobile)
+          go install "golang.org/x/mobile/cmd/gomobile@$mobile_version"
+          go install "golang.org/x/mobile/cmd/gobind@$mobile_version"
+          echo "$HOME/go/bin" >> "$GITHUB_PATH"
+
+      - name: xcodegen
+        run: brew install xcodegen
+
+      - name: Build the Go xcframework
+        run: sh ios/build-go.sh
+
+      - name: Generate the Xcode project
+        run: xcodegen --spec ios/project.yml --project ios
+
+      - name: Pictures of the pages in a simulator
+        timeout-minutes: 42
+        run: |
+          xcodebuild -project "$MNET_PROJECT" -scheme Mnet -configuration Debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/sim ARCHS="$(uname -m)" CODE_SIGNING_ALLOWED=NO build | tail -40
+          device=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          found = [d for group in json.load(sys.stdin)['devices'].values() for d in group if d['name'].startswith('iPhone')]
+          print(found[-1]['udid'])")
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" build/sim/Build/Products/Debug-iphonesimulator/Mnet.app
+          mkdir -p build/pages
+          xcrun swiftc -O scripts/check-iphone-pictures.swift -o build/check-pictures
+          # Every page and state, with sample data that exists only in a debug
+          # build (ios/Pictures.swift). "-xxl": the largest accessibility text size.
+          # The app writes the page's name to its caches folder once the page is
+          # on the screen; the picture is taken then, and a blank one fails.
+          ready=""
+          picture() {
+            date +%T
+            [ -z "$ready" ] || rm -f "$ready"
+            xcrun simctl launch --terminate-running-process "$device" au.fintex.mnet -mnet-preview "$1"
+            ready="$(xcrun simctl get_app_container "$device" au.fintex.mnet data)/Library/Caches/mnet-picture-ready"
+            tries=0
+            until [ "$(cat "$ready" 2>/dev/null)" = "$1" ]; do
+              tries=$((tries + 1))
+              if [ "$tries" -gt 120 ]; then
+                echo "::error::$1 ($2) was not on the screen after 60 seconds"
+                exit 1
+              fi
+              sleep 0.5
+            done
+            xcrun simctl io "$device" screenshot "build/pages/$1-$2.png"
+            rm -f "$ready"
+            build/check-pictures "build/pages/$1-$2.png"
+          }
+          for look in light dark; do
+            xcrun simctl ui "$device" appearance $look
+            for page in welcome explain home home-notices phone phone-alone phone-offline phone-old share own-device \
+                        see view control remove asking viewing coming-back ended cover; do
+              picture "$page" "$look"
+            done
+          done
+          xcrun simctl ui "$device" appearance light
+          for page in home-xxl phone-xxl; do
+            picture "$page" light
+          done
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() # what there is, also when the simulator was too slow
+        with:
+          name: iphone-pages
+          retention-days: 14
+          path: build/pages/*.png

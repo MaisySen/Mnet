@@ -54,6 +54,74 @@ class AppWiring(unittest.TestCase):
             with (ROOT / 'ios' / name).open('rb') as stream:
                 self.assertEqual({'com.apple.developer.networking.networkextension': ['packet-tunnel-provider']}, plistlib.load(stream))
 
+    def test_face_id_is_explained(self):
+        with (ROOT / 'ios' / 'Mnet-Info.plist').open('rb') as stream:
+            reason = plistlib.load(stream).get('NSFaceIDUsageDescription', '')
+        self.assertIn('Face ID', reason)
+
+    def test_user_verified_only_from_a_fresh_confirmation(self):
+        # The host lets a viewer in without asking anyone because of this word.
+        viewer = read('Viewer.swift')
+        self.assertEqual(1, viewer.count('userVerified:'))
+        self.assertIn('let verified = ticket == nil && UserCheck.shared.isFresh', viewer)
+        self.assertIn('userVerified: verified', viewer)
+        self.assertNotIn('connect(withControl', viewer)
+        check = read('SharingStore.swift')
+        self.assertIn('.deviceOwnerAuthentication', check)
+        self.assertIn('ContinuousClock', check)  # counts on while the phone sleeps
+        self.assertEqual(1, check.count('confirmed = .now'))
+
+    def test_leaving_the_app_does_not_end_viewing(self):
+        viewer = read('Viewer.swift')
+        self.assertNotIn('dismiss() }\n        }', viewer.split('onChange(of: phase)', 1)[-1][:80])
+        self.assertIn('didEnterBackgroundNotification', viewer)
+        self.assertIn('beginBackgroundTask', viewer)
+        self.assertIn('endBackgroundTask', viewer)
+        # Only End says goodbye: one Close of a session, and one of a session
+        # that arrived after End.
+        self.assertEqual(1, viewer.count('old.close()'))
+        self.assertEqual(1, viewer.count('session.close() // it arrived after End'))
+        self.assertIn('if phase != .active || model.covered { cover }', viewer)
+
+    def test_pictures_exist_only_in_debug_builds(self):
+        # Sample data for the simulator pictures must never reach a release build.
+        pictures = read('Pictures.swift').strip().splitlines()
+        self.assertEqual('#if DEBUG', pictures[0])
+        self.assertEqual('#endif', pictures[-1])
+        self.assertEqual(2, sum(1 for line in pictures if line.startswith('#')), 'one #if DEBUG block, no #else')
+        words = ['Pictures.', 'PictureScreen', 'ViewerPicture', 'mnet-preview', 'picturing', 'pictureCovered', 'samplePicture']
+        for source in (ROOT / 'ios').glob('*.swift'):
+            if source.name == 'Pictures.swift':
+                continue
+            debug = False
+            for number, line in enumerate(source.read_text(encoding='utf-8').splitlines(), 1):
+                bare = line.strip()
+                if bare == '#if DEBUG':
+                    debug = True
+                elif bare in ('#else', '#endif'):
+                    debug = False
+                elif any(word in line for word in words):
+                    self.assertTrue(debug, f'{source.name}:{number} outside #if DEBUG')
+        # The picture step launches the debug build only.
+        workflow = (ROOT / '.github/workflows/ios.yml').read_text(encoding='utf-8')
+        pictures_step = workflow.split('Pictures of the pages in a simulator', 1)[1].split('- uses:', 1)[0]
+        self.assertIn('-configuration Debug', pictures_step)
+        self.assertIn('-mnet-preview', pictures_step)
+        # A picture is taken once the page says it is on the screen, and a blank one fails.
+        self.assertIn('mnet-picture-ready', read('Pictures.swift'))
+        self.assertIn('mnet-picture-ready', pictures_step)
+        self.assertNotIn('sleep 4', pictures_step)
+        self.assertIn('build/check-pictures "build/pages/', pictures_step)
+        self.assertIn('.modifier(PictureReady())', read('Pages.swift'))
+
+    def test_sharing_calls_stay_off_the_main_thread(self):
+        store = read('SharingStore.swift')
+        self.assertEqual(1, store.count('MobileNewSharing('))
+        inside = store.split('queue.async {', 1)[1].split('\n            }\n        }', 1)[0]
+        self.assertIn('MobileNewSharing(', inside)
+        self.assertIn('try work(s)', inside)
+        self.assertIn('s.view()', inside)
+
     def test_encryption_answer_is_left_to_the_owner(self):
         # A declaration to Apple about export rules. App Store Connect asks the account holder.
         for name in ['Mnet-Info.plist', 'MnetTunnel-Info.plist']:

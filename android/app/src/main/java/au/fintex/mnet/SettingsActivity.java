@@ -79,6 +79,9 @@ public class SettingsActivity extends Activity {
         deviceNameValue = nameRow.sub;
         deviceNameValue.setId(R.id.settings_device_name);
         nameRow.view.setFocusable(true);
+        // In a Multies workspace the name is this phone's to change, here or in Multies.
+        nameRow.view.setOnClickListener(v -> { if (member() && MultiesClient.enrolled(this) && !LeaveNetwork.leaving()) showRename(null); });
+        deviceNameRow = nameRow.view;
         AppUi.Row wsRow = AppUi.listRow(phone, R.drawable.ic_people, "Workspace", " ", true);
         workspaceValue = wsRow.sub;
         workspaceValue.setId(R.id.settings_workspace);
@@ -245,6 +248,10 @@ public class SettingsActivity extends Activity {
         String label = prefs().getString(MultiesClient.LABEL_KEY, "");
         if (label.isEmpty()) label = member ? prefs().getString("name", "") : MultiesClient.deviceLabel(this);
         deviceNameValue.setText(label);
+        // Renamed here only in a Multies workspace; elsewhere the row only says the name.
+        boolean renamable = member && MultiesClient.enrolled(this) && !leaving;
+        deviceNameRow.setClickable(renamable);
+        deviceNameRow.setContentDescription("Device name, " + label + (renamable ? ". Change" : ""));
         workspaceValue.setText(member ? workspaceName() : "Not in a workspace yet");
         switchWorkspace.setContentDescription("Workspace, " + workspaceValue.getText());
         // Only a Multies workspace can be switched; the chevron says the row does something.
@@ -624,10 +631,10 @@ public class SettingsActivity extends Activity {
                         "Sharing and remote gestures require consent. Devices you share with may keep content. Disconnecting does not delete data.\n\n" +
                         "Read the policy for retention and manual-request limits. Opening email does not send or delete data.")
                 .setNeutralButton("Privacy policy", (d, w) -> {
-                    Intent policy = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://maisysen.github.io/Mnet/"));
+                    Intent policy = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://multies.si/mnet/privacy"));
                     try { startActivity(policy); }
                     catch (android.content.ActivityNotFoundException unavailable) {
-                        android.widget.Toast.makeText(this, "Open https://maisysen.github.io/Mnet/ in a browser.", android.widget.Toast.LENGTH_LONG).show();
+                        android.widget.Toast.makeText(this, "Open https://multies.si/mnet/privacy in a browser.", android.widget.Toast.LENGTH_LONG).show();
                     }
                 })
                 .setPositiveButton("Open email app", (d, w) -> {
@@ -703,7 +710,50 @@ public class SettingsActivity extends Activity {
 
     private static final String STATE_SETUP_OPEN = "setup_open", STATE_DETAILS_OPEN = "details_open", STATE_DIALOG = "open_dialog",
             STATE_PEER_TEXT = "peer_text", STATE_TOLD = "told_text";
-    private static final String DIALOG_PEER = "peer", DIALOG_PRIVACY = "privacy", DIALOG_LEAVE = "leave", DIALOG_TOLD = "told";
+    private static final String DIALOG_PEER = "peer", DIALOG_PRIVACY = "privacy", DIALOG_LEAVE = "leave", DIALOG_TOLD = "told", DIALOG_RENAME = "rename";
+    private static final String STATE_RENAME_TEXT = "rename_text";
+    private android.widget.EditText renameInput;
+    private View deviceNameRow;
+
+    // Device name: the name people see for this phone (prototype sheet-rename).
+    private void showRename(String typed) {
+        String current = prefs().getString(MultiesClient.LABEL_KEY, "");
+        LinearLayout form = AppUi.column(this);
+        int pad = dp(20);
+        form.setPadding(pad, dp(8), pad, 0);
+        TextView label = AppUi.text(form, "Name people see", 14, AppUi.INK, true);
+        renameInput = new android.widget.EditText(this);
+        renameInput.setId(R.id.rename_field);
+        label.setLabelFor(R.id.rename_field);
+        renameInput.setSingleLine(true);
+        renameInput.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(40)});
+        AppUi.input(renameInput);
+        renameInput.setText(typed != null ? typed : current);
+        renameInput.setSelection(renameInput.getText().length());
+        form.addView(renameInput, new LinearLayout.LayoutParams(-1, -2));
+        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+                .setTitle("Device name")
+                .setView(form)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Save", null)
+                .create();
+        track(dialog, DIALOG_RENAME);
+        dialog.show();
+        AppUi.sheetDialog(dialog, AppUi.PRIMARY);
+        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String name = renameInput.getText().toString().replaceAll("\\p{Cntrl}", "").trim();
+            if (name.isEmpty()) { renameInput.setError("Enter a name for this phone."); return; }
+            v.setEnabled(false);
+            SharingStore.run(this, sharing -> sharing.rename(name), error -> {
+                if (isFinishing() || isDestroyed()) return;
+                v.setEnabled(true);
+                if (error != null) { renameInput.setError(error); return; }
+                prefs().edit().putString(MultiesClient.LABEL_KEY, name).apply();
+                dialog.dismiss();
+                refresh();
+            });
+        });
+    }
     private android.app.AlertDialog openDialog;
     private String openDialogKind, toldText;
 
@@ -745,6 +795,7 @@ public class SettingsActivity extends Activity {
             out.putString(STATE_DIALOG, openDialogKind);
             if (DIALOG_PEER.equals(openDialogKind) && peerInput != null) out.putString(STATE_PEER_TEXT, peerInput.getText().toString());
             if (DIALOG_TOLD.equals(openDialogKind)) out.putString(STATE_TOLD, toldText);
+            if (DIALOG_RENAME.equals(openDialogKind) && renameInput != null) out.putString(STATE_RENAME_TEXT, renameInput.getText().toString());
         }
     }
 
@@ -756,6 +807,7 @@ public class SettingsActivity extends Activity {
         else if (DIALOG_PRIVACY.equals(kind)) showPrivacySupport();
         else if (DIALOG_LEAVE.equals(kind)) { if (!LeaveNetwork.leaving() && member()) showLeaveQuestion(); }
         else if (DIALOG_TOLD.equals(kind)) tell(saved.getString(STATE_TOLD, ""));
+        else if (DIALOG_RENAME.equals(kind)) showRename(saved.getString(STATE_RENAME_TEXT));
     }
 
     @Override

@@ -34,6 +34,7 @@ public class HostingActivity extends Activity {
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context ctx, Intent intent) {
+            if (HostSessionService.ACTION_SHARING.equals(intent.getAction())) refreshHostingState();
             if (HostSessionService.ACTION_STATE.equals(intent.getAction()) || HostSessionService.ACTION_LOG.equals(intent.getAction())) {
                 starting = false;
                 refreshHostingState();
@@ -68,7 +69,7 @@ public class HostingActivity extends Activity {
         LinearLayout from = AppUi.row(this);
         from.setGravity(android.view.Gravity.CENTER);
         from.setPadding(0, AppUi.dp(this, 16), 0, 0);
-        from.addView(AppUi.tile(this, 24));
+        from.addView(AppUi.mnetMark(this, 24));
         TextView app = new TextView(this);
         app.setText("Mnet");
         app.setTextSize(16);
@@ -126,6 +127,7 @@ public class HostingActivity extends Activity {
             window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(AppUi.CANVAS));
         }
         AppUi.answers(sessionRequest, AppUi.PRIMARY);
+        HomeCards.guardTaps(sessionRequest);
         fillScreen(sessionRequest);
         watchSessionRequest(sessionRequest, requestId);
     }
@@ -181,7 +183,7 @@ public class HostingActivity extends Activity {
         back.setOnClickListener(v -> finish());
         bar.addView(back);
         TextView title = new TextView(this);
-        title.setText("Share my screen");
+        title.setText(MainActivity.SHOW_MY_SCREEN);
         title.setTextSize(24);
         title.setTextColor(AppUi.INK);
         title.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
@@ -224,7 +226,7 @@ public class HostingActivity extends Activity {
         option.addView(autoAccept, new LinearLayout.LayoutParams(-1,-2));
         AppUi.text(option, "Optional. Remote control always needs separate approval.", 14, AppUi.MUTED, false);
 
-        start = AppUi.button(footer, "Start hosting", AppUi.PRIMARY);
+        start = AppUi.button(footer, "Start sharing", AppUi.PRIMARY);
         start.setId(R.id.start_hosting_button);
         AppUi.leadIcon(start, R.drawable.ic_cast);
         start.setOnClickListener(v -> {
@@ -237,7 +239,7 @@ public class HostingActivity extends Activity {
             }
             capturePending = true;
             refreshHostingState();
-            pendingAutoAccept = autoAccept.isChecked();
+            pendingAutoAccept = autoAccept.isChecked() && !HostSessionService.inWorkspace(this);
             MediaProjectionManager mpm = getSystemService(MediaProjectionManager.class);
             try {
                 startActivityForResult(mpm.createScreenCaptureIntent(), 42);
@@ -253,10 +255,12 @@ public class HostingActivity extends Activity {
         // While sharing, the foot of the page is the way to stop.
         stop = AppUi.button(footer, "Stop", AppUi.DANGER_BUTTON);
         stop.setContentDescription("Stop sharing");
+        stop.setFilterTouchesWhenObscured(true);
         stop.setOnClickListener(v -> {
             stop.setEnabled(false);
             hostStatus.setText("Stopping screen sharing...");
-            startService(new Intent(this, HostSessionService.class).setAction("stop"));
+            // The session too, also one whose viewer is away, and Always allow pauses.
+            startService(new Intent(this, HostSessionService.class).setAction(HostSessionService.ACTION_STOP_SHARING));
         });
 
         AppUi.section(root, "Remote control");
@@ -265,9 +269,14 @@ public class HostingActivity extends Activity {
         Button control = AppUi.button(controlCard, "Review remote control", AppUi.SECONDARY);
         control.setOnClickListener(v -> reviewControl());
         AppUi.gap(controlCard, 14);
-        AppUi.text(controlCard, "To let a viewer tap and scroll on this phone, Android also needs Mnet Accessibility turned on. Opening settings is a separate choice.", 14, AppUi.MUTED, false);
-        Button accessibility = AppUi.button(controlCard, "Open accessibility settings", AppUi.SECONDARY);
-        accessibility.setOnClickListener(v -> showAccessibilityDisclosure());
+        accessibilityText = AppUi.text(controlCard, "", 14, AppUi.MUTED, false);
+        accessibilityButton = AppUi.button(controlCard, "", AppUi.SECONDARY);
+        accessibilityButton.setOnClickListener(v -> {
+            // Turning it on is explained and agreed to first; turning it off is done in Android's settings.
+            if (!MnetAccessibilityService.switchedOn(this)) { showAccessibilityDisclosure(); return; }
+            openAccessibilitySettings();
+        });
+        showAccessibility();
 
         AppUi.section(root, "Session activity");
         LinearLayout activity = AppUi.card(root);
@@ -281,7 +290,8 @@ public class HostingActivity extends Activity {
             // Android's capture prompt is still open across a rotation, fold or
             // display change. Its one result must find the Start that owns it.
             capturePending = saved.getBoolean(STATE_CAPTURE_PENDING);
-            pendingAutoAccept = saved.getBoolean(STATE_PENDING_AUTO_ACCEPT);
+            // A choice saved in a network joined with an invite is not carried into a workspace.
+            pendingAutoAccept = saved.getBoolean(STATE_PENDING_AUTO_ACCEPT) && !HostSessionService.inWorkspace(this);
         }
         refreshHostingState();
     }
@@ -300,16 +310,27 @@ public class HostingActivity extends Activity {
         boolean active = HostSessionService.isHosting();
         String viewer = HostSessionService.viewing();
         boolean control = HostSessionService.controlAllowed();
-        hostStatus.setText(active && viewer != null ? (control ? viewer + " has control" : viewer + " is viewing")
+        long away = HostSessionService.awayUntil();
+        boolean unattended = HostSessionService.unattended();
+        String until = AlwaysUntil.clock(away, java.util.TimeZone.getDefault(), android.text.format.DateFormat.is24HourFormat(this));
+        hostStatus.setText(active && viewer != null && away > 0 ? viewer + " is away"
+                : active && viewer != null ? (control ? viewer + " has control" : viewer + " is viewing")
                 : active ? "Sharing is on" : capturePending ? "Waiting for screen permission" : starting ? "Starting to share\u2026" : "Not sharing");
-        sharingHint.setText(active && viewer != null ? (control ? viewer + " can see your screen and tap and scroll on it. Stop when you are done."
+        boolean onHold = MultiesClient.enrolled(this) && SharingStore.view().onHold();
+        sharingHint.setText(active && viewer != null && away > 0 ? "They can come back until " + until + ". Stop ends it now."
+                : active && viewer != null ? (unattended ? SharingView.OPENED_WITHOUT_ASKING + ". " : "") + (control ? viewer + " can see your screen and tap and scroll on it. Stop when you are done."
                         : viewer + " can see your screen but can't control it.")
+                : active && HostSessionService.keptForAlways() && onHold ? "Always allow is on hold until Mnet is reachable again. Until then everyone is asked, and someone here has to tap Allow."
+                : active && HostSessionService.keptForAlways() ? "Screen sharing stays on for Always allow. Don't open anything private while it is on."
                 : active ? "Only people you allow can see your screen. Stop before you open anything private."
                 : "Android will ask which screen to share. You choose who can see it. Don't open anything private while sharing.");
         // While sharing, the page is who is viewing, one sentence and Stop.
         boolean sharing = active || starting;
-        beforeHeading.setVisibility(sharing ? android.view.View.GONE : android.view.View.VISIBLE);
-        beforeOptions.setVisibility(sharing ? android.view.View.GONE : android.view.View.VISIBLE);
+        // In a workspace there is no auto-accept: Always allow is the only way in without asking.
+        boolean workspace = HostSessionService.inWorkspace(this);
+        if (workspace) { autoAccept.setChecked(false); pendingAutoAccept = false; }
+        beforeHeading.setVisibility(sharing || workspace ? android.view.View.GONE : android.view.View.VISIBLE);
+        beforeOptions.setVisibility(sharing || workspace ? android.view.View.GONE : android.view.View.VISIBLE);
         // The question for control closes once its request is answered, cancelled or ended.
         if (controlQuestion != null && controlQuestion.isShowing() && !HostSessionService.decisionOpen(controlDecision)) controlQuestion.dismiss();
         start.setEnabled(!active && !capturePending && !starting);
@@ -389,6 +410,25 @@ public class HostingActivity extends Activity {
         watchControlQuestion(dialog,session);
     }
 
+    private TextView accessibilityText;
+    private Button accessibilityButton;
+    // What Android's Accessibility setting is now. It is changed in Settings, so it is read again on every return.
+    private void showAccessibility() {
+        boolean on = MnetAccessibilityService.switchedOn(this);
+        accessibilityText.setText(on
+                ? "Mnet Accessibility is on, so a viewer you give control can tap and scroll on this phone."
+                : "To let a viewer tap and scroll on this phone, Android also needs Mnet Accessibility turned on. Opening settings is a separate choice.");
+        accessibilityButton.setText(on ? "Accessibility settings" : "Open accessibility settings");
+    }
+
+    private void openAccessibilitySettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+        } catch (android.content.ActivityNotFoundException missing) {
+            android.widget.Toast.makeText(this, "Open Android Settings, then Accessibility, and turn on Mnet there.", android.widget.Toast.LENGTH_LONG).show();
+        }
+    }
+
     private AlertDialog accessibilityQuestion;
     // Separate, just-in-time consent for gesture access. Declining leaves VPN,
     // viewing and screen-sharing flows available; it never opens Settings.
@@ -404,13 +444,7 @@ public class HostingActivity extends Activity {
                         + "You can stop sharing at any time and turn off Mnet in Accessibility settings.\n\n"
                         + "If you decline, a viewer cannot tap and scroll on this phone. The VPN and viewing remain available.\n\n"
                         + "Agree to open Android Settings? You still choose there whether to turn on Mnet.")
-                .setPositiveButton("Agree", (d, w) -> {
-                    try {
-                        startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
-                    } catch (android.content.ActivityNotFoundException missing) {
-                        android.widget.Toast.makeText(this, "Open Android Settings, then Accessibility, and turn on Mnet there.", android.widget.Toast.LENGTH_LONG).show();
-                    }
-                })
+                .setPositiveButton("Agree", (d, w) -> openAccessibilitySettings())
                 .setNegativeButton("Not now", (d, w) -> { })
                 .show();
         AppUi.sheetDialog(disclosure, AppUi.PRIMARY);
@@ -425,7 +459,7 @@ public class HostingActivity extends Activity {
         // A result is owned by one explicit pending Start. A duplicate or late
         // result after decline must not reuse a projection token or start anew.
         if (req != 42 || !capturePending) return;
-        boolean autoAcceptThisHost = capturePending && pendingAutoAccept;
+        boolean autoAcceptThisHost = capturePending && pendingAutoAccept && !HostSessionService.inWorkspace(this);
         capturePending = false;
         pendingAutoAccept = false;
         autoAccept.setChecked(false);
@@ -476,9 +510,13 @@ public class HostingActivity extends Activity {
         f.addAction(HostSessionService.ACTION_STATE);
         f.addAction(HostSessionService.ACTION_ASK);
         f.addAction(HostSessionService.ACTION_CONTROL_ASK);
+        f.addAction(HostSessionService.ACTION_SHARING);
         VpnPlatform.registerPrivateReceiver(this, receiver, f);
+        // Whether Always allow is on hold is the engine's to say: read it again.
+        if (MultiesClient.enrolled(this)) SharingStore.refresh(this, error -> { if (!isFinishing()) refreshHostingState(); });
         HostSessionService.pageInFront(true);
         starting = false;
+        showAccessibility();
         refreshHostingState();
         showLog(false);
         String[] missed = HostSessionService.pendingSessionRequest();

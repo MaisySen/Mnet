@@ -492,7 +492,7 @@ class Journey:
                     % (answered, 'saw a connection from the phone' if seen else 'saw no connection from the phone (not required)'))
 
     def share(self):
-        self.ask('go to Mnet\'s first page, tap Share my screen, tap Start hosting and allow Android\'s screen '
+        self.ask('go to Mnet\'s first page, tap Show my screen now, tap Start sharing and allow Android\'s screen '
                  'sharing request. You have %d seconds.' % self.step_wait)
         if not self.until(lambda: self.foreground('HostSessionService'), self.step_wait):
             return self.record('FAIL', 'share', 'no screen sharing start was seen within %d seconds' % self.step_wait)

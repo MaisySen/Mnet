@@ -128,6 +128,13 @@ func TestMultiesPathBEnrollsWithAnAddCodeAndPeersSeeOwners(t *testing.T) {
 	if len(st.Networks()) != 1 {
 		t.Fatal("the same workspace got a second network")
 	}
+	// Another person's device is not there until it is shared.
+	settle(t, s, fake, got.NodeID)
+	if _, m := mapFor(t, s, first.JoinResponse); len(m.Peers) != 0 || len(m.Seen) != 0 {
+		t.Fatalf("a device nobody shared is in the map: %+v / %+v", m.Peers, m.Seen)
+	}
+	fake.share(enrollmentOf(s, got.NodeID), sharingJSON(2, "Fixture Tablet", ownGrant+`,{"kind":"everyone","id":"","level":"view"}`))
+	settle(t, s, fake, got.NodeID)
 	_, m := mapFor(t, s, first.JoinResponse)
 	if len(m.Peers) != 1 {
 		t.Fatalf("peers %+v", m.Peers)
@@ -846,6 +853,7 @@ func TestMultiesResponseShapes(t *testing.T) {
 	t.Logf("enroll response: %s", rec.Body)
 	var first netmap.JoinResponse
 	json.Unmarshal(rec.Body.Bytes(), &first)
+	settle(t, s, fake, first.NodeID)
 	newFixtureDevice(t).enrollVia(t, s, fake, "fixture-code-0000000002", teamA)
 	mapRec := serve(s, http.MethodGet, "/api/map", nil, nodeHeadersFor(first))
 	var m struct {

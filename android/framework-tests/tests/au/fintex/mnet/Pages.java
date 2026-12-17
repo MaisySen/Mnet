@@ -100,12 +100,12 @@ final class Pages {
   }
  }
  static void prepareFakes(){
-  MultiesClient.worker=Runnable::run;
+  MultiesClient.worker=Runnable::run;SharingStore.worker=Runnable::run;SharingStore.forget();UserCheck.fake=null;UserCheck.fakeSecure=true;Verified.forget();
   mobile.Mobile.reset();
   Connection.forced=true;
  }
  static void resetFakes(){
-  mobile.Mobile.reset();Connection.forced=null;
+  mobile.Mobile.reset();Connection.forced=null;SharingStore.forget();UserCheck.fake=null;UserCheck.fakeSecure=true;Verified.forget();
   mobile.Mobile.factory=mobile.Node::new;MnetVpnService.alive=false;MnetVpnService.stops=true;MnetVpnService.events.clear();MnetVpnService.lastStatus=null;MnetVpnService.lastAlwaysOn=false;MnetVpnService.node=null;
   org.robolectric.shadows.ShadowVpnService.setPrepareResult(new Intent());
   LeaveNetwork.listen(null);PendingJoin.take();

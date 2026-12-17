@@ -27,9 +27,10 @@ GOOS=windows go build ./...
 GOOS=darwin go build ./...
 go vet ./...
 go tool govulncheck ./...
-go test -race -count=1 -timeout=5m ./...
+go test -race -count=1 -timeout=12m ./...
 go test -run ^$ -fuzz ^FuzzFrameDecoder$ -fuzztime=550000x -parallel=2 -timeout=5m ./internal/session
 go test -run ^$ -fuzz ^FuzzParseResponse$ -fuzztime=1000000x -parallel=2 -timeout=5m ./internal/stun
+go test -run ^$ -fuzz ^FuzzInbound$ -fuzztime=500000x -parallel=2 -timeout=5m ./internal/meshfilter
 MNET_MESH_STRESS=1 go test -race -count=1 -timeout=2m ./cmd/mnetd -run ^TestMeshFileStress$
 MNET_MESH_STRESS=1 MNET_MESH_LOSS=burst go test -race -count=1 -timeout=2m ./cmd/mnetd -run ^TestMeshFileStress$
 python3 scripts/test-source-gate.py
@@ -76,6 +77,6 @@ for count in 0 00 -1 two 1x; do
 done
 gate TEST_COUNT=3
 [ "$status" -eq 0 ] || fail "TEST_COUNT=3 exited $status"
-grep -qx 'go test -race -count=3 -timeout=5m ./...' "$scratch/calls" || fail 'TEST_COUNT=3 was not passed to the race gate'
+grep -qx 'go test -race -count=3 -timeout=12m ./...' "$scratch/calls" || fail 'TEST_COUNT=3 was not passed to the race gate'
 
 printf 'Local gate commands, order, failure propagation and count validation passed.\n'

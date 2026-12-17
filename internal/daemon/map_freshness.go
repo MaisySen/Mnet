@@ -3,6 +3,7 @@ package daemon
 import (
 	"time"
 
+	"fintex.au/mnet/internal/bootclock"
 	"fintex.au/mnet/internal/netmap"
 )
 
@@ -43,10 +44,10 @@ func mapValidity(m *netmap.Map, enrollment string) time.Duration {
 // mapReceipt is when this run last received a map from control.
 type mapReceipt struct {
 	at   time.Time     // with Go's monotonic reading
-	boot time.Duration // bootClock at the same moment; 0 where there is none
+	boot time.Duration // bootclock.Elapsed at the same moment; 0 where there is none
 }
 
-func receiptNow() mapReceipt { return mapReceipt{at: time.Now(), boot: bootClock()} }
+func receiptNow() mapReceipt { return mapReceipt{at: time.Now(), boot: bootclock.Elapsed()} }
 
 // mapAge is the longest of the three elapsed readings. A negative one (the
 // wall clock set back, or no boot clock) never shortens it.
@@ -67,7 +68,7 @@ func (r mapReceipt) age(now time.Time) time.Duration {
 	}
 	var boot time.Duration
 	if r.boot > 0 {
-		if b := bootClock(); b > 0 {
+		if b := bootclock.Elapsed(); b > 0 {
 			boot = b - r.boot
 		}
 	}
@@ -111,7 +112,8 @@ func (d *Daemon) freshnessLocked(now time.Time) time.Time {
 	d.stale = true
 	d.mu.Unlock()
 	withdrawn := *m
-	withdrawn.Peers = nil
+	withdrawn.Peers, withdrawn.Seen = nil, nil
+	d.sharing.Suspend()
 	d.applyMapLocked(&withdrawn)
 	return time.Time{}
 }

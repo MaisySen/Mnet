@@ -31,11 +31,16 @@ const (
 
 	writeWait = 10 * time.Second
 	pongWait  = 60 * time.Second
-	pingEvery = PingInterval
 	// A short, bounded wait absorbs scheduler bursts without unbounded
 	// queues or holding the hub lock while a destination is slow.
 	forwardQueueWait = 100 * time.Millisecond
 )
+
+// pingEvery is PingInterval; tests shorten it.
+var pingEvery = PingInterval
+
+// keepAlive is the data frame sent with every ping.
+var keepAlive = []byte{0}
 
 // EncodeKey turns a raw 32 byte key into its standard base64 form.
 func EncodeKey(raw []byte) string { return base64.StdEncoding.EncodeToString(raw) }
@@ -198,6 +203,14 @@ func (h *Hub) AttachScopedChecked(nodeID, scope, pubkey string, ws *websocket.Co
 				msg = p.data
 				typ = websocket.BinaryMessage
 			case <-t.C:
+				// A proxy in front of the hub may answer pings itself and never
+				// pass them on. The client then hears nothing and reconnects.
+				// A data frame always arrives; it is too short to be a packet,
+				// so every client drops it and only notes that the path works.
+				c.ws.SetWriteDeadline(time.Now().Add(writeWait))
+				if err := c.ws.WriteMessage(websocket.BinaryMessage, keepAlive); err != nil {
+					return
+				}
 				typ = websocket.PingMessage
 			}
 			c.ws.SetWriteDeadline(time.Now().Add(writeWait))

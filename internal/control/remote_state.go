@@ -489,7 +489,7 @@ func (r *remoteState) commitLocked(s *Store, rollback func(), budgeted bool) err
 
 // storedViewLocked is the registry as Multies keeps it: each device's
 // endpoints left out (devices report them again within a minute), and its
-// last-seen time too unless keepSeen. Caller holds mu.
+// last-seen time and caps too unless keepSeen. Caller holds mu.
 func (s *Store) storedViewLocked(keepSeen bool) storeData {
 	view := s.data
 	view.Nodes = make(map[string]*netmap.Node, len(s.data.Nodes))
@@ -497,6 +497,8 @@ func (s *Store) storedViewLocked(keepSeen bool) storeData {
 		c := *n
 		if !keepSeen {
 			c.LastSeen = time.Time{}
+		} else {
+			c.Caps = s.caps[id]
 		}
 		c.Endpoints = nil
 		view.Nodes[id] = &c
@@ -547,6 +549,8 @@ func (s *Store) replaceLocked(data storeData) {
 	s.relay.adopt(data.RelayUse)
 	data.RelayUse = nil
 	s.data = data
+	s.takeCapsLocked()
+	s.pairs = nil
 	s.relayIndex = nil
 	s.unconfirmed = map[string]bool{}
 	for id, n := range s.data.Nodes {
@@ -667,6 +671,11 @@ func loadStateData(b []byte) (storeData, error) {
 		tmp.adoptLegacyPendingLocked()
 	}
 	tmp.pruneRouteApprovalsLocked()
+	for _, n := range tmp.data.Nodes {
+		if n.Sharing != nil && n.Sharing.Malformed {
+			n.Sharing = nil // shares nothing until Multies says again
+		}
+	}
 	return tmp.data, nil
 }
 

@@ -31,7 +31,13 @@ assert 'HostSessionService.autoAccept' not in activity
 assert 'capturePending && pendingAutoAccept' in activity
 assert 'autoAccept.setChecked(false)' in activity
 assert 'HostSessionService.EXTRA_AUTO_ACCEPT, autoAcceptThisHost' in activity
-print('PASS host-run auto-accept default-false/reset and capture-request snapshot source checks; no consent/UI runtime proof')
+# In a workspace Always allow is the only way in without asking: no auto-accept at start, in a
+# running service, or from a choice the page saved (WorkspaceAutoAcceptTest runs these paths).
+assert 'autoAccept = !keep && !inWorkspace(this) && intent.getBooleanExtra(EXTRA_AUTO_ACCEPT, false);' in host
+assert 'if (autoAccept && inWorkspace(this)) {' in host
+assert 'saved.getBoolean(STATE_PENDING_AUTO_ACCEPT) && !HostSessionService.inWorkspace(this)' in activity
+assert 'capturePending && pendingAutoAccept && !HostSessionService.inWorkspace(this)' in activity
+print('PASS host-run auto-accept default-false/reset, workspace refusal and capture-request snapshot source checks; no consent/UI runtime proof')
 
 assert 'CaptureEncoder.jpeg(' in host
 # One image is held at a time. It is released before the next takes its place,
@@ -73,12 +79,20 @@ assert 'Float.isNaN(x)' in accessibility and 'Float.isInfinite(scale)' in access
 print('PASS host pointer boundary/endpoint source checks; real accessibility dispatch not executed')
 
 assert 'node.newSessionConnect()' in text
-assert 'connecting.connectWithControl(peerIp, callbacks(attempt)' in text
-# Failure, terminal teardown, and the end of an unanswered request (no answer
-# in 30 seconds) each cancel their own pending attempt.
-assert text.count('pendingConnect.cancel()') == 3, 'failure, unanswered request and terminal teardown cancel their own pending attempt'
+# A dial says "user verified" only as Verified decides, at each dial (60 seconds after a real confirmation).
+assert 'connecting.connectSessionVerified(peerIp, verified, callbacks(attempt)' in text
+assert 'final boolean verified = Verified.forDial(askedToVerify, android.os.SystemClock.elapsedRealtime());' in text
+assert 'connectWithControl(' not in text, 'a dial that cannot say whether the person was confirmed'
+# Coming back to the same session with the host's ticket never asks the host again.
+assert 'connecting.resumeSession(peerIp, t, callbacks(attempt)' in text
+assert 'new Thread(v::away, "session-away")' in text and 'v.back();' in text
+# Failure, terminal teardown, the end of an unanswered request (no answer in
+# 30 seconds) and a page made again each cancel their own pending attempt.
+assert text.count('pendingConnect.cancel()') == 4, 'failure, unanswered request, terminal teardown and a page made again cancel their own pending attempt'
 assert 'if(pendingConnect==connecting)pendingConnect=null;' in text
-print('PASS per-attempt pending connect cancellation wiring; Go ownership tests and framework fakes are separate evidence')
+# The remote picture is kept out of the recent apps view.
+assert 'setRecentsScreenshotEnabled(false)' in text and 'FLAG_SECURE' in text
+print('PASS per-attempt pending connect cancellation, verified dials and coming back wiring; Go ownership tests and framework fakes are separate evidence')
 
 # Recreating the viewer ends the session: the host must approve viewing and
 # control again. Rotation, folding and window resizing are handled in place.

@@ -2,6 +2,12 @@
 
 19 November 2026, Australia/Sydney. Follow-up to the request to use Multies branding in Mnet. This engineering checkpoint contains implementation details and synthetic screen previews, not an app release, Multies integration or production deployment. Publication of these Mnet docs and previews was approved before this checkpoint was pushed. Multies remains unchanged.
 
+## Mnet's own identity, 18 December 2026
+
+Mnet no longer uses the Multies mark as its logo. It has its own identity, the Portal kit in `brand/mnet` (see its README and `provenance.json`): two device-frame corners and an orange chevron, on charcoal for app icons. Its launcher, notification, iPhone and in-app icons, the control server pages' header mark and tab icon, the prototype's Mnet tile and the Google Play graphics all come from that kit, checked by `scripts/test-mnet-brand.py`.
+
+What means Multies stays Multies: Continue with Multies, the Multies mark on Multies' own sign-in pages in the prototype, and the interface tokens below (blue primary buttons, neutral surfaces, the Multies radii). Orange stays confined to the logo, now Mnet's chevron. The Multies launcher and notification artwork were removed from the Android app, so `brand/multies/provenance.json` no longer lists them. The statements below about the Multies mark, launcher tile and notification artwork describe the checkpoint as it was on 19 November.
+
 ## Latest verification summary
 
 The entries below preserve the sequence of findings and fixes. The latest local Android checkpoint is 192 selected framework simulations across API24/25/26/33, plus ten actual-resource raster cases and 90 synthetic images. These are not installed-device, keyboard, TalkBack, launcher, VPN or remote-control acceptance. Current operator/member Chrome regressions, control race/vet and brand checks pass. Fresh full-repository race/vet passed on the final pushed source. Corrected Swift branding now passes current-source iOS SDK source checks and macOS hosted rendering, with all five images inspected. macOS gray active buttons and unscaled accessibility-size requests do not establish iOS control color or Dynamic Type; installed iOS runtime acceptance stays open. See ios-ui-layouts.md for the current artifact and pixel links.

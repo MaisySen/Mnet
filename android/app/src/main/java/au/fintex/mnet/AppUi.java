@@ -109,10 +109,9 @@ final class AppUi {
     }
     static LinearLayout screen(Activity a) { return screen(a, null); }
     static LinearLayout screen(Activity a, LinearLayout footer) { return screen(a, footer, new ScrollView(a)); }
-    static LinearLayout screen(Activity a, LinearLayout footer, ScrollView scroll) { return screen(a, footer, scroll, false); }
     // scroll: the page's scrolling container, a plain ScrollView or one that
     // also refreshes when pulled down (PullToRefresh).
-    static LinearLayout screen(Activity a, LinearLayout footer, ScrollView scroll, boolean brand) {
+    static LinearLayout screen(Activity a, LinearLayout footer, ScrollView scroll) {
         theme(a);
         LinearLayout shell = column(a);
         shell.setBackgroundColor(CANVAS);
@@ -134,29 +133,13 @@ final class AppUi {
         }
         ContentInsets.install(shell, a.getWindow(), !dark);
         a.setContentView(shell);
-        if (brand) {
-            android.widget.ImageView mark = mark(a, 40);
-            ((LinearLayout.LayoutParams) mark.getLayoutParams()).bottomMargin = dp(a, 16);
-            body.addView(mark);
-        }
         return body;
     }
 
-    // The Multies mark on its own, with room for the spark above the M.
-    static android.widget.ImageView mark(Context c, int sizeDp) {
-        android.widget.ImageView mark = new android.widget.ImageView(c);
-        mark.setImageResource(R.drawable.multies_mark);
-        mark.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
-        mark.setAdjustViewBounds(false);
-        mark.setContentDescription("Multies");
-        mark.setLayoutParams(new LinearLayout.LayoutParams(dp(c, sizeDp), dp(c, sizeDp)));
-        return mark;
-    }
-
-    // The Mnet app tile (brand/multies/logo-mark-tile.svg), decorative.
-    static android.widget.ImageView tile(Context c, int sizeDp) {
+    // The Mnet mark (brand/mnet/Mnet-Portal-Mark.svg, white in dark mode), decorative.
+    static android.widget.ImageView mnetMark(Context c, int sizeDp) {
         android.widget.ImageView t = new android.widget.ImageView(c);
-        t.setImageResource(R.drawable.mnet_tile);
+        t.setImageResource(R.drawable.mnet_mark);
         t.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
         t.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         t.setLayoutParams(new LinearLayout.LayoutParams(dp(c, sizeDp), dp(c, sizeDp)));

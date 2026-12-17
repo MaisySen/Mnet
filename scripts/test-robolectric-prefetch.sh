@@ -37,8 +37,8 @@ calls() { wc -l < "$WORK/log" | tr -d ' '; }
 
 # Two refusals, then success: the first release takes three calls, the other five one each.
 prefetch "$WORK/repo-a" 2 'two refusals'
-[ "$(jars "$WORK/repo-a")" = 6 ] || fail 'six Android releases are fetched after two refusals'
-[ "$(calls)" = 8 ] || fail "a refused download is tried again: $(calls) calls, want 8"
+[ "$(jars "$WORK/repo-a")" = 7 ] || fail 'seven Android releases are fetched after two refusals'
+[ "$(calls)" = 9 ] || fail "a refused download is tried again: $(calls) calls, want 9"
 
 # Everything already present: Maven is not started at all.
 prefetch "$WORK/repo-a" 0 'all present'
@@ -46,7 +46,7 @@ prefetch "$WORK/repo-a" 0 'all present'
 
 # The repository keeps refusing: three tries per release, a plain note, and no failure.
 prefetch "$WORK/repo-b" 1000 'always refused'
-[ "$(calls)" = 18 ] || fail "each release gets three tries and no more: $(calls) calls, want 18"
+[ "$(calls)" = 21 ] || fail "each release gets three tries and no more: $(calls) calls, want 21"
 [ "$(jars "$WORK/repo-b")" = 0 ] || fail 'nothing is invented when the repository refuses'
 grep -q 'Robolectric will try once more' "$WORK/out" || fail 'a release that was not fetched is named'
 

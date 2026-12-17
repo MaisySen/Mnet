@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"fintex.au/mnet/internal/bind"
+	"fintex.au/mnet/internal/bootclock"
 	"fintex.au/mnet/internal/controlclient"
 	"fintex.au/mnet/internal/netmap"
 	"fintex.au/mnet/internal/stun"
@@ -44,6 +45,13 @@ type PeerStatus struct {
 	// LastSeenMS is when the control plane last heard from the device, in
 	// Unix milliseconds, or 0 when it never has.
 	LastSeenMS int64 `json:"last_seen_ms,omitempty"`
+	// Workspace networks only: the enrollment, what this device may do with
+	// the peer and the peer with it, and what it may do without anyone there
+	// being asked. Each is "none", "see", "view" or "control".
+	DeviceID    string `json:"device_id,omitempty"`
+	YourAccess  string `json:"your_access,omitempty"`
+	TheirAccess string `json:"their_access,omitempty"`
+	AlwaysForMe string `json:"always_for_me,omitempty"`
 }
 
 // peerTrack is the path-selection state for one peer.
@@ -83,6 +91,9 @@ func (d *Daemon) applyMapLocked(m *netmap.Map) {
 	for i := range m.Peers {
 		m.Peers[i].Routes = acceptedPeerRoutes(m.Peers[i].Routes)
 	}
+	// Who may come in first: a device that lost access is shut out before
+	// anything else is done about it.
+	d.guard(m)
 	d.deviceMu.RLock()
 	defer d.deviceMu.RUnlock()
 	if d.dev == nil {
@@ -192,6 +203,8 @@ func (d *Daemon) applyMapLocked(m *netmap.Map) {
 		}
 	}
 	d.mu.Unlock()
+	// Again, in case a change of sharing judged by the map before this one.
+	d.guard(m)
 	if d.subnets != nil {
 		var routes []string
 		for _, p := range m.Peers {
@@ -370,7 +383,8 @@ func (st *peerTrack) currentEndpoint() string {
 func (d *Daemon) denyMap(m *netmap.Map) {
 	denied := *m
 	denied.Self.Approved = false
-	denied.Peers = nil
+	denied.Peers, denied.Seen = nil, nil
+	d.sharing.Suspend()
 	d.applyMap(&denied)
 	d.mu.Lock()
 	if d.status == "up" {
@@ -381,6 +395,13 @@ func (d *Daemon) denyMap(m *netmap.Map) {
 
 func (d *Daemon) mapLoop(ctx context.Context) {
 	changes := d.networkChanges()
+	now := false // somebody waits for the answer: do not wait for a change
+	// A wish that an earlier loop was stopped before it could grant.
+	select {
+	case <-d.ask:
+	default:
+	}
+	d.forcedDone()
 	for {
 		var since int64
 		if m := d.currentMap(); m != nil && !d.isStale() {
@@ -391,10 +412,32 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 		cc := d.client()
 		var m *netmap.Map
 		var err error
-		moved := untilChange(ctx, changes, func(ctx context.Context) { m, err = cc.WaitMap(ctx, since) })
+		var moved, asked bool
+		if now {
+			waitContext(ctx, spread(forcedSpread))
+			d.forcedBegins()
+		}
+		sent := bootclock.Running()
+		if now {
+			// Over a new connection: the kept one may have died unnoticed.
+			cc.ResetConnections()
+			moved = untilChange(ctx, changes, func(ctx context.Context) {
+				quick, cancel := context.WithTimeout(ctx, askedPoll)
+				defer cancel()
+				m, err = cc.Map(quick)
+			})
+			now = false
+			d.forcedDone()
+		} else {
+			moved, asked = d.untilAsked(ctx, changes, func(ctx context.Context) { m, err = cc.WaitMap(ctx, since) })
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return
+			}
+			if asked {
+				now = true
+				continue
 			}
 			if moved {
 				// The poll was waiting on the network the machine has left,
@@ -412,18 +455,27 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 				d.rejoin(ctx, cc)
 				continue
 			}
-			// A change of network ends the wait: the new one may work.
-			pause(ctx, changes, 2*time.Second)
+			// A change of network ends the wait: the new one may work. So
+			// does somebody who needs an answer.
+			if controlclient.Transport(err) {
+				cc.ResetConnections()
+			}
+			_, now = d.untilAsked(ctx, changes, func(ctx context.Context) { waitContext(ctx, 2*time.Second+spread(retrySpread)) })
 			continue
 		}
 		d.setPaused(false)
 		d.noteMap(m)
 		if m.Self.Approved {
+			d.observe(m)
 			d.clearErr(rejoinError) // authorized again, with or without a re-join
 			d.applyMap(m)
 		} else {
 			d.denyMap(m)
 		}
+		if asked {
+			d.forcedDone() // answered just as it was asked for
+		}
+		d.noteAnswered(sent)
 	}
 }
 
@@ -748,7 +800,7 @@ func (d *Daemon) relayLoop(ctx context.Context) {
 				continue
 			}
 			log.Printf("mnetd: relay dial failed: %v (retrying)", err)
-			pause(ctx, changes, 3*time.Second)
+			pause(ctx, changes, 3*time.Second+spread(retrySpread))
 			continue
 		}
 		d.mu.Lock()
@@ -774,7 +826,8 @@ func (d *Daemon) relayLoop(ctx context.Context) {
 	}
 }
 
-// PeerStatuses renders the current peer table for the CLI.
+// PeerStatuses renders the current peer table, including devices that may
+// view this one but not the other way round. Status leaves those out.
 func (d *Daemon) PeerStatuses() []PeerStatus {
 	return renderPeerStatuses(d.currentMap(), d.stats(), time.Now())
 }
@@ -793,7 +846,8 @@ func renderPeerStatuses(m *netmap.Map, stats map[string]*peerStats, now time.Tim
 			continue
 		}
 		ps := PeerStatus{Name: p.Name, IPv4: p.IPv4, FQDN: p.FQDN(m.Network.Name), PubKeyShort: p.PubKey[:12] + "...", LastHandshake: -1, HandshakeState: "unavailable",
-			OwnerID: p.OwnerID, OwnerName: p.OwnerName, DeviceName: p.DeviceName, Platform: p.Platform}
+			OwnerID: p.OwnerID, OwnerName: p.OwnerName, DeviceName: p.DeviceName, Platform: p.Platform,
+			DeviceID: p.DeviceID, YourAccess: p.YourAccess, TheirAccess: p.TheirAccess, AlwaysForMe: p.AlwaysForMe}
 		if !p.LastSeen.IsZero() {
 			ps.LastSeenMS = p.LastSeen.UnixMilli()
 		}
@@ -900,4 +954,3 @@ func (d *Daemon) selectPaths(stats map[string]*peerStats, now time.Time) bool {
 	}
 	return changed
 }
-

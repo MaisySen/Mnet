@@ -12,8 +12,12 @@ xcrun swiftc -swift-version 5 "$ROOT/ios/Invite.swift" "$ROOT/ios-tests/InviteTe
 "$OUT/invite-test"
 xcrun swiftc -swift-version 5 "$ROOT/ios/TunnelManagerPolicy.swift" "$ROOT/ios-tests/TunnelManagerPolicyTest.swift" -o "$OUT/policy-test"
 "$OUT/policy-test"
-xcrun swiftc -swift-version 5 -parse-as-library "$ROOT/ios/Team.swift" "$ROOT/ios-tests/TeamTest.swift" -o "$OUT/team-test"
+xcrun swiftc -swift-version 5 -parse-as-library "$ROOT/ios/Team.swift" "$ROOT/ios/Access.swift" "$ROOT/ios-tests/TeamTest.swift" -o "$OUT/team-test"
 "$OUT/team-test"
+xcrun swiftc -swift-version 5 -parse-as-library "$ROOT/ios/Team.swift" "$ROOT/ios/Access.swift" "$ROOT/ios/SharingView.swift" "$ROOT/ios-tests/SharingViewTest.swift" -o "$OUT/sharing-test"
+"$OUT/sharing-test"
+xcrun swiftc -swift-version 5 -parse-as-library "$ROOT/ios/Team.swift" "$ROOT/ios/Access.swift" "$ROOT/ios/ViewerFlow.swift" "$ROOT/ios-tests/ViewerFlowTest.swift" -o "$OUT/viewer-flow-test"
+"$OUT/viewer-flow-test"
 SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
 
 xcrun swiftc -swift-version 5 "$ROOT/ios/PacketFlowBuffer.swift" "$ROOT/ios-tests/PacketFlowBufferTest.swift" -o "$OUT/flow-test"
@@ -35,5 +39,14 @@ printf '%s\n' 'PASS actual packet-tunnel provider generated-bridge/iOS SDK sourc
 
 xcrun swiftc -swift-version 5 -typecheck -parse-as-library -module-name MnetApp -target arm64-apple-ios16.0-simulator -sdk "$SDK" \
     -I "$OUT/objc/src/gobind" "$ROOT/ios/MnetApp.swift" "$ROOT/ios/Mesh.swift" "$ROOT/ios/Team.swift" "$ROOT/ios/Pages.swift" \
-    "$ROOT/ios/Viewer.swift" "$ROOT/ios/Style.swift" "$ROOT/ios/Invite.swift" "$ROOT/ios/TunnelManagerPolicy.swift"
+    "$ROOT/ios/Viewer.swift" "$ROOT/ios/ViewerFlow.swift" "$ROOT/ios/Access.swift" "$ROOT/ios/SharingView.swift" \
+    "$ROOT/ios/SharingStore.swift" "$ROOT/ios/SharingPages.swift" "$ROOT/ios/Pictures.swift" \
+    "$ROOT/ios/Style.swift" "$ROOT/ios/Invite.swift" "$ROOT/ios/TunnelManagerPolicy.swift"
 printf '%s\n' 'PASS actual iOS app source typecheck against the generated engine API; no signature or runtime acceptance'
+# Again as a debug build, with the code for the simulator pictures (Pictures.swift).
+xcrun swiftc -swift-version 5 -typecheck -parse-as-library -D DEBUG -module-name MnetApp -target arm64-apple-ios16.0-simulator -sdk "$SDK" \
+    -I "$OUT/objc/src/gobind" "$ROOT"/ios/MnetApp.swift "$ROOT"/ios/Mesh.swift "$ROOT"/ios/Team.swift "$ROOT"/ios/Pages.swift \
+    "$ROOT"/ios/Viewer.swift "$ROOT"/ios/ViewerFlow.swift "$ROOT"/ios/Access.swift "$ROOT"/ios/SharingView.swift \
+    "$ROOT"/ios/SharingStore.swift "$ROOT"/ios/SharingPages.swift "$ROOT"/ios/Pictures.swift \
+    "$ROOT"/ios/Style.swift "$ROOT"/ios/Invite.swift "$ROOT"/ios/TunnelManagerPolicy.swift
+printf '%s\n' 'PASS iOS app source typecheck as a debug build, with the picture pages'

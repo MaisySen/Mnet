@@ -17,6 +17,7 @@ enum Ink {
     static let accent = pair(0x0066CC, 0x0071E3)
     static let accentText = pair(0x0066CC, 0x5EA4FF)
     static let success = pair(0x17692C, 0x30D158)
+    static let danger = pair(0xB00017, 0xFF7A72)
     private static let people: [UInt32] = [0x5B7FA6, 0x4F8A8B, 0x5E8C61, 0xA3824A, 0xA65E5E, 0x7D6B9E]
 
     // The same person always has the same colour.
@@ -28,23 +29,27 @@ enum Ink {
 
 struct BigButton: ButtonStyle {
     var primary = true
+    // Something that cannot be undone: the danger colour on the quiet fill.
+    var danger = false
 
     func makeBody(configuration: Configuration) -> some View {
-        Face(configuration: configuration, primary: primary)
+        Face(configuration: configuration, primary: primary && !danger, danger: danger)
     }
 
     private struct Face: View {
         let configuration: Configuration
         let primary: Bool
+        let danger: Bool
         @Environment(\.isEnabled) private var enabled
 
         var body: some View {
             configuration.label
                 .font(.headline)
+                .multilineTextAlignment(.center)
                 .padding(.horizontal, 16)
                 .frame(maxWidth: .infinity, minHeight: 52)
                 .background(primary ? Ink.accent : Ink.fill)
-                .foregroundStyle(primary ? Color.white : Ink.label)
+                .foregroundStyle(primary ? Color.white : danger ? Ink.danger : Ink.label)
                 .clipShape(RoundedRectangle(cornerRadius: 14))
                 .opacity(!enabled ? 0.5 : configuration.isPressed ? 0.8 : 1)
         }
@@ -68,21 +73,55 @@ struct Avatar: View {
     }
 }
 
-// The Multies mark, the exact geometry of brand/multies/logo-mark.svg.
+// The Mnet mark: the MnetMark image, brand/mnet/Mnet-Portal-Mark.svg in light
+// mode and Mnet-Portal-Mark-Dark.svg in dark mode, kept as vectors.
 struct BrandMark: View {
-    @Environment(\.colorScheme) private var scheme
-
     var body: some View {
-        Canvas { context, size in
-            context.scaleBy(x: size.width / 100, y: size.width / 100)
-            context.translateBy(x: 0, y: 0.75)
-            var m = Path()
-            m.addLines([CGPoint(x: 20, y: 79), CGPoint(x: 20, y: 39), CGPoint(x: 50, y: 67), CGPoint(x: 80, y: 39), CGPoint(x: 80, y: 79)])
-            let ink = scheme == .dark ? Color.white : Color(red: 29.0 / 255, green: 29.0 / 255, blue: 31.0 / 255)
-            context.stroke(m, with: .color(ink), style: StrokeStyle(lineWidth: 21, lineCap: .round, lineJoin: .round))
-            context.fill(Path(ellipseIn: CGRect(x: 39, y: 9, width: 22, height: 22)),
-                         with: .color(Color(red: 1, green: 106.0 / 255, blue: 26.0 / 255)))
-        }
-        .accessibilityHidden(true)
+        Image(decorative: "MnetMark")
+            .resizable()
+            .scaledToFit()
+            .accessibilityHidden(true)
     }
 }
+
+// A symbol beside its text. At the accessibility text sizes the symbol grows
+// with the text, so it goes above the text, where it cannot press against it.
+struct SymbolRow<Symbol: View, Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var size
+    private let width: CGFloat
+    private let spacing: CGFloat
+    private let alignment: VerticalAlignment
+    private let symbol: Symbol
+    private let content: Content
+
+    init(width: CGFloat = 28, spacing: CGFloat = 14, alignment: VerticalAlignment = .center,
+         @ViewBuilder symbol: () -> Symbol, @ViewBuilder content: () -> Content) {
+        self.width = width
+        self.spacing = spacing
+        self.alignment = alignment
+        self.symbol = symbol()
+        self.content = content()
+    }
+
+    var body: some View {
+        if size.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 8) {
+                symbol
+                content
+            }
+        } else {
+            HStack(alignment: alignment, spacing: spacing) {
+                symbol.frame(width: width)
+                content
+            }
+        }
+    }
+}
+
+#if !DEBUG
+// Debug builds tell the simulator picture step when a page is on the screen.
+// A release build has nothing to tell.
+struct PictureReady: ViewModifier {
+    func body(content: Content) -> some View { content }
+}
+#endif

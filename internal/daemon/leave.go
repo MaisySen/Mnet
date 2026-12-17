@@ -71,11 +71,13 @@ func (d *Daemon) Leave() (LeaveResult, error) {
 		return LeaveResult{Network: network, ServerTold: result.ServerTold}, fmt.Errorf("remove saved identity: %w", err)
 	}
 	*d.state = State{}
+	d.workspace = false
 	d.cc = nil
 	d.lastMap = nil
 	d.lastErr = ""
 	d.dnsErr = ""
 	d.mu.Unlock()
+	d.sharing.Reset()
 	// What the stopped loops remembered about the old network.
 	d.peersMu.Lock()
 	d.peers = map[string]*peerTrack{}

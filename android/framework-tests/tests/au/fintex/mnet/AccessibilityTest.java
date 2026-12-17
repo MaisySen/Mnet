@@ -132,9 +132,9 @@ public class AccessibilityTest {
   check(size+" home, connected with only this phone",joined,width,height);
   assertEquals(1,count(joined,"Only this phone so far."));
   status(joined,"{\"status\":\"up\",\"ipv4\":\"100.64.0.2\",\"self\":{\"owner_id\":\"u1\"},\"peers\":["
-   +"{\"name\":\"office-laptop\",\"device_name\":\"Office laptop\",\"owner_id\":\"u1\",\"ipv4\":\"100.64.0.3\",\"online\":true},"
-   +"{\"name\":\"a-device-with-quite-a-long-name-on-this-network\",\"device_name\":\"A device with quite a long name on this network\",\"owner_id\":\"u2\",\"owner_name\":\"Someone with a long name\",\"ipv4\":\"100.127.255.254\",\"online\":true,\"relay\":true},"
-   +"{\"name\":\"old-phone\",\"owner_id\":\"u2\",\"owner_name\":\"Someone with a long name\",\"ipv4\":\"100.64.0.9\",\"online\":false}]}");
+   +"{\"name\":\"office-laptop\",\"device_name\":\"Office laptop\",\"owner_id\":\"u1\",\"ipv4\":\"100.64.0.3\",\"online\":true,\"device_id\":\"e1\",\"your_access\":\"control\"},"
+   +"{\"name\":\"a-device-with-quite-a-long-name-on-this-network\",\"device_name\":\"A device with quite a long name on this network\",\"owner_id\":\"u2\",\"owner_name\":\"Someone with a long name\",\"ipv4\":\"100.127.255.254\",\"online\":true,\"relay\":true,\"device_id\":\"e2\",\"your_access\":\"view\"},"
+   +"{\"name\":\"old-phone\",\"owner_id\":\"u2\",\"owner_name\":\"Someone with a long name\",\"ipv4\":\"100.64.0.9\",\"online\":false,\"device_id\":\"e3\",\"your_access\":\"see\"}]}");
   check(size+" home, connected with a device list",joined,width,height);
   for(View v:shown(joined))if(v.isClickable()&&v instanceof android.widget.LinearLayout)
    assertTrue("a device row has nothing for a screen reader to say",v.getContentDescription()!=null&&v.getContentDescription().length()>0);
@@ -156,6 +156,32 @@ public class AccessibilityTest {
   check(size+" welcome, invite field holding an invite",fresh,width,height);assertEquals(R.id.invite_link,labelOf(fresh,"Invite link"));
 
   check(size+" hosting",start(HostingActivity.class,null),width,height);
+
+  // Who can use this phone, Always allow and History, with sample sharing.
+  SharingStore.worker=Runnable::run;SharingStore.forget();MnetVpnService.node=new mobile.Node();
+  home.getSharedPreferences("mnet",0).edit().putBoolean(MultiesClient.MULTIES_KEY,true).putString(MultiesClient.WORKSPACE_KEY,"A workspace with quite a long name").putString(MultiesClient.OWNER_KEY,"Priya").commit();
+  long now=System.currentTimeMillis();
+  mobile.Mobile.sharing.view="{\"device\":{\"id\":\"e0\",\"name\":\"Priya's Galaxy S23 with a long name\",\"platform\":\"android\"},"
+   +"\"grants\":[{\"kind\":\"mine\",\"id\":\"\",\"name\":\"\",\"level\":\"control\"},{\"kind\":\"person\",\"id\":\"u2\",\"name\":\"Someone with a long name\",\"level\":\"view\"}],"
+   +"\"people\":[{\"id\":\"u2\",\"name\":\"Someone with a long name\"}],\"devices\":[{\"id\":\"e1\",\"name\":\"Office laptop\",\"platform\":\"windows\"}],"
+   +"\"policy\":{\"always_allowed\":true},\"always_stop\":0,\"notices\":[],"
+   +"\"history\":[{\"id\":\"s1\",\"viewer\":\"Someone with a long name\",\"viewer_device\":\"A phone\",\"level\":\"control\",\"unattended\":true,\"started_ms\":"+(now-3_600_000L)+",\"ended_ms\":"+(now-3_000_000L)+",\"ended_by\":\"host\"}],"
+   +"\"always\":[{\"kind\":\"person\",\"id\":\"u2\",\"name\":\"Someone with a long name\",\"level\":\"view\",\"until\":"+(now+3_600_000L)+",\"new_device\":true}],\"paused\":true,\"stale\":false,\"suspended\":false}";
+  DeviceActivity device=start(DeviceActivity.class,null);
+  check(size+" who can use this phone",device,width,height);
+  for(View v:shown(device))if("grant-person:u2".equals(v.getTag())){v.performClick();break;}
+  idle();
+  android.app.Dialog grant=(android.app.Dialog)field(device,"sheet");View sheetRoot=grant.getWindow().getDecorView();
+  sheetRoot.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.AT_MOST));sheetRoot.layout(0,0,width,sheetRoot.getMeasuredHeight());
+  for(View v:Pages.all(sheetRoot))if(v.getVisibility()==View.VISIBLE&&control(v)){
+   assertTrue(size+" grant sheet: "+name(v)+" has nothing for a screen reader to say",labelled(device,v));
+   assertTrue(size+" grant sheet: "+name(v)+" is "+v.getWidth()+"x"+v.getHeight(),v.getWidth()>=TOUCH&&v.getHeight()>=TOUCH);
+  }
+  grant.dismiss();
+  check(size+" Always allow",start(AlwaysActivity.class,new Intent().putExtra(AlwaysActivity.EXTRA_KIND,"person").putExtra(AlwaysActivity.EXTRA_ID,"u2")
+   .putExtra(AlwaysActivity.EXTRA_NAME,"Someone with a long name").putExtra(AlwaysActivity.EXTRA_LEVEL,"view")),width,height);
+  check(size+" history",start(HistoryActivity.class,null),width,height);
+  home.getSharedPreferences("mnet",0).edit().clear().commit();MnetVpnService.node=null;
 
   MnetVpnService.node=null;
   check(size+" viewer, not connected",start(ViewerActivity.class,new Intent().putExtra("peer_ip","100.64.0.3")),width,height);

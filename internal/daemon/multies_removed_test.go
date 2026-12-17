@@ -197,10 +197,11 @@ func TestStatusNamesOwnersDevicesAndTheWorkspace(t *testing.T) {
 	m := &netmap.Map{
 		Network:       netmap.Network{Name: "ws-fixture", WorkspaceName: "From network"},
 		WorkspaceName: "Fintex",
+		Access:        1,
 		Self:          netmap.Node{IPv4: "100.64.0.2", OwnerID: "u1", OwnerName: "Priya", DeviceName: "Priya's Galaxy", Platform: "android"},
 		Peers: []netmap.Node{{
 			Name: "sams-laptop", IPv4: "100.64.0.3", PubKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-			OwnerID: "u2", OwnerName: "Sam", DeviceName: "Sam's laptop", Platform: "windows", LastSeen: seen,
+			OwnerID: "u2", OwnerName: "Sam", DeviceName: "Sam's laptop", Platform: "windows", LastSeen: seen, YourAccess: "view",
 		}},
 	}
 	d := &Daemon{state: &State{}, status: "up", lastMap: m}

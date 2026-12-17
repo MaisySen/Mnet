@@ -80,7 +80,7 @@ python3 scripts/phone-connected-journey.py --replace-existing
 | `install` | nothing | The test build installs and Mnet comes to the front. |
 | `join` | Join, Agree, allow the VPN request, allow notifications | The server lists the phone as approved and connected, the VPN service runs in the foreground, and the phone has the address the server gave it. |
 | `tunnel` | nothing | Pings from the phone to the test device are answered over the tunnel. |
-| `share` | Share this screen, Start hosting, allow the capture, Allow viewing | Sharing runs in the foreground, its notification offers Stop sharing, and the test device decodes a picture of the screen. |
+| `share` | Show my screen now, Start sharing, allow the capture, Allow viewing | Sharing runs in the foreground, its notification offers Stop sharing, and the test device decodes a picture of the screen. |
 | `leave` | View connection details, Leave this network, Leave | The server no longer lists the phone, its tunnel address is gone, and the audit log has one leave record. |
 | `qr-join` | Camera at the QR code in the terminal, open the link, Open in Mnet, Join | The phone joins a second network with an invite that was only ever shown as that QR code. Skipped with `--no-camera`. |
 | `second-network` | Join | Only when the QR step did not join: the same, with the link opened over adb. |
