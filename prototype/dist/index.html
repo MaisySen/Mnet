@@ -691,8 +691,8 @@ button.radio-row:disabled:hover { background: transparent; }
 .mx-grant + .mx-grant { border-top: 1px solid var(--sep); }
 .mx-grant-top { display: flex; align-items: center; gap: 12px; padding: 10px 6px 10px 12px; }
 .mx-grant-top .mx-name { flex: 1; }
-.mx-grant-top .seg { flex: none; }
-.mx-grant-top .seg-btn { padding: 0 12px; }
+.mx-grant-top .seg { flex: none; width: 228px; }
+.mx-grant-top .seg-btn { padding: 0 4px; }
 .mx-grant-top .icon-btn { color: var(--label-2); }
 .mx-grant-top .icon-btn:hover { background: var(--danger-soft); color: var(--danger); }
 .mx-always { display: flex; align-items: center; gap: 12px; margin: 0 12px 12px; padding: 6px 6px 6px 14px; border-radius: 12px; background: var(--warning-soft); font-size: 14px; line-height: 1.4; }
@@ -719,6 +719,8 @@ button.radio-row:disabled:hover { background: transparent; }
   .mx-icon { grid-area: icon; }
   .mx-name { grid-area: name; }
   .mx-acts { grid-area: acts; }
+  .mx-row.is-own { padding-bottom: 2px; }
+  .mx-row.is-own .mx-acts { justify-content: flex-start; margin-left: -14px; }
   .mx-row.is-team { grid-template-columns: 36px minmax(0, 1fr) auto; grid-template-areas: "icon name acts"; }
   .mx-grant-top { flex-wrap: wrap; }
   .mx-grant-top .icon-btn { order: 1; }
@@ -3200,7 +3202,7 @@ function renderMulties() {
     const head = `<header class="mx-head"><div>${heading('Devices')}<p>Nobody can use a device until its owner shares it.</p></div>${groups.length ? btn(COPY.pathB.add, 'OPEN_ADD', { icon: 'plus', cls: 'wbtn', block: false, focus: 'mx-add' }) : ''}</header>`;
     const group = g => `<section class="mx-group" data-key="g-${g.who}" aria-labelledby="mx-g-${g.who}"><div class="mx-group-head">${avatar(g.who, 'sm')}<h3 id="mx-g-${g.who}">${esc(nameOf(g.who))}</h3>${g.who === 'bidur' ? `<span class="pill">You${role === 'member' ? '' : ' · Admin'}</span>` : ''}</div><ul class="mx-rows">${g.devices.map(d => multiesRow(w, d)).join('')}</ul></section>`;
     const mine = groups.filter(g => g.who === 'bidur'), team = groups.filter(g => g.who !== 'bidur');
-    const note = team.length && isAdmin(w) ? "<p class=\"mx-note\">Your team's devices. As an admin you can remove them. You can't open them or change who can.</p>" : '';
+    const note = team.length && isAdmin(w) ? "<p class=\"mx-note\">Your team's devices. As an admin you can remove them, but only their owner decides who can use them.</p>" : '';
     const body = groups.length
       ? mine.map(group).join('') + note + team.map(group).join('') + (isAdmin(w) ? mxSettings(w) : '')
       : `<div class="mx-empty-state"><div class="mx-art" aria-hidden="true"><span>${ico('phone')}</span><i></i><span>${ico('laptop')}</span></div><h3>Reach your devices from anywhere</h3><p>Add a phone or computer to Fintex. Only you can use it, until you share it with someone.</p>${btn(COPY.pathB.add, 'OPEN_ADD', { icon: 'plus', cls: 'wbtn', block: false, focus: 'mx-add' })}</div>`;

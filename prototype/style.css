@@ -679,8 +679,8 @@ button.radio-row:disabled:hover { background: transparent; }
 .mx-grant + .mx-grant { border-top: 1px solid var(--sep); }
 .mx-grant-top { display: flex; align-items: center; gap: 12px; padding: 10px 6px 10px 12px; }
 .mx-grant-top .mx-name { flex: 1; }
-.mx-grant-top .seg { flex: none; }
-.mx-grant-top .seg-btn { padding: 0 12px; }
+.mx-grant-top .seg { flex: none; width: 228px; }
+.mx-grant-top .seg-btn { padding: 0 4px; }
 .mx-grant-top .icon-btn { color: var(--label-2); }
 .mx-grant-top .icon-btn:hover { background: var(--danger-soft); color: var(--danger); }
 .mx-always { display: flex; align-items: center; gap: 12px; margin: 0 12px 12px; padding: 6px 6px 6px 14px; border-radius: 12px; background: var(--warning-soft); font-size: 14px; line-height: 1.4; }
@@ -707,6 +707,8 @@ button.radio-row:disabled:hover { background: transparent; }
   .mx-icon { grid-area: icon; }
   .mx-name { grid-area: name; }
   .mx-acts { grid-area: acts; }
+  .mx-row.is-own { padding-bottom: 2px; }
+  .mx-row.is-own .mx-acts { justify-content: flex-start; margin-left: -14px; }
   .mx-row.is-team { grid-template-columns: 36px minmax(0, 1fr) auto; grid-template-areas: "icon name acts"; }
   .mx-grant-top { flex-wrap: wrap; }
   .mx-grant-top .icon-btn { order: 1; }
