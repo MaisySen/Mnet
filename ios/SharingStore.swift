@@ -100,9 +100,9 @@ final class SharingStore: ObservableObject {
                     done.resume(returning: (nil, "", "Something went wrong. Try again."))
                     return
                 }
-                var failure: String?
-                do { try work(s) } catch { failure = (error as NSError).localizedDescription }
-                done.resume(returning: (s, s.view(), failure))
+                var problem: String?
+                do { try work(s) } catch { problem = (error as NSError).localizedDescription }
+                done.resume(returning: (s, s.view(), problem))
             }
         }
         if let opened {

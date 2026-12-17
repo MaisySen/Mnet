@@ -87,7 +87,7 @@ struct TeamTest {
         let devices = TeamList.devices(status)
         check(devices.map(\.label) == ["Bidur's PC", "Bidur's tablet", "Sam's phone", "Office laptop", "Maya's iPhone", "Meeting room PC"],
               "none, missing and unknown access are never listed; seen devices once, with an id")
-        let by = { (label: String) in devices.first { $0.label == label }! }
+        let by = { (label: String) -> TeamDevice in devices.first(where: { $0.label == label })! }
         let pc = by("Bidur's PC"), tablet = by("Bidur's tablet"), sam = by("Sam's phone"), office = by("Office laptop")
         let iphone = by("Maya's iPhone"), meeting = by("Meeting room PC")
 
