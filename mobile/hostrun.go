@@ -366,16 +366,26 @@ func (c *hostConn) wait() {
 func (r *sessionHostRun) connect(c *hostConn, m *session.Mux, name string, cb HostCallbacks) {
 	s := c.session
 	key := s.peer.PublicKey
-	guard := &activeSessionAccess{mux: m, current: func() bool {
+	serving := func() bool {
 		sessMu.Lock()
-		valid := !r.stopped && hosting == r && r.session == s && !s.over && s.live == c
-		sessMu.Unlock()
-		return valid && r.allowed(s, c) && r.trusted(s, c)
+		defer sessMu.Unlock()
+		return !r.stopped && hosting == r && r.session == s && !s.over && s.live == c
+	}
+	guard := &activeSessionAccess{mux: m, current: func() bool {
+		return serving() && r.allowed(s, c) && r.trusted(s, c)
 	}}
 	mayControl := func() bool {
 		return !guard.revoked.Load() && s.may(peerWithKey(r.peerLookup(), key)) >= levelControl
 	}
-	guard.denied = func() { session.CutOff(c.conn) }
+	// A viewer that lost its access is cut off, so that it hears of it at once:
+	// the filter would hold back a gentle end. When sharing stops, or another
+	// connection of the same viewer takes over, the end goes the usual way and
+	// says why.
+	guard.denied = func() {
+		if serving() {
+			session.CutOff(c.conn)
+		}
+	}
 	guarded := &authorizedHostCallbacks{HostCallbacks: cb, access: guard, mayControl: mayControl, conn: c}
 	var control *session.HostControl
 	if r.controlCB != nil {
