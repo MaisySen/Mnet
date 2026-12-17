@@ -24,6 +24,17 @@ type SharingCallbacks interface {
 	// OnSharingChanged: grants, Always allow or its pause changed. Read
 	// Sharing.View again.
 	OnSharingChanged()
+	// OnViewerAway: the viewer is gone without saying goodbye, or its app is
+	// in the background. It may come back until until_ms without being asked
+	// about. Show who is away, with Stop. json:
+	// {"session","viewer","viewer_device","until_ms"}
+	OnViewerAway(json string)
+	// OnViewerBack: it came back. json:
+	// {"session","viewer","viewer_device","level"}
+	OnViewerBack(json string)
+	// OnViewerGone: a viewer that was away will not come back: its time ran
+	// out or the session was ended. json: {"session"}
+	OnViewerGone(json string)
 }
 
 // StartSharing begins accepting sessions on the node's mesh address. A viewer

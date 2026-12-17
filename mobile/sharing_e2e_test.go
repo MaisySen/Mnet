@@ -199,7 +199,10 @@ func (a *hostApp) OnSessionEnd()        { a.with(func() { a.ends++ }) }
 func (a *hostApp) OnUnattended(json string) {
 	a.with(func() { a.unattended = append(a.unattended, json) })
 }
-func (a *hostApp) OnSharingChanged() { a.with(func() { a.change++ }) }
+func (a *hostApp) OnViewerAway(string) {}
+func (a *hostApp) OnViewerBack(string) {}
+func (a *hostApp) OnViewerGone(string) {}
+func (a *hostApp) OnSharingChanged()   { a.with(func() { a.change++ }) }
 func (a *hostApp) OnControl(state string) {
 	var st session.ControlStatus
 	json.Unmarshal([]byte(state), &st)
