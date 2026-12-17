@@ -719,6 +719,7 @@ public class ViewerActivity extends Activity {
     private void comeBack() {
         if (userClosed || isFinishing() || resuming) return;
         if (!inFront) { resumeWanted = true; return; }
+        resumeWanted = false;
         String t = ticket;
         ticket = "";
         if (t.isEmpty()) { settle(ENDED, "No screen to display."); return; }
