@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Mnet mark on a dark page. Written by scripts/render-mnet-brand.py from brand/mnet/Mnet-Portal-Mark-Dark.svg. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="40dp" android:height="40dp"
+    android:viewportWidth="100" android:viewportHeight="100">
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="15" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M43 22 H27 Q20 22 20 29 V47" />
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="15" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M57 78 H73 Q80 78 80 71 V53" />
+    <path android:fillColor="#00000000" android:strokeColor="#FF6A1A" android:strokeWidth="13" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M41 37 L59 50 L41 63" />
+</vector>

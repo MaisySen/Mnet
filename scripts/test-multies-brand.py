@@ -8,8 +8,11 @@ class BrandTests(unittest.TestCase):
   root=ROOT/'brand/multies';provenance=json.loads((root/'provenance.json').read_text())
   for name,digest in provenance['copied_sha256'].items():
    self.assertEqual(hashlib.sha256((root/name).read_bytes()).hexdigest(),digest)
-  for name,digest in provenance['android_artwork_sha256'].items():
-   self.assertEqual(hashlib.sha256((ROOT/'android/app/src/main/res/drawable'/name).read_bytes()).hexdigest(),digest)
+  # Mnet's app and notification icons are its own now (scripts/test-mnet-brand.py
+  # pins them to brand/mnet); the Multies artwork is not shipped as Mnet's.
+  self.assertNotIn('android_artwork_sha256',provenance)
+  for name in ['multies_launcher.png','multies_notification.png']:
+   self.assertFalse((ROOT/'android/app/src/main/res/drawable'/name).exists(),name)
  def test_default_multies_palette_not_independent_teal(self):
   tokens=json.loads((ROOT/'brand/multies/tokens.json').read_text())
   self.assertEqual(tokens['color']['light']['accent'],'#0066CC')
@@ -31,8 +34,14 @@ class BrandTests(unittest.TestCase):
   self.assertNotIn('#773ec8',css)
   html=(ROOT/'prototype/index.html').read_text()
   self.assertIn('Sample data only. No sign-in, VPN or remote-control action is real.',html)
-  self.assertIn('points="20,79 20,39 50,67 80,39 80,79"',html)
-  self.assertIn('fill="#FF6A1A"',html)
+  # Multies' own pages keep the Multies mark, exactly.
+  app=(ROOT/'prototype/app.mjs').read_text(encoding='utf-8')
+  mark=re.search(r"const MULTIES_MARK = '(.*?)';",app).group(1)
+  self.assertIn('<polyline points="20,79 20,39 50,67 80,39 80,79" fill="none" stroke="currentColor" stroke-width="21" stroke-linecap="round" stroke-linejoin="round"/><circle cx="50" cy="20" r="11" fill="#FF6A1A"/>',mark)
+  self.assertEqual(app.count('MULTIES_MARK'),2)
+  for page in ['data-key="signin">${multiesTile(','data-key="allow-none">${multiesTile(']:
+   self.assertIn(page,app)
+  self.assertNotIn('points="20,79 20,39 50,67 80,39 80,79"',html)
  def test_android_mark_geometry_preserved(self):
   tree=ET.parse(ROOT/'android/app/src/main/res/drawable/multies_mark.xml')
   ns='{http://schemas.android.com/apk/res/android}'
@@ -45,7 +54,7 @@ class BrandTests(unittest.TestCase):
   self.assertEqual(m.attrib[ns+'strokeColor'],'#1D1D1F')
   self.assertEqual(spark.attrib[ns+'fillColor'],'#FF6A1A')
  def test_orange_confined_to_logo_geometry(self):
-  for name in ['internal/control/account_page.go','internal/control/dashboard.go']:
+  for name in ['internal/control/account_page.go','internal/control/dashboard.go','internal/control/invite_page.go','internal/control/notfound.go','internal/control/oidchttp.go','internal/control/network_sso.go']:
    text=(ROOT/name).read_text()
    without_svg=re.sub(r'<svg\b.*?</svg>','',text,flags=re.S)
    self.assertNotIn('#ff6a1a',without_svg.lower())
@@ -55,6 +64,11 @@ class BrandTests(unittest.TestCase):
    self.assertIn(token,android)
   swift=(ROOT/'ios/Style.swift').read_text(encoding='utf-8')
   self.assertIn('pair(0x0066CC, 0x0071E3)',swift)
-  self.assertIn('StrokeStyle(lineWidth: 21, lineCap: .round, lineJoin: .round)',swift)
+  # The welcome mark is Mnet's own (scripts/test-mnet-brand.py); the Multies
+  # mark is no longer drawn as Mnet's logo.
+  self.assertNotIn('points="20,79',swift)
+  self.assertNotIn('CGPoint(x: 50, y: 67)',swift)
+  self.assertIn('Text(mesh.busy ? "Connecting\u2026" : "Continue with Multies")',(ROOT/'ios/Pages.swift').read_text(encoding='utf-8'))
+  self.assertIn('AppUi.button(welcomeActions, "Continue with Multies", AppUi.PRIMARY)',(ROOT/'android/app/src/main/java/au/fintex/mnet/MainActivity.java').read_text(encoding='utf-8'))
   self.assertNotIn('UserDefaults',swift)
 if __name__=='__main__':unittest.main()

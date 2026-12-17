@@ -1,0 +1,15 @@
+package control
+
+// Mnet's mark and tab icon on the pages this server serves, from the Portal
+// kit in brand/mnet (scripts/test-mnet-brand.py checks them against it).
+//
+// mnetMarkPaths is the drawing of Mnet-Portal-Mark.svg: charcoal corners and
+// the orange chevron, for the pages' light headers. Orange stays inside it.
+const mnetMarkPaths = `<path d="M43 22 H27 Q20 22 20 29 V47" fill="none" stroke="#1D1D1F" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/><path d="M57 78 H73 Q80 78 80 71 V53" fill="none" stroke="#1D1D1F" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/><path d="M41 37 L59 50 L41 63" fill="none" stroke="#FF6A1A" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>`
+
+// faviconLinks is the kit's 32 and 16 pixel tab icons as data: URLs, so no
+// request is made for them. A page whose Content-Security-Policy starts from
+// default-src 'none' shows them only if it also allows img-src data:. The
+// invite page allows no images and has no tab icon.
+const faviconLinks = `<link rel="icon" type="image/png" sizes="32x32" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAACXBIWXMAAAS5AAAEuQER4c0nAAAAGXRFWHRTb2Z0d2FyZQB3d3cuaW5rc2NhcGUub3Jnm+48GgAAAx5JREFUWIXFl89PFGcYxz/vy4C7yy5Bwq7lsKKEsJA02XIA2sS0JtIe9AQXOBh/JLbaemgPNLUt5/4HWL2paQy9YLxgxPSgJRFCYiKGCFFRB+MOm+JusssybHfn7QF22bbsrDv8+p5m3ueZ5/t5533ezLxCKUVOfn+rz+UyLwhBLxAC9rM9ignBrFKMmGbqSjQaTeYCIgcQDB4+KoQaBg5sk2kxGSD7dH3+QR5g3fwuULXD5jmllRJfLCy8vC/q60M+t9t8xs7P/L+KmGaqpaKuzvutEPTssjmAT9Mq30kp98Q8px6pFG17CNCmAbWlsjRN4+DBINXV3vxYKpVifn6ewm3sQPu1Uhn9/X0MDv5MTU3N/2JjY/c4d+7LrQAIEQw2Fp1COBzm9u1bSCmLVgiH24nFYo4JilcGTpw4bms+NTVFPB53bA5guwSBgD9/res6ly79hETx6T6DRBp+ndC32gP2AIVKJpcZHx/n7GGLrz7Mggc+ahcMPK5gaVU4BrBdgs1UaHXsgOLuZxmO1Dt/C2UDXH8lufJckrMM7IPfPs7wY1sWrexqJQBWVsyC6xUAsgp+eVrByQmN6Op6EQFfN1ucarQA6O7uZmbmCZOTDwmFQs4Brl27TiQSIZFIMDR0ufR01nXx4jf4fD4aGho4c+a0ba5tE87NzdHV9cm/xioE/NCa5Xyzle8HS8HVF5Ibr9fm43a78/lut8s5wGY6fcjiQrOVv4+uwnePNMb/crYTygYo7Pc/Fre+DcsGuPFKkspC8m/BaESgVVbS2dlOVdXGz5TXW71zAFkFv+tray2EYHj4Jh0dHUXzDWPRtp6Dnbuh2tpaW3PLshgdvbNzALFYjLGxe5vG4vE4AwPfMz09bVvD9nP8PhJC0NTUhMfjyY8lkwkWFt6QyWRKPa5EMNj4ju07gJSrJSkEs3tkDjArlWJkDwFGhN/v97pcnmfAB7ts/jadNlvk2kFR9gHpXTRPg9VvGMayBFg7KMrPAWMXzN+C1a3r+p9QcDoGCAQCXpfLc14peoWgFajbJtMlYBYYSafNq4ZhLOcC/wBrFQ69dZq6tgAAAABJRU5ErkJggg==">` +
+	`<link rel="icon" type="image/png" sizes="16x16" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAACXBIWXMAAAJcAAACXAETPAk3AAAAGXRFWHRTb2Z0d2FyZQB3d3cuaW5rc2NhcGUub3Jnm+48GgAAAaZJREFUOI2Vkr9rU1EUxz/33QtJQzDRLi7JW6qLiwpJAxmTwY6dnALSOgoiOFaDLnV1qoOLQ+Of0KJDHQz9pRQxXdqKwWboYCUPwksevHePQ5c0+p71ux3O/XwO53CViOC6bs1a9VwpbgFTJGcowp4IS71ed0MVi8WaiHoPqH+Ak7HWUte5XH4VKPwnDKCUYsaIcHOyk81m0VozGo0IgiBJctswtrMxhlZrlUplFoDT01+USmXCMIwTTJnxqlwuU6nM0ul0ODn8ytG3bhJ8NnS8yOUuAdBqvaV+8Ia7l4VPVzXvTpxYwblOGEYARFFEc9/ww1e8LkU8vG7J5/MsLi6QyWTiBe12m+XlF6ytrf8xaW7uDs3mU6rVarzA931WVl7R7/d5diOkmBHu72peHjhorc92Njr+BuN5/EVjRXHvwSPmr83gui4AnuddTPAzUBhjaDQaTE9fAWBzc4vt7Z1z71Sh4Pok/P9UKkU6nSaKIgaDwWR76IiwFwcDBEGA53l/gwE+OyIsATZJEhMrop44vV53w1rqQBsYXgAcAh9FVO34+PuH3+q4m3kklu1XAAAAAElFTkSuQmCC">`

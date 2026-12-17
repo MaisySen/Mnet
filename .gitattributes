@@ -1,0 +1,4 @@
+# Brand files are checked byte for byte against the hashes in their
+# provenance.json, so no checkout may rewrite their line endings.
+/brand/** -text
+/ios/Assets.xcassets/** -text

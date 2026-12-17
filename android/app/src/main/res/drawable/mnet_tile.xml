@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- The Mnet app tile: brand/multies/logo-mark-tile.svg, an ink tile with the white mark and orange spark. -->
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="64dp" android:height="64dp" android:viewportWidth="100" android:viewportHeight="100">
-<path android:fillColor="#1D1D1F" android:pathData="M22.5,0H77.5A22.5,22.5 0 0 1 100,22.5V77.5A22.5,22.5 0 0 1 77.5,100H22.5A22.5,22.5 0 0 1 0,77.5V22.5A22.5,22.5 0 0 1 22.5,0z"/>
-<group android:pivotX="50" android:pivotY="50" android:scaleX="0.62" android:scaleY="0.62">
-<group android:translateY="0.75">
-<path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="21" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M20,79 L20,39 L50,67 L80,39 L80,79"/>
-<path android:fillColor="#FF6A1A" android:pathData="M39,20 a11,11 0,1 0,22 0 a11,11 0,1 0,-22 0"/>
-</group></group></vector>

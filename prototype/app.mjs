@@ -85,8 +85,12 @@ const ICONS = {
   wifi: '<path d="M2.5 9a14 14 0 0 1 19 0M5.75 12.5a9.25 9.25 0 0 1 12.5 0M9 16a4.5 4.5 0 0 1 6 0"/><path d="M12 19.5v.01"/>',
 };
 const ico = (name, cls = '') => `<svg class="ico${cls ? ' ' + cls : ''}" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${ICONS[name]}</svg>`;
-const MARK = '<svg class="mark" viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g transform="translate(0 0.75)"><polyline points="20,79 20,39 50,67 80,39 80,79" fill="none" stroke="currentColor" stroke-width="21" stroke-linecap="round" stroke-linejoin="round"/><circle cx="50" cy="20" r="11" fill="#FF6A1A"/></g></svg>';
-const tile = (size = 'md') => `<span class="app-tile app-tile-${size}" aria-hidden="true">${MARK}</span>`;
+// The Multies mark, on Multies' own pages.
+const MULTIES_MARK = '<svg class="mark" viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g transform="translate(0 0.75)"><polyline points="20,79 20,39 50,67 80,39 80,79" fill="none" stroke="currentColor" stroke-width="21" stroke-linecap="round" stroke-linejoin="round"/><circle cx="50" cy="20" r="11" fill="#FF6A1A"/></g></svg>';
+// Mnet's tile: brand/mnet/Mnet-Portal-Tile.svg, the corners in the tile's white.
+const MNET_MARK = '<svg class="mark mark-mnet" viewBox="0 0 100 100" aria-hidden="true" focusable="false"><g transform="translate(50 50) scale(.72) translate(-50 -50)"><path d="M43 22 H27 Q20 22 20 29 V47" fill="none" stroke="currentColor" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/><path d="M57 78 H73 Q80 78 80 71 V53" fill="none" stroke="currentColor" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/><path d="M41 37 L59 50 L41 63" fill="none" stroke="#FF6A1A" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/></g></svg>';
+const tile = (size = 'md') => `<span class="app-tile app-tile-${size}" aria-hidden="true">${MNET_MARK}</span>`;
+const multiesTile = (size = 'md') => `<span class="app-tile app-tile-${size}" aria-hidden="true">${MULTIES_MARK}</span>`;
 
 const nameOf = who => person(who).name;
 const avatar = (who, size = 'md', extra = '') => `<span class="avatar avatar-${size}${extra}" data-color="${person(who).color}" aria-hidden="true">${esc(nameOf(who)[0])}</span>`;
@@ -425,7 +429,7 @@ function addQrSheet(w, id, sh) {
 }
 
 function signinPage() {
-  return `<div class="wp" data-key="signin">${tile('md')}<h2 id="wp-h" tabindex="-1" data-autofocus>Sign in to Multies</h2><p class="wp-sub">to continue to Mnet</p>`
+  return `<div class="wp" data-key="signin">${multiesTile('md')}<h2 id="wp-h" tabindex="-1" data-autofocus>Sign in to Multies</h2><p class="wp-sub">to continue to Mnet</p>`
     + `<div class="wp-card"><label class="wp-field"><span>Email</span><input type="email" value="bidur@example.com" readonly autocomplete="off"></label><label class="wp-field"><span>Password</span><input type="text" value="••••••••••" readonly autocomplete="off" aria-label="Password (sample)"></label></div>`
     + `${btn('Sign in', 'SIGN_IN', { cls: 'wbtn' })}</div>`;
 }
@@ -434,7 +438,7 @@ function allowPage(w, id) {
   const p = w.phones[id];
   const choices = allowChoices(w, id);
   if (!choices.length) {
-    return `<div class="wp" data-key="allow-none">${tile('md')}<h2 tabindex="-1" data-autofocus>No other workspaces</h2><p class="wp-sub">You're not in any other workspace yet.</p>${btn('Close', 'CLOSE_BROWSER', { kind: 'secondary', cls: 'wbtn' })}</div>`;
+    return `<div class="wp" data-key="allow-none">${multiesTile('md')}<h2 tabindex="-1" data-autofocus>No other workspaces</h2><p class="wp-sub">You're not in any other workspace yet.</p>${btn('Close', 'CLOSE_BROWSER', { kind: 'secondary', cls: 'wbtn' })}</div>`;
   }
   const name = (device(w, id) || {}).name || p.suggested;
   const wsBlock = choices.length === 1
