@@ -469,7 +469,7 @@ private struct SettingsPage: View {
                     Text("You can view other devices from this iPhone. Showing this iPhone's own screen to others is not available yet.")
                 }
                 Section("Privacy and support") {
-                    Link("Privacy policy", destination: URL(string: "https://maisysen.github.io/Mnet/")!)
+                    Link("Privacy policy", destination: URL(string: "https://multies.si/mnet/privacy")!)
                     Link("Email support", destination: URL(string: "mailto:contact@fintex.au")!)
                     Text("Mnet is operated by Fintex Australia Pty Ltd. Never email passwords or keys.")
                         .font(.footnote).foregroundStyle(Ink.muted)

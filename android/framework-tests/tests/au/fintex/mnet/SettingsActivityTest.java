@@ -221,7 +221,7 @@ public class SettingsActivityTest {
   button(R.id.privacy_support_button).performClick();
   click(latestDialog(),android.app.AlertDialog.BUTTON_NEUTRAL);
   Intent policy=Shadows.shadowOf(activity).getNextStartedActivity();
-  assertEquals("https://maisysen.github.io/Mnet/",policy.getDataString());assertNull(policy.getExtras());assertNull(Shadows.shadowOf(activity).getNextStartedService());
+  assertEquals("https://multies.si/mnet/privacy",policy.getDataString());assertNull(policy.getExtras());assertNull(Shadows.shadowOf(activity).getNextStartedService());
  }
  @Test public void openPrivacyNoticeSurvivesRecreation(){
   button(R.id.privacy_support_button).performClick();android.app.AlertDialog first=latestDialog();

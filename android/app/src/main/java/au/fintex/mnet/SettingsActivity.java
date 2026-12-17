@@ -631,10 +631,10 @@ public class SettingsActivity extends Activity {
                         "Sharing and remote gestures require consent. Devices you share with may keep content. Disconnecting does not delete data.\n\n" +
                         "Read the policy for retention and manual-request limits. Opening email does not send or delete data.")
                 .setNeutralButton("Privacy policy", (d, w) -> {
-                    Intent policy = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://maisysen.github.io/Mnet/"));
+                    Intent policy = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://multies.si/mnet/privacy"));
                     try { startActivity(policy); }
                     catch (android.content.ActivityNotFoundException unavailable) {
-                        android.widget.Toast.makeText(this, "Open https://maisysen.github.io/Mnet/ in a browser.", android.widget.Toast.LENGTH_LONG).show();
+                        android.widget.Toast.makeText(this, "Open https://multies.si/mnet/privacy in a browser.", android.widget.Toast.LENGTH_LONG).show();
                     }
                 })
                 .setPositiveButton("Open email app", (d, w) -> {
