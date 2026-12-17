@@ -72,11 +72,14 @@ type Node struct {
 	// enrollment, YourAccess what the receiver may do with this device,
 	// TheirAccess what this device may do with the receiver, and AlwaysForMe
 	// what the receiver may do with it without anyone being asked.
-	Sharing     *Sharing `json:"sharing,omitempty"`
-	DeviceID    string   `json:"device_id,omitempty"`
-	YourAccess  string   `json:"your_access,omitempty"`
-	TheirAccess string   `json:"their_access,omitempty"`
-	AlwaysForMe string   `json:"always_for_me,omitempty"`
+	Sharing  *Sharing `json:"sharing,omitempty"`
+	DeviceID string   `json:"device_id,omitempty"`
+	// ApprovedRoutes is for the device itself: which of the networks it offers
+	// the owner approved.
+	ApprovedRoutes []string `json:"approved_routes,omitempty"`
+	YourAccess     string   `json:"your_access,omitempty"`
+	TheirAccess    string   `json:"their_access,omitempty"`
+	AlwaysForMe    string   `json:"always_for_me,omitempty"`
 	// Caps is set only in the stored registry (see CapsHeader).
 	Caps string `json:"caps,omitempty"`
 }

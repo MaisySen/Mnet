@@ -1056,6 +1056,7 @@ func (s *Store) Map(nodeID string) (*netmap.Map, error) {
 	if network.WorkspaceID != "" {
 		m.Access = 1
 		m.Self.DeviceID = self.EnrollmentID
+		m.Self.ApprovedRoutes = append([]string(nil), s.data.ApprovedRoutes[self.ID]...)
 		peers, m.Seen = s.workspacePeersLocked(self, peers, time.Now())
 	} else {
 		for _, n := range s.data.Nodes {

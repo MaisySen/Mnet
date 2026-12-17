@@ -19,10 +19,11 @@ import (
 const (
 	// sharingPerMinute and sharingBurst cap one device's requests.
 	sharingPerMinute = 60
-	sharingBurst     = 20
+	sharingBurst     = 10
 	// deviceCallsPerMinute and deviceCallBurst cap the calls of all devices
 	// together to Multies' service/device. They are apart from every other
-	// budget, so no device can starve the minute check.
+	// budget, so no device can starve the minute check. fairBudget divides
+	// them between workspaces and people.
 	deviceCallsPerMinute = 240
 	deviceCallBurst      = 60
 	// maxSharingBody bounds one notice from Multies: the same as an answer
@@ -213,7 +214,7 @@ func (s *Server) handleSharing(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, sharingUnreadable)
 		return
 	}
-	if !s.multies.deviceCalls.AllowN(s.multies.now(), 1) {
+	if !s.multies.deviceCalls.allow(node.NetworkID, node.OwnerID, s.multies.now()) {
 		limited()
 		return
 	}

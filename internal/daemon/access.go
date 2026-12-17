@@ -6,7 +6,9 @@ package daemon
 // its owner lowered here counts before anyone else has heard of it.
 
 import (
+	"net"
 	"net/netip"
+	"slices"
 
 	"fintex.au/mnet/internal/access"
 	"fintex.au/mnet/internal/meshfilter"
@@ -54,12 +56,7 @@ func (d *Daemon) accessIn(m *netmap.Map, p *netmap.Node) (yours, theirs access.L
 		return access.None, access.None
 	}
 	yours, theirs = access.Parse(p.YourAccess), access.Parse(p.TheirAccess)
-	if s := m.Self.Sharing; s == nil || s.Malformed {
-		theirs = access.None
-	} else if theirs > access.None {
-		theirs = min(theirs, access.Of(access.Device{ID: p.DeviceID, OwnerID: p.OwnerID}, selfDevice(m), d.sharing.Limit(s.Grants)))
-	}
-	return yours, theirs
+	return yours, min(theirs, d.sharing.Level(access.Device{ID: p.DeviceID, OwnerID: p.OwnerID}, selfDevice(m), m.Self.Sharing))
 }
 
 // observe hands a map just received to the Always allow list.
@@ -89,18 +86,26 @@ func (d *Daemon) guard(m *netmap.Map) {
 	}
 	d.mu.Lock()
 	workspace := d.workspaceLocked(m)
-	routes := d.state.AdvertiseRoutes
+	advertised := append([]string(nil), d.state.AdvertiseRoutes...)
 	d.mu.Unlock()
 	if !workspace {
 		return
 	}
 	r := meshfilter.Rules{SessionPort: netmap.SessionPort}
-	for _, raw := range routes {
-		if p, err := netip.ParsePrefix(raw); err == nil {
-			r.Routes = append(r.Routes, p)
-		}
-	}
 	if m != nil {
+		// Both have to agree: this device offers it and the owner approved it.
+		for _, raw := range m.Self.ApprovedRoutes {
+			if p, err := netip.ParsePrefix(raw); err == nil && slices.Contains(advertised, raw) {
+				r.Routes = append(r.Routes, p.Masked())
+			}
+		}
+		if len(r.Routes) > 0 {
+			if own, err := d.ownAddresses(); err == nil {
+				r.Own = own
+			} else {
+				r.Routes = nil // which addresses to keep closed is not known
+			}
+		}
 		if a, err := netip.ParseAddr(m.Self.IPv4); err == nil {
 			d.guardSelf = a // a withdrawn map names none
 		}
@@ -110,14 +115,50 @@ func (d *Daemon) guard(m *netmap.Map) {
 			if err != nil {
 				continue
 			}
-			r.Peers = append(r.Peers, meshfilter.Peer{Addr: a, Key: p.PubKey})
-			if _, theirs := d.accessIn(m, p); theirs >= access.View {
-				r.Viewers = append(r.Viewers, a)
+			_, theirs := d.accessIn(m, p)
+			peer := meshfilter.Peer{Addr: a, Key: p.PubKey, Views: theirs >= access.View}
+			for _, raw := range p.Routes {
+				if behind, err := netip.ParsePrefix(raw); err == nil {
+					peer.Behind = append(peer.Behind, behind.Masked())
+				}
 			}
+			r.Peers = append(r.Peers, peer)
 		}
 	}
 	r.Self = d.guardSelf
 	f.Enforce(r)
+}
+
+// ownAddresses are this device's addresses on every interface, with the
+// broadcast address of each network it is on. Whatever is sent to one of them
+// is for this device, not for the network behind it.
+func (d *Daemon) ownAddresses() ([]netip.Addr, error) {
+	list := net.InterfaceAddrs
+	if d.ownPrefixes != nil {
+		list = d.ownPrefixes
+	}
+	addrs, err := list()
+	if err != nil {
+		return nil, err
+	}
+	var out []netip.Addr
+	for _, a := range addrs {
+		p, err := netip.ParsePrefix(a.String())
+		if err != nil {
+			continue
+		}
+		ip := p.Addr().Unmap().WithZone("")
+		out = append(out, ip, p.Masked().Addr().Unmap())
+		if ip.Is4() {
+			b := ip.As4()
+			for i := range b {
+				bits := min(max(p.Bits()-8*i, 0), 8)
+				b[i] |= byte(0xff >> bits)
+			}
+			out = append(out, netip.AddrFrom4(b))
+		}
+	}
+	return out, nil
 }
 
 // reguard is guard for the map in use, after what this device shares changed.

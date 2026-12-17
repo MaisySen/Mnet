@@ -81,8 +81,7 @@ func TestDeviceOpsReachMultiesForTheCallerOnly(t *testing.T) {
 	viewer.enrollVia(t, s, fake, "fixture-code-0000000002", teamA)
 	fake.setView(fixtureView)
 	s.sharingLim = newIPLimiters(100000, 100000)
-	s.multies.deviceCalls.SetBurst(1000)
-	s.multies.deviceCalls.SetLimit(1e6)
+	defer wideOpen(s)()
 	post := func(body string) int {
 		return serve(s, http.MethodPost, "/api/sharing", body, nodeHeadersFor(phone.JoinResponse)).Code
 	}
@@ -141,6 +140,21 @@ func TestDeviceOpsReachMultiesForTheCallerOnly(t *testing.T) {
 	}
 }
 
+// wideOpen makes the budget of calls to Multies no concern of a test: time
+// for it runs fast.
+func wideOpen(s *Server) (stop func()) {
+	before := s.multies.now
+	var at time.Time
+	s.multies.now = func() time.Time {
+		if at.IsZero() {
+			at = before()
+		}
+		at = at.Add(time.Second)
+		return at
+	}
+	return func() { s.multies.now = before }
+}
+
 func TestSharingRouteRefusalsAndLimits(t *testing.T) {
 	fake := newFakeMulties(t)
 	s, st, clock := multiesServer(t, fake)
@@ -192,16 +206,16 @@ func TestSharingRouteRefusalsAndLimits(t *testing.T) {
 		t.Fatalf("one device's limit stopped another: %d", rec.Code)
 	}
 
-	// All devices together: 60 at once and 240 a minute, and the minute
-	// check does not come out of it.
+	// All devices of a person together, and the minute check does not come
+	// out of it.
 	clock.Advance(time.Hour)
 	s.sharingLim = newIPLimiters(100000, 100000)
 	calls := fake.count("device")
 	for i := 0; i < 100; i++ {
 		get(phone.JoinResponse)
 	}
-	if n := fake.count("device") - calls; n != deviceCallBurst {
-		t.Fatalf("%d calls at once, want %d", n, deviceCallBurst)
+	if n := fake.count("device") - calls; n != ownerCallBurst {
+		t.Fatalf("%d calls at once, want one person's %d", n, ownerCallBurst)
 	}
 	checks := fake.count("check")
 	s.multiesRecheck(context.Background())

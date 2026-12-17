@@ -383,22 +383,90 @@ func TestTimeOnlyMovesForward(t *testing.T) {
 	r.set(2 * time.Hour)
 	r.want("clock set forward", sams, "none")
 
-	// Off for a while, and the clock set back meanwhile: how long it was off
+	// Off for a while with the clock set back meanwhile: how long it was off
 	// is not known, so the entry waits until the clock is right again.
 	r = newRig(t)
 	r.always("person", "usr_sam", "view", r.now()+3*hour)
 	r.always("device", "enr_tab", "view", 0)
 	r.pass(time.Hour)
-	r.word(2, both, true, 0) // the time is written down with the map
-	r.set(-2 * time.Hour)
+	r.h.Tick()            // one hour used
+	r.set(-2 * time.Hour) // the clock says an hour before it began
 	r.start()
 	r.word(3, both, true, 0)
 	r.want("after a restart with the clock back", sams, "none")
 	r.want("no end, so no clock", tablet, "view")
-	r.set(3 * time.Hour) // right again: two hours were spent off
+	r.set(3 * time.Hour) // right again, and an hour was spent off: two used
 	r.want("the clock is right", sams, "view")
-	r.pass(61 * time.Minute)
+	r.pass(59 * time.Minute)
+	r.want("just before the end", sams, "view")
+	r.pass(2 * time.Minute)
 	r.want("and it still ends on time", sams, "none")
+}
+
+// The time is written down without any map, and an entry that has ended is
+// gone from the disk as soon as that is noticed. (Security review, December
+// 2026.)
+func TestTimeIsKeptWithoutMaps(t *testing.T) {
+	hour := int64(time.Hour / time.Millisecond)
+	for name, look := range map[string]func(r *rig){
+		"by the minute": func(r *rig) { r.h.Tick() },
+		"when asked":    func(r *rig) { r.want("over while running", sams, "none") },
+	} {
+		r := newRig(t)
+		r.always("person", "usr_sam", "view", r.now()+hour)
+		r.pass(2 * time.Hour)
+		look(r)
+		eventually(t, name+": still on disk", func() bool {
+			time.Sleep(50 * time.Millisecond) // an open file cannot be replaced on Windows
+			b, err := os.ReadFile(filepath.Join(r.dir, alwaysFile))
+			var s savedState
+			return err == nil && json.Unmarshal(b, &s) == nil && len(s.Entries) == 0
+		})
+		r.set(-2 * time.Hour)
+		r.start()
+		r.word(2, both[:1], true, 0)
+		r.word(3, both, true, 0)
+		r.want(name+", after a restart with the clock back", sams, "none")
+	}
+	// Not over yet: what was used counts after the restart.
+	r := newRig(t)
+	r.always("person", "usr_sam", "view", r.now()+hour)
+	r.pass(50 * time.Minute)
+	r.h.Tick()
+	r.start()
+	r.word(2, both, true, 0)
+	r.want("ten minutes left", sams, "view")
+	r.set(-50 * time.Minute)
+	r.pass(11 * time.Minute)
+	r.want("and no more", sams, "none")
+	r.h.mu.Lock()
+	defer r.h.mu.Unlock()
+	if len(r.h.state.Entries) > 0 && !r.h.ticking {
+		t.Fatal("nobody writes the time down")
+	}
+}
+
+// A map with an older sharing never gives more than the newest one did, also
+// after a restart.
+func TestAnOlderSharingGivesNoMore(t *testing.T) {
+	r := newRig(t)
+	r.word(5, []access.Grant{{Kind: "mine", Level: "view"}}, true, 0)
+	older := &netmap.Sharing{Rev: 4, Grants: both, AlwaysAllowed: true}
+	for _, step := range []string{"running", "restarted"} {
+		if got := r.h.Level(sams.Device, me, older); got != access.None {
+			t.Errorf("%s: Sam has %v", step, got)
+		}
+		if got := r.h.Level(tablet.Device, me, older); got != access.View {
+			t.Errorf("%s: the tablet has %v", step, got)
+		}
+		r.start()
+	}
+	if got := r.h.Level(sams.Device, me, &netmap.Sharing{Rev: 6, Grants: both}); got != access.Control {
+		t.Errorf("a newer one gives %v", got)
+	}
+	if got := r.h.Level(sams.Device, me, nil); got != access.None {
+		t.Errorf("none gives %v", got)
+	}
 }
 
 func TestPauseAndResume(t *testing.T) {
@@ -511,6 +579,27 @@ func TestRaisingNeedsAnAnswer(t *testing.T) {
 			t.Errorf("%v: %v", bad, err)
 		}
 	}
+}
+
+// A list that allows less and cannot be written is tried until it is.
+func TestALesserListIsSavedInTheEnd(t *testing.T) {
+	r := newRig(t)
+	r.both()
+	path := filepath.Join(r.dir, alwaysFile)
+	// A directory that is not empty can be neither replaced nor removed.
+	keep := filepath.Join(path, "x")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(keep, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.h.ClearAlways("person", "usr_sam"); err == nil {
+		t.Fatal("said to be saved")
+	}
+	r.want("cleared all the same", sams, "none")
+	eventually(t, "fixture stays", func() bool { return os.RemoveAll(path) == nil })
+	eventually(t, "never saved", func() bool { time.Sleep(50 * time.Millisecond); _, err := os.ReadFile(path); return err == nil })
 }
 
 // A slow disk does not hold up the engine, and the latest state is what ends

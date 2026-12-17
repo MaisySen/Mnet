@@ -95,15 +95,17 @@ type lowered struct {
 func (h *Host) answered(l *lowered) bool { return l.Sent && h.viewOf > l.sentBy }
 
 type savedState struct {
-	V       int       `json:"v"`
-	Server  string    `json:"server"`
-	Node    string    `json:"node"`
-	Device  string    `json:"device"` // the enrollment
-	Rev     int64     `json:"rev"`    // the highest sharing revision seen
-	Stop    int64     `json:"stop"`   // the highest always_stop seen
-	Paused  bool      `json:"paused"`
-	Entries []entry   `json:"entries"`
-	Lowered []lowered `json:"lowered,omitempty"`
+	V      int    `json:"v"`
+	Server string `json:"server"`
+	Node   string `json:"node"`
+	Device string `json:"device"` // the enrollment
+	Rev    int64  `json:"rev"`    // the highest sharing revision seen
+	// Grants are what was shared at Rev.
+	Grants  []access.Grant `json:"grants"`
+	Stop    int64          `json:"stop"` // the highest always_stop seen
+	Paused  bool           `json:"paused"`
+	Entries []entry        `json:"entries"`
+	Lowered []lowered      `json:"lowered,omitempty"`
 }
 
 // Host is one state directory's sharing. Its methods work on a nil Host,
@@ -135,6 +137,9 @@ type Host struct {
 	viewNewer bool   // the view is from after the last change of known
 	requests  uint64 // requests begun
 	viewOf    uint64 // the request the view answers
+	ticking   bool   // the next Tick is planned
+	unsaved   bool   // the disk still allows more than this device does
+	closed    bool
 	listeners map[int]func()
 	nextID    int
 	reports   reporter
@@ -160,11 +165,7 @@ func Open(dir string, credentials func() (Credential, bool)) *Host {
 	if h := hosts[key]; h != nil {
 		return h
 	}
-	started, boot := time.Now(), bootclock.Elapsed()
-	h := newHost(dir, credentials, time.Now, func() time.Duration {
-		// The longer of the two: one stops while the phone sleeps.
-		return max(time.Since(started), bootclock.Elapsed()-boot)
-	})
+	h := newHost(dir, credentials, time.Now, bootclock.Running)
 	hosts[key] = h
 	return h
 }
@@ -194,6 +195,9 @@ func newHost(dir string, credentials func() (Credential, bool), wall func() time
 		v.Tidy()
 		h.view = &v
 	}
+	h.mu.Lock()
+	h.armLocked()
+	h.mu.Unlock()
 	h.reports.load(dir)
 	if h.state.Device != "" {
 		// Whatever the last run did not get to tell, or to write down that it
@@ -282,6 +286,7 @@ func (h *Host) saveLocked() error {
 		h.state.Entries[i].Seen = h.timeOf(&h.state.Entries[i])
 	}
 	h.savedAt = h.running()
+	h.armLocked()
 	b, err := json.MarshalIndent(&h.state, "", "  ")
 	if err != nil {
 		return err
@@ -302,19 +307,68 @@ func (h *Host) saveLocked() error {
 	return nil
 }
 
+// saveAgain is the wait before a list that could not be saved, nor the old
+// one removed, is tried again.
+const saveAgain = 2 * time.Second
+
+func (h *Host) timedLocked() bool {
+	return slices.ContainsFunc(h.state.Entries, func(e entry) bool { return e.Until != nil })
+}
+
+// armLocked has the time written down every minute while an entry has an end,
+// maps or not. What is on disk is all that is left of it after a restart.
+func (h *Host) armLocked() {
+	if h.ticking && !h.unsaved || h.closed || !h.timedLocked() && !h.unsaved {
+		return
+	}
+	h.ticking = true
+	wait := seenEvery
+	if h.unsaved {
+		wait = saveAgain
+	}
+	time.AfterFunc(wait, func() {
+		h.mu.Lock()
+		h.ticking = false
+		h.mu.Unlock()
+		h.Tick()
+	})
+}
+
+// Tick drops entries that have ended and writes the time down for the others.
+func (h *Host) Tick() {
+	h.mu.Lock()
+	if h.closed || !h.timedLocked() && !h.unsaved {
+		h.mu.Unlock()
+		return
+	}
+	ended := h.fitLocked()
+	err := h.saveLessLocked()
+	h.mu.Unlock()
+	if err != nil {
+		log.Printf("mnet: %v", err)
+	}
+	if ended {
+		h.changed()
+	}
+}
+
 // saveLessLocked writes a state that allows less than the one on disk. If
 // that fails the old one must not come back with the next start.
 func (h *Host) saveLessLocked() error {
 	err := h.saveLocked()
 	if err == nil {
+		h.unsaved = false
 		return nil
 	}
 	log.Printf("mnet: what this device shares could not be saved; removing the old list instead")
 	h.filesMu.Lock()
 	defer h.filesMu.Unlock()
 	if rm := os.Remove(filepath.Join(h.dir, alwaysFile)); rm == nil || errors.Is(rm, os.ErrNotExist) {
+		h.unsaved = false
 		return nil
 	}
+	h.unsaved = true
+	h.armLocked()
 	return errNotSaved
 }
 
@@ -433,7 +487,9 @@ func (h *Host) acceptLocked(o Observation) bool {
 func (h *Host) settleLocked() bool {
 	s := h.known
 	dirty := s.Rev != h.state.Rev || h.state.Device != h.self.ID
+	dirty = dirty || !slices.Equal(h.state.Grants, s.Grants)
 	h.state.Rev, h.state.Device = s.Rev, h.self.ID
+	h.state.Grants = append([]access.Grant{}, s.Grants...)
 
 	kept := h.state.Lowered[:0]
 	for _, l := range h.state.Lowered {
@@ -473,8 +529,7 @@ func (h *Host) settleLocked() bool {
 	if less {
 		h.reports.add(h, report{Op: "always"})
 	}
-	timed := slices.ContainsFunc(h.state.Entries, func(e entry) bool { return e.Until != nil })
-	if dirty || timed && h.running()-h.savedAt >= seenEvery {
+	if dirty || h.timedLocked() && h.running()-h.savedAt >= seenEvery {
 		if err := h.saveLessLocked(); err != nil {
 			log.Printf("mnet: %v", err)
 		}
@@ -555,6 +610,25 @@ func (h *Host) Limit(grants []access.Grant) []access.Grant {
 	return h.limitLocked(grants)
 }
 
+// Level is what viewer may do with this device by the sharing in a map. A map
+// with an older revision than the highest seen never gives more than that one
+// did, and what the owner lowered here counts in any case.
+func (h *Host) Level(viewer, self access.Device, s *netmap.Sharing) access.Level {
+	if s == nil || s.Malformed {
+		return access.None
+	}
+	if h == nil {
+		return access.Of(viewer, self, s.Grants)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	level := access.Of(viewer, self, h.limitLocked(s.Grants))
+	if h.state.Device == self.ID && s.Rev < h.state.Rev {
+		level = min(level, access.Of(viewer, self, h.limitLocked(h.state.Grants)))
+	}
+	return level
+}
+
 // Admission is an entry that lets a viewer in without asking.
 type Admission struct {
 	Level   access.Level
@@ -594,7 +668,11 @@ func (h *Host) coversLocked(p Peer) (best Admission, ok bool) {
 	for i := range h.state.Entries {
 		e := &h.state.Entries[i]
 		whose := e.Kind == access.KindDevice && p.OwnerID == h.self.OwnerID || e.Kind == access.KindPerson && p.OwnerID != h.self.OwnerID && p.OwnerID == e.ID
-		if !whose || !slices.Contains(e.Keys, p.Key) || h.expired(e) || h.doubtful(e) {
+		if h.expired(e) {
+			go h.Tick() // written down now: a restart must not bring it back
+			continue
+		}
+		if !whose || !slices.Contains(e.Keys, p.Key) || h.doubtful(e) {
 			continue
 		}
 		if level := min(access.Parse(e.Level), allowed); level >= access.View && level > best.Level {
@@ -657,6 +735,9 @@ func (h *Host) Close() {
 		}
 	}
 	hostsMu.Unlock()
+	h.mu.Lock()
+	h.closed = true
+	h.mu.Unlock()
 	h.reports.close()
 }
 

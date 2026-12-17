@@ -294,6 +294,13 @@ func newWorkspaceRig(t *testing.T) *workspaceRig { return newWorkspaceRigWith(t,
 
 func newWorkspaceRigWith(t *testing.T, direct bool) *workspaceRig {
 	t.Helper()
+	return newRig(t, direct, func(url string) string { return url })
+}
+
+// newRig makes a rig whose devices reach the server by the address through
+// gives for it.
+func newRig(t *testing.T, direct bool, through func(url string) string) *workspaceRig {
+	t.Helper()
 	servers := stun.DefaultServers
 	stun.DefaultServers = nil
 	t.Cleanup(func() { stun.DefaultServers = servers })
@@ -312,7 +319,8 @@ func newWorkspaceRigWith(t *testing.T, direct bool) *workspaceRig {
 	mine := []map[string]any{{"kind": "mine", "id": "", "level": "control"}}
 	r.multies.devices[rigHost] = &rigDevice{ID: rigHost, Owner: "usr_bidur", OwnerName: "Bidur", Name: "Bidur's Galaxy S23", Platform: "android", Rev: 1, Grants: slices.Clone(mine)}
 	r.multies.devices[rigViewer] = &rigDevice{ID: rigViewer, Owner: "usr_sam", OwnerName: "Sam", Name: "Sam's phone", Platform: "android", Rev: 1, Grants: slices.Clone(mine)}
-	r.host, r.viewer = r.join(ts.URL, rigHost), r.join(ts.URL, rigViewer)
+	device := through(ts.URL)
+	r.host, r.viewer = r.join(device, rigHost), r.join(device, rigViewer)
 	ctx, cancel := context.WithCancel(context.Background())
 	rounds := make(chan struct{})
 	go func() { defer close(rounds); server.RunMultiesRecheck(ctx, time.Hour) }()
