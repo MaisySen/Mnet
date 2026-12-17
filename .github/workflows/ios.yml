@@ -71,6 +71,7 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 }}
           MNET_TEST_INFO_BUILDS: ${{ inputs.test_info_builds }}
+          MNET_REVIEW_CONTACT: ${{ secrets.MNET_REVIEW_CONTACT }}
         # Unquoted on purpose: one argument per build number; the script ignores anything that is not digits and dots.
         run: set -f; python3 scripts/appstore-testinfo.py $MNET_TEST_INFO_BUILDS
 

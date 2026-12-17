@@ -82,11 +82,20 @@ def main():
     print(f'description, feedback email and privacy address: {done} of {len(locales)} localizations')
     languages = sorted({loc['attributes']['locale'] for loc in locales}) or ['en-AU']
 
+    # Apple saves review notes only together with a contact. The contact is the
+    # owner's, so it comes from a repository secret ("first|last|email|phone",
+    # the phone in international form) and is never written to this public
+    # repository or its logs.
+    attributes = {'notes': REVIEW_NOTES}
+    contact = os.environ.get('MNET_REVIEW_CONTACT', '').split('|')
+    if len(contact) == 4 and all(part.strip() for part in contact):
+        first, last, email, phone = (part.strip() for part in contact)
+        attributes.update({'contactFirstName': first, 'contactLastName': last, 'contactEmail': email, 'contactPhone': phone})
     review = check.look('review details', lambda: check.rows(bearer, '/v1/betaAppReviewDetails', **{'filter[app]': app})) or []
     for detail in review:
         status = send(bearer, 'PATCH', f"/v1/betaAppReviewDetails/{detail['id']}", {'data': {
-            'type': 'betaAppReviewDetails', 'id': detail['id'], 'attributes': {'notes': REVIEW_NOTES}}})
-        print('review notes:', 'set' if ok(status) else 'not set')
+            'type': 'betaAppReviewDetails', 'id': detail['id'], 'attributes': attributes}})
+        print('review notes' + (' and contact' if 'contactPhone' in attributes else '') + ':', 'set' if ok(status) else 'not set')
 
     for number in builds_wanted:
         found = check.look('builds', lambda: check.rows(bearer, '/v1/builds', **{'filter[app]': app, 'filter[version]': number, 'fields[builds]': 'version'})) or []
