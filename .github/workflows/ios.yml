@@ -22,6 +22,9 @@ on:
       testers_build:
         description: With check_only, give this already uploaded build to the internal TestFlight groups
         default: ''
+      test_info_builds:
+        description: With check_only, fill in TestFlight's test information, and What to Test for these builds (space separated, or "none")
+        default: ''
       intel:
         description: Use an Intel Mac when no Apple silicon Mac is free. It has only an older Xcode, so it can check the build but never upload it
         type: boolean
@@ -61,6 +64,15 @@ jobs:
           ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 }}
           MNET_TESTERS_BUILD: ${{ inputs.testers_build }}
         run: python3 scripts/appstore-testflight.py "$MNET_TESTERS_BUILD"
+      - name: Fill in TestFlight's test information
+        if: inputs.test_info_builds != ''
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 }}
+          MNET_TEST_INFO_BUILDS: ${{ inputs.test_info_builds }}
+        # Unquoted on purpose: one argument per build number; the script ignores anything that is not digits and dots.
+        run: set -f; python3 scripts/appstore-testinfo.py $MNET_TEST_INFO_BUILDS
 
   build:
     if: ${{ !inputs.check_only }}
