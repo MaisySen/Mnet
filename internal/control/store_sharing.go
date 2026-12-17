@@ -101,14 +101,26 @@ func (s *Store) forgetSharingLocked(nodeID string) {
 // maxFormer bounds the keys of removed devices that are remembered.
 const maxFormer = 4096
 
-func (s *Store) rememberKeyLocked(n *netmap.Node) {
+// rememberKeyLocked is called before a removal is saved, not after: the save
+// lets go of the lock, and the host whose session the removal ended reports
+// that session right then. forget undoes it when the save fails.
+func (s *Store) rememberKeyLocked(n *netmap.Node) (forget func()) {
 	if n.EnrollmentID == "" {
-		return
+		return func() {}
 	}
 	if s.former == nil || len(s.former) >= maxFormer {
 		s.former = map[string]string{}
 	}
-	s.former[n.NetworkID+"\x00"+n.PubKey] = n.EnrollmentID
+	key := n.NetworkID + "\x00" + n.PubKey
+	before, had := s.former[key]
+	s.former[key] = n.EnrollmentID
+	return func() {
+		if had {
+			s.former[key] = before
+		} else {
+			delete(s.former, key)
+		}
+	}
 }
 
 // enrollmentOfKey is the enrollment of the device with this public key in

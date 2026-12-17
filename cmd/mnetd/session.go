@@ -368,6 +368,7 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 	negotiateControl := false
 	var admittedKey string
 	var admittedSource net.Addr
+	var admittedConn net.Conn
 	// A headless session holds one of the host's places from admission until
 	// its resources are released; every earlier exit returns it here.
 	sessionHeld := false
@@ -391,7 +392,7 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 			refuseWhy = "current peer identity unavailable or ambiguous"
 			return false, "identity check failed"
 		}
-		viewer, admittedKey, admittedSource = canonical, key, from
+		viewer, admittedKey, admittedSource, admittedConn = canonical, key, from, conn
 		if !allowedViewer(allow, h.NodeName) {
 			refuseWhy = "not on the allow list"
 			return false, "node is not on this host's allow list"
@@ -436,7 +437,14 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 		}
 		return
 	}
-	authorized := s.stillAllowed(viewer, admittedKey, admittedSource, negotiateControl)
+	still := s.stillAllowed(viewer, admittedKey, admittedSource, negotiateControl)
+	authorized := func() bool {
+		if still() {
+			return true
+		}
+		session.CutOff(admittedConn) // the viewer hears of it at once
+		return false
+	}
 	if !authorized() {
 		if admittedAttended {
 			s.attendedBusy.Store(false)

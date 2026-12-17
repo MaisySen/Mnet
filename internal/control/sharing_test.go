@@ -421,3 +421,61 @@ func TestDamagedStoredSharingIsNone(t *testing.T) {
 		}
 	}
 }
+
+// While a removal is being saved, the host whose session it ended already
+// reports that session. The viewer is still named, by every way of removing
+// it, and a removal that could not be saved leaves nothing behind.
+func TestAViewerIsNamedWhileItsRemovalIsSaved(t *testing.T) {
+	for name, remove := range map[string]func(f *remoteFixture, node, enrollment string) error{
+		"by enrollment": func(f *remoteFixture, _, enrollment string) error {
+			_, err := f.st.RemoveMultiesEnrollments([]string{enrollment})
+			return err
+		},
+		"by an operator": func(f *remoteFixture, node, _ string) error { _, err := f.st.RemoveNode(node); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, host, viewer, _ := remotePair(t)
+			f.fake.setView(fixtureView)
+			defer wideOpen(f.s)()
+			viewerID := enrollmentOf(f.s, viewer.NodeID)
+			f.st.mu.Lock()
+			key, network := f.st.data.Nodes[viewer.NodeID].PubKey, f.st.data.Nodes[viewer.NodeID].NetworkID
+			f.st.mu.Unlock()
+			start := func() int {
+				return serve(f.s, http.MethodPost, "/api/sharing", `{"op":"session_start","session_id":"ses_1","viewer_pubkey":"`+key+`","level":"view","unattended":false}`, nodeHeadersFor(host.JoinResponse)).Code
+			}
+			f.fake.state.set(func(s *fakeStateStore) { s.putStatus = 503 })
+			if err := remove(f, viewer.NodeID, viewerID); err == nil {
+				t.Fatal("said to be saved")
+			}
+			f.st.mu.Lock()
+			_, left := f.st.former[network+"\x00"+key]
+			f.st.mu.Unlock()
+			if left {
+				t.Fatal("a removal that did not happen is remembered")
+			}
+
+			holding, release := make(chan struct{}, 8), make(chan struct{})
+			f.fake.state.set(func(s *fakeStateStore) { s.putStatus, s.hold, s.holding = 0, release, holding })
+			f.clock.Advance(time.Minute)
+			done := make(chan error, 1)
+			go func() { done <- remove(f, viewer.NodeID, viewerID) }()
+			select {
+			case <-holding:
+			case err := <-done:
+				t.Fatalf("not saved: %v", err)
+			}
+			if code := start(); code != 200 || f.fake.lastDevice(t)["viewerEnrollmentId"] != viewerID {
+				t.Errorf("while the removal is saved: %d, sent %v", code, f.fake.lastDevice(t))
+			}
+			f.fake.state.set(func(s *fakeStateStore) { s.hold = nil })
+			close(release)
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if code := start(); code != 200 {
+				t.Errorf("afterwards: %d", code)
+			}
+		})
+	}
+}

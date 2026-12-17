@@ -172,11 +172,14 @@ func TestSharingRouteRefusalsAndLimits(t *testing.T) {
 		t.Fatalf("another device's credential: %d", rec.Code)
 	}
 	before, _ := st.Map(phone.NodeID)
-	for status, want := range map[int]int{500: 503, 503: 503, 429: 503, 404: 503, 401: 503, 403: 403, 400: 400, 409: 400} {
+	for status, want := range map[int]int{500: 503, 503: 503, 429: 503, 404: 404, 401: 503, 403: 403, 400: 400, 409: 400} {
 		fake.set("device", status)
 		rec := get(phone.JoinResponse)
 		if rec.Code != want || strings.Contains(rec.Body.String(), "upstream") {
 			t.Errorf("Multies answers %d: %d %s, want %d", status, rec.Code, rec.Body, want)
+		}
+		if want == 404 && strings.TrimSpace(rec.Body.String()) != `{"error":"Not available yet. Try again later."}` {
+			t.Errorf("a Multies from before permissions: %s", rec.Body)
 		}
 		if want == 503 && rec.Header().Get("Retry-After") != "5" {
 			t.Errorf("Multies answers %d: Retry-After %q", status, rec.Header().Get("Retry-After"))

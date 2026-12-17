@@ -34,6 +34,8 @@ type server struct {
 	ops     []netmap.SharingOp
 	raw     []string
 	onOp    func(op netmap.SharingOp)
+	refuse  func(op netmap.SharingOp) bool // answered 400
+	tries   int                            // requests answered with status
 	history bool
 }
 
@@ -54,6 +56,7 @@ func newServer(t *testing.T) *server {
 			return
 		}
 		if s.status != 0 {
+			s.tries++
 			w.Header().Set("Retry-After", "0")
 			w.WriteHeader(s.status)
 			return
@@ -63,6 +66,10 @@ func newServer(t *testing.T) *server {
 			var body json.RawMessage
 			json.NewDecoder(r.Body).Decode(&body)
 			json.Unmarshal(body, &op)
+			if s.refuse != nil && s.refuse(op) {
+				w.WriteHeader(400)
+				return
+			}
 			s.raw = append(s.raw, string(body))
 		}
 		s.ops = append(s.ops, op)
@@ -289,10 +296,14 @@ func TestUnclearSuspendsAndDeletesNothing(t *testing.T) {
 			r.h.Observe(observation(r.s.URL, 4, nil, false, 9))
 		},
 		"a server from before permissions": func(r *rig) { o := observation(r.s.URL, 2, nil, false, 0); o.Marked = false; r.h.Observe(o) },
-		"another enrollment in the map":    func(r *rig) { o := observation(r.s.URL, 2, nil, false, 0); o.Self.ID = "enr_other"; r.h.Observe(o) },
-		"no owner in the map":              func(r *rig) { o := observation(r.s.URL, 2, nil, false, 0); o.Self.OwnerID = ""; r.h.Observe(o) },
-		"no map":                           func(r *rig) { r.h.Suspend() },
-		"a restart":                        func(r *rig) { r.start() },
+		"another enrollment, unclear": func(r *rig) {
+			o := observation(r.s.URL, 2, nil, false, 0)
+			o.Self.ID, o.Sharing = "enr_other", malformed
+			r.h.Observe(o)
+		},
+		"no owner in the map": func(r *rig) { o := observation(r.s.URL, 2, nil, false, 0); o.Self.OwnerID = ""; r.h.Observe(o) },
+		"no map":              func(r *rig) { r.h.Suspend() },
+		"a restart":           func(r *rig) { r.start() },
 		"a restart into no sharing": func(r *rig) {
 			r.start()
 			o := observation(r.s.URL, 2, both, true, 0)
@@ -678,9 +689,34 @@ func TestReportsInOrderAcrossRestartAndRefusal(t *testing.T) {
 	if fmt.Sprint(order) != fmt.Sprint(want) {
 		t.Fatalf("sent\n%s\nwant\n%s", strings.Join(order, "\n"), strings.Join(want, "\n"))
 	}
-	r.s.set(func() { r.s.status = 400 })
+	// A refusal may be for a moment only: it is tried again, in order, and
+	// does not hold up another session's. One that stays refused is dropped.
+	r.s.set(func() {
+		r.s.refuse = func(op netmap.SharingOp) bool { return op.SessionID == "ses_2" && op.Op == "session_start" }
+	})
+	r.h.reports.delays = []time.Duration{5 * time.Millisecond, 300 * time.Millisecond}
 	r.h.SessionStarted("ses_2", sams.Key, access.View, true)
+	r.h.SessionEnded("ses_2", "permission")
+	r.h.SessionEnded("ses_3", "viewer")
+	eventually(t, "a refused report holds up another session", func() bool { return len(r.s.sent("session_end")) == 2 })
+	if ends := r.s.sent("session_end"); ends[1].SessionID != "ses_3" {
+		t.Fatalf("out of order: %+v", ends)
+	}
+	r.s.set(func() { r.s.refuse = nil })
+	eventually(t, "the refused report is lost", func() bool { return len(r.s.sent("session_end")) == 3 })
+	if starts := r.s.sent("session_start"); starts[len(starts)-1].SessionID != "ses_2" {
+		t.Fatalf("started %+v", starts)
+	}
+	r.h.reports.delays = []time.Duration{5 * time.Millisecond}
+	r.s.set(func() { r.s.status, r.s.tries = 400, 0 })
+	r.h.SessionStarted("ses_4", sams.Key, access.View, true)
 	eventually(t, "a refused report stays", func() bool { r.h.reports.mu.Lock(); defer r.h.reports.mu.Unlock(); return len(r.h.reports.queue) == 0 })
+
+	r.s.set(func() {
+		if r.s.tries != 5 {
+			t.Errorf("tried %d times, want %d", r.s.tries, 5)
+		}
+	})
 
 	// At most 100, the oldest sessions go first, and what was taken away here
 	// is never among them.
@@ -914,5 +950,52 @@ func TestFailedSavesDoNotMultiply(t *testing.T) {
 	defer r.h.mu.Unlock()
 	if r.h.unsaved || r.h.saveFails != 0 {
 		t.Fatal("still counted as failing")
+	}
+}
+
+// The same phone, with the same key and address, joins again under a new
+// enrollment. Nothing of the old one counts, and the new one's sharing does.
+func TestANewEnrollmentStartsClean(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		r := newRig(t)
+		r.word(7, both, true, 0)
+		r.both()
+		r.s.set(func() { r.s.status = 503 })
+		if err := r.h.SetGrant(context.Background(), "mine", "", "view"); err != nil {
+			t.Fatal(err)
+		}
+		r.h.SessionStarted("ses_old", sams.Key, access.View, true)
+		if restart {
+			r.start()
+		}
+		again := me
+		again.ID = "enr_again"
+		word := func(rev int64) Observation {
+			o := observation(r.s.URL, rev, both, true, 0)
+			o.Self = again
+			return o
+		}
+		r.h.Observe(word(1)) // its revisions start again
+		r.want("carried over", tablet, "none")
+		r.want("carried over", sams, "none")
+		if got := r.h.Level(tablet.Device, again, word(1).Sharing); got != access.Control {
+			t.Fatalf("the new sharing gives the tablet %v", got)
+		}
+		r.s.set(func() { r.s.status = 0 })
+		r.serve(word(2))
+		r.s.set(func() { r.s.m.Self.DeviceID = again.ID })
+		r.h.Observe(word(2))
+		r.always("device", "enr_tab", "view", 0)
+		r.want("turned on for the new enrollment", tablet, "view")
+		r.start()
+		r.h.Observe(word(2))
+		r.want("after a restart", tablet, "view")
+		r.want("after a restart", sams, "none")
+		if old := r.s.sent("session_start"); len(old) != 0 {
+			t.Fatalf("a visit of the old enrollment is reported: %+v", old)
+		}
+		for _, g := range r.s.sent("grant") {
+			t.Fatalf("a grant of the old enrollment is sent: %+v", g)
+		}
 	}
 }
