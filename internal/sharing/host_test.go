@@ -636,3 +636,17 @@ func TestOneHostPerDirectory(t *testing.T) {
 		}
 	}
 }
+
+// The owner gives Sam access and turns Always allow on at once. The engine
+// still holds the map from before, and may even get it again: the new entry
+// waits for the next map and is not taken for one whose grant is gone.
+func TestTurningOnRightAfterGiving(t *testing.T) {
+	r := newRig(t)
+	r.word(4, both[:1], true, 0)
+	r.serve(observation(r.s.URL, 5, both, true, 0))
+	r.always("person", "usr_sam", "view", r.now()+3600_000)
+	r.h.Observe(observation(r.s.URL, 4, both[:1], true, 0))
+	r.want("the older map again", sams, "none")
+	r.word(5, both, true, 0)
+	r.want("the newer map", sams, "view")
+}

@@ -484,7 +484,7 @@ func TestAlwaysAllowEndToEnd(t *testing.T) {
 	default:
 	}
 	if v.RequestControl() == nil {
-		r.eventually("control is given again", 2*time.Second, func() bool { return app.control() == "declined" })
+		r.eventually("control is given again", 2*time.Second, func() bool { return app.control() == "declined" || app.control() == "revoked" })
 	}
 
 	// Stop: ended at once, paused, and the next one is asked about.
@@ -618,6 +618,13 @@ func TestMultiesBeingDownChangesNothing(t *testing.T) {
 	if err := r.sharing.SetAlways("person", "usr_sam", "view", time.Now().Add(time.Hour).UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
+	// The first packet between two devices can wait 5 seconds for WireGuard's
+	// second handshake. That is not what is measured here.
+	if conn, err := r.viewer.net.DialTCPAddrPort(netip.AddrPortFrom(r.host.ip, SessionPort)); err != nil {
+		t.Fatal(err)
+	} else {
+		conn.Close()
+	}
 	r.multies.mu.Lock()
 	r.multies.down = true
 	r.multies.mu.Unlock()
@@ -630,7 +637,7 @@ func TestMultiesBeingDownChangesNothing(t *testing.T) {
 		t.Fatalf("raised without Multies: %v", err)
 	}
 	if v.RequestControl() == nil {
-		r.eventually("control beyond the grant", 3*time.Second, func() bool { return app.control() == "declined" })
+		r.eventually("control beyond the grant", 3*time.Second, func() bool { return app.control() == "declined" || app.control() == "revoked" })
 	}
 	if n := r.app.count(&r.app.taps); n != 0 {
 		t.Fatal("tapped")

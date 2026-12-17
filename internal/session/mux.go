@@ -461,15 +461,32 @@ func (s Stream) Recv(timeout time.Duration) (Frame, error) {
 // Closed returns a channel closed when the session ends.
 func (m *Mux) Closed() <-chan struct{} { return m.closed }
 
-// endedByPeer reports whether a failed read means the far end closed the
+// failed closes the session after a read or write failed. Whichever notices
+// first says why; once closed here, what fails after that says nothing.
+func (m *Mux) failed(err error) {
+	select {
+	case <-m.closed:
+	default:
+		if endedByPeer(err) {
+			m.peerEnded.Store(true)
+		}
+	}
+	m.Close()
+}
+
+// endedByPeer reports whether a failed read or write means the far end closed the
 // connection. Closing with something unread resets it, which is the usual way
 // a viewer leaves, so a reset counts; a path that went silent does not.
 func endedByPeer(err error) bool {
 	const windowsReset = syscall.Errno(10054) // WSAECONNRESET
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
 		return true
 	}
-	return runtime.GOOS == "windows" && errors.Is(err, windowsReset) || strings.Contains(err.Error(), "connection reset by peer")
+	if runtime.GOOS == "windows" && errors.Is(err, windowsReset) {
+		return true
+	}
+	// The userspace network of the proofs and tests has no error numbers.
+	return strings.Contains(err.Error(), "connection reset by peer") || strings.Contains(err.Error(), "endpoint is closed for send")
 }
 
 // PeerEnded reports whether the session ended because the far end closed it,
@@ -695,7 +712,7 @@ func (m *Mux) writeLoop() {
 				m.wmu.Unlock()
 				m.traceFrame("write-start", f)
 				if err := writeFrame(m.conn, f); err != nil {
-					m.Close()
+					m.failed(err)
 					return
 				}
 				m.traceFrame("write-done", f)
@@ -776,12 +793,7 @@ func (m *Mux) readLoop() {
 	for {
 		f, err := readFrame(m.conn)
 		if err != nil {
-			select {
-			case <-m.closed:
-			default:
-				m.peerEnded.Store(endedByPeer(err))
-			}
-			m.Close()
+			m.failed(err)
 			return
 		}
 		m.traceFrame("read", f)

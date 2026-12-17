@@ -321,6 +321,11 @@ func (h *Host) prepare(e *entry, want access.Level, m *netmap.Map) error {
 	if !h.acceptLocked(Observation{Marked: true, Self: self, Sharing: s}) {
 		return errUnreachable
 	}
+	// This map may be ahead of the one the engine has. From here on its
+	// sharing is the latest known, so that the older one, if it comes again,
+	// is seen to be old and does not take the new entry away.
+	h.known, h.self = s.Clone(), self
+	h.settleLocked()
 	if !s.AlwaysAllowed {
 		return errAlwaysOff
 	}

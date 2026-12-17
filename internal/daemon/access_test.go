@@ -141,11 +141,39 @@ type meshPair struct {
 	store        *control.Store
 	hub          *relay.Hub
 	host, viewer *Daemon
-	hostTUN      *tuntest.ChannelTUN
-	viewerTUN    *tuntest.ChannelTUN
+	hostTUN      *wire
+	viewerTUN    *wire
 	hostIP       netip.Addr
 	viewerIP     netip.Addr
 	rev          int64
+}
+
+// wire is the operating system's side of a tunnel. What arrives is always
+// taken, as a system does: a tunnel nobody reads would hold up WireGuard.
+type wire struct {
+	Outbound chan []byte
+	Inbound  chan []byte
+}
+
+func newWire(t *testing.T) (*wire, *tuntest.ChannelTUN) {
+	tun := tuntest.NewChannelTUN()
+	w := &wire{Outbound: tun.Outbound, Inbound: make(chan []byte, 256)}
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case pkt := <-tun.Inbound:
+				select {
+				case w.Inbound <- pkt:
+				default:
+				}
+			}
+		}
+	}()
+	return w, tun
 }
 
 const hostEnrollment, viewerEnrollment = "enr_host", "enr_viewer"
@@ -164,7 +192,7 @@ func newMeshPair(t *testing.T, workspace bool) *meshPair {
 	}
 	ts := httptest.NewServer(http.HandlerFunc(server.Handler().ServeHTTP))
 	t.Cleanup(ts.Close)
-	join := func(enrollment, owner string) (*Daemon, *tuntest.ChannelTUN, netip.Addr) {
+	join := func(enrollment, owner string) (*Daemon, *wire, netip.Addr) {
 		dir := t.TempDir()
 		st := &State{Server: ts.URL, NodeName: "node"}
 		if err := st.EnsureKey(dir); err != nil {
@@ -196,7 +224,7 @@ func newMeshPair(t *testing.T, workspace bool) *meshPair {
 		if err := st.Save(dir); err != nil {
 			t.Fatal(err)
 		}
-		channel := tuntest.NewChannelTUN()
+		outside, channel := newWire(t)
 		d, err := New(Config{StateDir: dir, TUN: channel.TUN(), LocalDNS: true})
 		if err != nil {
 			t.Fatal(err)
@@ -206,7 +234,7 @@ func newMeshPair(t *testing.T, workspace bool) *meshPair {
 		if err := d.Up("", "", "", ""); err != nil {
 			t.Fatal(err)
 		}
-		return d, channel, netip.MustParseAddr(d.Status().IPv4)
+		return d, outside, netip.MustParseAddr(d.Status().IPv4)
 	}
 	p.host, p.hostTUN, p.hostIP = join(hostEnrollment, "usr_bidur")
 	p.viewer, p.viewerTUN, p.viewerIP = join(viewerEnrollment, "usr_sam")
@@ -256,7 +284,7 @@ func rawUDP(src, dst netip.Addr, sport, dport uint16, mark byte) []byte {
 
 // through sends a packet again and again until it comes out of the other
 // tunnel or the time is up.
-func through(from, to *tuntest.ChannelTUN, pkt []byte, limit time.Duration) bool {
+func through(from, to *wire, pkt []byte, limit time.Duration) bool {
 	deadline := time.After(limit)
 	for {
 		select {
@@ -386,15 +414,19 @@ func TestWorkspaceDeviceIsClosedWithoutAMap(t *testing.T) {
 		t.Fatal("an empty map switched the filter off")
 	}
 	// Written as WireGuard would: the filter alone has to stop it.
-	done := make(chan struct{})
-	go func() {
-		f.Write([][]byte{append(make([]byte, 16), rawTCP(p.viewerIP, p.hostIP, 40000, 5909, 2, 3)...)}, 16)
-		close(done)
-	}()
-	select {
-	case got := <-p.hostTUN.Inbound:
-		t.Fatalf("let in without a map: %x", got)
-	case <-done:
+	late := rawTCP(p.viewerIP, p.hostIP, 40000, 5909, 2, 3)
+	if n, err := f.Write([][]byte{append(make([]byte, 16), late...)}, 16); n != 1 || err != nil {
+		t.Fatal(n, err)
+	}
+	for end := time.After(200 * time.Millisecond); ; {
+		select {
+		case got := <-p.hostTUN.Inbound:
+			if bytes.Equal(got, late) {
+				t.Fatal("let in without a map")
+			}
+		case <-end:
+			return
+		}
 	}
 }
 
