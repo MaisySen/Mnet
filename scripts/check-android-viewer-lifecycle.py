@@ -31,7 +31,13 @@ assert 'HostSessionService.autoAccept' not in activity
 assert 'capturePending && pendingAutoAccept' in activity
 assert 'autoAccept.setChecked(false)' in activity
 assert 'HostSessionService.EXTRA_AUTO_ACCEPT, autoAcceptThisHost' in activity
-print('PASS host-run auto-accept default-false/reset and capture-request snapshot source checks; no consent/UI runtime proof')
+# In a workspace Always allow is the only way in without asking: no auto-accept at start, in a
+# running service, or from a choice the page saved (WorkspaceAutoAcceptTest runs these paths).
+assert 'autoAccept = !keep && !inWorkspace(this) && intent.getBooleanExtra(EXTRA_AUTO_ACCEPT, false);' in host
+assert 'if (autoAccept && inWorkspace(this)) {' in host
+assert 'saved.getBoolean(STATE_PENDING_AUTO_ACCEPT) && !HostSessionService.inWorkspace(this)' in activity
+assert 'capturePending && pendingAutoAccept && !HostSessionService.inWorkspace(this)' in activity
+print('PASS host-run auto-accept default-false/reset, workspace refusal and capture-request snapshot source checks; no consent/UI runtime proof')
 
 assert 'CaptureEncoder.jpeg(' in host
 # One image is held at a time. It is released before the next takes its place,
