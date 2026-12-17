@@ -139,7 +139,7 @@ enum DeviceWords {
     static func unattended(_ d: TeamDevice) -> String {
         switch (d.platform ?? "").lowercased() {
         case "ios": return "Mnet can't show an iPhone's screen yet. You can still use that iPhone to open your other devices."
-        case "android": return "Android keeps screen sharing on for this. After a restart, it has to be started again on that phone. Some phones also stop it when they lock, and Mnet tells you."
+        case "android": return "Android keeps screen sharing on for this until the phone restarts. From Android 15 it also ends when the phone locks. Then it has to be started again on that phone."
         default: return "Works when the \(d.noun) is locked. It has to be awake."
         }
     }

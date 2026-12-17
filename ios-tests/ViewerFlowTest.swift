@@ -84,6 +84,18 @@ struct ViewerFlowTest {
         check(f.handle(.answerTimeout, now: 31) == [], "once")
         var admitted = viewing()
         check(admitted.handle(.answerTimeout, now: 31) == [] && admitted.stage == .viewing, "an answer that came in time stays")
+
+        // Nothing there shares its screen: said while waiting, and at the end.
+        f = ViewerFlow()
+        _ = f.handle(.start(needsCheck: false), now: 0)
+        check(!f.notSharingYet, "nothing known yet")
+        _ = f.handle(.failed(.notSharing), now: 1)
+        check(f.notSharingYet && f.stage == .asking, "waiting, and saying why")
+        _ = f.handle(.failed(.other), now: 3)
+        check(!f.notSharingYet, "the last try decides")
+        _ = f.handle(.failed(.notSharing), now: 5)
+        check(f.handle(.answerTimeout, now: 30) == [.cancelAttempt] && f.stage == .ended(.notSharing), "not sharing, not no answer")
+        check(f.handle(.start(needsCheck: false), now: 31) == [.connect, .startAnswerTimer] && !f.notSharingYet, "Ask again starts afresh")
     }
 
     static func leavingTheApp() {
@@ -278,6 +290,9 @@ struct ViewerFlowTest {
         check(ViewerWords.ending(.noAnswer, who: "Bidur's PC", label: "Bidur's PC", mine: true) == ("No answer from Bidur's PC.", "Someone there has to tap Allow.", true), "no answer")
         check(ViewerWords.ending(.unshared, who: "Sam", label: "Sam's phone", mine: false) == ("Sam stopped sharing this with you", "Sam's phone", false), "unshared: nothing to ask")
         check(ViewerWords.ending(.sessionEnded, who: "Sam", label: "Sam's phone", mine: false) == ("The session ended.", "Sam's phone", true), "ended: Ask again")
+        check(ViewerWords.ending(.notSharing, who: "Bidur's PC", label: "Bidur's PC", mine: true) == ("Bidur's PC isn't sharing its screen.", "Open Mnet on it and tap Show my screen now.", true), "not sharing, own device")
+        check(ViewerWords.ending(.notSharing, who: "Sam", label: "Sam's phone", mine: false) == ("Sam's phone isn't sharing its screen.", "Sam has to open Mnet there and tap Show my screen now.", true), "not sharing, someone else's")
+        check(ViewerWords.asking(who: "Sam", label: "Sam's phone", mine: false, opensItself: false, notSharingYet: true) == (title: "Waiting for Sam's phone…", detail: "Sam has to open Mnet there and tap Show my screen now."), "waiting for sharing")
         check(ViewerWords.comingBack == "Coming back…", "coming back")
     }
 }

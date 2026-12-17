@@ -15,6 +15,8 @@ final class ViewerModel: ObservableObject {
     // The last request went with a fresh confirmation to a device that lets
     // this iPhone in without asking.
     @Published private(set) var opensItself = false
+    // The other side was not sharing at the last try: said while waiting.
+    @Published private(set) var notSharingYet = false
     @Published private(set) var broken = false
     // End was pressed: the page goes away.
     @Published private(set) var finished = false
@@ -152,6 +154,7 @@ final class ViewerModel: ObservableObject {
     private func send(_ event: ViewerEvent) {
         let effects = flow.handle(event, now: Self.seconds())
         stage = flow.stage
+        notSharingYet = flow.notSharingYet
         for effect in effects { perform(effect) }
     }
 
@@ -562,7 +565,7 @@ private struct ViewerScreen: View {
     private var waiting: some View {
         let words = model.stage == .confirming
             ? (title: ViewerWords.confirmTitle, detail: ViewerWords.confirmReason(model.device.label))
-            : ViewerWords.asking(who: model.who, label: model.device.label, mine: model.mine, opensItself: model.opensItself)
+            : ViewerWords.asking(who: model.who, label: model.device.label, mine: model.mine, opensItself: model.opensItself, notSharingYet: model.notSharingYet)
         return answer(words.title, words.detail, waiting: true, askAgain: false)
     }
 

@@ -176,6 +176,9 @@ struct HomePage: View {
     @State private var query = ""
     @State private var picked: TeamDevice? = nil
     @State private var viewing: TeamDevice? = nil
+    // Asked for from the device card: opened once the card has closed, as iOS
+    // presents nothing over a page that is still going away.
+    @State private var viewNext: TeamDevice? = nil
     @State private var settings = false
 
     private var devices: [TeamDevice] { TeamList.devices(mesh.status) }
@@ -205,8 +208,12 @@ struct HomePage: View {
                 .overlay(alignment: .bottom) { ToastView(text: sharing.toast) }
         }
         .sheet(isPresented: $settings) { SettingsPage() }
-        .sheet(item: $picked) { device in
-            DeviceSheet(device: device, mine: mesh.isMine(device)) { viewing = device }
+        .sheet(item: $picked, onDismiss: {
+            guard let next = viewNext else { return }
+            viewNext = nil
+            viewing = next
+        }) { device in
+            DeviceSheet(device: device, mine: mesh.isMine(device)) { viewNext = device }
         }
         .fullScreenCover(item: $viewing) { ViewerPage(device: $0) }
     }
@@ -389,9 +396,9 @@ struct DeviceSheet: View {
                 .foregroundStyle(Ink.muted)
             if advice.showButton {
                 Button("View screen") {
+                    // The viewer opens once this card has closed.
+                    view()
                     dismiss()
-                    // The viewer covers the page this sheet is closing over.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: view)
                 }
                 .buttonStyle(BigButton())
                 .disabled(!advice.canView)

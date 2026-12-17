@@ -47,6 +47,7 @@ enum ViewerFailure: Equatable {
 
 enum ViewerEnding: Equatable {
     case declined, noAnswer, unshared, stoppedSharing, sessionEnded
+    case notSharing // asked, and the other side was not sharing its screen in all that time
 }
 
 enum ViewerStage: Equatable {
@@ -104,6 +105,8 @@ struct ViewerFlow {
     // What coming back needs. In memory only, never shown, logged or saved.
     private(set) var ticket = ""
     private(set) var answered = false
+    // While asking: the last try found the other side not sharing its screen.
+    private(set) var notSharingYet = false
     private(set) var foreground = true
     private(set) var holding = false   // a background task is held
     private(set) var lostAway = false  // the connection ended while away
@@ -122,6 +125,7 @@ struct ViewerFlow {
             guard stage == .idle || isEnded else { return [] }
             ticket = ""
             answered = false
+            notSharingYet = false
             lostAway = false
             droppedAt = nil
             wait = 1
@@ -180,7 +184,7 @@ struct ViewerFlow {
 
         case .answerTimeout:
             guard stage == .asking, !answered else { return [] }
-            return end(.noAnswer, [.cancelAttempt])
+            return end(notSharingYet ? .notSharing : .noAnswer, [.cancelAttempt])
 
         case .retryDue(let needsCheck):
             switch stage {
@@ -284,7 +288,11 @@ struct ViewerFlow {
             switch failure {
             case .declined: return end(.declined, [.stopAnswerTimer])
             case .notAllowed: return end(.unshared, [.stopAnswerTimer])
-            default: return retry() // until the answer timer runs out
+            default:
+                // The app there may be starting to share: tried again until
+                // the answer timer runs out, saying why meanwhile.
+                notSharingYet = failure == .notSharing
+                return retry()
             }
         case .reconnecting:
             switch failure {
@@ -329,9 +337,15 @@ enum ViewerWords {
 
     static func confirmReason(_ label: String) -> String { "To open \(label)" }
 
-    static func asking(who: String, label: String, mine: Bool, opensItself: Bool) -> (title: String, detail: String) {
+    static func asking(who: String, label: String, mine: Bool, opensItself: Bool, notSharingYet: Bool = false) -> (title: String, detail: String) {
+        if notSharingYet { return ("Waiting for \(label)…", notSharingHow(who: who, mine: mine)) }
         if opensItself { return ("Connecting…", label) }
         return mine ? ("Asking \(label)…", "Someone there has to tap Allow.") : ("Asking \(who)…", label)
+    }
+
+    // What makes a screen available: Show my screen now, on that device.
+    static func notSharingHow(who: String, mine: Bool) -> String {
+        mine ? "Open Mnet on it and tap Show my screen now." : "\(who) has to open Mnet there and tap Show my screen now."
     }
 
     static func ending(_ why: ViewerEnding, who: String, label: String, mine: Bool) -> (title: String, detail: String, askAgain: Bool) {
@@ -339,6 +353,7 @@ enum ViewerWords {
         switch why {
         case .declined: return ("\(who) declined.", there, true)
         case .noAnswer: return ("No answer from \(who).", there, true)
+        case .notSharing: return ("\(label) isn't sharing its screen.", notSharingHow(who: who, mine: mine), true)
         case .unshared: return ("\(who) stopped sharing this with you", label, false)
         case .stoppedSharing: return ("\(who) stopped sharing.", label, true)
         case .sessionEnded: return ("The session ended.", label, true)
