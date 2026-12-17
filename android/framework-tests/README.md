@@ -2,7 +2,7 @@
 
 ## Device permissions checkpoint, 18 December 2026
 
-This section is current where it disagrees with the ones below. The selected suite runs 823 cases (3 skipped, as before) and the VPN suite 270; the plain-JVM policy tests add two files.
+This section is current where it disagrees with the ones below. The selected suite runs 825 cases (3 skipped, as before) and the VPN suite 270; the plain-JVM policy tests add two files.
 
 - `PermissionsUnitsTest` reads the engine's device view (anything missing, malformed or unknown gives nothing), the words for grants, notices and history, what each Home row shows and may do, and the line under View screen.
 - `PermissionsPagesTest` runs Home, this phone's page and the Always allow page against a fake `mobile.Sharing`: see-only devices are never openable, nothing shared says so, opening without asking and turning Always allow on or back on need a confirmation first, a phone without a screen lock says so, notices are marked seen, a new device can be removed, and an older server says "Not available yet. Try again later."
