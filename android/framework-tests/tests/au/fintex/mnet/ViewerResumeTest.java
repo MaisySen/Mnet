@@ -31,6 +31,7 @@ public class ViewerResumeTest {
     resumes.add(ticket);heard=cb;
     if("ended".equals(resumeAnswer))throw new Exception("The session ended.");
     if("network".equals(resumeAnswer))throw new Exception("dial: i/o timeout");
+    if("not sharing".equals(resumeAnswer))throw new Exception("session: not sharing");
     return back;
    }
   };
@@ -123,6 +124,19 @@ public class ViewerResumeTest {
   int tried=node.resumes.size();
   Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMinutes(2));idle();
   assertEquals("it went on trying after the session ended",tried,node.resumes.size());
+ }
+
+ // Only "The session ended." is final: any other answer keeps the ticket and is tried again quietly, with End in reach.
+ @Test public void onlyTheSessionEndedIsFinal()throws Exception{
+  session.ticket="t-1";resumeAnswer="not sharing";open(false);connected();
+  heard.onClosed();idle();
+  until(()->node.resumes.size()==1);
+  Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(4));
+  until(()->node.resumes.size()>=2);assertEquals("t-1",node.resumes.get(1));
+  assertEquals("Coming back…",status());assertTrue(visible((android.view.View)field(activity,"endViewing")));
+  resumeAnswer="ended";Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(20));
+  until(()->{try{return status().equals("The session ended.");}catch(Exception e){return false;}});
+  assertEquals("the host was asked again",1,asks.get());
  }
 
  // An older host gives no ticket: everything is as before, and End is the only goodbye.

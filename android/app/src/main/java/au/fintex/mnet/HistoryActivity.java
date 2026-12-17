@@ -56,6 +56,11 @@ public class HistoryActivity extends Activity implements SharingStore.Listener {
     @Override
     public void changed(SharingView view) { if (inFront) draw(); }
 
+    private boolean timeBelow() {
+        android.content.res.Configuration config = getResources().getConfiguration();
+        return config.fontScale >= 1.3f || config.screenWidthDp / Math.max(1f, config.fontScale) < 300;
+    }
+
     private void draw() {
         content.removeAllViews();
         SharingView v = SharingStore.view();
@@ -63,7 +68,7 @@ public class HistoryActivity extends Activity implements SharingStore.Listener {
         ((LinearLayout.LayoutParams) lead.getLayoutParams()).topMargin = AppUi.dp(this, 8);
         if (!v.known()) {
             String error = SharingStore.lastError();
-            TextView t = AppUi.text(content, error != null ? error : "Checking…", 17, AppUi.INK, true);
+            TextView t = AppUi.text(content, error != null ? error : "Checking\u2026", 17, AppUi.INK, true);
             t.setId(R.id.history_state);
             return;
         }
@@ -111,7 +116,9 @@ public class HistoryActivity extends Activity implements SharingStore.Listener {
             at.setText(AlwaysUntil.clock(s.started, tz, h24));
             at.setTextSize(14);
             at.setTextColor(AppUi.MUTED);
-            r.end.addView(at);
+            // Beside the words where there is room; under them with large text, so the words keep their width.
+            if (timeBelow()) ((LinearLayout) r.title.getParent()).addView(at, new LinearLayout.LayoutParams(-1, -2));
+            else r.end.addView(at);
             StringBuilder said = new StringBuilder(who).append(", ").append(line).append(", ").append(at.getText());
             if (s.unattended) {
                 LinearLayout flag = AppUi.row(this);

@@ -210,8 +210,11 @@ public class AlwaysActivity extends Activity {
         r.setMinHeight(AppUi.dp(this, 52));
         r.setPadding(AppUi.dp(this, 8), AppUi.dp(this, 6), 0, AppUi.dp(this, 6));
         r.setButtonTintList(android.content.res.ColorStateList.valueOf(AppUi.ACCENT));
-        group.addView(r, new android.widget.RadioGroup.LayoutParams(-1, -2));
+        // Checked before it joins the group, and drawn so at once: a choice that was just
+        // made shows filled, not mid-animation, and TalkBack reads the same state.
         r.setChecked(checked);
+        group.addView(r, new android.widget.RadioGroup.LayoutParams(-1, -2));
+        r.jumpDrawablesToCurrentState();
         return r;
     }
 

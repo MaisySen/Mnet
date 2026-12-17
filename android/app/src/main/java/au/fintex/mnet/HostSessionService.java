@@ -410,7 +410,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     // While someone is viewing, the notification says who, with Stop always there.
     private Notification sharingNotification(android.app.PendingIntent stop) {
         String who = viewing;
-        String[] words = notificationWords(who, unattended, awayUntil, keep, clockText(awayUntil));
+        String[] words = notificationWords(who, unattended, awayUntil, keep, clockText(awayUntil), SharingStore.view().onHold());
         return VpnPlatform.notification(this, CHANNEL, "Mnet sessions")
                 .setContentTitle(words[0])
                 .setContentText(words[1])
@@ -423,9 +423,10 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     }
 
     // What the sharing notification says: who is viewing or away, and what Stop does.
-    static String[] notificationWords(String who, boolean unattended, long awayUntil, boolean keep, String until) {
+    static String[] notificationWords(String who, boolean unattended, long awayUntil, boolean keep, String until, boolean onHold) {
         if (who == null) return new String[]{keep ? "Screen sharing is on for Always allow" : "Mnet is sharing this screen",
-                keep ? "Tap Stop to turn screen sharing off. Always allow then waits until you start it again."
+                keep && onHold ? "Always allow is on hold until Mnet is reachable again. Until then everyone is asked. Tap Stop to turn screen sharing off."
+                : keep ? "Tap Stop to turn screen sharing off. Always allow then waits until you start it again."
                         : "Tap to manage sharing. Remote control needs separate approval."};
         if (awayUntil > 0) return new String[]{who + " is away", "They can come back until " + until + ". Tap Stop to end it now."};
         if (unattended) return new String[]{who + " is viewing this phone", "Opened without asking. Tap Stop to end it and pause Always allow."};
@@ -548,6 +549,12 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     public void onSharingChanged() {
         SharingStore.changed(this);
         sendBroadcast(new Intent(ACTION_SHARING).setPackage(getPackageName()));
+    }
+
+    /** The view was read again: the notification follows what it now says (on hold or not). */
+    static void viewChanged() {
+        HostSessionService host = currentHost;
+        if (host != null && host.running) host.updateNotification();
     }
 
     @Override

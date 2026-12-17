@@ -1623,7 +1623,8 @@ public class MainActivity extends Activity {
         if (!MultiesClient.enrolled(this)) return "";
         SharingView v = SharingStore.view();
         if (v.always.isEmpty()) return "";
-        return v.paused ? " \u00b7 Always allow paused" : HostSessionService.isHosting() ? " \u00b7 Always allow on" : " \u00b7 Sharing stopped";
+        return v.paused ? " \u00b7 Always allow paused" : !HostSessionService.isHosting() ? " \u00b7 Sharing stopped"
+                : v.onHold() ? " \u00b7 Always allow on hold" : " \u00b7 Always allow on";
     }
 
     private void addSelfRow(JSONObject st, String label, boolean up, String sub) {

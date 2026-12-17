@@ -93,6 +93,12 @@ public class PermissionsUnitsTest {
   assertEquals("Fintex doesn't allow this. A workspace admin can change it in Multies.",
    SharingView.parse(view().put("policy",new JSONObject().put("always_allowed",false)).toString()).alwaysSummary("Fintex"));
   assertEquals(0L,SharingView.parse(j.toString()).always("device","enr_pc").until);
+  // Without its server for a while the engine suspends Always allow: everyone is asked, and the page says so.
+  SharingView held=SharingView.parse(view().put("suspended",true).toString());
+  assertEquals("On hold for Sam. Until Mnet is reachable again, someone here taps Allow.",held.alwaysSummary("Fintex"));
+  assertEquals("View \u00b7 Always allow, on hold",held.grantSub(held.grant("person","usr_sam"),NOW,TZ,false));
+  assertTrue(held.onHold());assertFalse(SharingView.parse(view().toString()).onHold());
+  assertFalse("nothing to hold",SharingView.parse(view().put("suspended",true).put("always",new JSONArray()).toString()).onHold());
  }
 
  // Notices: a session that opened without asking, and a device that joined.

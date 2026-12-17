@@ -137,11 +137,12 @@ public class PermissionsHostTest{
  }
 
  @Test public void theNotificationSaysWhatStopDoes(){
-  assertArrayEquals(new String[]{"Sam is viewing","Tap Stop to end it now. Remote control needs separate approval."},HostSessionService.notificationWords("Sam",false,0,false,""));
-  assertArrayEquals(new String[]{"Sam is viewing this phone","Opened without asking. Tap Stop to end it and pause Always allow."},HostSessionService.notificationWords("Sam",true,0,true,""));
-  assertArrayEquals(new String[]{"Bidur is away","They can come back until 23:45. Tap Stop to end it now."},HostSessionService.notificationWords("Bidur",false,1,false,"23:45"));
-  assertEquals("Screen sharing is on for Always allow",HostSessionService.notificationWords(null,false,0,true,"")[0]);
-  assertEquals("Mnet is sharing this screen",HostSessionService.notificationWords(null,false,0,false,"")[0]);
+  assertArrayEquals(new String[]{"Sam is viewing","Tap Stop to end it now. Remote control needs separate approval."},HostSessionService.notificationWords("Sam",false,0,false,"",false));
+  assertArrayEquals(new String[]{"Sam is viewing this phone","Opened without asking. Tap Stop to end it and pause Always allow."},HostSessionService.notificationWords("Sam",true,0,true,"",false));
+  assertArrayEquals(new String[]{"Bidur is away","They can come back until 23:45. Tap Stop to end it now."},HostSessionService.notificationWords("Bidur",false,1,false,"23:45",false));
+  assertEquals("Screen sharing is on for Always allow",HostSessionService.notificationWords(null,false,0,true,"",false)[0]);
+  assertArrayEquals(new String[]{"Screen sharing is on for Always allow","Always allow is on hold until Mnet is reachable again. Until then everyone is asked. Tap Stop to turn screen sharing off."},HostSessionService.notificationWords(null,false,0,true,"",true));
+  assertEquals("Mnet is sharing this screen",HostSessionService.notificationWords(null,false,0,false,"",false)[0]);
  }
 
  @Test public void aChangeOfSharingIsBroadcastToThePages()throws Exception{

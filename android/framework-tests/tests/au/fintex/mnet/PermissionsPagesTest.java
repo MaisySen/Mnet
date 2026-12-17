@@ -203,6 +203,19 @@ public class PermissionsPagesTest {
    assertTrue(shown.contains("Sam can view this phone without asking, even when nobody is there."));
    assertFalse("a person was offered no end",shown.contains("Until I turn it off"));
    assertTrue(shown.contains("Android keeps screen sharing on for this."));
+   // Choosing A date: that choice is the one checked, for the eye and for TalkBack, and its last day is offered.
+   android.view.View date=null,today=null;for(android.view.View v:all(a.findViewById(android.R.id.content))){if("until-date".equals(v.getTag()))date=v;if("until-today".equals(v.getTag()))today=v;}
+   assertTrue("a person gets today first",((RadioButton)today).isChecked());
+   date.performClick();idle();
+   for(android.view.View v:all(a.findViewById(android.R.id.content))){
+    if(!(v instanceof RadioButton)||v.getTag()==null)continue;
+    boolean want="until-date".equals(v.getTag());
+    assertEquals(v.getTag()+" checked",want,((RadioButton)v).isChecked());
+    android.view.accessibility.AccessibilityNodeInfo info=v.createAccessibilityNodeInfo();
+    assertEquals(v.getTag()+" as TalkBack reads it",want,info.isChecked());
+   }
+   assertTrue(visible(a.findViewById(R.id.always_last_day)));
+   assertTrue(shownText(a).contains("Until the end of"));
    confirms=false;a.findViewById(R.id.always_turn_on).performClick();idle();
    assertEquals(java.util.Arrays.asList("To turn on Always allow for Sam"),asked);
    assertNull("Android's prompt before a confirmation",Shadows.shadowOf(a).getNextStartedActivityForResult());
@@ -213,8 +226,9 @@ public class PermissionsPagesTest {
    String call=null;for(String made:mobile.Mobile.sharing.calls)if(made.startsWith("always person usr_sam view "))call=made;
    assertNotNull(mobile.Mobile.sharing.calls.toString(),call);
    long until=Long.parseLong(call.substring(call.lastIndexOf(' ')+1));
-   long midnight=AlwaysUntil.until(AlwaysUntil.TODAY,true,System.currentTimeMillis(),0,java.util.TimeZone.getDefault());
-   assertEquals("a person gets today by default",midnight,until);
+   // A date was chosen above: the first guess is a week away, ending at the end of that day.
+   java.util.TimeZone tz=java.util.TimeZone.getDefault();long now=System.currentTimeMillis();
+   assertEquals("the chosen date's end",AlwaysUntil.until(AlwaysUntil.DATE,true,now,AlwaysUntil.firstGuess(now,tz),tz),until);
    Intent kept=Shadows.shadowOf(a).getNextStartedService();assertNotNull(kept);assertTrue(kept.getBooleanExtra(HostSessionService.EXTRA_KEEP,false));
   }finally{c.pause().stop().destroy();}
  }

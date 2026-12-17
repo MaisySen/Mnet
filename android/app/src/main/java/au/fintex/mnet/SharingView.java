@@ -207,8 +207,8 @@ final class SharingView {
     String grantSub(Grant g, long now, java.util.TimeZone tz, boolean h24) {
         if ("see".equals(g.level)) return "See only";
         Always a = always(g.kind, g.id);
-        if (a == null) return levelWord(g.level) + " · Ask me";
-        return levelWord(g.level) + " · Always allow, " + (paused ? "paused" : AlwaysUntil.text(a.until, now, tz, h24));
+        if (a == null) return levelWord(g.level) + " \u00b7 Ask me";
+        return levelWord(g.level) + " \u00b7 Always allow, " + (paused ? "paused" : suspended ? "on hold" : AlwaysUntil.text(a.until, now, tz, h24));
     }
 
     /** One sentence for a level, said about whoever it is given to. */
@@ -225,6 +225,12 @@ final class SharingView {
         return "view".equals(level) ? who + " can watch " + it + "'s screen." : who + " can watch, tap and scroll on " + it + ".";
     }
 
+    /**
+     * Always allow is on here but admits nobody for now: the engine has no clear
+     * word from its server (contract section 8). Everyone is asked meanwhile.
+     */
+    boolean onHold() { return suspended && !always.isEmpty(); }
+
     /** "When nobody is there": what Always allow is doing on this phone. */
     String alwaysSummary(String workspace) {
         if (!alwaysAllowed) return (workspace.isEmpty() ? "Your workspace" : workspace) + " doesn't allow this. A workspace admin can change it in Multies.";
@@ -232,6 +238,7 @@ final class SharingView {
         java.util.List<String> names = new java.util.ArrayList<>();
         for (Always a : always) names.add(targetName(a.kind, a.id, workspace));
         String who = names.size() > 2 ? names.get(0) + " and " + (names.size() - 1) + " others" : android.text.TextUtils.join(" and ", names);
+        if (!paused && suspended) return "On hold for " + who + ". Until Mnet is reachable again, someone here taps Allow.";
         return (paused ? "Paused" : "On") + " for " + who + ".";
     }
 
@@ -272,6 +279,6 @@ final class SharingView {
     /** The line under a name in History. */
     static String historyLine(Session s) {
         if (s.live()) return s.controlled() ? "Controlling now" : "Viewing now";
-        return (s.controlled() ? "Controlled" : "Viewed") + " · " + AlwaysUntil.duration(s.ended - s.started) + ("host".equals(s.endedBy) ? ", stopped here" : "");
+        return (s.controlled() ? "Controlled" : "Viewed") + " \u00b7 " + AlwaysUntil.duration(s.ended - s.started) + ("host".equals(s.endedBy) ? ", stopped here" : "");
     }
 }

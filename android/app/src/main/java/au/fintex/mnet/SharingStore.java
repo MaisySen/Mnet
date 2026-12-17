@@ -104,6 +104,7 @@ final class SharingStore {
     private static void publish() {
         SharingView v = view();
         for (Listener l : listeners) l.changed(v);
+        HostSessionService.viewChanged();
     }
 
     private static String sentence(Exception e) {

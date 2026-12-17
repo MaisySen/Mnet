@@ -146,11 +146,11 @@ final class TeamList {
         return out;
     }
 
-    /** The line under a device's name on Home: "Online · View only", or when it was last seen. */
+    /** The line under a device's name on Home: "Online \u00b7 View only", or when it was last seen. */
     static String rowText(Device d, boolean own, long now) {
         if (!d.online) return seen(d, now);
         String level = d.levelLabel(own);
-        return level.isEmpty() ? "Online" : "Online · " + level;
+        return level.isEmpty() ? "Online" : "Online \u00b7 " + level;
     }
 
     /** What a person calls the device: phone, iPhone, PC, Mac, computer. */

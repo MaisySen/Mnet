@@ -145,7 +145,7 @@ public class DeviceActivity extends Activity implements SharingStore.Listener {
             state.setPadding(0, AppUi.dp(this, 48), 0, 0);
             content.addView(state, new LinearLayout.LayoutParams(-1, -2));
             state.addView(AppUi.badge(this, error == null ? R.drawable.ic_refresh : R.drawable.ic_cloud_off, AppUi.TONE_NEUTRAL));
-            TextView t = AppUi.text(state, error == null ? "Checking who can use this phone…" : error, 20, AppUi.INK, true);
+            TextView t = AppUi.text(state, error == null ? "Checking who can use this phone\u2026" : error, 20, AppUi.INK, true);
             t.setId(R.id.device_state_text);
             t.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
             t.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -535,8 +535,9 @@ public class DeviceActivity extends Activity implements SharingStore.Listener {
         r.setPadding(AppUi.dp(this, 8), AppUi.dp(this, 8), 0, AppUi.dp(this, 8));
         r.setButtonTintList(android.content.res.ColorStateList.valueOf(AppUi.ACCENT));
         r.setFilterTouchesWhenObscured(true);
-        group.addView(r, new android.widget.RadioGroup.LayoutParams(-1, -2));
         r.setChecked(checked);
+        group.addView(r, new android.widget.RadioGroup.LayoutParams(-1, -2));
+        r.jumpDrawablesToCurrentState();
         return r;
     }
 
