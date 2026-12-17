@@ -71,7 +71,16 @@ def main():
             held = check.look('group builds', lambda: check.rows(bearer, f"/v1/betaGroups/{group['id']}/builds", **{'fields[builds]': 'version', 'limit': 200})) or []
             if any(b['id'] == build for b in held):
                 continue
-            status = check.look('give', lambda: post(bearer, f"/v1/betaGroups/{group['id']}/relationships/builds", {'data': [{'type': 'builds', 'id': build}]}))
+            try:
+                status = post(bearer, f"/v1/betaGroups/{group['id']}/relationships/builds", {'data': [{'type': 'builds', 'id': build}]})
+            except urllib.error.HTTPError as error:
+                # Apple's error codes and titles are fixed wording, safe in a public log; the detail is not printed.
+                try:
+                    reasons = [f"{e.get('code')}: {e.get('title')}" for e in json.load(error).get('errors', [])]
+                except Exception:
+                    reasons = []
+                print(f'give: refused by Apple, HTTP {error.code}', '; '.join(reasons))
+                status = None
             if status in (200, 201, 204):
                 given += 1
         print(f'build {args.build}: VALID; internal groups {len(groups)}, newly given to {given}')
