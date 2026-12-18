@@ -37,6 +37,17 @@ func parseAppUnit(b []byte) (session.VideoUnit, error) {
 	return session.VideoUnit{}, errors.New("mobile: unknown video unit kind")
 }
 
+// isDeltaAppUnit reports a video unit that is not a keyframe.
+func isDeltaAppUnit(b []byte) bool {
+	return len(b) >= 2 && b[0] == appUnitVideo && b[1]&appUnitKey == 0
+}
+
+func isKeyAppUnit(b []byte) bool {
+	return len(b) >= 2 && b[0] == appUnitVideo && b[1]&appUnitKey != 0
+}
+
+var _ session.VideoSource = (*appCapturer)(nil)
+
 // Same limits as the engine's screen dimension policy (image_limits.go),
 // which does not export its check.
 const (
@@ -77,7 +88,11 @@ func (a *appCapturer) StartVideo(codec string, bitrate int) (int, int, error) {
 }
 
 func (a *appCapturer) NextVideo(wait time.Duration) (session.VideoUnit, error) {
-	return parseAppUnit(a.cb.NextVideo(int(wait.Milliseconds())))
+	ms := int(wait.Milliseconds())
+	if ms < 1 {
+		ms = 1
+	}
+	return parseAppUnit(a.cb.NextVideo(ms))
 }
 
 func (a *appCapturer) SetBitrate(bitrate int) { a.cb.SetVideoBitrate(bitrate) }
