@@ -75,7 +75,9 @@ type Host struct {
 	screenV2  bool
 	onStats   func(ScreenStats)
 	fmu       sync.Mutex
-	flight    flight // version 2 pictures on their way; under fmu
+	flight    flight      // version 2 pictures on their way; under fmu
+	video     VideoSource // the started encoder; nil while the screen is pictures
+	videoOnce sync.Once
 	acking    atomic.Bool
 	revoked   atomic.Bool
 	rec       *Recorder // optional session recording tap
@@ -131,6 +133,9 @@ type HostOptions struct {
 	// LegacyScreen keeps JSON frames without acknowledgements even for a
 	// viewer whose hello offered version 2 (for tests of older viewers).
 	LegacyScreen bool
+	// NoVideo keeps the screen in pictures even when the viewer decodes video
+	// and the capturer can encode it.
+	NoVideo bool
 	// OnScreenStats, when set, hears how the screen stream went about every
 	// five seconds while pictures are sent.
 	OnScreenStats func(ScreenStats)
@@ -205,20 +210,32 @@ func ServeHostWithOptions(m *Mux, cap Capturer, inj Injector, fps int, opts Host
 	if h.control != nil && opts.NegotiateControl {
 		h.control.Start(m)
 	}
-	// Open the screen stream host-to-viewer with explicit geometry,
-	// then mark it opened so screen frames don't trigger the
-	// mux's implicit OPEN.
+	// Video for a viewer that decodes it, at the size the encoder chose;
+	// pictures otherwise, or when the encoder does not start.
 	open := ScreenOpen{Codec: "jpeg", Width: w, Height: hh, FPS: fps}
-	if h.screenV2 {
+	vs, vrate, vw, vh := h.startVideo(cap, opts.NoVideo)
+	switch {
+	case vs != nil:
+		open = ScreenOpen{Codec: videoCodec, Width: vw, Height: vh, FPS: fps, V2: true}
+	case h.screenV2:
 		_, deltas := cap.(DeltaCapturer)
 		open.V2, open.Deltas = true, deltas
 	}
+	// Open the screen stream host-to-viewer with explicit geometry,
+	// then mark it opened so screen frames don't trigger the
+	// mux's implicit OPEN.
 	if err := m.sendJSON(StreamScreen, msgOpen, PriScreen, open); err == nil {
 		m.wmu.Lock()
 		m.opened[StreamScreen] = true
 		m.wmu.Unlock()
 		h.wg.Add(1)
-		go h.screenLoop()
+		if vs != nil {
+			go h.videoLoop(vs, vrate)
+		} else {
+			go h.screenLoop()
+		}
+	} else {
+		h.stopVideo() // no screen will run: release the encoder now
 	}
 	return h
 }
@@ -283,7 +300,7 @@ func (h *Host) screenLoop() {
 	var seq uint32
 	var pace pacer
 	quality := screenQuality{}
-	stats := ScreenStats{V2: h.screenV2}
+	stats := ScreenStats{V2: h.screenV2, Codec: "jpeg"}
 	statsFrom := time.Now()
 	for {
 		select {
@@ -424,7 +441,7 @@ func (h *Host) ackLoop(s Stream) {
 
 // report hands one period's figures to OnScreenStats and starts the next.
 func (h *Host) report(stats *ScreenStats, period time.Duration) {
-	if h.onStats != nil && (stats.Frames > 0 || stats.Held > 0) {
+	if h.onStats != nil && (stats.Frames > 0 || stats.Held > 0 || stats.Dropped > 0) {
 		out := *stats
 		out.Period = period
 		out.RTT = h.Mux.RTT()
@@ -434,7 +451,7 @@ func (h *Host) report(stats *ScreenStats, period time.Duration) {
 		h.fmu.Unlock()
 		h.onStats(out)
 	}
-	*stats = ScreenStats{V2: stats.V2, Quality: stats.Quality, Relayed: stats.Relayed}
+	*stats = ScreenStats{Codec: stats.Codec, V2: stats.V2, Quality: stats.Quality, Bitrate: stats.Bitrate, Relayed: stats.Relayed}
 }
 
 func (h *Host) inputLoop(s Stream) {
@@ -494,6 +511,7 @@ func (h *Host) Stop() {
 		if h.control != nil {
 			h.control.End()
 		}
+		h.stopVideo()
 		if closer, ok := h.Cap.(io.Closer); ok {
 			_ = closer.Close()
 		}

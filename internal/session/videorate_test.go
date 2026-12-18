@@ -143,3 +143,19 @@ func TestVideoRateHalveHoldsOffTheNextRaise(t *testing.T) {
 		t.Fatalf("clear ack a second after halving: got %d, %v, want 1080000 applied", bps, apply)
 	}
 }
+
+// A relay cap that appears while no acknowledgements arrive (a stalled link
+// that moved to the relay) still holds the rate down at once, and never
+// raises it.
+func TestVideoRateLimitAppliesACapAtOnce(t *testing.T) {
+	r := newVideoRate(0)
+	if bps, apply := r.limit(850_000); bps != 850_000 || !apply {
+		t.Fatalf("cap appearing: got %d, %v, want 850000 applied", bps, apply)
+	}
+	if bps, apply := r.limit(850_000); bps != 850_000 || apply {
+		t.Fatalf("same cap again: got %d, %v, want 850000 unapplied", bps, apply)
+	}
+	if bps, apply := r.limit(0); bps != 850_000 || apply {
+		t.Fatalf("cap gone: got %d, %v; limit must not raise", bps, apply)
+	}
+}

@@ -110,6 +110,15 @@ func (r *videoRate) halve(now time.Time) (bps int) {
 	return r.cur
 }
 
+// limit holds the rate within relayCap between acknowledgements, for a cap
+// that appears while none arrive. It never raises the rate.
+func (r *videoRate) limit(relayCap int) (bps int, apply bool) {
+	if top := r.clamp(r.cur, relayCap); top < r.cur {
+		r.cur = top
+	}
+	return r.cur, r.moved()
+}
+
 // current is the rate the controller wants right now.
 func (r *videoRate) current() int { return r.cur }
 

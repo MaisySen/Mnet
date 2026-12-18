@@ -19,6 +19,9 @@ type flight struct {
 	baseAt time.Time
 	last   time.Duration // the latest acknowledgement delay
 	cutAt  time.Time     // when the window was last halved
+	// measured counts the acknowledgements whose delay was measured, so a
+	// caller can tell whether base and last have news since it looked.
+	measured int
 }
 
 type flightFrame struct {
@@ -82,6 +85,7 @@ func (f *flight) observe(delay time.Duration, now time.Time) {
 		f.base, f.baseAt = delay, now
 	}
 	f.last = delay
+	f.measured++
 	if delay-f.base > flightQueueing {
 		// At most once per round trip: the pictures already on their way were
 		// sent before the last cut and carry the same news.
@@ -108,3 +112,11 @@ func (f *flight) expire(now time.Time) {
 }
 
 func (f *flight) inFlight() int { return len(f.sent) }
+
+// oldest is when the oldest unacknowledged frame was sent.
+func (f *flight) oldest() (time.Time, bool) {
+	if len(f.sent) == 0 {
+		return time.Time{}, false
+	}
+	return f.sent[0].at, true
+}

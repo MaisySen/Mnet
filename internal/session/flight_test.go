@@ -126,3 +126,32 @@ func TestScreenQualityFollowsHeldPictures(t *testing.T) {
 		t.Fatalf("quality %d on a slow round trip, want at most 40", got)
 	}
 }
+
+// Video keeps flight's bookkeeping without its window: it needs when the
+// oldest unacknowledged frame went, and whether new acknowledgements came.
+func TestFlightOldestAndMeasuredAcks(t *testing.T) {
+	var f flight
+	now := time.Unix(100, 0)
+	if _, ok := f.oldest(); ok {
+		t.Fatal("an empty flight has an oldest frame")
+	}
+	f.add(1, 1000, now)
+	f.add(2, 1000, now.Add(10*time.Millisecond))
+	if at, ok := f.oldest(); !ok || !at.Equal(now) {
+		t.Fatalf("oldest %v %v, want %v", at, ok, now)
+	}
+	if f.measured != 0 {
+		t.Fatalf("%d acknowledgements measured before any", f.measured)
+	}
+	f.ack(1, now.Add(50*time.Millisecond))
+	if at, ok := f.oldest(); !ok || !at.Equal(now.Add(10*time.Millisecond)) {
+		t.Fatalf("oldest after ack %v %v", at, ok)
+	}
+	f.ack(2, now.Add(60*time.Millisecond))
+	if f.measured != 2 {
+		t.Fatalf("%d acknowledgements measured, want 2", f.measured)
+	}
+	if _, ok := f.oldest(); ok {
+		t.Fatal("oldest frame left after every one was acknowledged")
+	}
+}
