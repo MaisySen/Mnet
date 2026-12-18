@@ -111,10 +111,16 @@ func (r *videoRate) halve(now time.Time) (bps int) {
 }
 
 // limit holds the rate within relayCap between acknowledgements, for a cap
-// that appears while none arrive. It never raises the rate.
+// that appears while none arrive. It never raises the rate. A cap below the
+// rate last given to the encoder is always applied, however small the trim:
+// the encoder must not stay above it.
 func (r *videoRate) limit(relayCap int) (bps int, apply bool) {
 	if top := r.clamp(r.cur, relayCap); top < r.cur {
 		r.cur = top
+	}
+	if r.cur < r.lastApplied {
+		r.lastApplied = r.cur
+		return r.cur, true
 	}
 	return r.cur, r.moved()
 }

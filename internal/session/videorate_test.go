@@ -159,3 +159,16 @@ func TestVideoRateLimitAppliesACapAtOnce(t *testing.T) {
 		t.Fatalf("cap gone: got %d, %v; limit must not raise", bps, apply)
 	}
 }
+
+// A cap always takes effect, even when it trims the rate by less than the 5%
+// that other changes must make: the encoder must not stay above it.
+func TestVideoRateLimitAppliesASmallTrimToTheCap(t *testing.T) {
+	r := newVideoRate(0)
+	r.cur, r.lastApplied = 880_000, 880_000
+	if bps, apply := r.limit(850_000); bps > 850_000 || !apply {
+		t.Fatalf("cap 3%% under the applied rate: got %d, %v, want at most 850000 applied", bps, apply)
+	}
+	if bps, apply := r.limit(850_000); bps != 850_000 || apply {
+		t.Fatalf("same cap again: got %d, %v, want 850000 unapplied", bps, apply)
+	}
+}
