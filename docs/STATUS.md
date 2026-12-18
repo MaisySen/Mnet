@@ -1,8 +1,24 @@
 # Mnet project status
 
+## Release 0.11.0: live, 18 December 2026
+
+**Live.** The control server runs this release (merged in #10 and #11). Multies runs device permissions (multies #128) and the public privacy policy at https://multies.si/mnet/privacy (multies #129). The Android app 0.11.0 (version code 20) is installed on the test phone; the iPhone app 0.11.0 (build 20) is in TestFlight for the internal testers.
+
+**Confirmed on real devices, through the live servers.**
+- An iPhone viewed and controlled an Android phone of the same person, after someone at the phone allowed each.
+- The iPhone left the app and came back to the same session without a new question. The phone's session log read: away and can come back until the given time, came back, session ended. The screen wake ran at the return.
+- The Android phone's own page ("Who can use this phone") loads from the live servers, with the defaults the migration gave existing devices.
+- The relay no longer reconnects every 100 seconds on a quiet connection: 105 reconnects in the hour before the release, 1 after.
+
+**Not yet tried on real devices.** Sharing with another person; Always allow (it needs a screen lock on the phone); a device that opens without asking; the screen wake for an unattended viewer. Each is covered by tests between real engines and by the run against the real Multies.
+
+**Known limit.** From Android 15 (its December 2024 update) and on Android 16, Android ends screen sharing when the phone locks, so Always allow on those phones works only until the phone locks. Android 13 and 14 keep sharing while locked.
+
+**iPhone builds.** Built with the newest fully released Xcode (27.2 and the iOS 27.2 SDK for build 21); release candidates are skipped, because TestFlight did not hand build 20, made with one, to the group that gets every build. Each upload is given to the internal testers by a job of its own.
+
 ## Device permissions: server and engine, 17 December 2026
 
-Source on `claude/permissions-engine`; not merged, not released and not deployed. The Multies side and the app screens are separate work.
+Merged in #10 and released in 0.11.0 (see above). The notes below describe the work as it stood before the release.
 
 **What was built.**
 
