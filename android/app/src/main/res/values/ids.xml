@@ -75,4 +75,5 @@
     <item name="always_turn_on" type="id" />
     <item name="history_state" type="id" />
     <item name="rename_field" type="id" />
+    <item name="screen_video_switch" type="id" />
 </resources>

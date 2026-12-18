@@ -12,6 +12,10 @@ other platform, wrapped in a NetworkExtension packet tunnel.
 - `Viewer.swift`: viewing another device's screen, with a request for control.
   `ViewerFlow.swift` holds its stages without a screen: leaving the app, coming
   back to the same session with the host's ticket, and End as the only goodbye.
+  A phone's screen comes as H.264 video: `VideoRenderer.swift` decodes it in
+  hardware through `AVSampleBufferDisplayLayer` and asks the host for a fresh
+  keyframe when the picture is lost; `H264Stream.swift` turns the engine's
+  Annex-B units into the layer's form (`ios-tests/H264StreamTest.swift`).
 - `Team.swift`, `Access.swift`: the device list and the sentences, with the
   rules of the Android app and the permissions of the workspace.
 - `SharingView.swift`, `SharingStore.swift`, `SharingPages.swift`: this

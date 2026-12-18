@@ -3,6 +3,7 @@ package mobile
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -386,7 +387,7 @@ func (r *sessionHostRun) connect(c *hostConn, m *session.Mux, name string, cb Ho
 			session.CutOff(c.conn)
 		}
 	}
-	guarded := &authorizedHostCallbacks{HostCallbacks: cb, access: guard, mayControl: mayControl, conn: c}
+	guarded := &authorizedHostCallbacks{HostCallbacks: cb, access: guard, mayControl: mayControl, conn: c, video: &r.video}
 	var control *session.HostControl
 	if r.controlCB != nil {
 		tell := func(status session.ControlStatus) {
@@ -449,8 +450,13 @@ func (r *sessionHostRun) connect(c *hostConn, m *session.Mux, name string, cb Ho
 	h := session.ServeHostWithOptions(m, &appCapturer{cb: guarded}, &appInjector{cb: guarded}, hostFPS, session.HostOptions{
 		Control: control, NegotiateControl: c.control,
 		ScreenBytesPerSecond: r.owner.screenRate(c.source),
-		OnChat:               func(cm session.ChatMessage) { b, _ := json.Marshal(cm); guarded.OnChat(string(b)) },
-		OnFile:               guarded.OnFile,
+		// A session whose video could not be shown goes on as pictures.
+		NoVideo: s.noVideo.Load(),
+		// One line every few seconds while pictures go: what the link and the
+		// relay allow, for comparing devices and paths. No picture content.
+		OnScreenStats: func(st session.ScreenStats) { log.Print(st.String()) },
+		OnChat:        func(cm session.ChatMessage) { b, _ := json.Marshal(cm); guarded.OnChat(string(b)) },
+		OnFile:        guarded.OnFile,
 	})
 	if c.offers {
 		_ = session.ServePresence(m, func(state string) bool { return r.presence(c, m, state, cb) })
@@ -704,6 +710,13 @@ type authorizedHostCallbacks struct {
 	held map[string]session.InputEvent // what the viewer holds down
 	shut bool                          // the connection ended
 	sent bool                          // this connection has had a picture
+
+	video    *videoOwner // the run's encoder; nil in tests of access alone
+	vmu      sync.Mutex  // video state, below
+	vpaused  bool        // NextVideo saw the viewer paused
+	vwaitKey bool        // dropping delta units until a keyframe
+	vlastAsk time.Time   // when a keyframe was last asked for
+	vkeyDue  time.Time   // the encoder's first keyframe is due by then; zero once one, or a still, came
 }
 
 func (c *authorizedHostCallbacks) Capture() ([]byte, error) {

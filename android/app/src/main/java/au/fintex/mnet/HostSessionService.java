@@ -348,12 +348,52 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     private HandlerThread captureThread;
     private Handler captureHandler;
 
-    private int frameW, frameH;
+    // What the engine and input see: the picture size, or while video goes the video's.
+    // Both change together, under hostLifecycle.
+    private volatile int frameW, frameH;
+    // The picture size and the display's density from the start of capture: video goes back to them.
+    private int jpegW, jpegH, captureDpi;
+    // The running H.264 encoder, under hostLifecycle.
+    private VideoEncoder video;
+    // Where encoders come from: the phone's AVC encoder. Tests give a fake.
+    java.util.function.Supplier<VideoEncoder> encoders = VideoEncoder::avc;
+    // The virtual display as video switches it between the reader and the
+    // encoder, under hostLifecycle; null when there is none. Tests watch it.
+    interface Mirror {
+        void setSurface(android.view.Surface surface);
+        void resize(int width, int height, int dpi);
+    }
+    private Mirror mirror;
+    // Counts every start and stop of video, under hostLifecycle. A display
+    // change posted to the capture thread for an earlier one does nothing.
+    private int videoTurn;
+    // The longest a start of video waits for the capture thread to switch the display.
+    static final long VIDEO_SWITCH_MS = 2_000;
+    // The display what the viewer sees was made from, which input maps
+    // through: the one capture started with, or while video goes the one
+    // the video was last turned to. Under hostLifecycle once hosting runs.
     private int captureDisplayW, captureDisplayH, captureRotation;
+    // The display at the start of capture, which pictures are set up for: video goes back to it.
+    private int jpegDisplayW, jpegDisplayH, jpegRotation;
+    // The bitrate the engine last asked for, under hostLifecycle: an encoder made when the screen turns starts at it.
+    private int videoBitrate;
+    // A look at the screen is on its way to the capture thread (askTurn), under hostLifecycle.
+    private boolean turnAsked;
+    // The screen a turn of this encoder could not be followed to, on the capture thread only (turnVideo).
+    private VideoEncoder refusedFor;
+    private int[] refusedScreen;
+    // Notified whenever the video becomes another encoder or none (awaitNextEncoder). Taken before hostLifecycle, never inside it.
+    private final Object videoSwitch = new Object();
+    // How long the screen is given to settle after it changes before video turns with it: a turn is one rebuild.
+    static volatile long turnSettleMs = 200;
     private volatile boolean inputGeometryInvalid;
     private volatile byte[] latestJpeg;
     private volatile long latestSeq;
     private volatile long servedSeq;
+    // When the newest picture was made, and the JPEG quality the engine asks
+    // for: lower while the link or the relay holds pictures back.
+    private volatile long publishedAt;
+    private volatile int jpegQuality = CaptureEncoder.DEFAULT_QUALITY;
     private volatile boolean captureImageSeen;
     private volatile boolean captureEncodingFailed;
     private static volatile java.lang.ref.WeakReference<HostSessionService> diagnosticInstance;
@@ -682,10 +722,14 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         captureDisplayW = devW;
         captureDisplayH = devH;
         captureRotation = wm.getDefaultDisplay().getRotation();
+        jpegDisplayW = devW;
+        jpegDisplayH = devH;
+        jpegRotation = captureRotation;
         inputGeometryInvalid = false;
+        captureDpi = dm.densityDpi;
         int[] size = CaptureEncoder.size(devW, devH);
-        frameW = size[0];
-        frameH = size[1];
+        jpegW = frameW = size[0];
+        jpegH = frameH = size[1];
 
         captureThread = new HandlerThread("capture");
         captureThread.start();
@@ -707,25 +751,36 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         // draw into, and no image ever arrives (a viewer waits with no picture).
         pictures = new Pictures(captureHandler);
         reader.setOnImageAvailableListener(pictures, captureHandler);
-        android.content.IntentFilter off = new android.content.IntentFilter(Intent.ACTION_SCREEN_OFF);
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenOff, off, null, null, Context.RECEIVER_NOT_EXPORTED);
-        else registerReceiver(screenOff, off);
-        screenOffHeard = true;
+        android.content.IntentFilter screenTurns = new android.content.IntentFilter(Intent.ACTION_SCREEN_OFF);
+        screenTurns.addAction(Intent.ACTION_SCREEN_ON);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenChanged, screenTurns, null, null, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(screenChanged, screenTurns);
+        screenHeard = true;
         display = projection.createVirtualDisplay("mnet-session", frameW, frameH,
                 dm.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 reader.getSurface(), null, captureHandler);
         if (display == null) throw new IllegalStateException("Screen capture display unavailable");
+        VirtualDisplay made = display;
+        Mirror switches = new Mirror() {
+            @Override public void setSurface(android.view.Surface surface) { made.setSurface(surface); }
+            @Override public void resize(int width, int height, int dpi) { made.resize(width, height, dpi); }
+        };
+        synchronized (hostLifecycle) { mirror = switches; }
     }
 
     /**
      * Turns the images of one sharing session into pictures for the viewer.
      * The screen can change 60 times a second and a viewer is sent far fewer
      * pictures, so it encodes at their pace and always ends with the newest
-     * image: a screen that stops changing is shown as it is. Everything here
-     * runs on that session's capture thread.
+     * image: a screen that stops changing is shown as it is. While the last
+     * picture has not been taken, the link is slower than the screen, and a
+     * new one would only be thrown away: the newest image is kept instead, and
+     * encoded once the engine takes the last, or once that one is STALE_MS
+     * old. Everything here runs on that session's capture thread.
      */
     private final class Pictures implements ImageReader.OnImageAvailableListener, Runnable {
-        private static final long EVERY_MS = 80;
+        private static final long EVERY_MS = 50;
+        private static final long STALE_MS = 150;
         private final Handler thread;
         private Image held;
         private boolean queued, closed;
@@ -763,10 +818,11 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             // The first image can come before hosting is marked as running, and
             // a still screen sends no second one. Keep it until it can be used.
             if (!running) { queue(); return; }
+            if (latestSeq != servedSeq && last - publishedAt < STALE_MS) { queue(); return; }
             try {
                 Image.Plane plane = held.getPlanes()[0];
                 byte[] encoded = CaptureEncoder.jpeg(plane.getBuffer(), held.getWidth(), held.getHeight(),
-                        plane.getPixelStride(), plane.getRowStride());
+                        plane.getPixelStride(), plane.getRowStride(), jpegQuality);
                 publish(encoded);
             } catch (Exception ignored) {
                 captureEncodingFailed = true;
@@ -797,21 +853,38 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
 
     // The picture for the viewer: the screen's, or while it is off, the notice.
     // A frame of null only sends the notice, when the screen went off with nothing new on it.
+    // While video goes the notice is a still in the video, once, and video
+    // waits until the screen comes on (VideoEncoder.queueStill).
     private void publish(byte[] frame) {
         android.os.PowerManager power = getSystemService(android.os.PowerManager.class);
         boolean dark = power != null && !power.isInteractive();
         byte[] picture = dark ? darkPicture() : frame;
         if (picture == null) return;
+        VideoEncoder showing;
         synchronized (hostLifecycle) {
-            if (!running || (dark && latestJpeg == picture)) return;
-            latestJpeg = picture;
-            latestSeq++;
+            if (!running) return;
+            showing = video;
+            if (showing == null) {
+                if (dark && latestJpeg == picture) return;
+                latestJpeg = picture;
+                latestSeq++;
+                publishedAt = android.os.SystemClock.uptimeMillis();
+                return;
+            }
         }
+        if (dark && !showing.dark()) showing.queueStill(picture);
     }
 
     private byte[] darkPicture() {
+        int w, h;
+        // Both sides of the same size: video changes them together.
+        synchronized (hostLifecycle) { w = frameW; h = frameH; }
+        return darkPicture(w, h);
+    }
+
+    // The notice at this size, made once for each size.
+    private byte[] darkPicture(int w, int h) {
         synchronized (darkLock) {
-            int w = frameW, h = frameH;
             if (w <= 0 || h <= 0) return null;
             if (darkPicture != null && darkW == w && darkH == h) return darkPicture;
             android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
@@ -852,13 +925,21 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     }
 
     // The screen going off may bring no new picture at all: the notice is sent then too.
-    private final android.content.BroadcastReceiver screenOff = new android.content.BroadcastReceiver() {
+    // Coming on, video goes on from a keyframe; pictures need nothing, the next one shows it.
+    private final android.content.BroadcastReceiver screenChanged = new android.content.BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             Handler capture = captureHandler;
-            if (capture != null) capture.post(() -> publish(null));
+            if (capture == null) return;
+            if (Intent.ACTION_SCREEN_ON.equals(intent.getAction())) capture.post(HostSessionService.this::screenBackOn);
+            else capture.post(() -> publish(null));
         }
     };
-    private boolean screenOffHeard;
+    private boolean screenHeard;
+
+    private void screenBackOn() {
+        VideoEncoder showing = runningVideo();
+        if (showing != null) showing.screenOn();
+    }
 
     // HostCallbacks
 
@@ -872,6 +953,11 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     }
 
     @Override
+    public void setQuality(long q) {
+        jpegQuality = CaptureEncoder.quality(q);
+    }
+
+    @Override
     public long screenWidth() {
         return frameW;
     }
@@ -879,6 +965,674 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     @Override
     public long screenHeight() {
         return frameH;
+    }
+
+    // ---- Screen video (H.264) ------------------------------------------------
+    //
+    // The engine asks for video for a viewer that decodes it and makes its
+    // video calls one at a time, never on the main or capture thread. Video
+    // stops with stopVideo, and also when sharing stops or a turn cannot be
+    // followed, so every stop is safe in any order and more than once. The
+    // end of a session does not stop it: the engine stops each connection's
+    // video itself. No exception leaves these calls: the engine cannot take one.
+    //
+    // The virtual display is never made again (Android 14 allows one per
+    // projection). It switches between the picture reader and the encoder's
+    // surface on the capture thread, in the order asked, each switch ignored
+    // once a later start or stop has come (videoTurn).
+
+    // Settings, Advanced, "Send screen as video": on unless turned off. Off,
+    // every viewer gets pictures, as from a phone without an encoder.
+    static final String VIDEO_KEY = "send_screen_video";
+
+    static boolean sendsVideo(Context context) {
+        return context.getSharedPreferences("mnet", MODE_PRIVATE).getBoolean(VIDEO_KEY, true);
+    }
+
+    /** "WxH" when video started at that size, "" when it did not and pictures go on as before. */
+    @Override
+    public String startVideo(String codec, long bitrate) {
+        try {
+            return beginVideo(codec, bitrate);
+        } catch (RuntimeException unavailable) {
+            return "";
+        }
+    }
+
+    private String beginVideo(String codec, long bitrate) {
+        // A fresh encoder for every start: the first unit a codec makes is a keyframe.
+        // The engine relies on a start releasing what ran before, also when
+        // it starts nothing: it then sends the older connection's calls nowhere.
+        endVideo();
+        if (!"h264".equals(codec) || !sendsVideo(this)) return "";
+        Mirror shown;
+        Handler capture;
+        int knownW, knownH, knownRotation, dpi;
+        synchronized (hostLifecycle) {
+            if (!running || mirror == null || reader == null || captureHandler == null) return "";
+            shown = mirror;
+            capture = captureHandler;
+            knownW = captureDisplayW;
+            knownH = captureDisplayH;
+            knownRotation = captureRotation;
+            dpi = captureDpi;
+        }
+        // The screen as it is now: a phone turned since sharing started is shared turned.
+        int[] found = screenNow(knownW, knownH, knownRotation);
+        int[] screen = found != null ? found : new int[]{knownW, knownH, knownRotation};
+        int rate = (int) Math.max(1, Math.min(Integer.MAX_VALUE, bitrate));
+        VideoEncoder encoder = encoders.get();
+        if (encoder == null) return "";
+        boolean live = false;
+        try {
+            int[] size = encoder.size(screen[0], screen[1]);
+            if (size == null || !encoder.start(size[0], size[1], rate)) return "";
+            android.view.Surface input = encoder.surface();
+            if (input == null) return "";
+            int w = size[0], h = size[1], turn;
+            synchronized (hostLifecycle) {
+                turn = ++videoTurn;
+            }
+            java.util.concurrent.CountDownLatch switched = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.atomic.AtomicBoolean drawn = new java.util.concurrent.atomic.AtomicBoolean();
+            // No surface while the size changes, so neither the reader nor the
+            // encoder is ever handed a frame of the other's size.
+            boolean posted = capture.post(() -> {
+                try {
+                    if (!videoTurnIs(turn, shown)) return;
+                    shown.setSurface(null);
+                    shown.resize(w, h, dpi);
+                    shown.setSurface(input);
+                    drawn.set(true);
+                } catch (RuntimeException refused) {
+                } finally {
+                    switched.countDown();
+                }
+            });
+            boolean done = posted && awaitSwitch(switched);
+            int back = 0;
+            synchronized (hostLifecycle) {
+                live = done && drawn.get() && turn == videoTurn && running && mirror == shown;
+                if (live) {
+                    video = encoder;
+                    videoBitrate = rate;
+                    frameW = w;
+                    frameH = h;
+                    captureDisplayW = screen[0];
+                    captureDisplayH = screen[1];
+                    captureRotation = screen[2];
+                } else {
+                    back = ++videoTurn; // a switch still on its way does nothing now
+                }
+            }
+            if (!live) {
+                // The display may draw into the encoder already: back to pictures
+                // before it is released, unless the capture thread is stuck.
+                java.util.concurrent.CountDownLatch restored = toPictures(back, shown, capture);
+                if (done) awaitSwitch(restored);
+                return "";
+            }
+            // A start with the screen already off shows the notice.
+            capture.post(() -> publish(null));
+            // From here the video turns with the screen, and a look at it
+            // now catches a turn while video started.
+            listenForTurns(encoder);
+            return w + "x" + h;
+        } finally {
+            if (!live) encoder.stop();
+        }
+    }
+
+    // ---- The video turns with the phone ---------------------------------
+    //
+    // While video goes, the phone's own screen turning (or changing size)
+    // is heard of on the capture thread, and once it has settled the video
+    // turns with it (turnVideo): input keeps working, in the turned screen.
+    // Pictures do not turn: with them a turn ends control as it always has.
+
+    /** The sides of a w-by-h screen after this many quarter turns (Surface.ROTATION_0 to ROTATION_270, or the difference of two). */
+    static int[] turned(int w, int h, int rotation) {
+        return (rotation & 1) == 0 ? new int[]{w, h} : new int[]{h, w};
+    }
+
+    /**
+     * The screen as the video must show it, {width, height, rotation}, from
+     * the size and rotation the display reports and the geometry known
+     * before. The rotation is Android's own. The size follows from it: right
+     * after a turn Android can still report the size from before it for a
+     * moment (or the turned size before the rotation), so a size that is
+     * only the turned one's sides swapped is taken as the turned one. Any
+     * other size is the display's own new size (a fold, a new resolution).
+     */
+    static int[] turnedScreen(int w, int h, int rotation, int knownW, int knownH, int knownRotation) {
+        int[] sides = turned(knownW, knownH, rotation - knownRotation);
+        boolean same = (w == sides[0] && h == sides[1]) || (w == sides[1] && h == sides[0]);
+        return same ? new int[]{sides[0], sides[1], rotation} : new int[]{w, h, rotation};
+    }
+
+    // The phone's screen now (turnedScreen), or null when it cannot be read.
+    private int[] screenNow(int knownW, int knownH, int knownRotation) {
+        try {
+            WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+            DisplayMetrics dm = new DisplayMetrics();
+            wm.getDefaultDisplay().getRealMetrics(dm);
+            return turnedScreen(dm.widthPixels, dm.heightPixels, wm.getDefaultDisplay().getRotation(), knownW, knownH, knownRotation);
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    // The phone's own screen changing. The virtual display video resizes is
+    // a display too, and changes with every turn: it is not listened to.
+    private final DisplayManager.DisplayListener turns = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int id) { }
+        @Override public void onDisplayRemoved(int id) { }
+        @Override public void onDisplayChanged(int id) {
+            if (id == android.view.Display.DEFAULT_DISPLAY) askTurn();
+        }
+    };
+
+    private final Runnable turnCheck = () -> {
+        try {
+            turnVideo();
+        } catch (RuntimeException unavailable) {
+        }
+    };
+
+    // While this encoder is the video, Android tells of the screen's
+    // changes on the capture thread. Starting and stopping to listen are
+    // each one step under hostLifecycle (inject already reads the display
+    // under it), so a stop and a newer start never undo each other.
+    private void listenForTurns(VideoEncoder encoder) {
+        synchronized (hostLifecycle) {
+            if (!running || video != encoder || captureHandler == null) return;
+            try {
+                DisplayManager displays = getSystemService(DisplayManager.class);
+                if (displays != null) displays.registerDisplayListener(turns, captureHandler);
+            } catch (RuntimeException unavailable) {
+                // Unheard, a turn is still noticed at the next tap (inject).
+            }
+            askTurn();
+        }
+    }
+
+    // Once no video runs (a newer start may listen already). Safe more than
+    // once, and when nothing is listened to.
+    private void stopListeningForTurns() {
+        synchronized (hostLifecycle) {
+            if (running && video != null) return;
+            try {
+                DisplayManager displays = getSystemService(DisplayManager.class);
+                if (displays != null) displays.unregisterDisplayListener(turns);
+            } catch (RuntimeException gone) {
+            }
+            turnAsked = false;
+            if (captureHandler != null) captureHandler.removeCallbacks(turnCheck);
+        }
+    }
+
+    // The screen changed, or a tap found it changed: a look at it on the
+    // capture thread once it has settled. A rotation comes as several
+    // changes in a moment (its size, its rotation), and this is one look
+    // for all of them: it is not put off by more, so a stream of changes
+    // (a refresh rate that keeps moving) never holds a turn back. Any thread.
+    private void askTurn() {
+        synchronized (hostLifecycle) {
+            if (turnAsked || !running || video == null || captureHandler == null) return;
+            turnAsked = captureHandler.postDelayed(turnCheck, turnSettleMs);
+        }
+    }
+
+    // On the capture thread, where every display switch happens. While video
+    // goes it turns with the screen: an encoder at the turned size is started
+    // and the display switched to it, then in one step under hostLifecycle it
+    // takes the old one's place with the geometry input maps through, and the
+    // old one stops. A fresh encoder's first unit is a keyframe, and nextVideo
+    // always finds an encoder: none would end the viewer's screen.
+    //
+    // A phone that runs one encoder at a time refuses the second. Then the old
+    // one stops first and stays the video, stopped, so that nextVideo waits on
+    // it (awaitNextEncoder) and gets null, never FAILED, until the next one
+    // takes over. If none starts at the turned size, one at the old size takes
+    // over and only control ends, as it does for pictures. If none starts at
+    // all, video ends, and the viewer's screen with it: coming back, it starts
+    // again with the encoder free. While the old encoder still runs, a turn
+    // that cannot be followed keeps it, and only control ends.
+    // A half turn, or a size the video already has, needs no new encoder.
+    private void turnVideo() {
+        VideoEncoder old;
+        Mirror shown;
+        int turn, bitrate, dpi, knownW, knownH, knownRotation, oldW, oldH;
+        synchronized (hostLifecycle) {
+            turnAsked = false;
+            old = video;
+            if (!running || old == null || mirror == null) return;
+            shown = mirror;
+            turn = videoTurn;
+            bitrate = videoBitrate;
+            dpi = captureDpi;
+            knownW = captureDisplayW;
+            knownH = captureDisplayH;
+            knownRotation = captureRotation;
+            oldW = frameW;
+            oldH = frameH;
+        }
+        int[] screen = screenNow(knownW, knownH, knownRotation);
+        if (screen == null || (screen[0] == knownW && screen[1] == knownH && screen[2] == knownRotation)) return;
+        // Tried already, and control has ended: changes of other kinds (the
+        // screen's state, its refresh rate) do not make encoders again.
+        if (old == refusedFor && java.util.Arrays.equals(screen, refusedScreen)) return;
+        // The size startVideo would choose for this screen. Every encoder
+        // comes from the same factory, so the running one can say.
+        int[] size = old.size(screen[0], screen[1]);
+        if (size != null && size[0] == oldW && size[1] == oldH) {
+            synchronized (hostLifecycle) {
+                if (turn == videoTurn && video == old && running) {
+                    captureDisplayW = screen[0];
+                    captureDisplayH = screen[1];
+                    captureRotation = screen[2];
+                }
+            }
+            return;
+        }
+        VideoEncoder taking = null;
+        boolean live = false;
+        try {
+            // Make before break: the old encoder runs until the fresh one has taken over.
+            taking = startEncoder(size, bitrate);
+            boolean oldStopped = false;
+            if (taking == null && size != null && stillTurning(turn, shown, old)) {
+                // Refused, as by a phone that runs one encoder at a time: the old
+                // one goes first, the display no longer drawing into it.
+                try {
+                    shown.setSurface(null);
+                } catch (RuntimeException released) {
+                }
+                old.stop();
+                oldStopped = true;
+                taking = startEncoder(size, bitrate);
+            }
+            if (taking == null) {
+                if (oldStopped) restoreOrEndVideo(turn, shown, old, oldW, oldH, bitrate, dpi, screen);
+                else turnRefused(turn, old, screen);
+                return;
+            }
+            darkIfOff(taking, size[0], size[1]);
+            boolean switched = false;
+            if (stillTurning(turn, shown, old)) {
+                try {
+                    shown.setSurface(null);
+                    shown.resize(size[0], size[1], dpi);
+                    shown.setSurface(taking.surface());
+                    switched = true;
+                } catch (RuntimeException refused) {
+                }
+            }
+            boolean current;
+            synchronized (hostLifecycle) {
+                current = turn == videoTurn && video == old && running && mirror == shown;
+                if (current && switched) {
+                    video = taking;
+                    frameW = size[0];
+                    frameH = size[1];
+                    captureDisplayW = screen[0];
+                    captureDisplayH = screen[1];
+                    captureRotation = screen[2];
+                    live = true;
+                }
+            }
+            if (live) {
+                videoSwitched();
+                // The screen may have gone off since: the notice, at the turned size.
+                publish(null);
+                int asked;
+                synchronized (hostLifecycle) {
+                    asked = videoBitrate;
+                }
+                if (asked != bitrate) taking.setBitrate(asked);
+                return;
+            }
+            if (!current) {
+                // Video stopped or started again meanwhile. What that posted
+                // here, behind this, sets the display; only the surface about to
+                // be released must not be drawn into.
+                try {
+                    shown.setSurface(null);
+                } catch (RuntimeException released) {
+                }
+                return;
+            }
+            // The display refused the turned size.
+            if (oldStopped) {
+                // The one encoder this phone may run goes before another is asked for.
+                taking.stop();
+                restoreOrEndVideo(turn, shown, old, oldW, oldH, bitrate, dpi, screen);
+                return;
+            }
+            // The old encoder runs on: the display back on it, at its size.
+            try {
+                shown.setSurface(null);
+                shown.resize(oldW, oldH, dpi);
+                shown.setSurface(old.surface());
+            } catch (RuntimeException released) {
+            }
+            turnRefused(turn, old, screen);
+        } finally {
+            if (!live && taking != null) taking.stop();
+            // Once the fresh encoder has taken over, the old one is this turn's to stop, whatever happened after.
+            if (live) old.stop();
+        }
+    }
+
+    // The old encoder stopped first and none took over at the turned size: one
+    // at the old size and geometry takes over, with control ended. If none
+    // starts, video ends: nextVideo gives FAILED from here on, the display is
+    // back on the picture reader, and pictures are what they were before video.
+    private void restoreOrEndVideo(int turn, Mirror shown, VideoEncoder old, int oldW, int oldH, int bitrate, int dpi, int[] screen) {
+        VideoEncoder back = startEncoder(new int[]{oldW, oldH}, bitrate);
+        boolean live = false;
+        try {
+            if (back != null) {
+                darkIfOff(back, oldW, oldH);
+                boolean switched = false;
+                if (stillTurning(turn, shown, old)) {
+                    try {
+                        shown.setSurface(null);
+                        shown.resize(oldW, oldH, dpi);
+                        shown.setSurface(back.surface());
+                        switched = true;
+                    } catch (RuntimeException refused) {
+                    }
+                }
+                synchronized (hostLifecycle) {
+                    if (switched && turn == videoTurn && video == old && running && mirror == shown) {
+                        video = back;
+                        live = true;
+                    }
+                }
+                if (live) {
+                    videoSwitched();
+                    int asked;
+                    synchronized (hostLifecycle) {
+                        asked = videoBitrate;
+                    }
+                    if (asked != bitrate) back.setBitrate(asked);
+                    turnRefused(turn, back, screen);
+                    return;
+                }
+            }
+            ImageReader pictures = null;
+            int w = 0, h = 0;
+            synchronized (hostLifecycle) {
+                if (turn == videoTurn && video == old && running && mirror == shown && reader != null) {
+                    video = null;
+                    videoTurn++;
+                    frameW = jpegW;
+                    frameH = jpegH;
+                    captureDisplayW = jpegDisplayW;
+                    captureDisplayH = jpegDisplayH;
+                    captureRotation = jpegRotation;
+                    latestJpeg = null;
+                    servedSeq = latestSeq;
+                    pictures = reader;
+                    w = jpegW;
+                    h = jpegH;
+                }
+            }
+            if (pictures == null) {
+                // Video stopped or started again meanwhile: what that posted here sets the display.
+                try {
+                    shown.setSurface(null);
+                } catch (RuntimeException released) {
+                }
+                return;
+            }
+            videoSwitched();
+            stopListeningForTurns();
+            try {
+                shown.setSurface(null);
+                shown.resize(w, h, dpi);
+                shown.setSurface(pictures.getSurface());
+            } catch (RuntimeException released) {
+            }
+            log("the screen turned and video could not follow it; the viewer's screen starts again");
+            publish(null);
+        } finally {
+            if (!live && back != null) back.stop();
+        }
+    }
+
+    // An encoder started at this size, with its surface, or null.
+    private VideoEncoder startEncoder(int[] size, int bitrate) {
+        if (size == null) return null;
+        VideoEncoder encoder;
+        try {
+            encoder = encoders.get();
+        } catch (RuntimeException none) {
+            return null;
+        }
+        if (encoder == null) return null;
+        if (encoder.start(size[0], size[1], bitrate) && encoder.surface() != null) return encoder;
+        encoder.stop();
+        return null;
+    }
+
+    // With the screen off, an encoder about to take over shows the notice at
+    // its own size from its first unit: no black video goes first.
+    private void darkIfOff(VideoEncoder encoder, int w, int h) {
+        if (interactive()) return;
+        byte[] notice = darkPicture(w, h);
+        if (notice != null) encoder.queueStill(notice);
+    }
+
+    // A turn this video cannot follow: control ends, once, as it does for
+    // pictures, and this screen is not tried again for this encoder.
+    private void turnRefused(int turn, VideoEncoder showing, int[] screen) {
+        refusedFor = showing;
+        refusedScreen = screen;
+        boolean ended;
+        synchronized (hostLifecycle) {
+            ended = turn == videoTurn && video == showing && running && !inputGeometryInvalid;
+            if (ended) inputGeometryInvalid = true;
+        }
+        if (ended) {
+            controlUnavailable();
+            log("display changed; stop and start sharing again to use remote control");
+        }
+    }
+
+    // Wakes a nextVideo waiting on a stopped encoder (awaitNextEncoder): the video is another now, or none.
+    private void videoSwitched() {
+        synchronized (videoSwitch) {
+            videoSwitch.notifyAll();
+        }
+    }
+
+    // While the screen turns on a phone that runs one encoder at a time, the
+    // video is the stopped old encoder until the next takes over: the engine
+    // waits for that, up to the time it asked to wait, instead of asking again at once.
+    private void awaitNextEncoder(VideoEncoder stopped, long until) {
+        synchronized (videoSwitch) {
+            while (true) {
+                synchronized (hostLifecycle) {
+                    if (!running || video != stopped) return;
+                }
+                long left = (until - System.nanoTime()) / 1_000_000;
+                if (left <= 0) return;
+                try {
+                    videoSwitch.wait(left);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        }
+    }
+
+    private boolean stillTurning(int turn, Mirror shown, VideoEncoder old) {
+        synchronized (hostLifecycle) {
+            return turn == videoTurn && running && mirror == shown && video == old;
+        }
+    }
+
+    private boolean videoTurnIs(int turn, Mirror shown) {
+        synchronized (hostLifecycle) {
+            return turn == videoTurn && running && mirror == shown;
+        }
+    }
+
+    // Waits for a display switch on the capture thread, VIDEO_SWITCH_MS at most. Never called on that thread.
+    private static boolean awaitSwitch(java.util.concurrent.CountDownLatch switched) {
+        try {
+            return switched.await(VIDEO_SWITCH_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    // The display back on the picture reader at the picture size, on the
+    // capture thread, behind any switch to video posted before it. The latch
+    // opens once that is done, or not needed: a later start or stop took
+    // over, sharing stopped, or there is no capture.
+    private java.util.concurrent.CountDownLatch toPictures(int turn, Mirror shown, Handler capture) {
+        java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        Runnable back = () -> {
+            try {
+                ImageReader pictures;
+                int w, h, dpi;
+                synchronized (hostLifecycle) {
+                    if (turn != videoTurn || !running || mirror != shown || reader == null) return;
+                    pictures = reader;
+                    w = jpegW;
+                    h = jpegH;
+                    dpi = captureDpi;
+                }
+                shown.setSurface(null);
+                shown.resize(w, h, dpi);
+                shown.setSurface(pictures.getSurface());
+            } catch (RuntimeException released) {
+            } finally {
+                done.countDown();
+            }
+        };
+        if (shown == null || capture == null || !capture.post(back)) done.countDown();
+        return done;
+    }
+
+    // Stops video and goes back to pictures: the engine's geometry and input
+    // are the picture's again at once, the display is back on the reader,
+    // and then the encoder is released, before this returns, so that a start
+    // right after it can have the hardware encoder. The picture from before
+    // video is not served: a viewer of pictures next gets a new one, or the
+    // notice while the screen is off. Called on an engine thread, never the
+    // main or capture thread (it waits for the latter).
+    private void endVideo() {
+        VideoEncoder ending;
+        Mirror shown;
+        Handler capture;
+        int turn;
+        synchronized (hostLifecycle) {
+            ending = video;
+            if (ending == null) return;
+            video = null;
+            turn = ++videoTurn;
+            frameW = jpegW;
+            frameH = jpegH;
+            // Pictures were set up for the display capture started with, whichever way the video had turned since.
+            captureDisplayW = jpegDisplayW;
+            captureDisplayH = jpegDisplayH;
+            captureRotation = jpegRotation;
+            latestJpeg = null;
+            servedSeq = latestSeq;
+            shown = running ? mirror : null;
+            capture = captureHandler;
+        }
+        videoSwitched();
+        stopListeningForTurns();
+        awaitSwitch(toPictures(turn, shown, capture));
+        ending.stop();
+        if (shown != null && capture != null) capture.post(() -> publish(null));
+    }
+
+    private VideoEncoder runningVideo() {
+        synchronized (hostLifecycle) {
+            return running ? video : null;
+        }
+    }
+
+    /** The next unit, or null when none came within about waitMs. Never waits longer. */
+    @Override
+    public byte[] nextVideo(long waitMs) {
+        long wait = Math.max(0, Math.min(waitMs, 1_000));
+        try {
+            VideoEncoder showing = runningVideo();
+            // The engine asks only between its start and its stop of video:
+            // with no encoder, this phone stopped it (sharing stopped, a turn
+            // it could not follow), and the screen ends instead of freezing.
+            if (showing == null) return VideoEncoder.FAILED;
+            // A screen that came on unheard (a broadcast missed) is noticed here.
+            if (showing.dark() && interactive()) showing.screenOn();
+            long until = System.nanoTime() + wait * 1_000_000L;
+            byte[] unit = showing.next(wait);
+            // Stopped first while the screen turns (turnVideo): the next encoder is waited for.
+            if (unit == null && showing.stopped()) awaitNextEncoder(showing, until);
+            return unit;
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    private boolean interactive() {
+        android.os.PowerManager power = getSystemService(android.os.PowerManager.class);
+        return power == null || power.isInteractive();
+    }
+
+    @Override
+    public void setVideoBitrate(long bitrate) {
+        try {
+            int rate = (int) Math.max(1, Math.min(Integer.MAX_VALUE, bitrate));
+            VideoEncoder showing;
+            synchronized (hostLifecycle) {
+                videoBitrate = rate;
+                showing = running ? video : null;
+            }
+            if (showing != null) showing.setBitrate(rate);
+        } catch (RuntimeException unavailable) {
+        }
+    }
+
+    @Override
+    public void requestKeyFrame() {
+        try {
+            VideoEncoder showing = runningVideo();
+            if (showing != null) showing.requestKeyFrame();
+        } catch (RuntimeException unavailable) {
+        }
+    }
+
+    @Override
+    public void stopVideo() {
+        try {
+            endVideo();
+        } catch (RuntimeException unavailable) {
+        }
+    }
+
+    // A tap in video pixels, in screen pixels for the accessibility service,
+    // through the bars Android's mirroring leaves (VideoEncoder.onScreen).
+    // Null when it is on a bar. Called with hostLifecycle held.
+    private String videoTap(String evJson, int screenW, int screenH) {
+        try {
+            org.json.JSONObject event = new org.json.JSONObject(evJson);
+            float[] at = VideoEncoder.onScreen(event.optDouble("x", 0), event.optDouble("y", 0), frameW, frameH, screenW, screenH);
+            if (at == null) return null;
+            event.put("x", (double) at[0]);
+            event.put("y", (double) at[1]);
+            return event.toString();
+        } catch (org.json.JSONException invalid) {
+            return null;
+        }
     }
 
     // Android currently supports completed clicks and fixed scroll gestures,
@@ -914,7 +1668,22 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                 WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
                 DisplayMetrics dm = new DisplayMetrics();
                 wm.getDefaultDisplay().getRealMetrics(dm);
-                // Capture is not reconfigured on rotation/resize yet. Never map
+                if (video != null) {
+                    // Video turns with the screen (turnVideo). Until it has, a
+                    // tap is dropped, never mapped into a screen the video no
+                    // longer shows, and control stays: the turn is on its way,
+                    // asked for here too in case Android's word of it is late.
+                    int[] now = turnedScreen(dm.widthPixels, dm.heightPixels, wm.getDefaultDisplay().getRotation(),
+                            captureDisplayW, captureDisplayH, captureRotation);
+                    if (now[0] != captureDisplayW || now[1] != captureDisplayH || now[2] != captureRotation) {
+                        askTurn();
+                        return;
+                    }
+                    String onScreen = videoTap(evJson, captureDisplayW, captureDisplayH);
+                    if (onScreen != null) svc.inject(onScreen, 1f);
+                    return;
+                }
+                // Pictures are not set up again on rotation/resize. Never map
                 // an old capture coordinate system into a different display.
                 if (dm.widthPixels != captureDisplayW || dm.heightPixels != captureDisplayH
                         || wm.getDefaultDisplay().getRotation() != captureRotation) {
@@ -1094,6 +1863,10 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     @Override
     public void onSessionEnd() {
         synchronized(hostLifecycle){control.end();clearWireControl();MnetAccessibilityService.setHosting(false);controlAsked=false;unattended=false;unattendedLevel="none";awayUntil=0;screen.letGo();}
+        // Video is left alone: the engine stops each connection's video
+        // itself, from the connection that started it. This end can be told
+        // after the next session's video started, and stopping here would
+        // end that one's screen.
         clearControlNotification();
         clearAnnouncement();
         setViewing(null);
@@ -1162,7 +1935,12 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     // behind any decision still on its way.
     private void stopHosting() {
         Node stoppingNode = null;
+        VideoEncoder endingVideo;
         synchronized (hostLifecycle) {
+            endingVideo = video;
+            video = null;
+            mirror = null;
+            videoTurn++;
             running = false;
             autoAccept = false;
             control.end();clearWireControl();
@@ -1182,8 +1960,14 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             Node engine = stoppingNode;
             engine(() -> { try { engine.stopSessionHost(); } catch (Exception ignored) { } });
         }
-        if (screenOffHeard) { screenOffHeard = false; try { unregisterReceiver(screenOff); } catch (IllegalArgumentException gone) { } }
+        videoSwitched();
+        stopListeningForTurns();
+        if (screenHeard) { screenHeard = false; try { unregisterReceiver(screenChanged); } catch (IllegalArgumentException gone) { } }
         if (display != null) { display.release(); display = null; }
+        // After the display, which draws into the encoder's surface until it
+        // is released, and off the main thread: stopping waits for the
+        // encoder's output thread, then MediaCodec's own stop and release.
+        if (endingVideo != null) new Thread(endingVideo::stop, "video-stop").start();
         // The reader is closed on the capture thread, after any image that
         // thread is still encoding: closed from here, it could free that
         // image's memory while the capture thread reads it.

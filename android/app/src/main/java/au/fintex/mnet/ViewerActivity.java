@@ -61,6 +61,37 @@ public class ViewerActivity extends Activity {
     private final ViewerTap taps = new ViewerTap();
     private volatile int frameW, frameH;
 
+    // Screen video: what this phone decodes, and a decoder for each session. Tests give their own.
+    interface Videos {
+        String codecs();
+        VideoDecoder decoder(VideoDecoder.Listener listener);
+    }
+    static final Videos HARDWARE = new Videos() {
+        @Override public String codecs() { return VideoDecoder.codecs(); }
+        @Override public VideoDecoder decoder(VideoDecoder.Listener listener) { return new VideoDecoder(VideoDecoder.HARDWARE, listener); }
+    };
+    static volatile Videos videos = HARDWARE;
+    private VideoSurface video;
+    // The session's decoder, made on the engine's thread at its first unit and
+    // ended on this one, and the surface it draws into.
+    private final Object decoding = new Object();
+    private VideoDecoder decoder;
+    private ViewerGate.Ticket decoderFor;
+    private android.view.Surface videoSurface;
+    // The video's own size, from its decoder (main thread).
+    private int videoW, videoH;
+    // Video units arrive on the engine's thread, many a second: how they arrive, for the quality line.
+    private volatile long unitAt;
+    private volatile double unitGap = -1;
+    // After this many times in one session that a decoder could not show the
+    // video, the screen comes as pictures. Counted under decoding, across the
+    // decoders of the session's connections.
+    static final int VIDEO_FAILURES = 3;
+    private int videoFailures;
+    // The devices whose video this phone could not show: from their next
+    // connection on, for as long as the app runs, this phone asks for pictures.
+    static final java.util.Set<String> picturesOnly = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -187,6 +218,21 @@ public class ViewerActivity extends Activity {
         LinearLayout.LayoutParams pictureSize = new LinearLayout.LayoutParams(-1, pictureHeight(getResources().getConfiguration().screenHeightDp));
         pictureSize.setMargins(AppUi.dp(this, 14), AppUi.dp(this, 8), AppUi.dp(this, 14), AppUi.dp(this, 8));
         viewPage.addView(picture, pictureSize);
+        // Screen video draws into a surface of its own, kept to the video's shape in the
+        // picture's area, centred, as FIT_CENTER shows a picture. It sits under the picture,
+        // so a still (the screen went off) shows over it until the next keyframe, and it
+        // stays shown meanwhile: hiding it would lose its surface.
+        video = new VideoSurface(this);
+        video.setContentDescription("Remote screen. Input requires the host's separate approval.");
+        video.setVisibility(android.view.View.GONE);
+        // The window's FLAG_SECURE does not cover a SurfaceView's own surface on older Android.
+        if (android.os.Build.VERSION.SDK_INT < 33) video.setSecure(true);
+        video.getHolder().addCallback(new android.view.SurfaceHolder.Callback() {
+            @Override public void surfaceCreated(android.view.SurfaceHolder holder) { videoSurface(holder.getSurface()); }
+            @Override public void surfaceChanged(android.view.SurfaceHolder holder, int format, int w, int h) { videoSurface(holder.getSurface()); }
+            @Override public void surfaceDestroyed(android.view.SurfaceHolder holder) { videoSurface(null); }
+        });
+        picture.addView(video, new android.widget.FrameLayout.LayoutParams(-1, -1, android.view.Gravity.CENTER));
         screen = new ImageView(this);
         screen.setScaleType(ImageView.ScaleType.FIT_CENTER);
         screen.setContentDescription("Remote screen. Input requires the host's separate approval.");
@@ -265,7 +311,7 @@ public class ViewerActivity extends Activity {
         });
         showPage();
 
-        screen.setOnTouchListener((v, ev) -> {
+        android.view.View.OnTouchListener touch = (v, ev) -> {
             SessionViewer viewer = viewers.current();
             if (viewer == null || frameW <= 0 || frameH <= 0 || !controlAllowed) { taps.cancel(); return true; }
             float slop = android.view.ViewConfiguration.get(this).getScaledTouchSlop();
@@ -310,7 +356,11 @@ public class ViewerActivity extends Activity {
                 }
             }).start();
             return true;
-        });
+        };
+        screen.setOnTouchListener(touch);
+        // While video shows the picture is hidden and a finger lands on the video,
+        // mapped the same way: the video's size is the frame's (onSize).
+        video.setOnTouchListener(touch);
 
         String kept = takeKept(peerIp);
         if (!kept.isEmpty()) {
@@ -445,7 +495,10 @@ public class ViewerActivity extends Activity {
             if (userClosed || isFinishing()) return;
             long now = android.os.SystemClock.uptimeMillis();
             boolean viewing = frameW > 0 && viewers.current() != null;
-            boolean slow = viewing && (frameGap > 1500 || now - lastFrameAt > 4000);
+            // Pictures, or video units, whichever came last.
+            long last = Math.max(lastFrameAt, unitAt);
+            double gap = unitAt > lastFrameAt ? unitGap : frameGap;
+            boolean slow = viewing && (gap > 1500 || now - last > 4000);
             String words = viewing ? (slow ? "Slow" : "Good") : "";
             if (!words.contentEquals(quality.getText())) {
                 quality.setText(words);
@@ -470,6 +523,7 @@ public class ViewerActivity extends Activity {
         taps.cancel();
         applyControl("unavailable");
         closeViewer(viewers.abandon());
+        noVideo();
         frameW = frameH = 0;
         screen.setImageDrawable(null);
         sendChat.setEnabled(false);
@@ -601,6 +655,7 @@ public class ViewerActivity extends Activity {
         emptyScreen.setText(message.equals(NOT_CONNECTED) ? "Mnet reconnects by itself.\nTap End to go back." : "Reconnecting to " + person + "\u2026");
         emptyScreen.setVisibility(android.view.View.VISIBLE);
         closeViewer(viewers.end(attempt));
+        noVideo();
         appendChat(message);
         scheduleReconnect();
     }
@@ -622,6 +677,10 @@ public class ViewerActivity extends Activity {
                 if (bmp == null) return;
                 reconnects.post(() -> {
                     if (!viewers.active(attempt)) return;
+                    // In a video session a still shows over the video until the next
+                    // keyframe. Without one, pictures are all there is.
+                    if (!decodes(attempt)) hideVideo();
+                    screen.setVisibility(android.view.View.VISIBLE);
                     if (frameW != bmp.getWidth() || frameH != bmp.getHeight()) taps.cancel();
                     frameW = bmp.getWidth();
                     frameH = bmp.getHeight();
@@ -647,7 +706,234 @@ public class ViewerActivity extends Activity {
             public void onClosed() {
                 reconnects.post(() -> lost(attempt));
             }
+            // Read once before dialling: "h264" when this phone has an AVC decoder,
+            // unless it could not show this device's video before. With "" the host
+            // sends pictures.
+            @Override
+            public String videoCodecs() {
+                if (picturesOnly.contains(peerIp)) return "";
+                try {
+                    String listed = videos.codecs();
+                    return listed == null ? "" : listed;
+                } catch (RuntimeException unknown) {
+                    return "";
+                }
+            }
+            // The engine's thread, in order with onFrame, from a keyframe. The unit is
+            // copied into the session's decoder; a keyframe shows the video, over any still.
+            @Override
+            public void onVideo(byte[] data, boolean key) {
+                try {
+                    if (data == null || data.length == 0 || !viewers.active(attempt)) return;
+                    VideoDecoder d = decoder(attempt);
+                    if (d == null) return;
+                    d.queue(data, key);
+                    unitArrived();
+                    if (key) reconnects.post(() -> showVideo(attempt, d));
+                } catch (RuntimeException ignored) {
+                    // The engine cannot take one.
+                }
+            }
         };
+    }
+
+    // ---- Screen video -------------------------------------------------------
+
+    // The engine's thread: this session's decoder, made at its first unit. None
+    // for a session that has ended, or once the page is closed.
+    private VideoDecoder decoder(ViewerGate.Ticket attempt) {
+        VideoDecoder earlier, made;
+        synchronized (decoding) {
+            if (decoder != null && decoderFor == attempt) return decoder;
+            if (userClosed || !viewers.active(attempt)) return null;
+            earlier = decoder;
+            VideoDecoder[] self = new VideoDecoder[1];
+            made = videos.decoder((w, h) -> videoSize(attempt, self[0], w, h));
+            self[0] = made;
+            made.setKeyListener(() -> requestKeyFrame(attempt, self[0]));
+            made.setFailureListener(() -> videoFailed(attempt, self[0]));
+            decoder = made;
+            decoderFor = attempt;
+            keyRequestedAt = 0;
+            videoFailures = 0;
+            if (earlier == null && videoSurface != null) made.attach(videoSurface);
+        }
+        if (earlier != null) {
+            // An earlier session's, if its end was missed: never two at once, and
+            // it lets go of the surface before this one takes it.
+            retire(earlier);
+            synchronized (decoding) {
+                if (decoder == made && videoSurface != null) made.attach(videoSurface);
+            }
+        }
+        return made;
+    }
+
+    // At most one request for a keyframe in this long: a decoder that keeps failing must not make the host's encoder a stream of them.
+    private static final long KEY_REQUEST_GAP_MS = 500, KEY_REASK_MS = 1000;
+    private long keyRequestedAt; // System.nanoTime, under decoding; 0 before the first
+
+    // A decoder's thread: it lost the picture. The host is asked for a keyframe on a thread of its own,
+    // as taps are sent, and a refusal (the screen is not video, the session ended) is nothing to act on.
+    private void requestKeyFrame(ViewerGate.Ticket attempt, VideoDecoder d) {
+        final SessionViewer viewer = viewers.current();
+        if (viewer == null || !viewers.active(attempt)) return;
+        synchronized (decoding) {
+            if (decoder != d) return;
+            long now = System.nanoTime();
+            if (keyRequestedAt != 0 && now - keyRequestedAt < KEY_REQUEST_GAP_MS * 1_000_000L) return;
+            keyRequestedAt = now;
+        }
+        // Until a keyframe comes, ask again each KEY_REASK_MS: a request can be lost on the way or ignored.
+        reconnects.postDelayed(() -> {
+            if (viewers.active(attempt) && current(d) && d.waitingForKey()) requestKeyFrame(attempt, d);
+        }, KEY_REASK_MS);
+        new Thread(() -> {
+            try {
+                viewer.requestKeyFrame();
+            } catch (Exception failed) {
+                // The slot is not used up by a request that never left.
+                synchronized (decoding) {
+                    if (decoder == d) keyRequestedAt = 0;
+                }
+            }
+        }).start();
+    }
+
+    // A decoder's thread: this phone could not decode the video. The third time
+    // in a session, this device is marked for the rest of the app run, and its
+    // next connection asks for pictures. This connection is left alone: it
+    // keeps what it can show, and is never dropped or reconnected for this.
+    private void videoFailed(ViewerGate.Ticket attempt, VideoDecoder d) {
+        synchronized (decoding) {
+            if (decoder != d || ++videoFailures < VIDEO_FAILURES) return;
+        }
+        picturesOnly.add(peerIp);
+    }
+
+    private boolean decodes(ViewerGate.Ticket attempt) {
+        synchronized (decoding) {
+            return decoder != null && decoderFor == attempt;
+        }
+    }
+
+    private boolean current(VideoDecoder d) {
+        synchronized (decoding) {
+            return d != null && decoder == d;
+        }
+    }
+
+    private void unitArrived() {
+        long now = android.os.SystemClock.uptimeMillis(), last = unitAt;
+        if (last > 0) unitGap = unitGap < 0 ? now - last : unitGap * 0.7 + (now - last) * 0.3;
+        unitAt = now;
+    }
+
+    // A keyframe: the video shows, and a still over it goes.
+    private void showVideo(ViewerGate.Ticket attempt, VideoDecoder d) {
+        if (!viewers.active(attempt) || !current(d) || video == null) return;
+        video.setVisibility(android.view.View.VISIBLE);
+        screen.setVisibility(android.view.View.INVISIBLE);
+        screen.setImageDrawable(null);
+        // Taps map through the video's size, and until its decoder has said it
+        // (onSize) none are sent: a still's size would map them wrong.
+        if (frameW != videoW || frameH != videoH) {
+            taps.cancel();
+            frameW = videoW;
+            frameH = videoH;
+        }
+        emptyScreen.setVisibility(android.view.View.GONE);
+        sessionStatus.setText("Viewing " + person);
+    }
+
+    // The decoder's thread: the video's size, which taps map through while it shows.
+    private void videoSize(ViewerGate.Ticket attempt, VideoDecoder d, int w, int h) {
+        reconnects.post(() -> {
+            if (!viewers.active(attempt) || !current(d) || video == null) return;
+            videoW = w;
+            videoH = h;
+            video.shape(w, h);
+            // A still over the video keeps its own size until the next keyframe.
+            if (screen.getVisibility() == android.view.View.VISIBLE && frameW > 0) return;
+            if (frameW != w || frameH != h) taps.cancel();
+            frameW = w;
+            frameH = h;
+        });
+    }
+
+    // The main thread: the surface the video draws into, or null when it goes.
+    private void videoSurface(android.view.Surface s) {
+        if (s != null && !s.isValid()) s = null;
+        VideoDecoder d;
+        synchronized (decoding) {
+            videoSurface = s;
+            d = decoder;
+            if (d != null && s != null) d.attach(s);
+        }
+        // Returns once the codec has stopped drawing into it (bounded).
+        if (d != null && s == null) d.attach(null);
+    }
+
+    // The session's decoder goes; the next session makes a fresh one.
+    private void endVideo() {
+        VideoDecoder d;
+        synchronized (decoding) {
+            d = decoder;
+            decoder = null;
+            decoderFor = null;
+        }
+        if (d != null) retire(d);
+    }
+
+    // The codec stops drawing into the surface first, a bounded wait (it takes
+    // milliseconds): the surface may be about to go (the video hidden, the page
+    // closing), or the next session's decoder may take it (coming back). Then
+    // the decoder is released on its own thread.
+    private static void retire(VideoDecoder d) {
+        d.attach(null);
+        d.release();
+    }
+
+    // No video: the picture is the image again.
+    private void hideVideo() {
+        if (video == null) return;
+        screen.setVisibility(android.view.View.VISIBLE);
+        videoW = videoH = 0;
+        if (video.getVisibility() == android.view.View.GONE) return;
+        video.setVisibility(android.view.View.GONE);
+        emptyScreen.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+    }
+
+    // A session ended with nothing to show: called after the gate has ended it,
+    // so its engine thread cannot make another decoder.
+    private void noVideo() {
+        endVideo();
+        hideVideo();
+    }
+
+    // The video at its own shape inside the picture's area, centred: what FIT_CENTER does for a picture.
+    static final class VideoSurface extends android.view.SurfaceView {
+        private int shapeW, shapeH;
+
+        VideoSurface(android.content.Context context) { super(context); }
+
+        void shape(int w, int h) {
+            if (w == shapeW && h == shapeH) return;
+            shapeW = w;
+            shapeH = h;
+            requestLayout();
+        }
+
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            int maxW = MeasureSpec.getSize(widthSpec), maxH = MeasureSpec.getSize(heightSpec);
+            if (shapeW <= 0 || shapeH <= 0 || maxW <= 0 || maxH <= 0) {
+                super.onMeasure(widthSpec, heightSpec);
+            } else if ((long) shapeW * maxH <= (long) shapeH * maxW) {
+                setMeasuredDimension(Math.max(1, (int) Math.round((double) maxH * shapeW / shapeH)), maxH);
+            } else {
+                setMeasuredDimension(maxW, Math.max(1, (int) Math.round((double) maxW * shapeH / shapeW)));
+            }
+        }
     }
 
     private mobile.ControlCallbacks control(ViewerGate.Ticket attempt) {
@@ -669,6 +955,8 @@ public class ViewerActivity extends Activity {
         if (!viewers.active(attempt)) return;
         if (!answered || ticket.isEmpty()) { failed(attempt, "connection lost"); return; }
         viewers.abandon();
+        // The last picture stays while coming back; the session that comes back decodes afresh.
+        endVideo();
         if (lostAt == 0) lostAt = android.os.SystemClock.elapsedRealtime();
         comeBack();
     }
@@ -708,6 +996,7 @@ public class ViewerActivity extends Activity {
                 if (userClosed || viewers.current() != v) return;
                 if (lives) { showComingBack(false); return; }
                 viewers.abandon();
+                endVideo();
                 if (lostAt == 0) lostAt = android.os.SystemClock.elapsedRealtime();
                 comeBack();
             });
@@ -763,10 +1052,13 @@ public class ViewerActivity extends Activity {
                 }
                 if (!viewers.active(attempt)) return;
                 viewers.end(attempt);
+                // The attempt is over: a decoder it made goes. The last picture stays only while trying again.
+                endVideo();
                 if (reason.endsWith(ENDED)) {
                     showComingBack(false);
                     frameW = frameH = 0;
                     screen.setImageDrawable(null);
+                    hideVideo();
                     applyControl("unavailable");
                     settle(ENDED, "No screen to display.");
                 } else if (reason.endsWith("session: not sharing")) {
@@ -776,6 +1068,7 @@ public class ViewerActivity extends Activity {
                     applyControl("unavailable");
                     frameW = frameH = 0;
                     screen.setImageDrawable(null);
+                    hideVideo();
                     settle(person + " stopped sharing.", "No screen to display.");
                 } else if (lostAt > 0 && android.os.SystemClock.elapsedRealtime() - lostAt >= KEPT_MS) {
                     // Not reached for longer than the host keeps a session: it has ended there.
@@ -783,6 +1076,7 @@ public class ViewerActivity extends Activity {
                     applyControl("unavailable");
                     frameW = frameH = 0;
                     screen.setImageDrawable(null);
+                    hideVideo();
                     settle(ENDED, "No screen to display.");
                 } else {
                     // Anything else (the network, a host that does not answer yet) keeps the
@@ -807,6 +1101,9 @@ public class ViewerActivity extends Activity {
     private void showComingBack(boolean on) {
         if (screen == null) return;
         screen.setAlpha(on ? 0.35f : 1f);
+        // A SurfaceView takes no alpha before Android 10: the last video picture is dimmed from above.
+        boolean dimVideo = on && video.getVisibility() == android.view.View.VISIBLE;
+        emptyScreen.setBackgroundColor(dimVideo ? android.graphics.Color.argb(166, 0, 0, 0) : android.graphics.Color.TRANSPARENT);
         taps.cancel();
         if (on) {
             emptyScreen.setText("Coming back\u2026");
@@ -838,6 +1135,7 @@ public class ViewerActivity extends Activity {
         frameW = frameH = 0;
         screen.setImageDrawable(null);
         closeViewer(viewers.end(attempt));
+        noVideo();
         settle(person + " stopped sharing.", "No screen to display.");
     }
 
@@ -897,6 +1195,7 @@ public class ViewerActivity extends Activity {
         retryPending=false;
         if(pendingConnect!=null){pendingConnect.cancel();pendingConnect=null;}
         closeViewer(viewers.close());
+        noVideo();
         frameW = frameH = 0;
         if(screen!=null)screen.setImageDrawable(null);
         if(controlRequest!=null)applyControl("unavailable");
@@ -916,6 +1215,7 @@ public class ViewerActivity extends Activity {
             for (Runnable r : new Runnable[]{retryTask, noAnswer, rate, comeBackTask}) reconnects.removeCallbacks(r);
             if (pendingConnect != null) { pendingConnect.cancel(); pendingConnect = null; }
             viewers.close();
+            endVideo();
         } else {
             stopViewing();
         }

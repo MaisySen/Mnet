@@ -8,6 +8,12 @@ type ScreenOpen struct {
 	Width  int    `json:"width"`
 	Height int    `json:"height"`
 	FPS    int    `json:"fps"`
+	// V2: frames are binary (screenwire.go) and the viewer acknowledges each
+	// one. Only sent to a viewer whose hello said ScreenV2.
+	V2 bool `json:"v2,omitempty"`
+	// Deltas, with V2: the host may send tile deltas, so the viewer must keep
+	// a decoded copy of the last picture. Without it, pictures pass through.
+	Deltas bool `json:"deltas,omitempty"`
 }
 
 // ScreenFrame is one screen update. Full frames carry Image; delta
@@ -19,6 +25,10 @@ type ScreenFrame struct {
 	Rects []Rect `json:"rects,omitempty"`
 	Image []byte `json:"image,omitempty"` // codec bytes (JPEG in v1)
 	Tiles []Tile `json:"tiles,omitempty"`
+	// Video is one access unit (Annex-B) of a video stream, and Key says it
+	// can be decoded without the ones before it. Version 2 frames only.
+	Video []byte `json:"-"`
+	Key   bool   `json:"-"`
 }
 
 type Rect struct {

@@ -8,5 +8,6 @@ public class MnetAccessibilityService {
  // Switched on in Android's Accessibility settings, whatever Android is doing with the service right now.
  public static boolean on=true;
  static boolean switchedOn(android.content.Context context){return on;}
- public void inject(String json,float scale){injections++;}
+ public String lastJson; public float lastScale;
+ public void inject(String json,float scale){injections++;lastJson=json;lastScale=scale;}
 }

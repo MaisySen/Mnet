@@ -1,3 +1,4 @@
+import Combine
 @preconcurrency import Mnet
 import SwiftUI
 import UIKit
@@ -20,6 +21,15 @@ final class ViewerModel: ObservableObject {
     @Published private(set) var broken = false
     // End was pressed: the page goes away.
     @Published private(set) var finished = false
+    // The screen as video (VideoRenderer.swift). Each run has a renderer of its
+    // own, which gets that run's units; the one shown is the newest that has
+    // drawn a keyframe, so an earlier run's last picture stays, dimmed, while
+    // the session comes back.
+    @Published private(set) var video: VideoRenderer?
+    @Published private(set) var videoSize: CGSize?
+    // A keyframe came after the last picture: the video shows, not the picture,
+    // which in a video stream is a still (the screen there is off).
+    @Published private(set) var videoNewer = false
 
     let device: TeamDevice
     let mine: Bool
@@ -37,6 +47,8 @@ final class ViewerModel: ObservableObject {
     private var hold: BackgroundHold?
     private var backTry = 0
     private var observers: [NSObjectProtocol] = []
+    private var incoming: VideoRenderer? // the current run's
+    private var sizeWatch: AnyCancellable?
     private static let origin = ContinuousClock.now
 
     init(device: TeamDevice, mine: Bool, mesh: Mesh) {
@@ -104,6 +116,9 @@ final class ViewerModel: ObservableObject {
     var current: TeamDevice { TeamList.devices(mesh.status).first { $0.id == device.id } ?? device }
     // Who is asked: the person, or for my own device its name.
     var who: String { mine ? device.label : device.person }
+    var showsVideo: Bool { videoNewer && video != nil && videoSize != nil }
+    // The screen as it is shown, in the other screen's own pixels.
+    var shownSize: CGSize? { showsVideo ? videoSize : picture?.size }
 
     // The page opened. One MeshViewer serves the page until End, across
     // every drop and return.
@@ -143,6 +158,7 @@ final class ViewerModel: ObservableObject {
 
     private func start() {
         picture = nil
+        dropVideo()
         opensItself = false
         send(.start(needsCheck: needsCheck()))
     }
@@ -186,6 +202,7 @@ final class ViewerModel: ObservableObject {
             if let session { DispatchQueue.global(qos: .userInitiated).async { session.away() } }
         case .cancelAttempt:
             run += 1
+            incoming?.stop()
             let attempt = pending
             pending = nil
             DispatchQueue.global().async { attempt?.cancel() }
@@ -194,6 +211,7 @@ final class ViewerModel: ObservableObject {
             // the ticket comes back to.
             run += 1
             session = nil
+            incoming?.stop() // its last picture stays, dimmed, while the session comes back
             control = "unavailable"
         case .close:
             closeAll()
@@ -233,8 +251,15 @@ final class ViewerModel: ObservableObject {
             return
         }
         pending = attempt
+        let renderer = newRenderer(mine)
         let events = ViewerEvents(
-            frame: { [weak self] image in Task { @MainActor in self?.show(image, mine) } },
+            frame: { [weak self] image in ViewerModel.onMain { self?.show(image, mine) } },
+            video: { [weak self] data, key in
+                // Told before the unit is handed on, so the main queue hears of
+                // a keyframe before its size.
+                ViewerModel.onMain { self?.videoUnit(key, mine) }
+                renderer.enqueue(data, key: key)
+            },
             closed: { [weak self] in Task { @MainActor in self?.lost(mine) } },
             control: { [weak self] text in Task { @MainActor in self?.controlChanged(text, mine) } })
         let address = device.address
@@ -273,6 +298,29 @@ final class ViewerModel: ObservableObject {
         }
     }
 
+    // From the engine's thread to the main actor, in the order the engine
+    // called: a still and the keyframe after it must not change places.
+    nonisolated private static func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
+        DispatchQueue.main.async { MainActor.assumeIsolated { work() } }
+    }
+
+    // A renderer for one run, made before its session so that no unit waits.
+    private func newRenderer(_ mine: Int) -> VideoRenderer {
+        incoming?.stop()
+        let renderer = VideoRenderer { [weak self] asking in
+            Task { @MainActor in self?.askKeyFrame(asking, mine) }
+        }
+        incoming = renderer
+        // The renderer tells its size on the main queue.
+        sizeWatch = renderer.$size.sink { [weak self, weak renderer] size in
+            MainActor.assumeIsolated {
+                guard let self, let renderer else { return }
+                self.videoSized(renderer, size, mine)
+            }
+        }
+        return renderer
+    }
+
     private func started(_ session: MobileSessionViewer, ticket: String) {
         pending = nil
         self.session = session
@@ -301,6 +349,9 @@ final class ViewerModel: ObservableObject {
         let mine = run
         backTry += 1
         let tryNumber = backTry
+        // The system may have taken the video's decoder away while Mnet was
+        // away: decoding starts again at the next keyframe.
+        incoming?.flush()
         Task { [weak self] in
             await self?.feed()
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -380,6 +431,10 @@ final class ViewerModel: ObservableObject {
         session = nil
         viewer = nil
         picture = nil
+        dropVideo()
+        incoming?.stop()
+        incoming = nil
+        sizeWatch = nil
         control = "unavailable"
         DispatchQueue.global().async { attempt?.cancel() }
         guard let old else {
@@ -404,6 +459,51 @@ final class ViewerModel: ObservableObject {
         picture = image
         lastFrame = Date()
         slow = false
+        // A still shows until the next keyframe, and an earlier run's video is over.
+        if videoNewer { videoNewer = false }
+        if video != nil && video !== incoming { dropVideo() }
+    }
+
+    // One unit of the screen's video: the screen is coming through, and a
+    // keyframe shows the video again, over the last still.
+    private func videoUnit(_ key: Bool, _ from: Int) {
+        guard from == run else { return }
+        lastFrame = Date()
+        if slow { slow = false }
+        if key && !videoNewer { videoNewer = true }
+    }
+
+    // The run's video drew its first keyframe, or changed size: it is what
+    // shows from now on.
+    private func videoSized(_ renderer: VideoRenderer, _ size: CGSize?, _ from: Int) {
+        guard from == run, renderer === incoming, let size, size.width > 0, size.height > 0 else { return }
+        if video !== renderer {
+            video?.stop()
+            video = renderer
+        }
+        if videoSize != size { videoSize = size }
+    }
+
+    private func dropVideo() {
+        video?.stop()
+        video = nil
+        videoSize = nil
+        videoNewer = false
+    }
+
+    // A renderer lost the picture: the other side is asked for a keyframe, off
+    // the main thread, as taps are sent. A refusal (the screen is not video,
+    // the session ended) is nothing to act on and does not count against the
+    // next request.
+    private func askKeyFrame(_ renderer: VideoRenderer, _ from: Int) {
+        guard from == run, renderer === incoming, let session else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try session.requestKeyFrame()
+            } catch {
+                renderer.askFailed()
+            }
+        }
     }
 
     private func controlChanged(_ text: String, _ from: Int) {
@@ -422,12 +522,14 @@ final class ViewerModel: ObservableObject {
         }
     }
 
-    // One finished tap, in the other screen's own pixels. Only after its owner allowed control.
+    // One finished tap, in the other screen's own pixels: those of the video or
+    // the picture, whichever is shown. Only after its owner allowed control.
     func tap(_ point: CGPoint, in size: CGSize) {
-        guard stage == .viewing, control == "allowed", let session, let picture, size.width > 0, size.height > 0 else { return }
-        let x = Int(point.x / size.width * picture.size.width)
-        let y = Int(point.y / size.height * picture.size.height)
-        guard x >= 0, y >= 0, x < Int(picture.size.width), y < Int(picture.size.height) else { return }
+        guard stage == .viewing, control == "allowed", let session, let shown = shownSize,
+              shown.width > 0, shown.height > 0, size.width > 0, size.height > 0 else { return }
+        let x = Int(point.x / size.width * shown.width)
+        let y = Int(point.y / size.height * shown.height)
+        guard x >= 0, y >= 0, x < Int(shown.width), y < Int(shown.height) else { return }
         DispatchQueue.global(qos: .userInitiated).async {
             try? session.sendInputJSON("{\"kind\":\"pointer\",\"x\":\(x),\"y\":\(y),\"button\":\"left\",\"action\":\"click\"}")
         }
@@ -476,23 +578,39 @@ final class BackgroundHold {
 }
 
 // The engine calls these on its own threads. Nothing in it changes after it is
-// made, and each closure only hands its value to the main actor, so it is
-// Sendable and can go to the queue that dials.
+// made, and each closure only hands its value on, to the main actor or to the
+// run's renderer, which has a queue of its own, so it is Sendable and can go to
+// the queue that dials.
 private final class ViewerEvents: NSObject, MobileViewerCallbacksProtocol, MobileControlCallbacksProtocol, Sendable {
     private let frame: @Sendable (UIImage) -> Void
+    private let video: @Sendable (Data, Bool) -> Void
     private let closed: @Sendable () -> Void
     private let control: @Sendable (String) -> Void
 
-    init(frame: @escaping @Sendable (UIImage) -> Void, closed: @escaping @Sendable () -> Void, control: @escaping @Sendable (String) -> Void) {
+    init(frame: @escaping @Sendable (UIImage) -> Void, video: @escaping @Sendable (Data, Bool) -> Void,
+         closed: @escaping @Sendable () -> Void, control: @escaping @Sendable (String) -> Void) {
         self.frame = frame
+        self.video = video
         self.closed = closed
         self.control = control
     }
 
     func onFrame(_ jpeg: Data?) {
-        // Decoded here so the main thread only draws.
-        guard let jpeg, let image = UIImage(data: jpeg, scale: 1) else { return }
+        // The bytes are the engine's, lent for this call only, and an image
+        // may read them later: they are copied first. Decoded here so the main
+        // thread only draws.
+        guard let jpeg else { return }
+        let owned = Data([UInt8](jpeg))
+        guard let image = UIImage(data: owned, scale: 1) else { return }
         frame(image.preparingForDisplay() ?? image)
+    }
+    // Read once per connection: the display layer decodes H.264 in hardware.
+    func videoCodecs() -> String { "h264" }
+    // In order with onFrame, from a keyframe, which carries its SPS and PPS in
+    // front. The bytes are the engine's, lent for this call only.
+    func onVideo(_ data: Data?, key: Bool) {
+        guard let data, !data.isEmpty else { return }
+        video(data, key)
     }
     func onChat(_ msgJSON: String?) {}
     func onClosed() { closed() }
@@ -642,9 +760,23 @@ private struct ViewerScreen: View {
 
     private func screen(in space: CGSize) -> some View {
         ZStack {
-            if let picture = model.picture, picture.size.width > 0, picture.size.height > 0 {
-                let fit = min(space.width / picture.size.width, space.height / picture.size.height)
-                let size = CGSize(width: picture.size.width * fit, height: picture.size.height * fit)
+            if model.showsVideo, let renderer = model.video, let video = model.videoSize {
+                let size = Self.fitted(video, in: space)
+                VideoLayerView(renderer: renderer)
+                    .frame(width: size.width, height: size.height)
+                    // The video's own view takes no touches: a clear view of
+                    // the same size takes the taps.
+                    .overlay {
+                        Color.clear.contentShape(Rectangle())
+                            .gesture(SpatialTapGesture().onEnded { model.tap($0.location, in: size) })
+                    }
+                    .scaleEffect(zoom)
+                    .offset(offset)
+                    .accessibilityElement()
+                    .accessibilityLabel("The screen of \(model.device.label)")
+                    .accessibilityAddTraits(.isImage)
+            } else if let picture = model.picture, picture.size.width > 0, picture.size.height > 0 {
+                let size = Self.fitted(picture.size, in: space)
                 Image(uiImage: picture).resizable().interpolation(.high)
                     .frame(width: size.width, height: size.height)
                     .gesture(SpatialTapGesture().onEnded { model.tap($0.location, in: size) })
@@ -660,6 +792,12 @@ private struct ViewerScreen: View {
         .clipped()
         .simultaneousGesture(pinch)
         .simultaneousGesture(drag(in: space))
+    }
+
+    // The largest size of the screen's shape that fits the space.
+    private static func fitted(_ screen: CGSize, in space: CGSize) -> CGSize {
+        let fit = min(space.width / screen.width, space.height / screen.height)
+        return CGSize(width: screen.width * fit, height: screen.height * fit)
     }
 
     private var pinch: some Gesture {

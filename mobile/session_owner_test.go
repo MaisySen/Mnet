@@ -37,14 +37,20 @@ type ownerCallbacks struct {
 	ends     atomic.Int32
 }
 
-func (c *ownerCallbacks) Capture() ([]byte, error)  { c.captures.Add(1); return nil, nil }
-func (c *ownerCallbacks) ScreenWidth() int          { return 16 }
-func (c *ownerCallbacks) ScreenHeight() int         { return 16 }
-func (c *ownerCallbacks) Inject(string)             {}
-func (c *ownerCallbacks) AcceptSession(string) bool { close(c.entered); <-c.release; return true }
-func (c *ownerCallbacks) OnChat(string)             {}
-func (c *ownerCallbacks) OnFile(string, int64)      {}
-func (c *ownerCallbacks) OnSessionEnd()             { c.ends.Add(1) }
+func (c *ownerCallbacks) Capture() ([]byte, error)      { c.captures.Add(1); return nil, nil }
+func (c *ownerCallbacks) ScreenWidth() int              { return 16 }
+func (c *ownerCallbacks) ScreenHeight() int             { return 16 }
+func (c *ownerCallbacks) SetQuality(int)                {}
+func (c *ownerCallbacks) StartVideo(string, int) string { return "" }
+func (c *ownerCallbacks) NextVideo(int) []byte          { return nil }
+func (c *ownerCallbacks) SetVideoBitrate(int)           {}
+func (c *ownerCallbacks) RequestKeyFrame()              {}
+func (c *ownerCallbacks) StopVideo()                    {}
+func (c *ownerCallbacks) Inject(string)                 {}
+func (c *ownerCallbacks) AcceptSession(string) bool     { close(c.entered); <-c.release; return true }
+func (c *ownerCallbacks) OnChat(string)                 {}
+func (c *ownerCallbacks) OnFile(string, int64)          {}
+func (c *ownerCallbacks) OnSessionEnd()                 { c.ends.Add(1) }
 
 func TestSessionLateConsentCannotReviveStoppedHost(t *testing.T) {
 	owner, other := &Node{}, &Node{}
