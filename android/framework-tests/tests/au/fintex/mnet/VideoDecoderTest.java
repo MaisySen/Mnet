@@ -809,16 +809,18 @@ public class VideoDecoderTest {
         }
     }
 
-    // A phone that cannot decode this device's video: the third time in a session, the screen comes back
-    // as pictures, at once since the session can be come back to, and every later connection to that
-    // device asks for pictures. Failures that are not the stream's (a surface going) do not count.
-    @Test public void videoThisPhoneCannotShowComesBackAsPictures() throws Exception {
+    // A phone that cannot decode this device's video: the third time in a session, that device is marked, and
+    // only its next connection asks for pictures. The live connection is neither abandoned nor reconnected
+    // (nothing would close what abandon() returned). Failures that are not the stream's (a surface going) do not count.
+    @Test public void videoThisPhoneCannotShowIsLeftAloneAndTheNextConnectionAsksForPictures() throws Exception {
         FakeVideos videos = new FakeVideos();
         videos.codecs.refuse = true;
         ViewerActivity.videos = videos;
         mobile.SessionViewer resumed = new mobile.SessionViewer() {{ ticket = "fixture-ticket-2"; }};
         AtomicReference<mobile.ViewerCallbacks> back = new AtomicReference<>();
-        Session s = open(new mobile.SessionViewer() {{ ticket = "fixture-ticket"; }}, (peer, ticket, cb) -> { back.set(cb); return resumed; });
+        mobile.SessionViewer live = new mobile.SessionViewer() {{ ticket = "fixture-ticket"; }};
+        Session s = open(live, (peer, ticket, cb) -> { back.set(cb); return resumed; });
+        boolean closed = false;
         try {
             mobile.ViewerCallbacks first = s.callbacks.get();
             assertEquals("h264", first.videoCodecs());
@@ -833,15 +835,59 @@ public class VideoDecoderTest {
             for (SurfaceHolder.Callback c : Shadows.shadowOf(video).getFakeSurfaceHolder().getCallbacks()) c.surfaceDestroyed(video.getHolder());
             created(video, surface());
             Pages.idle();
-            Thread.sleep(50);
-            Pages.idle();
-            assertNull("came back before the decoder had failed enough", back.get());
+            assertTrue("marked before the decoder had failed enough", ViewerActivity.picturesOnly.isEmpty());
             assertEquals("h264", first.videoCodecs());
             first.onVideo(key(sps(720, 1600)), true);
-            until(() -> back.get() != null, "came back for pictures");
+            until(() -> ViewerActivity.picturesOnly.contains("100.64.0.2"), "marked for pictures");
+            Pages.idle();
+            Thread.sleep(100);
+            Pages.idle();
+            assertNull("reconnected on its own", back.get());
+            assertSame("the live connection was abandoned", live, s.gate().current());
+            s.close();
+            closed = true;
+            Session next = open();
+            try {
+                assertEquals("the next connection offers no video", "", next.callbacks.get().videoCodecs());
+            } finally {
+                next.close();
+            }
+        } finally {
+            if (!closed) s.close();
+        }
+    }
+
+    // The count of failures is a session's own: two in one session and two in the session it comes back to
+    // are not four.
+    @Test public void videoFailuresStartAgainAtZeroInANewSession() throws Exception {
+        FakeVideos videos = new FakeVideos();
+        videos.codecs.refuse = true;
+        ViewerActivity.videos = videos;
+        mobile.SessionViewer resumed = new mobile.SessionViewer() {{ ticket = "fixture-ticket-2"; }};
+        AtomicReference<mobile.ViewerCallbacks> back = new AtomicReference<>();
+        Session s = open(new mobile.SessionViewer() {{ ticket = "fixture-ticket"; }}, (peer, ticket, cb) -> { back.set(cb); return resumed; });
+        try {
+            mobile.ViewerCallbacks first = s.callbacks.get();
+            created((SurfaceView) Pages.field(s.activity, "video"), surface());
+            int codecs = 0;
+            for (int i = 1; i < ViewerActivity.VIDEO_FAILURES; i++) {
+                first.onVideo(key(sps(720, 1600)), true);
+                FakeCodec refused = videos.codecs.await(++codecs);
+                await(() -> refused.released, "refused " + refused);
+            }
+            assertEquals(ViewerActivity.VIDEO_FAILURES - 1, Pages.field(s.activity, "videoFailures"));
+            first.onClosed();
+            until(() -> back.get() != null, "came back");
             until(() -> s.gate().current() == resumed, "the same session");
-            assertEquals("the connection that came back asked for video", "", back.get().videoCodecs());
-            assertTrue(ViewerActivity.picturesOnly.contains("100.64.0.2"));
+            mobile.ViewerCallbacks second = back.get();
+            for (int i = 1; i < ViewerActivity.VIDEO_FAILURES; i++) {
+                second.onVideo(key(sps(720, 1600)), true);
+                FakeCodec refused = videos.codecs.await(++codecs);
+                await(() -> refused.released, "refused " + refused);
+                if (i == 1) assertEquals("a new session's count starts at 0, then this one failure", 1, Pages.field(s.activity, "videoFailures"));
+            }
+            assertEquals(ViewerActivity.VIDEO_FAILURES - 1, Pages.field(s.activity, "videoFailures"));
+            assertTrue("failures of two sessions were added up", ViewerActivity.picturesOnly.isEmpty());
         } finally {
             s.close();
         }

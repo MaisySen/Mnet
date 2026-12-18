@@ -755,6 +755,7 @@ public class ViewerActivity extends Activity {
             decoder = made;
             decoderFor = attempt;
             keyRequestedAt = 0;
+            videoFailures = 0;
             if (earlier == null && videoSurface != null) made.attach(videoSurface);
         }
         if (earlier != null) {
@@ -800,24 +801,14 @@ public class ViewerActivity extends Activity {
     }
 
     // A decoder's thread: this phone could not decode the video. The third time
-    // in a session, the device's screen comes as pictures from its next
-    // connection on, and with a ticket the page comes straight back to the
-    // session for them; without one the next connection asks for them.
+    // in a session, this device is marked for the rest of the app run, and its
+    // next connection asks for pictures. This connection is left alone: it
+    // keeps what it can show, and is never dropped or reconnected for this.
     private void videoFailed(ViewerGate.Ticket attempt, VideoDecoder d) {
         synchronized (decoding) {
             if (decoder != d || ++videoFailures < VIDEO_FAILURES) return;
         }
-        if (!picturesOnly.add(peerIp)) return;
-        reconnects.post(() -> {
-            if (userClosed || !viewers.active(attempt) || !current(d) || !answered || ticket.isEmpty()) return;
-            appendChat("video could not be shown here; switching to pictures");
-            // The host takes the session over to the connection that comes back,
-            // and closes this one: no goodbye, which would end the session.
-            viewers.abandon();
-            endVideo();
-            if (lostAt == 0) lostAt = android.os.SystemClock.elapsedRealtime();
-            comeBack();
-        });
+        picturesOnly.add(peerIp);
     }
 
     private boolean decodes(ViewerGate.Ticket attempt) {
