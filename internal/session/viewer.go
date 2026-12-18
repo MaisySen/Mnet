@@ -191,7 +191,9 @@ func (v *Viewer) screenLoop(s Stream, geo ScreenOpen) {
 				v.vmu.Unlock()
 				defer func() {
 					v.vmu.Lock()
-					v.keyAck = 0
+					if v.keyAck == ack {
+						v.keyAck = 0
+					}
 					v.vmu.Unlock()
 				}()
 			}

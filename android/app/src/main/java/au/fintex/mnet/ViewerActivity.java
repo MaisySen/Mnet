@@ -743,6 +743,7 @@ public class ViewerActivity extends Activity {
             made.setKeyListener(() -> requestKeyFrame(attempt, self[0]));
             decoder = made;
             decoderFor = attempt;
+            keyRequestedAt = 0;
             if (earlier == null && videoSurface != null) made.attach(videoSurface);
         }
         if (earlier != null) {
@@ -757,7 +758,7 @@ public class ViewerActivity extends Activity {
     }
 
     // At most one request for a keyframe in this long: a decoder that keeps failing must not make the host's encoder a stream of them.
-    private static final long KEY_REQUEST_GAP_MS = 500;
+    private static final long KEY_REQUEST_GAP_MS = 500, KEY_REASK_MS = 1000;
     private long keyRequestedAt; // System.nanoTime, under decoding; 0 before the first
 
     // A decoder's thread: it lost the picture. The host is asked for a keyframe on a thread of its own,
@@ -771,10 +772,18 @@ public class ViewerActivity extends Activity {
             if (keyRequestedAt != 0 && now - keyRequestedAt < KEY_REQUEST_GAP_MS * 1_000_000L) return;
             keyRequestedAt = now;
         }
+        // Until a keyframe comes, ask again each KEY_REASK_MS: a request can be lost on the way or ignored.
+        reconnects.postDelayed(() -> {
+            if (viewers.active(attempt) && current(d) && d.waitingForKey()) requestKeyFrame(attempt, d);
+        }, KEY_REASK_MS);
         new Thread(() -> {
             try {
                 viewer.requestKeyFrame();
-            } catch (Exception ignored) {
+            } catch (Exception failed) {
+                // The slot is not used up by a request that never left.
+                synchronized (decoding) {
+                    if (decoder == d) keyRequestedAt = 0;
+                }
             }
         }).start();
     }

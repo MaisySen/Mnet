@@ -184,6 +184,7 @@ func (h *Host) videoLoop(vs *videoGuard, rate videoRate) {
 		asked        bool      // a keyframe was asked for while waiting
 		askedAt      time.Time // when it was last asked for
 		viewerAsked  time.Time // when a viewer's request last reached the source
+		pendingKey   bool      // a viewer's request waits for the gap since viewerAsked to pass
 		measured     int       // the flight's acknowledgements already looked at
 		measuredFrom int       // the count when the start or the last drop's resume began
 	)
@@ -326,11 +327,16 @@ func (h *Host) videoLoop(vs *videoGuard, rate videoRate) {
 		// comes then starts the viewer afresh, so the request is only taken off.
 		select {
 		case <-h.keyReq:
-			if !waiting && !askKey && now.Sub(viewerAsked) >= videoKeyAsk {
-				vs.RequestKeyFrame()
-				viewerAsked = now
-			}
+			pendingKey = true
 		default:
+		}
+		if waiting {
+			pendingKey = false // the wait asks for itself, and what ends it starts the viewer afresh
+		} else if pendingKey && !askKey && now.Sub(viewerAsked) >= videoKeyAsk {
+			// A request that came too soon after the last waits for the gap rather than
+			// being lost: the viewer asks once per loss and the clocks differ.
+			vs.RequestKeyFrame()
+			viewerAsked, pendingKey = now, false
 		}
 
 		stats.Bitrate = rate.current()
