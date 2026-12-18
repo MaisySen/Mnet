@@ -76,8 +76,7 @@ type Host struct {
 	onStats   func(ScreenStats)
 	fmu       sync.Mutex
 	flight    flight      // version 2 pictures on their way; under fmu
-	video     VideoSource // the started encoder; nil while the screen is pictures
-	videoOnce sync.Once
+	video     *videoGuard // the started encoder; nil while the screen is pictures
 	acking    atomic.Bool
 	revoked   atomic.Bool
 	rec       *Recorder // optional session recording tap

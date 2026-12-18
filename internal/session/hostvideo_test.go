@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"io"
 	"net"
 	"path/filepath"
 	"strings"
@@ -29,19 +30,26 @@ type fakeVideo struct {
 	firstKeyBytes int  // size of the first keyframe; 0 sizes it as the others
 	keyBytes      int  // size of later keyframes; 0 follows the bitrate
 	bigAt         int  // unit number made too large for any frame; 0 none
+	ignoreAsks    int  // this many RequestKeyFrame calls make no keyframe
+	// strict, when set, fails its test on any call after StopVideo and on a
+	// StopVideo that comes while NextVideo runs.
+	strict *testing.T
 
-	mu       sync.Mutex
-	stop     chan struct{}
-	bitrate  int
-	bitrates []int // StartVideo's, then each SetBitrate
-	started  int
-	stops    int
-	keyAsks  int
-	captures int
-	calls    int
-	made     int
-	wantKey  bool
-	next     time.Time
+	mu        sync.Mutex
+	stop      chan struct{}
+	bitrate   int
+	bitrates  []int       // StartVideo's, then each SetBitrate
+	bitrateAt []time.Time // when each of bitrates was given
+	askAt     []time.Time // when each RequestKeyFrame came
+	inNext    int
+	started   int
+	stops     int
+	keyAsks   int
+	captures  int
+	calls     int
+	made      int
+	wantKey   bool
+	next      time.Time
 }
 
 const (
@@ -73,10 +81,32 @@ func (f *fakeVideo) StartVideo(codec string, bitrate int) (int, int, error) {
 	}
 	f.bitrate = bitrate
 	f.bitrates = append(f.bitrates, bitrate)
+	f.bitrateAt = append(f.bitrateAt, time.Now())
 	return f.width, f.height, nil
 }
 
+// afterStop fails a strict fake's test when the host calls it after StopVideo.
+// It is called with f.mu held.
+func (f *fakeVideo) afterStop(call string) {
+	if f.strict != nil && f.stops > 0 {
+		f.strict.Errorf("%s after StopVideo", call)
+	}
+}
+
 func (f *fakeVideo) NextVideo(wait time.Duration) (VideoUnit, error) {
+	f.mu.Lock()
+	f.afterStop("NextVideo")
+	f.inNext++
+	f.mu.Unlock()
+	defer func() {
+		f.mu.Lock()
+		f.inNext--
+		f.mu.Unlock()
+	}()
+	return f.nextUnit(wait)
+}
+
+func (f *fakeVideo) nextUnit(wait time.Duration) (VideoUnit, error) {
 	f.mu.Lock()
 	f.calls++
 	if f.stops > 0 {
@@ -153,20 +183,30 @@ func (f *fakeVideo) NextVideo(wait time.Duration) (VideoUnit, error) {
 func (f *fakeVideo) SetBitrate(bitrate int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.afterStop("SetBitrate")
 	f.bitrate = bitrate
 	f.bitrates = append(f.bitrates, bitrate)
+	f.bitrateAt = append(f.bitrateAt, time.Now())
 }
 
 func (f *fakeVideo) RequestKeyFrame() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.afterStop("RequestKeyFrame")
 	f.keyAsks++
-	f.wantKey = true
+	f.askAt = append(f.askAt, time.Now())
+	if f.keyAsks > f.ignoreAsks {
+		f.wantKey = true
+	}
 }
 
 func (f *fakeVideo) StopVideo() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.afterStop("StopVideo")
+	if f.strict != nil && f.inNext > 0 {
+		f.strict.Error("StopVideo while NextVideo runs")
+	}
 	if f.stops++; f.stops == 1 {
 		close(f.stop)
 	}
@@ -175,12 +215,14 @@ func (f *fakeVideo) StopVideo() {
 type fakeVideoCounts struct {
 	started, stops, keyAsks, captures, calls, made int
 	bitrates                                       []int
+	bitrateAt, askAt                               []time.Time
 }
 
 func (f *fakeVideo) counts() fakeVideoCounts {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return fakeVideoCounts{f.started, f.stops, f.keyAsks, f.captures, f.calls, f.made, append([]int(nil), f.bitrates...)}
+	return fakeVideoCounts{f.started, f.stops, f.keyAsks, f.captures, f.calls, f.made,
+		append([]int(nil), f.bitrates...), append([]time.Time(nil), f.bitrateAt...), append([]time.Time(nil), f.askAt...)}
 }
 
 // fakeUnit reads back the number and making time fakeVideo put in a unit.
@@ -592,7 +634,8 @@ func TestVideoRelayAllowanceDropsToAKeyframeThatFits(t *testing.T) {
 func TestVideoAsksAgainWhenTheKeyframeCameTooSoon(t *testing.T) {
 	src := newFakeVideo(t)
 	src.keyOnAsk = true
-	src.stillAt = 2 // between the keyframe asked for and its arrival
+	src.stillAt = 2                // between the keyframe asked for and its arrival
+	src.img = fixtureJPEG(t, 4096) // about 0.8 s on the link: the keyframe comes well before its ack
 	units, onVideo := sink(64)
 	hostConn, viewerConn := slowLink(5_000, 64<<10) // the still takes a while
 	startVideoSession(t, hostConn, viewerConn, src, HostOptions{}, []string{"h264"}, ViewerOptions{OnVideo: onVideo, OnFrame: func(ScreenFrame) {}})
@@ -682,11 +725,11 @@ func TestVideoSourceErrorEndsScreen(t *testing.T) {
 	stoppedFor(t, src)
 }
 
-// A still (the screen-off notice) goes as a picture, and only it is recorded:
-// the recording is a sequence of JPEGs.
-func TestVideoSendsStillsAsPicturesAndRecordsOnlyThem(t *testing.T) {
+// A still (the screen-off notice) goes as a picture. A recorder attached once
+// video runs records the stills: the recording is a sequence of JPEGs.
+func TestVideoSendsStillsAsPicturesAndRecordsThem(t *testing.T) {
 	src := newFakeVideo(t)
-	src.stillAt = 3
+	src.stillAt = 10
 	rec, err := NewRecorder(filepath.Join(t.TempDir(), "screen.mjpeg"))
 	if err != nil {
 		t.Fatal(err)
@@ -695,10 +738,11 @@ func TestVideoSendsStillsAsPicturesAndRecordsOnlyThem(t *testing.T) {
 	stills, onFrame := sink(4)
 	units, onVideo := sink(64)
 	hostConn, viewerConn := net.Pipe()
-	s := startVideoSession(t, hostConn, viewerConn, src, HostOptions{Recorder: rec}, []string{"h264"}, ViewerOptions{OnFrame: onFrame, OnVideo: onVideo})
+	s := startVideoSession(t, hostConn, viewerConn, src, HostOptions{}, []string{"h264"}, ViewerOptions{OnFrame: onFrame, OnVideo: onVideo})
+	s.host.SetRecorder(rec)
 	still := nextFrame(t, stills, "still")
-	if !still.Full || !bytes.Equal(still.Image, src.img) || still.Seq != 3 {
-		t.Fatalf("still seq %d full %v, want the JPEG at seq 3", still.Seq, still.Full)
+	if !still.Full || !bytes.Equal(still.Image, src.img) || still.Seq != 10 {
+		t.Fatalf("still seq %d full %v, want the JPEG at seq 10", still.Seq, still.Full)
 	}
 	for i := 0; i < 5; i++ {
 		nextFrame(t, units, "video unit")
@@ -706,6 +750,266 @@ func TestVideoSendsStillsAsPicturesAndRecordsOnlyThem(t *testing.T) {
 	s.host.Stop()
 	if n := rec.Frames(); n != 1 {
 		t.Fatalf("recorded %d frames, want only the still", n)
+	}
+}
+
+// The recording is a sequence of JPEGs, so a host that records from the start
+// keeps to pictures.
+func TestVideoHostWithARecorderStaysJPEG(t *testing.T) {
+	src := newFakeVideo(t)
+	rec, err := NewRecorder(filepath.Join(t.TempDir(), "screen.mjpeg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rec.Close()
+	frames, onFrame := sink(8)
+	hostConn, viewerConn := net.Pipe()
+	s := startVideoSession(t, hostConn, viewerConn, src, HostOptions{Recorder: rec}, []string{"h264"}, ViewerOptions{OnFrame: onFrame, OnVideo: func(ScreenFrame) {}})
+	nextFrame(t, frames, "picture")
+	if g := waitGeometry(t, s.viewer); g.Codec != "jpeg" {
+		t.Fatalf("geometry %+v, want jpeg while recording", g)
+	}
+	s.host.Stop()
+	if c := src.counts(); c.started != 0 {
+		t.Fatalf("StartVideo called %d times for a recorded session", c.started)
+	}
+	if rec.Frames() == 0 {
+		t.Fatal("nothing recorded")
+	}
+}
+
+// delayPipe is one direction of a link that takes delay to cross, behind a
+// path that carries rate bytes a second (0 for no limit). Writes never wait.
+type delayPipe struct {
+	mu     sync.Mutex
+	cond   *sync.Cond
+	chunks []delayChunk
+	delay  time.Duration
+	rate   int
+	closed bool
+}
+
+type delayChunk struct {
+	b  []byte
+	at time.Time
+}
+
+func newDelayPipe(delay time.Duration, rate int) *delayPipe {
+	p := &delayPipe{delay: delay, rate: rate}
+	p.cond = sync.NewCond(&p.mu)
+	return p
+}
+
+func (p *delayPipe) write(b []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return 0, io.ErrClosedPipe
+	}
+	p.chunks = append(p.chunks, delayChunk{append([]byte(nil), b...), time.Now()})
+	p.cond.Broadcast()
+	return len(b), nil
+}
+
+func (p *delayPipe) read(b []byte) (int, error) {
+	p.mu.Lock()
+	for !p.closed && len(p.chunks) == 0 {
+		p.cond.Wait()
+	}
+	if p.closed {
+		p.mu.Unlock()
+		return 0, io.EOF
+	}
+	due := p.chunks[0].at.Add(p.delay)
+	p.mu.Unlock()
+	time.Sleep(time.Until(due))
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return 0, io.EOF
+	}
+	n := len(b)
+	if p.rate > 0 && n > 4096 {
+		n = 4096
+	}
+	n = copy(b[:n], p.chunks[0].b)
+	if p.chunks[0].b = p.chunks[0].b[n:]; len(p.chunks[0].b) == 0 {
+		p.chunks = p.chunks[1:]
+	}
+	p.mu.Unlock()
+	if p.rate > 0 {
+		time.Sleep(time.Duration(n) * time.Second / time.Duration(p.rate))
+	}
+	return n, nil
+}
+
+func (p *delayPipe) close() {
+	p.mu.Lock()
+	p.closed = true
+	p.cond.Broadcast()
+	p.mu.Unlock()
+}
+
+type delayConn struct {
+	in, out *delayPipe
+	slowConn
+}
+
+func (c *delayConn) Read(b []byte) (int, error)  { return c.in.read(b) }
+func (c *delayConn) Write(b []byte) (int, error) { return c.out.write(b) }
+func (c *delayConn) Close() error                { c.in.close(); c.out.close(); return nil }
+
+// distantLink joins a host and a viewer far apart: oneWay each way, and host
+// to viewer carries rate bytes a second.
+func distantLink(oneWay time.Duration, rate int) (host, viewer net.Conn) {
+	down, up := newDelayPipe(oneWay, rate), newDelayPipe(oneWay, 0)
+	h := &net.TCPAddr{IP: net.IPv4(100, 64, 0, 1), Port: 5909}
+	v := &net.TCPAddr{IP: net.IPv4(100, 64, 0, 2), Port: 40000}
+	return &delayConn{in: up, out: down, slowConn: slowConn{local: h, remote: v}},
+		&delayConn{in: down, out: up, slowConn: slowConn{local: v, remote: h}}
+}
+
+// Far from the viewer, the first keyframe is unacknowledged for longer than
+// 400 ms however clear the link: 300 ms each way plus about 600 ms to send it.
+// That is no backlog, and must not freeze and halve every session's start.
+func TestVideoStartOnADistantLinkDoesNotDrop(t *testing.T) {
+	src := newFakeVideo(t)
+	src.firstKeyBytes = 60 << 10 // about 600 ms at 100 KB/s
+	var mu sync.Mutex
+	var got []uint32
+	hostConn, viewerConn := distantLink(300*time.Millisecond, 100_000)
+	startVideoSession(t, hostConn, viewerConn, src, HostOptions{}, []string{"h264"}, ViewerOptions{OnVideo: func(fr ScreenFrame) {
+		n, _, _ := fakeUnit(fr.Video)
+		mu.Lock()
+		got = append(got, n)
+		mu.Unlock()
+	}})
+	time.Sleep(3 * time.Second)
+	mu.Lock()
+	defer mu.Unlock()
+	c := src.counts()
+	t.Logf("%d units delivered; %d keyframes asked; bitrates %v", len(got), c.keyAsks, c.bitrates)
+	if len(got) < 20 {
+		t.Fatalf("only %d units delivered", len(got))
+	}
+	for i, n := range got {
+		if n != uint32(i+1) {
+			t.Fatalf("units %v: the host dropped some at the start", got)
+		}
+	}
+	if c.keyAsks != 0 {
+		t.Fatalf("asked for %d keyframes on a clear link", c.keyAsks)
+	}
+	for _, b := range c.bitrates {
+		if b < videoStartBitrate {
+			t.Fatalf("bitrate lowered on a clear link: %v", c.bitrates)
+		}
+	}
+}
+
+// An encoder can miss a request. If no keyframe comes within a second, the
+// host asks again, and video goes on.
+func TestVideoAsksAgainWhenNoKeyframeComes(t *testing.T) {
+	src := newFakeVideo(t)
+	src.bigAt = 5 // a drop to a keyframe
+	src.ignoreAsks = 1
+	var mu sync.Mutex
+	var got []ScreenFrame
+	var resumed time.Time
+	hostConn, viewerConn := net.Pipe()
+	startVideoSession(t, hostConn, viewerConn, src, HostOptions{}, []string{"h264"}, ViewerOptions{OnVideo: func(fr ScreenFrame) {
+		mu.Lock()
+		if len(got) == 4 {
+			resumed = time.Now()
+		}
+		got = append(got, fr)
+		mu.Unlock()
+	}})
+	for deadline := time.Now().Add(4 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		mu.Lock()
+		n := len(got)
+		mu.Unlock()
+		if n >= 6 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("video did not go on after an ignored keyframe request: %d units, %d asks", n, src.counts().keyAsks)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	c := src.counts()
+	if !got[4].Key || c.keyAsks != 2 {
+		t.Fatalf("resumed with key %v after %d asks, want a keyframe after 2", got[4].Key, c.keyAsks)
+	}
+	if gap := c.askAt[1].Sub(c.askAt[0]); gap < 900*time.Millisecond || gap > 1500*time.Millisecond {
+		t.Fatalf("asked again after %v, want about a second", gap)
+	}
+	if resumed.Before(c.askAt[1]) {
+		t.Fatal("video resumed before the second request")
+	}
+}
+
+// A drop halves the bitrate once. The acknowledgements of what was sent before
+// it still tell of the old queue and must not cut the rate again while the
+// link drains.
+func TestVideoCutsOnceForADrop(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs for several seconds")
+	}
+	src := newFakeVideo(t)
+	resumed := make(chan struct{})
+	var once sync.Once
+	hostConn, viewerConn := slowLink(20_000, 256<<10)
+	startVideoSession(t, hostConn, viewerConn, src, HostOptions{}, []string{"h264"}, ViewerOptions{OnVideo: func(fr ScreenFrame) {
+		if n, _, _ := fakeUnit(fr.Video); fr.Key && n > 1 {
+			once.Do(func() { close(resumed) })
+		}
+	}})
+	select {
+	case <-resumed:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("no keyframe after a drop; bitrates %v", src.counts().bitrates)
+	}
+	c := src.counts()
+	halved := -1
+	for i := 1; i < len(c.bitrates); i++ {
+		if c.bitrates[i]*100 <= c.bitrates[i-1]*55 {
+			halved = i
+			break
+		}
+	}
+	if halved < 0 || len(c.askAt) == 0 {
+		t.Fatalf("no halving and request: bitrates %v, %d asks", c.bitrates, len(c.askAt))
+	}
+	for i := halved + 1; i < len(c.bitrates) && c.bitrateAt[i].Before(c.askAt[0]); i++ {
+		if c.bitrates[i] < c.bitrates[halved] {
+			t.Fatalf("bitrates %v: cut again to %d while the link drained", c.bitrates, c.bitrates[i])
+		}
+	}
+	t.Logf("bitrates %v, halved at %d", c.bitrates, halved)
+}
+
+// Stop must not race the loop into a released encoder: under a stream of
+// bitrate changes, nothing reaches the source after StopVideo, and StopVideo
+// never comes while NextVideo runs.
+func TestVideoSourceIsNotCalledAfterStopVideo(t *testing.T) {
+	for i := 0; i < 16; i++ {
+		src := newFakeVideo(t)
+		src.strict = t
+		var asked atomic.Int64
+		units, onVideo := sink(64)
+		hostConn, viewerConn := net.Pipe()
+		s := startVideoSession(t, hostConn, viewerConn, src, HostOptions{ScreenBytesPerSecond: func() int {
+			return 150_000 - int(asked.Add(1))*20 // a cap that falls on every unit
+		}}, []string{"h264"}, ViewerOptions{OnVideo: onVideo})
+		nextFrame(t, units, "video unit")
+		time.Sleep(time.Duration(i*7%40) * time.Millisecond)
+		s.host.Stop()
+		s.mux.Close()
+		if t.Failed() {
+			t.Fatalf("round %d", i)
+		}
 	}
 }
 
