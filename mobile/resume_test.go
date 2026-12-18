@@ -57,6 +57,7 @@ func (r *workspaceRig) from(n *rigNode, hello session.Hello) (*SessionViewer, *v
 		return nil, nil, err
 	}
 	app := newViewerApp()
+	app.codecs = r.codecs
 	v, err := n.connectAuthorizedSessionHello(conn, n.d.Status().NodeName, app, 15*time.Second, n.d.SessionPeers, app, hello)
 	if err == nil {
 		r.t.Cleanup(func() { v.mux.Close() })
@@ -794,4 +795,43 @@ func (r *workspaceRig) remove(id string) {
 	r.multies.devices[id].Removed = true
 	r.multies.mu.Unlock()
 	r.multies.post("/api/multies/revoked", map[string]any{"enrollment_ids": []string{id}})
+}
+
+// An encoder that starts and makes nothing would leave the viewer with no
+// screen. The host ends the screen after videoFirstKey, the viewer comes back
+// to the same session as it does after any lost connection, and from then on
+// the session goes as pictures: the encoder is not tried again.
+func TestAScreenWhoseVideoNeverStartsComesBackAsPictures(t *testing.T) {
+	r := newWorkspaceRig(t)
+	r.codecs = "h264"
+	r.app.with(func() { r.app.still = fixtureJPEG(); r.app.video = "16x16" })
+	v, app := r.admitted(false)
+	ticket := v.ResumeTicket()
+	r.eventually("video does not start", 5*time.Second, func() bool { return r.app.count(&r.app.videoStarts) == 1 })
+	began := time.Now()
+	select {
+	case <-app.closed:
+	case <-time.After(videoFirstKey + 5*time.Second):
+		t.Fatal("a screen with no video stayed connected")
+	}
+	if took := time.Since(began); took < videoFirstKey-time.Second {
+		t.Fatalf("the screen ended after %v, before the encoder had its time", took)
+	}
+	if app.pictures() != 0 {
+		t.Fatalf("%d pictures came while video was asked for", app.pictures())
+	}
+	r.told("away")
+	r.eventually("the encoder is not released", 5*time.Second, func() bool { return r.app.count(&r.app.videoStops) == 1 })
+	_, back, err := r.back(ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.eventually("the viewer that came back sees nothing", 5*time.Second, func() bool { return back.pictures() > 0 })
+	r.told("away back")
+	if n := r.app.count(&r.app.videoStarts); n != 1 {
+		t.Fatalf("video was started %d times, want once: the session goes on as pictures", n)
+	}
+	if r.app.count(&r.app.ends) != 0 {
+		t.Fatal("the session ended")
+	}
 }

@@ -57,7 +57,10 @@ type HostCallbacks interface {
 	SetQuality(q int)
 	// StartVideo starts the hardware H.264 encoder for the named codec at
 	// bitrate bits a second and returns the video's size as "WxH", or ""
-	// when it cannot, in which case the screen goes as JPEG pictures.
+	// when it cannot, in which case the screen goes as JPEG pictures. It
+	// first releases any encoder an earlier StartVideo started, whether or not
+	// this one succeeds: the engine runs one encoder at a time and sends the
+	// earlier connection's calls nowhere after it.
 	StartVideo(codec string, bitrate int) string
 	// NextVideo returns the next unit, or nil when none came in time. It
 	// must return within about waitMs milliseconds: the engine waits for it
@@ -135,6 +138,7 @@ type sessionHostRun struct {
 	sharing       SharingCallbacks // nil: Always allow lets nobody in
 	session       *hostedSession   // the admitted one, also while its viewer is away
 	told          serial           // what the app is told, in order
+	video         videoOwner       // the app's encoder, and the connection it is for
 }
 
 var (
