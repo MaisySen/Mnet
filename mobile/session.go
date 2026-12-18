@@ -608,6 +608,15 @@ func (v *SessionViewer) SendInputJSON(evJSON string) error {
 	return v.viewer.SendInput(ev)
 }
 
+// RequestKeyFrame asks the sharing phone for a fresh keyframe, for a decoder
+// that lost the picture. It fails unless the screen is video, and never waits.
+func (v *SessionViewer) RequestKeyFrame() error {
+	if v.closing.Load() || v.access != nil && !v.access.allowed() {
+		return errors.New("session authorization ended")
+	}
+	return v.viewer.RequestKeyFrame()
+}
+
 // SendChat sends a viewer-side chat line.
 func (v *SessionViewer) SendChat(text string) error {
 	if v.access != nil && !v.access.allowed() {

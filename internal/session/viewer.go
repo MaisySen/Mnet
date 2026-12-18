@@ -25,6 +25,7 @@ type Viewer struct {
 	onVideo func(ScreenFrame)
 	onChat  func(ChatMessage)
 	geo     ScreenOpen
+	keyAck  uint32 // the open ack channel of a video screen; 0 when there is none
 
 	frameMu sync.Mutex
 	base    *image.RGBA // last full frame, for delta compositing
@@ -121,6 +122,19 @@ func (v *Viewer) handleStream(s Stream) {
 	}
 }
 
+// RequestKeyFrame asks the host for a keyframe, for a viewer whose decoder has
+// lost the picture. It fails when the screen is not version 2 video. It never
+// waits for room: a request that cannot be sent now is made good by the next.
+func (v *Viewer) RequestKeyFrame() error {
+	v.vmu.RLock()
+	ack := v.keyAck
+	v.vmu.RUnlock()
+	if ack == 0 {
+		return errors.New("session: the screen is not video")
+	}
+	return v.Mux.sendWithWait(ack, msgData, PriInteractive, encodeScreenKeyRequest(), false)
+}
+
 // SendInput sends one input event to the host; the stream is opened
 // implicitly on the first event.
 func (v *Viewer) SendInput(ev InputEvent) error {
@@ -171,6 +185,16 @@ func (v *Viewer) screenLoop(s Stream, geo ScreenOpen) {
 		if st, err := v.Mux.open(PriInteractive, screenAckOpen{Kind: screenAckKind}, false); err == nil {
 			ack, acking = st.ID, true
 			defer st.release()
+			if geo.Codec == "h264" {
+				v.vmu.Lock()
+				v.keyAck = ack
+				v.vmu.Unlock()
+				defer func() {
+					v.vmu.Lock()
+					v.keyAck = 0
+					v.vmu.Unlock()
+				}()
+			}
 		}
 	}
 	video := geo.Codec == "h264"

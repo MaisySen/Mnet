@@ -252,3 +252,83 @@ func TestHostVideoPausedSendsNothingThenKeyframe(t *testing.T) {
 		t.Fatalf("keyframe asked %d times", app.keyReqs)
 	}
 }
+
+// keyVideoSource is a screen that makes a unit every 20 ms and counts the
+// keyframes asked of it.
+type keyVideoSource struct {
+	asks atomic.Int32
+	stop chan struct{}
+	once sync.Once
+}
+
+func (k *keyVideoSource) Capture() ([]byte, bool, error) { return nil, false, nil }
+func (k *keyVideoSource) Geometry() (int, int)           { return 64, 64 }
+func (k *keyVideoSource) StartVideo(string, int) (int, int, error) {
+	return 64, 64, nil
+}
+func (k *keyVideoSource) NextVideo(wait time.Duration) (session.VideoUnit, error) {
+	select {
+	case <-k.stop:
+		return session.VideoUnit{}, net.ErrClosed
+	case <-time.After(20 * time.Millisecond):
+	}
+	return session.VideoUnit{Data: []byte{0, 0, 0, 1, 0x65}, Key: true}, nil
+}
+func (k *keyVideoSource) SetBitrate(int)   {}
+func (k *keyVideoSource) RequestKeyFrame() { k.asks.Add(1) }
+func (k *keyVideoSource) StopVideo()       { k.once.Do(func() { close(k.stop) }) }
+
+func TestSessionViewerRequestKeyFrameReachesTheSession(t *testing.T) {
+	src := &keyVideoSource{stop: make(chan struct{})}
+	a, b := net.Pipe()
+	hosted := make(chan *session.Host, 1)
+	go func() {
+		m, err := session.Accept(b, "host", func(session.Hello, net.Addr) (bool, string) { return true, "" })
+		if err != nil {
+			hosted <- nil
+			return
+		}
+		hosted <- session.ServeHostWithOptions(m, src, nil, 30, session.HostOptions{})
+	}()
+	m, _, err := session.DialHello(a, "viewer", nil, session.Hello{Codecs: []string{"h264"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	units := make(chan struct{}, 1)
+	pv := session.ConnectViewerWithOptions(m, session.ViewerOptions{OnVideo: func(session.ScreenFrame) {
+		select {
+		case units <- struct{}{}:
+		default:
+		}
+	}})
+	h := <-hosted
+	if h == nil {
+		t.Fatal("host did not start")
+	}
+	t.Cleanup(func() { h.Stop(); m.Close() })
+	var current atomic.Bool
+	current.Store(true)
+	v := &SessionViewer{viewer: pv, mux: m, access: &activeSessionAccess{current: current.Load}}
+	select {
+	case <-units:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no video")
+	}
+	if err := v.RequestKeyFrame(); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(3 * time.Second); src.asks.Load() == 0 && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+	}
+	if n := src.asks.Load(); n != 1 {
+		t.Fatalf("source asked %d times, want 1", n)
+	}
+	current.Store(false)
+	if err := v.RequestKeyFrame(); err == nil {
+		t.Fatal("request sent after access denied")
+	}
+	current.Store(true)
+	v.closing.Store(true)
+	if err := v.RequestKeyFrame(); err == nil {
+		t.Fatal("request sent after close")
+	}
+}

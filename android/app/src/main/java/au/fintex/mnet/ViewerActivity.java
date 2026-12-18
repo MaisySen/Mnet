@@ -740,6 +740,7 @@ public class ViewerActivity extends Activity {
             VideoDecoder[] self = new VideoDecoder[1];
             made = videos.decoder((w, h) -> videoSize(attempt, self[0], w, h));
             self[0] = made;
+            made.setKeyListener(() -> requestKeyFrame(attempt, self[0]));
             decoder = made;
             decoderFor = attempt;
             if (earlier == null && videoSurface != null) made.attach(videoSurface);
@@ -753,6 +754,29 @@ public class ViewerActivity extends Activity {
             }
         }
         return made;
+    }
+
+    // At most one request for a keyframe in this long: a decoder that keeps failing must not make the host's encoder a stream of them.
+    private static final long KEY_REQUEST_GAP_MS = 500;
+    private long keyRequestedAt; // System.nanoTime, under decoding; 0 before the first
+
+    // A decoder's thread: it lost the picture. The host is asked for a keyframe on a thread of its own,
+    // as taps are sent, and a refusal (the screen is not video, the session ended) is nothing to act on.
+    private void requestKeyFrame(ViewerGate.Ticket attempt, VideoDecoder d) {
+        final SessionViewer viewer = viewers.current();
+        if (viewer == null || !viewers.active(attempt)) return;
+        synchronized (decoding) {
+            if (decoder != d) return;
+            long now = System.nanoTime();
+            if (keyRequestedAt != 0 && now - keyRequestedAt < KEY_REQUEST_GAP_MS * 1_000_000L) return;
+            keyRequestedAt = now;
+        }
+        new Thread(() -> {
+            try {
+                viewer.requestKeyFrame();
+            } catch (Exception ignored) {
+            }
+        }).start();
     }
 
     private boolean decodes(ViewerGate.Ticket attempt) {

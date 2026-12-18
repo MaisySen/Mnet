@@ -105,6 +105,10 @@ const (
 	// videoKeyAgain is how long a host waits for a keyframe it asked for
 	// before it asks again, for an encoder that missed the request.
 	videoKeyAgain = time.Second
+	// videoKeyAsk is the least time between two keyframes a viewer's requests
+	// bring: a viewer whose decoder keeps failing must not turn the encoder
+	// into a stream of keyframes.
+	videoKeyAsk = 500 * time.Millisecond
 )
 
 // startVideo starts the capturer's encoder for a viewer that decodes video.
@@ -179,6 +183,7 @@ func (h *Host) videoLoop(vs *videoGuard, rate videoRate) {
 		waiting      = true    // discarding video until a keyframe may go
 		asked        bool      // a keyframe was asked for while waiting
 		askedAt      time.Time // when it was last asked for
+		viewerAsked  time.Time // when a viewer's request last reached the source
 		measured     int       // the flight's acknowledgements already looked at
 		measuredFrom int       // the count when the start or the last drop's resume began
 	)
@@ -316,6 +321,16 @@ func (h *Host) videoLoop(vs *videoGuard, rate videoRate) {
 		if askKey {
 			vs.RequestKeyFrame()
 			asked, askedAt = true, now
+		}
+		// A viewer's request. While the loop waits it asks for itself, and what
+		// comes then starts the viewer afresh, so the request is only taken off.
+		select {
+		case <-h.keyReq:
+			if !waiting && !askKey && now.Sub(viewerAsked) >= videoKeyAsk {
+				vs.RequestKeyFrame()
+				viewerAsked = now
+			}
+		default:
 		}
 
 		stats.Bitrate = rate.current()

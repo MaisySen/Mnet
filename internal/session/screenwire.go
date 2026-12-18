@@ -169,6 +169,12 @@ func encodeScreenAck(seq uint32) []byte {
 	return binary.BigEndian.AppendUint32(nil, seq)
 }
 
+// A request for a keyframe is one byte on the same channel; an acknowledgement
+// is four, so a host that knows only acknowledgements ignores it.
+func encodeScreenKeyRequest() []byte { return []byte{1} }
+
+func isScreenKeyRequest(b []byte) bool { return len(b) == 1 && b[0] == 1 }
+
 func decodeScreenAck(b []byte) (uint32, bool) {
 	if len(b) != 4 {
 		return 0, false

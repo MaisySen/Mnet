@@ -353,6 +353,76 @@ func TestVideoNegotiatedForAViewerThatOffersIt(t *testing.T) {
 	stoppedFor(t, src)
 }
 
+// A viewer that cannot decode asks for a keyframe: it reaches the source, and
+// two requests close together reach it once.
+func TestVideoViewerKeyRequestReachesSource(t *testing.T) {
+	src := newFakeVideo(t)
+	units, onVideo := sink(64)
+	hostConn, viewerConn := net.Pipe()
+	s := startVideoSession(t, hostConn, viewerConn, src, HostOptions{}, []string{"h264"}, ViewerOptions{OnVideo: onVideo})
+	nextFrame(t, units, "video unit")
+	waitAsks := func(want int, what string) {
+		t.Helper()
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+			if src.counts().keyAsks >= want {
+				break
+			}
+		}
+		if got := src.counts().keyAsks; got != want {
+			t.Fatalf("%s: source asked %d times, want %d", what, got, want)
+		}
+	}
+	if err := s.viewer.RequestKeyFrame(); err != nil {
+		t.Fatal(err)
+	}
+	waitAsks(1, "first request")
+	time.Sleep(100 * time.Millisecond)
+	if err := s.viewer.RequestKeyFrame(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if got := src.counts().keyAsks; got != 1 {
+		t.Fatalf("a second request 100 ms later reached the source: %d asks", got)
+	}
+	time.Sleep(400 * time.Millisecond)
+	if err := s.viewer.RequestKeyFrame(); err != nil {
+		t.Fatal(err)
+	}
+	waitAsks(2, "request after the quiet period")
+}
+
+// A host that sends pictures reads the request as noise and carries on, and
+// the viewer says it has no video to ask for.
+func TestKeyRequestIgnoredByJPEGHost(t *testing.T) {
+	src := newFakeVideo(t)
+	frames, onFrame := sink(64)
+	hostConn, viewerConn := net.Pipe()
+	s := startVideoSession(t, hostConn, viewerConn, src, HostOptions{}, nil, ViewerOptions{OnFrame: onFrame})
+	nextFrame(t, frames, "picture")
+	if err := s.viewer.RequestKeyFrame(); err == nil {
+		t.Fatal("a picture screen accepted a keyframe request")
+	}
+	// Send the byte itself on a version 2 ack channel, as a viewer that
+	// believed it had video would.
+	st, err := s.mux.open(PriInteractive, screenAckOpen{Kind: screenAckKind}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.release()
+	for i := 0; i < 3; i++ {
+		if err := s.mux.sendWithWait(st.ID, msgData, PriInteractive, encodeScreenKeyRequest(), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for len(frames) > 0 {
+		<-frames
+	}
+	nextFrame(t, frames, "picture after the request")
+	if c := src.counts(); c.keyAsks != 0 {
+		t.Fatalf("a picture host asked its source for %d keyframes", c.keyAsks)
+	}
+}
+
 func TestVideoNotOfferedGetsJPEG(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
