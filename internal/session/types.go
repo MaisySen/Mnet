@@ -25,6 +25,10 @@ type ScreenFrame struct {
 	Rects []Rect `json:"rects,omitempty"`
 	Image []byte `json:"image,omitempty"` // codec bytes (JPEG in v1)
 	Tiles []Tile `json:"tiles,omitempty"`
+	// Video is one access unit (Annex-B) of a video stream, and Key says it
+	// can be decoded without the ones before it. Version 2 frames only.
+	Video []byte `json:"-"`
+	Key   bool   `json:"-"`
 }
 
 type Rect struct {

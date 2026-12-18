@@ -41,6 +41,9 @@ type Hello struct {
 	// one on its own channel, so a host can keep from running ahead of the
 	// link. A host that does not know it sends JSON frames as before.
 	ScreenV2 bool `json:"screen_v2,omitempty"`
+	// Codecs lists the video codecs the viewer can decode ("h264"). A host
+	// sends video only in one of them; without any it sends pictures.
+	Codecs []string `json:"codecs,omitempty"`
 }
 
 // HelloReply is the host's answer.
@@ -87,15 +90,17 @@ type Mux struct {
 	// viewerScreenV2 is the accepted viewer's hello.ScreenV2, fixed before
 	// the mux starts.
 	viewerScreenV2 bool
-	onStreamMu     sync.RWMutex
-	onStream       func(Stream)
-	nextID         uint32 // dynamic stream ids, partitioned by side
-	firstID        uint32 // this side's first dynamic id; fixes its parity
-	idMu           sync.Mutex
-	started        bool                    // frames queue for the write loop only after start()
-	opened         map[uint32]bool         // streams this side has OPENed
-	streams        map[uint32]*streamState // inbound delivery, both directions
-	streamMu       sync.Mutex
+	// viewerCodecs is the accepted viewer's hello.Codecs, fixed likewise.
+	viewerCodecs []string
+	onStreamMu   sync.RWMutex
+	onStream     func(Stream)
+	nextID       uint32 // dynamic stream ids, partitioned by side
+	firstID      uint32 // this side's first dynamic id; fixes its parity
+	idMu         sync.Mutex
+	started      bool                    // frames queue for the write loop only after start()
+	opened       map[uint32]bool         // streams this side has OPENed
+	streams      map[uint32]*streamState // inbound delivery, both directions
+	streamMu     sync.Mutex
 }
 
 // streamState is one known stream. Streams opened by the peer before
@@ -270,6 +275,16 @@ func listenCapabilities(ln net.Listener, nodeName string, accept func(Hello, net
 // host can read several hellos at once instead of one per listener turn.
 // Ownership of conn transfers to Accept: errors and refusals close it. The
 // caller must set any handshake deadline beforehand.
+// viewerOffers reports whether the accepted viewer listed codec in its hello.
+func (m *Mux) viewerOffers(codec string) bool {
+	for _, c := range m.viewerCodecs {
+		if c == codec {
+			return true
+		}
+	}
+	return false
+}
+
 func Accept(conn net.Conn, nodeName string, accept func(Hello, net.Addr) (bool, string)) (*Mux, error) {
 	return acceptCapabilities(conn, nodeName, accept, false)
 }
@@ -322,6 +337,7 @@ func AcceptHello(conn net.Conn, nodeName string, accept func(Hello, net.Addr) An
 		return nil, fmt.Errorf("session: protocol version %d, want %d", h.Version, protoVersion)
 	}
 	m.viewerScreenV2 = h.ScreenV2
+	m.viewerCodecs = h.Codecs
 	a := accept(h, conn.RemoteAddr())
 	ok := a.OK
 	rep := HelloReply{Version: protoVersion, NodeName: nodeName, Accepted: ok, Reason: a.Reason, AttendedView: a.Attended && ok}

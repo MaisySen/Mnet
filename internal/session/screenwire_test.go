@@ -3,6 +3,7 @@ package session
 import (
 	"bytes"
 	"encoding/binary"
+	"net"
 	"testing"
 	"time"
 )
@@ -50,6 +51,55 @@ func TestScreenFrameV2RoundTripTiles(t *testing.T) {
 	}
 }
 
+func TestScreenFrameV2RoundTripVideo(t *testing.T) {
+	at := time.Unix(1_800_000_000, 5)
+	for _, key := range []bool{true, false} {
+		in := ScreenFrame{Seq: 9, Video: []byte{0, 0, 0, 1, 0x65, 1}, Key: key}
+		b, err := encodeScreenFrame(in, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(b) != screenWireHeader+len(in.Video) {
+			t.Fatalf("encoded %d bytes", len(b))
+		}
+		out, captured, err := decodeScreenFrame(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.Seq != 9 || out.Key != key || out.Full || len(out.Tiles) != 0 || !bytes.Equal(out.Video, in.Video) || !captured.Equal(at) {
+			t.Fatalf("key=%v: round trip gave %+v", key, out)
+		}
+	}
+}
+
+func TestAcceptHelloRecordsViewerCodecs(t *testing.T) {
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+	hosted := make(chan *Mux, 1)
+	go func() {
+		m, err := Accept(c2, "host", func(Hello, net.Addr) (bool, string) { return true, "" })
+		if err != nil {
+			hosted <- nil
+			return
+		}
+		hosted <- m
+	}()
+	m, _, err := DialHello(c1, "viewer", nil, Hello{Codecs: []string{"h264"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	hm := <-hosted
+	if hm == nil {
+		t.Fatal("host did not accept")
+	}
+	defer hm.Close()
+	if !hm.viewerOffers("h264") || hm.viewerOffers("vp8") {
+		t.Fatalf("viewer codecs %v", hm.viewerCodecs)
+	}
+}
+
 func TestScreenFrameV2RejectsMalformed(t *testing.T) {
 	good, err := encodeScreenFrame(ScreenFrame{Seq: 1, Tiles: []Tile{{Rect: Rect{W: 8, H: 8}, Image: []byte{9, 9}}}}, time.Now())
 	if err != nil {
@@ -65,6 +115,17 @@ func TestScreenFrameV2RejectsMalformed(t *testing.T) {
 		"trailing":      append(append([]byte{}, good...), 0),
 		"zero tiles":    append(append([]byte{}, good[:screenWireHeader]...), 0, 0),
 	}
+	hdr := func(flags byte, payload ...byte) []byte {
+		b := append([]byte{}, good[:screenWireHeader]...)
+		b[1] = flags
+		return append(b, payload...)
+	}
+	cases["key alone"] = hdr(screenFlagKey, 1)
+	cases["video and full"] = hdr(screenFlagVideo|screenFlagFull, 1)
+	cases["video and tiles"] = hdr(screenFlagVideo|screenFlagTiles, 1)
+	cases["key and full"] = hdr(screenFlagKey|screenFlagFull, 1)
+	cases["video no payload"] = hdr(screenFlagVideo)
+	cases["key video no payload"] = hdr(screenFlagVideo | screenFlagKey)
 	zeroLength := append([]byte{}, good...)
 	binary.BigEndian.PutUint32(zeroLength[screenWireHeader+2+8:], 0)
 	cases["zero length tile"] = zeroLength[:len(zeroLength)-2]
@@ -101,7 +162,9 @@ func FuzzDecodeScreenFrame(f *testing.F) {
 	full, _ := encodeScreenFrame(ScreenFrame{Seq: 1, Full: true, Image: []byte{1, 2}}, time.Unix(1, 0))
 	tiles, _ := encodeScreenFrame(ScreenFrame{Seq: 2, Tiles: []Tile{{Rect: Rect{X: 1, Y: 2, W: 3, H: 4}, Image: []byte{5}}}}, time.Unix(2, 0))
 	f.Add(full)
+	video, _ := encodeScreenFrame(ScreenFrame{Seq: 3, Video: []byte{0, 0, 0, 1, 0x65}, Key: true}, time.Unix(3, 0))
 	f.Add(tiles)
+	f.Add(video)
 	f.Add([]byte{})
 	f.Fuzz(func(t *testing.T, b []byte) {
 		fr, at, err := decodeScreenFrame(b)
