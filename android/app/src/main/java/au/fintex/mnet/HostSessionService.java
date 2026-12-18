@@ -733,7 +733,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
      */
     private final class Pictures implements ImageReader.OnImageAvailableListener, Runnable {
         private static final long EVERY_MS = 50;
-        private static final long STALE_MS = 250;
+        private static final long STALE_MS = 150;
         private final Handler thread;
         private Image held;
         private boolean queued, closed;
