@@ -1057,15 +1057,8 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             // A start with the screen already off shows the notice.
             capture.post(() -> publish(null));
             // From here the video turns with the screen, and a look at it
-            // now catches a turn while video started. A stop that came
-            // meanwhile may have found nothing to stop listening to yet.
-            listenForTurns(capture);
-            boolean still;
-            synchronized (hostLifecycle) {
-                still = running && video == encoder;
-            }
-            if (still) askTurn();
-            else stopListeningForTurns(capture);
+            // now catches a turn while video started.
+            listenForTurns(encoder);
             return w + "x" + h;
         } finally {
             if (!live) encoder.stop();
@@ -1128,27 +1121,36 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         }
     };
 
-    // On the capture thread: Android tells of the screen's changes there.
-    private void listenForTurns(Handler capture) {
-        try {
-            DisplayManager displays = getSystemService(DisplayManager.class);
-            if (displays != null) displays.registerDisplayListener(turns, capture);
-        } catch (RuntimeException unavailable) {
-            // Unheard, a turn is still noticed at the next tap (inject).
+    // While this encoder is the video, Android tells of the screen's
+    // changes on the capture thread. Starting and stopping to listen are
+    // each one step under hostLifecycle (inject already reads the display
+    // under it), so a stop and a newer start never undo each other.
+    private void listenForTurns(VideoEncoder encoder) {
+        synchronized (hostLifecycle) {
+            if (!running || video != encoder || captureHandler == null) return;
+            try {
+                DisplayManager displays = getSystemService(DisplayManager.class);
+                if (displays != null) displays.registerDisplayListener(turns, captureHandler);
+            } catch (RuntimeException unavailable) {
+                // Unheard, a turn is still noticed at the next tap (inject).
+            }
+            askTurn();
         }
     }
 
-    // Safe more than once, and when nothing is listened to.
-    private void stopListeningForTurns(Handler capture) {
-        try {
-            DisplayManager displays = getSystemService(DisplayManager.class);
-            if (displays != null) displays.unregisterDisplayListener(turns);
-        } catch (RuntimeException gone) {
-        }
+    // Once no video runs (a newer start may listen already). Safe more than
+    // once, and when nothing is listened to.
+    private void stopListeningForTurns() {
         synchronized (hostLifecycle) {
+            if (running && video != null) return;
+            try {
+                DisplayManager displays = getSystemService(DisplayManager.class);
+                if (displays != null) displays.unregisterDisplayListener(turns);
+            } catch (RuntimeException gone) {
+            }
             turnAsked = false;
+            if (captureHandler != null) captureHandler.removeCallbacks(turnCheck);
         }
-        if (capture != null) capture.removeCallbacks(turnCheck);
     }
 
     // The screen changed, or a tap found it changed: a look at it on the
@@ -1371,7 +1373,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             shown = running ? mirror : null;
             capture = captureHandler;
         }
-        stopListeningForTurns(capture);
+        stopListeningForTurns();
         awaitSwitch(toPictures(turn, shown, capture));
         ending.stop();
         if (shown != null && capture != null) capture.post(() -> publish(null));
@@ -1779,7 +1781,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             Node engine = stoppingNode;
             engine(() -> { try { engine.stopSessionHost(); } catch (Exception ignored) { } });
         }
-        stopListeningForTurns(captureHandler);
+        stopListeningForTurns();
         if (screenHeard) { screenHeard = false; try { unregisterReceiver(screenChanged); } catch (IllegalArgumentException gone) { } }
         if (display != null) { display.release(); display = null; }
         // After the display, which draws into the encoder's surface until it
