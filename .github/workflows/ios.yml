@@ -19,6 +19,12 @@ on:
         description: Upload the signed build to TestFlight (otherwise only prove that it signs)
         type: boolean
         default: false
+      testers_build:
+        description: With check_only, give this already uploaded build to the internal TestFlight groups
+        default: ''
+      test_info_builds:
+        description: With check_only, fill in TestFlight's test information, and What to Test for these builds (space separated, or "none")
+        default: ''
       intel:
         description: Use an Intel Mac when no Apple silicon Mac is free. It has only an older Xcode, so it can check the build but never upload it
         type: boolean
@@ -50,6 +56,24 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 }}
         run: python3 scripts/appstore-check.py
+      - name: Give an uploaded build to the internal testers
+        if: inputs.testers_build != ''
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 }}
+          MNET_TESTERS_BUILD: ${{ inputs.testers_build }}
+        run: python3 scripts/appstore-testflight.py "$MNET_TESTERS_BUILD"
+      - name: Fill in TestFlight's test information
+        if: inputs.test_info_builds != ''
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 }}
+          MNET_TEST_INFO_BUILDS: ${{ inputs.test_info_builds }}
+          MNET_REVIEW_CONTACT: ${{ secrets.MNET_REVIEW_CONTACT }}
+        # Unquoted on purpose: one argument per build number; the script ignores anything that is not digits and dots.
+        run: set -f; python3 scripts/appstore-testinfo.py $MNET_TEST_INFO_BUILDS
 
   build:
     if: ${{ !inputs.check_only }}
@@ -67,11 +91,20 @@ jobs:
 
       - name: Use the newest Xcode on this Mac
         run: |
-          # The newest Xcode here, release candidates included (Apple accepts
-          # uploads built with them), betas never.
-          newest=$(ls -d /Applications/Xcode_[0-9]*.app | grep -v -i beta | sort -V | tail -1)
+          # The newest fully released Xcode here. Release candidates and betas
+          # are left out: TestFlight did not hand out build 20, made with the
+          # Xcode 27.3 release candidate, to the group that gets every build.
+          # Xcode_27.3.app can be a link to Xcode_27.3_Release_Candidate.app,
+          # so each is judged by what it points to.
+          # Each is ranked by the version it reports, not by its folder name.
+          newest=$(for app in /Applications/Xcode_[0-9]*.app; do
+            real=$(cd "$app" && pwd -P)
+            if printf '%s' "$real" | grep -qiE 'beta|release_candidate|_rc'; then continue; fi
+            echo "$(defaults read "$real/Contents/Info" CFBundleShortVersionString) $real"
+          done | sort -V | tail -1 | cut -d' ' -f2-)
+          [ -n "$newest" ] || { echo 'no fully released Xcode on this Mac' >&2; exit 1; }
           sudo xcode-select -s "$newest/Contents/Developer"
-          echo "Xcode chosen: $(readlink "$newest" || echo "$newest")"
+          echo "Xcode chosen: $newest ($(cd "$newest" && pwd -P))"
           xcodebuild -version
           sdk=$(xcrun --sdk iphoneos --show-sdk-version)
           echo "iOS SDK $sdk"
@@ -182,6 +215,24 @@ jobs:
           echo "$ASC_KEY_BASE64" | base64 --decode > "$key"
           xcrun altool --upload-app --type ios --file build/ipa/*.ipa --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
 
+  # Apple does not always hand a new build to the groups that should get every
+  # build. Once Apple has processed it, this gives it to the internal testers.
+  testers:
+    needs: build
+    if: inputs.upload
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      MNET_BUILD_NUMBER: ${{ inputs.build_number }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Give the build to the internal testers
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 }}
+        run: python3 scripts/appstore-testflight.py "$MNET_BUILD_NUMBER" --wait 35
+
   # Its own job: a slow simulator cannot hold up the build, and no secret is
   # anywhere near it.
   pictures:
@@ -222,7 +273,11 @@ jobs:
           device=$(xcrun simctl list devices available -j | python3 -c "
           import json, sys
           found = [d for group in json.load(sys.stdin)['devices'].values() for d in group if d['name'].startswith('iPhone')]
-          print(found[-1]['udid'])")
+          # A plain numbered iPhone has one display; some newer models have two,
+          # and then the screenshot tool will not choose between them.
+          plain = [d for d in found if len(d['name'].split()) == 2 and d['name'].split()[1].isdigit()]
+          print((plain or found)[-1]['udid'])")
+          echo "simulator: $(xcrun simctl list devices | grep "$device" | head -1 | sed 's/ (.*//; s/^ *//')"
           xcrun simctl bootstatus "$device" -b
           xcrun simctl install "$device" build/sim/Build/Products/Debug-iphonesimulator/Mnet.app
           mkdir -p build/pages
@@ -232,7 +287,20 @@ jobs:
           # The app writes the page's name to its caches folder once the page is
           # on the screen; the picture is taken then, and a blank one fails.
           ready=""
+          # The simulator service sometimes drops its connection on these Macs
+          # ("CoreSimulatorService: Connection interrupted"). A picture is then
+          # taken once more, after the simulator is up again.
           picture() {
+            if ! (picture_once "$1" "$2"); then
+              echo "::warning::$1 ($2) failed once; trying again"
+              if ! xcrun simctl bootstatus "$device" -b; then
+                xcrun simctl boot "$device"
+                xcrun simctl bootstatus "$device" -b
+              fi
+              picture_once "$1" "$2"
+            fi
+          }
+          picture_once() {
             date +%T
             [ -z "$ready" ] || rm -f "$ready"
             xcrun simctl launch --terminate-running-process "$device" au.fintex.mnet -mnet-preview "$1"

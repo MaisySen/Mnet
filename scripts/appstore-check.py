@@ -85,9 +85,25 @@ def main():
         for a in mine:
             print('  app', a['attributes']['bundleId'], '|', a['attributes']['name'])
             builds = look('  builds', lambda: rows(bearer, '/v1/builds', **{
-                'filter[app]': a['id'], 'fields[builds]': 'version,processingState', 'limit': 200}))
+                'filter[app]': a['id'], 'fields[builds]': 'version,processingState,usesNonExemptEncryption,expired,minOsVersion,uploadedDate', 'limit': 200}))
             for b in builds or []:
-                print('    build', b['attributes']['version'], b['attributes']['processingState'])
+                at = b['attributes']
+                # TestFlight's own state: an internal tester sees the build only when READY or IN_BETA_TESTING.
+                detail = look('    beta state', lambda: rows(bearer, '/v1/buildBetaDetails', **{'filter[build]': b['id']}))
+                state = detail[0]['attributes'].get('internalBuildState', '-') if detail else '-'
+                outside = detail[0]['attributes'].get('externalBuildState', '-') if detail else '-'
+                notify = detail[0]['attributes'].get('autoNotifyEnabled', '-') if detail else '-'
+                print('    build', at['version'], at['processingState'], 'encryption', at.get('usesNonExemptEncryption'), 'expired', at.get('expired'),
+                      'min iOS', at.get('minOsVersion'), 'uploaded', (at.get('uploadedDate') or '')[:16], 'internal', state, 'external', outside, 'notify', notify)
+            groups = look('  beta groups', lambda: rows(bearer, '/v1/betaGroups', **{
+                'filter[app]': a['id'], 'fields[betaGroups]': 'name,isInternalGroup,hasAccessToAllBuilds', 'limit': 50}))
+            for g in groups or []:
+                at = g['attributes']
+                inside = look('      group builds', lambda: rows(bearer, f"/v1/betaGroups/{g['id']}/builds", **{'fields[builds]': 'version', 'limit': 50}))
+                testers = look('      group testers', lambda: rows(bearer, f"/v1/betaGroups/{g['id']}/betaTesters", **{'fields[betaTesters]': 'inviteType,state', 'limit': 200}))
+                print('    group internal' if at.get('isInternalGroup') else '    group external', 'all builds' if at.get('hasAccessToAllBuilds') else 'chosen builds',
+                      '| builds', ','.join(sorted(x['attributes']['version'] for x in inside or [])) or '-', '| testers', len(testers or []),
+                      '| tester states', ','.join(sorted(f"{t['attributes'].get('inviteType')}/{t['attributes'].get('state')}" for t in testers or [])) or '-')
 
     ids = look('bundle ids', lambda: rows(bearer, '/v1/bundleIds', **{'limit': 200}))
     if ids is not None:
