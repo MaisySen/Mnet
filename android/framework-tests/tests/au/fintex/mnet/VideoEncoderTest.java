@@ -793,6 +793,70 @@ public class VideoEncoderTest {
         assertFalse((Boolean) get(s, "inputGeometryInvalid"));
     }
 
+    // A viewer that comes while the phone is turned (one coming back in landscape, say): video starts turned,
+    // and no turn follows. Pictures after it are still those of the screen sharing started with.
+    @Test public void videoStartedOnATurnedPhoneStartsTurned() throws Exception {
+        HostSessionService s = hosting();
+        FakeMirror mirror = new FakeMirror();
+        List<FakeCodec> made = new java.util.concurrent.CopyOnWriteArrayList<>();
+        android.media.ImageReader reader = captured(s, mirror, made);
+        MnetAccessibilityService sink = controlled(s);
+        turn(s, 1600, 720, Surface.ROTATION_90);
+        assertEquals("video did not start turned", "1600x720", s.startVideo("h264", 2_000_000));
+        assertEquals(Arrays.asList("none", "resize 1600x720@" + DPI, made.get(0).surface), mirror.calls);
+        settleTurn(s); // the start's own look at the screen
+        assertEquals("a start on a turned phone was turned again", 1, made.size());
+        s.inject(click(1200, 600));
+        assertEquals(1, sink.injections);
+        org.json.JSONObject sent = new org.json.JSONObject(sink.lastJson);
+        assertEquals(1200, sent.getDouble("x"), 0.01);
+        assertEquals(600, sent.getDouble("y"), 0.01);
+        assertFalse((Boolean) get(s, "inputGeometryInvalid"));
+        s.stopVideo();
+        assertSame(reader.getSurface(), mirror.surface);
+        s.inject(click(100, 100));
+        assertEquals("a picture tap was mapped into a turned screen", 1, sink.injections);
+        assertTrue((Boolean) get(s, "inputGeometryInvalid"));
+    }
+
+    // Locking a phone held sideways turns its screen upright for the lock screen while it is off. The viewer
+    // keeps the notice, at the turned size, not black video from the fresh encoder; video goes on once it is on.
+    @Test public void aTurnWhileTheScreenIsOffKeepsTheNoticeUp() throws Exception {
+        HostSessionService s = hosting();
+        FakeMirror mirror = new FakeMirror();
+        List<FakeCodec> made = new java.util.concurrent.CopyOnWriteArrayList<>();
+        captured(s, mirror, made);
+        assertEquals("720x1600", s.startVideo("h264", 2_000_000));
+        settleTurn(s);
+        power().setIsInteractive(false);
+        receiver(s).onReceive(s, new Intent(Intent.ACTION_SCREEN_OFF));
+        settleCapture(s);
+        assertEquals("the viewer was not told the screen is off", 2, s.nextVideo(1000)[0]);
+        turn(s, 1600, 720, Surface.ROTATION_90);
+        settleTurn(s);
+        assertEquals(2, made.size());
+        FakeCodec fresh = made.get(1);
+        fresh.emit(MediaCodec.BUFFER_FLAG_CODEC_CONFIG, CONFIG);
+        fresh.emit(MediaCodec.BUFFER_FLAG_KEY_FRAME, IDR);
+        assertTrue(fresh.awaitDrained());
+        byte[] still = s.nextVideo(1000);
+        assertNotNull(still);
+        assertEquals("black video took the notice's place", 2, still[0]);
+        byte[] jpeg = Arrays.copyOfRange(still, 2, still.length);
+        android.graphics.Bitmap shown = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
+        assertNotNull(shown);
+        assertEquals("the notice is not at the turned size", 1600, shown.getWidth());
+        assertNull("black video went after the notice", s.nextVideo(50));
+        // The screen comes on: the fresh encoder is asked for a keyframe, and video goes on from it.
+        fresh.params.clear();
+        power().setIsInteractive(true);
+        receiver(s).onReceive(s, new Intent(Intent.ACTION_SCREEN_ON));
+        settleCapture(s);
+        assertTrue("the screen came on and the fresh encoder was asked for no keyframe", fresh.askedForKey());
+        fresh.emit(MediaCodec.BUFFER_FLAG_KEY_FRAME, IDR);
+        assertArrayEquals(VideoEncoder.unit(1, true, CONFIG, ByteBuffer.wrap(IDR)), s.nextVideo(1000));
+    }
+
     // A turn the encoder cannot follow: video goes on as it was, and only control ends, as it does for pictures.
     @Test public void aTurnNoFreshEncoderCanTakeKeepsTheVideoAndEndsOnlyControl() throws Exception {
         HostSessionService s = hosting();
@@ -915,6 +979,25 @@ public class VideoEncoderTest {
         controller.destroy();
         controller = null;
         assertFalse("still listening after sharing stopped", listensForTurns(s));
+    }
+
+    // An earlier video's stop that comes late (a session's end, on another thread) leaves a newer video listening,
+    // with the look at the screen it asked for still on its way.
+    @Test public void aLateStopLeavesANewerVideoTurning() throws Exception {
+        HostSessionService s = hosting();
+        FakeMirror mirror = new FakeMirror();
+        List<FakeCodec> made = new java.util.concurrent.CopyOnWriteArrayList<>();
+        captured(s, mirror, made);
+        assertEquals("720x1600", s.startVideo("h264", 2_000_000));
+        java.lang.reflect.Method late = HostSessionService.class.getDeclaredMethod("stopListeningForTurns");
+        late.setAccessible(true);
+        late.invoke(s);
+        assertTrue("a late stop left the running video deaf to turns", listensForTurns(s));
+        assertTrue("a late stop took the running video's look at the screen", (Boolean) get(s, "turnAsked"));
+        turn(s, 1600, 720, Surface.ROTATION_90);
+        settleTurn(s);
+        assertEquals("the video did not turn", 2, made.size());
+        assertEquals(1600, s.screenWidth());
     }
 
     // Video stopping just as the display switched to the fresh encoder: it goes too, and the display ends on the picture reader.
