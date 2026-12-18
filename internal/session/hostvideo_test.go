@@ -354,7 +354,8 @@ func TestVideoNegotiatedForAViewerThatOffersIt(t *testing.T) {
 }
 
 // A viewer that cannot decode asks for a keyframe: it reaches the source, and
-// two requests close together reach it once.
+// a second request close behind the first is held until the gap has passed,
+// not lost.
 func TestVideoViewerKeyRequestReachesSource(t *testing.T) {
 	src := newFakeVideo(t)
 	units, onVideo := sink(64)
@@ -380,15 +381,19 @@ func TestVideoViewerKeyRequestReachesSource(t *testing.T) {
 	if err := s.viewer.RequestKeyFrame(); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(300 * time.Millisecond)
-	if got := src.counts().keyAsks; got != 1 {
-		t.Fatalf("a second request 100 ms later reached the source: %d asks", got)
+	waitAsks(2, "the held request")
+	c := src.counts()
+	if gap := c.askAt[1].Sub(c.askAt[0]); gap < 450*time.Millisecond {
+		t.Fatalf("the held request reached the source %v after the first, want at least 500 ms", gap)
 	}
-	time.Sleep(400 * time.Millisecond)
+	time.Sleep(900 * time.Millisecond)
+	if got := src.counts().keyAsks; got != 2 {
+		t.Fatalf("one held request made %d asks", got)
+	}
 	if err := s.viewer.RequestKeyFrame(); err != nil {
 		t.Fatal(err)
 	}
-	waitAsks(2, "request after the quiet period")
+	waitAsks(3, "request after the quiet period")
 }
 
 // A host that sends pictures reads the request as noise and carries on, and

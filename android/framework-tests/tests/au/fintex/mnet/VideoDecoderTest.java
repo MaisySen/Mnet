@@ -364,21 +364,42 @@ public class VideoDecoderTest {
             await(() -> second.fed.size() == 1, "decoding goes on");
             second.error();
             Thread.sleep(150);
-            assertEquals("a second failure within 500 ms does not ask again", 1, s.viewer.keyRequests);
-            Thread.sleep(500);
-            s.callbacks.get().onVideo(key(sps(720, 1600)), true);
-            FakeCodec third = videos.codecs.await(3);
-            await(() -> third.fed.size() == 1, "decoding goes on again");
-            third.error();
-            await(() -> s.viewer.keyRequests == 2, "asks again after the quiet time");
-            // A viewer that refuses (not video) is not a crash.
+            assertEquals("a second failure within 500 ms does not ask at once", 1, s.viewer.keyRequests);
+            // The decoder still waits for a key: a second later the activity asks again.
+            Thread.sleep(600);
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1100));
+            await(() -> s.viewer.keyRequests == 2, "asks again while no keyframe comes");
+        } finally {
+            s.close();
+        }
+    }
+
+    // A request that never left is not counted against the rate limit, and is made again.
+    @Test public void aKeyRequestThatFailedIsMadeAgain() throws Exception {
+        FakeVideos videos = new FakeVideos();
+        ViewerActivity.videos = videos;
+        Session s = open();
+        try {
             s.viewer.keyRequestFails = true;
-            Thread.sleep(550);
+            SurfaceView video = (SurfaceView) Pages.field(s.activity, "video");
+            created(video, surface());
             s.callbacks.get().onVideo(key(sps(720, 1600)), true);
-            FakeCodec fourth = videos.codecs.await(4);
-            await(() -> fourth.fed.size() == 1, "fed");
-            fourth.error();
-            await(() -> s.viewer.keyRequests == 3, "asked, and refused quietly");
+            Pages.idle();
+            FakeCodec first = videos.codecs.await(1);
+            await(() -> first.fed.size() == 1, "keyframe fed");
+            first.error();
+            await(() -> s.viewer.keyRequests == 1, "the first request, refused");
+            Thread.sleep(50);
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1100));
+            await(() -> s.viewer.keyRequests == 2, "asked again at once, not after a quiet time");
+            // A keyframe ends the asking.
+            s.viewer.keyRequestFails = false;
+            s.callbacks.get().onVideo(key(sps(720, 1600)), true);
+            FakeCodec second = videos.codecs.await(2);
+            await(() -> second.fed.size() == 1, "decoding goes on");
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1100));
+            Thread.sleep(100);
+            assertEquals(2, s.viewer.keyRequests);
         } finally {
             s.close();
         }

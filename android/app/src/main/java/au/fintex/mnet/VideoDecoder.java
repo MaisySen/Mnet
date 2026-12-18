@@ -454,6 +454,13 @@ final class VideoDecoder {
         })) thread.quit();
     }
 
+    /** Whether decoding waits for a keyframe that has not come. */
+    boolean waitingForKey() {
+        synchronized (lock) {
+            return !released && awaitKey;
+        }
+    }
+
     /** How many units wait to be decoded; for tests. */
     int waiting() {
         synchronized (lock) {
