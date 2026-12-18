@@ -155,3 +155,30 @@ func TestFlightOldestAndMeasuredAcks(t *testing.T) {
 		t.Fatal("oldest frame left after every one was acknowledged")
 	}
 }
+
+// A delay measured on a keyframe, or on a unit that waited behind one, is
+// marked: it tells of the keyframe's size, not of a queue.
+func TestFlightMarksDelaysAKeyframeCaused(t *testing.T) {
+	var f flight
+	now := time.Unix(100, 0)
+	f.addVideo(1, 40_000, now, true)
+	f.addVideo(2, 2_000, now.Add(30*time.Millisecond), false)
+	f.ack(1, now.Add(300*time.Millisecond))
+	if !f.keyed {
+		t.Fatal("a keyframe's delay is not marked")
+	}
+	f.ack(2, now.Add(310*time.Millisecond))
+	if !f.keyed {
+		t.Fatal("the delay of a unit sent behind a keyframe is not marked")
+	}
+	f.addVideo(3, 2_000, now.Add(320*time.Millisecond), false)
+	f.ack(3, now.Add(400*time.Millisecond))
+	if f.keyed {
+		t.Fatal("a unit sent after the keyframe arrived is marked")
+	}
+	f.add(4, 1000, now.Add(410*time.Millisecond))
+	f.ack(4, now.Add(450*time.Millisecond))
+	if f.keyed || f.measured != 4 {
+		t.Fatalf("a picture: keyed %v, %d measured", f.keyed, f.measured)
+	}
+}

@@ -22,12 +22,19 @@ type flight struct {
 	// measured counts the acknowledgements whose delay was measured, so a
 	// caller can tell whether base and last have news since it looked.
 	measured int
+	// keyed says that last was measured on a video keyframe, or on a unit sent
+	// while one was on its way: such a delay is the keyframe's size, not a queue.
+	keyed bool
 }
 
 type flightFrame struct {
 	seq   uint32
 	bytes int
 	at    time.Time
+	key   bool // a video keyframe
+	// behind says that a keyframe was on its way when this was sent, so this
+	// waited for it to cross.
+	behind bool
 }
 
 const (
@@ -60,7 +67,17 @@ func (f *flight) size() float64 {
 
 // add records a picture handed to the connection.
 func (f *flight) add(seq uint32, bytes int, now time.Time) {
-	f.sent = append(f.sent, flightFrame{seq: seq, bytes: bytes, at: now})
+	f.addVideo(seq, bytes, now, false)
+}
+
+// addVideo records a video unit handed to the connection, and whether it is a
+// keyframe.
+func (f *flight) addVideo(seq uint32, bytes int, now time.Time, key bool) {
+	behind := false
+	for _, fr := range f.sent {
+		behind = behind || fr.key
+	}
+	f.sent = append(f.sent, flightFrame{seq: seq, bytes: bytes, at: now, key: key, behind: behind})
 }
 
 // ack takes an acknowledgement, which covers every earlier picture too.
@@ -72,6 +89,7 @@ func (f *flight) ack(seq uint32, now time.Time) {
 		f.sent = f.sent[1:]
 		if fr.seq == seq {
 			f.observe(now.Sub(fr.at), now)
+			f.keyed = fr.key || fr.behind
 		}
 	}
 }

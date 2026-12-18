@@ -207,7 +207,7 @@ func (h *Host) videoLoop(vs *videoGuard, rate videoRate) {
 		seq = fr.Seq
 		pace.sent(len(b))
 		h.fmu.Lock()
-		h.flight.add(seq, len(b), time.Now())
+		h.flight.addVideo(seq, len(b), time.Now(), fr.Key)
 		h.fmu.Unlock()
 		stats.Frames++
 		stats.Bytes += len(b)
@@ -224,9 +224,27 @@ func (h *Host) videoLoop(vs *videoGuard, rate videoRate) {
 		if !h.allowed() {
 			return
 		}
+		called := time.Now()
 		u, err := vs.NextVideo(videoWait)
 		if err != nil {
 			return
+		}
+		// A source with nothing to give may say so at once, as a phone does
+		// while its viewer is away: the rest of the wait is waited out here,
+		// so that the loop never spins on it.
+		if len(u.Data) == 0 && len(u.Still) == 0 {
+			if rest := videoWait - time.Since(called); rest > 0 {
+				idle := time.NewTimer(rest)
+				select {
+				case <-h.stop:
+					idle.Stop()
+					return
+				case <-h.Mux.closed:
+					idle.Stop()
+					return
+				case <-idle.C:
+				}
+			}
 		}
 		now := time.Now()
 		relay := h.relayRate()
@@ -239,6 +257,7 @@ func (h *Host) videoLoop(vs *videoGuard, rate videoRate) {
 		fresh := h.flight.measured != measured
 		measured = h.flight.measured
 		queueing := h.flight.last - h.flight.base
+		keyed := h.flight.keyed
 		oldest, unacked := h.flight.oldest()
 		patience := h.flight.base + videoLate
 		if measured == measuredFrom && patience < videoFirstAck {
@@ -255,8 +274,12 @@ func (h *Host) videoLoop(vs *videoGuard, rate videoRate) {
 		// The bitrate: within the relay cap at all times, following new
 		// acknowledgements of what was sent since the last drop, halved when
 		// the link is behind. The encoder hears at most one change per unit.
+		// A keyframe takes longer to cross than the units around it, and the
+		// units sent behind it wait for it: the delay measured on those is the
+		// keyframe's size, not a queue, so it may raise the rate but never cut
+		// it. A link that is really behind still shows as lateness, and drops.
 		bps, apply := rate.limit(relayCap)
-		if fresh && !waiting && !drop {
+		if fresh && !waiting && !drop && !(keyed && queueing > videoQueueingLow) {
 			if b, ok := rate.observe(now, queueing, relayCap); ok {
 				bps, apply = b, true
 			}
