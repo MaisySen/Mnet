@@ -68,7 +68,6 @@ func TestAppCapturerStartVideoParsesSize(t *testing.T) {
 	if _, err := (&appCapturer{cb: f}).NextVideo(time.Millisecond); err == nil {
 		t.Fatal("malformed unit accepted")
 	}
-	var _ session.VideoSource = &appCapturer{}
 }
 
 type codecViewer struct {
@@ -110,10 +109,11 @@ func TestViewerHelloListsAppCodecs(t *testing.T) {
 		<-done
 		v.Close()
 		mu.Lock()
-		if !reflect.DeepEqual(got, tc.want) {
+		same := reflect.DeepEqual(got, tc.want)
+		mu.Unlock()
+		if !same {
 			t.Fatalf("%q: codecs %v, want %v", tc.in, got, tc.want)
 		}
-		mu.Unlock()
 	}
 }
 
@@ -138,5 +138,117 @@ func TestAuthorizedViewerVideoNeedsAccess(t *testing.T) {
 	g.OnVideo([]byte{1}, true)
 	if cb.n != 1 {
 		t.Fatal("video forwarded after access denied")
+	}
+}
+
+type guardVideoApp struct {
+	ownerCallbacks
+	mu        sync.Mutex
+	starts    int
+	stops     int
+	keyReqs   int
+	units     [][]byte
+	inCall    chan struct{}
+	releaseIn chan struct{}
+}
+
+func (a *guardVideoApp) StartVideo(string, int) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.starts++
+	return "16x16"
+}
+func (a *guardVideoApp) StopVideo() { a.mu.Lock(); a.stops++; a.mu.Unlock() }
+func (a *guardVideoApp) RequestKeyFrame() {
+	a.mu.Lock()
+	a.keyReqs++
+	a.mu.Unlock()
+}
+func (a *guardVideoApp) NextVideo(int) []byte {
+	if a.inCall != nil {
+		close(a.inCall)
+		<-a.releaseIn
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.units) == 0 {
+		return nil
+	}
+	u := a.units[0]
+	a.units = a.units[1:]
+	return u
+}
+
+func TestHostVideoNeedsAccess(t *testing.T) {
+	var current atomic.Bool
+	current.Store(true)
+	access := &activeSessionAccess{current: current.Load}
+	app := &guardVideoApp{units: [][]byte{{1, 1, 5}}}
+	g := &authorizedHostCallbacks{HostCallbacks: app, access: access}
+	if g.StartVideo("h264", 1) != "16x16" {
+		t.Fatal("allowed start refused")
+	}
+	if _, err := parseAppUnit(g.NextVideo(10)); err != nil {
+		t.Fatal(err)
+	}
+	// A call that outlives revocation must not deliver its unit.
+	app.units = [][]byte{{1, 1, 6}}
+	app.inCall, app.releaseIn = make(chan struct{}), make(chan struct{})
+	done := make(chan []byte, 1)
+	go func() { done <- g.NextVideo(10) }()
+	<-app.inCall
+	current.Store(false)
+	close(app.releaseIn)
+	if _, err := parseAppUnit(<-done); err == nil {
+		t.Fatal("unit escaped after revocation")
+	}
+	app.mu.Lock()
+	app.starts = 0
+	app.mu.Unlock()
+	if g.StartVideo("h264", 1) != "" || app.starts != 0 {
+		t.Fatal("start reached the app after revocation")
+	}
+	if _, err := parseAppUnit(g.NextVideo(10)); err == nil {
+		t.Fatal("next after revocation accepted")
+	}
+	g.StopVideo()
+	if app.stops != 1 {
+		t.Fatal("stop did not reach the app")
+	}
+}
+
+func TestHostVideoPausedSendsNothingThenKeyframe(t *testing.T) {
+	var current atomic.Bool
+	current.Store(true)
+	access := &activeSessionAccess{current: current.Load}
+	app := &guardVideoApp{}
+	s := &hostedSession{}
+	c := &hostConn{session: s}
+	s.live = c
+	g := &authorizedHostCallbacks{HostCallbacks: app, access: access, conn: c}
+	c.paused.Store(true)
+	app.units = [][]byte{{1, 1, 1}}
+	if u := g.NextVideo(10); u != nil || len(app.units) != 1 {
+		t.Fatalf("paused sent %v", u)
+	}
+	c.paused.Store(false)
+	app.units = [][]byte{{1, 0, 2}, {1, 1, 3}, {1, 0, 4}, {2, 0, 0xff, 0xd8}}
+	if u := g.NextVideo(10); u != nil {
+		t.Fatalf("delta after pause passed: %v", u)
+	}
+	if app.keyReqs != 1 {
+		t.Fatalf("keyframe asked %d times", app.keyReqs)
+	}
+	if u := g.NextVideo(10); len(u) != 3 || u[1] != 1 {
+		t.Fatalf("key unit not passed: %v", u)
+	}
+	if u := g.NextVideo(10); len(u) != 3 || u[1] != 0 {
+		t.Fatalf("delta after key dropped: %v", u)
+	}
+	if u := g.NextVideo(10); len(u) != 4 || u[0] != 2 {
+		t.Fatalf("still dropped: %v", u)
+	}
+	if app.keyReqs != 1 {
+		t.Fatalf("keyframe asked %d times", app.keyReqs)
 	}
 }
