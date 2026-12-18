@@ -554,9 +554,15 @@ public class VideoEncoderTest {
             FakeCodec codec = new FakeCodec();
             prepare.accept(codec);
             made.add(codec);
-            return new VideoEncoder(codec);
+            codec.owner = new VideoEncoder(codec);
+            return codec.owner;
         });
         return reader;
+    }
+
+    // A phone that runs one hardware encoder at a time: a codec refuses to start while another is in use.
+    private static java.util.function.Consumer<FakeCodec> oneAtATime(List<FakeCodec> made) {
+        return codec -> codec.busy = () -> made.stream().anyMatch(other -> other != codec && other.started && !other.released);
     }
 
     // Waits for what is queued on the capture thread.
@@ -743,6 +749,7 @@ public class VideoEncoderTest {
         settleTurn(s);
         polling.set(false);
         engine.join(2000);
+        assertFalse("the engine is stuck asking for units", engine.isAlive());
         for (byte[] unit : polled) assertFalse("the screen ended while the video turned", Arrays.equals(VideoEncoder.FAILED, unit));
         assertEquals("one turn makes one fresh encoder", 2, made.size());
         FakeCodec second = made.get(1);
@@ -832,11 +839,25 @@ public class VideoEncoderTest {
         receiver(s).onReceive(s, new Intent(Intent.ACTION_SCREEN_OFF));
         settleCapture(s);
         assertEquals("the viewer was not told the screen is off", 2, s.nextVideo(1000)[0]);
+        // The moment the display draws into the fresh encoder, before it takes over, the notice must
+        // already be what it shows: its first (black) keyframe, made right then, must not go.
+        java.util.concurrent.atomic.AtomicReference<Boolean> darkAtSwitch = new java.util.concurrent.atomic.AtomicReference<>();
+        mirror.onSurface = surface -> {
+            if (made.size() < 2 || surface != made.get(1).surface || darkAtSwitch.get() != null) return;
+            darkAtSwitch.set(made.get(1).owner.dark());
+            made.get(1).emit(MediaCodec.BUFFER_FLAG_CODEC_CONFIG, CONFIG);
+            made.get(1).emit(MediaCodec.BUFFER_FLAG_KEY_FRAME, IDR);
+            try {
+                assertTrue(made.get(1).awaitDrained());
+            } catch (InterruptedException interrupted) {
+                throw new AssertionError(interrupted);
+            }
+        };
         turn(s, 1600, 720, Surface.ROTATION_90);
         settleTurn(s);
         assertEquals(2, made.size());
+        assertEquals("the fresh encoder could send black video before the notice", Boolean.TRUE, darkAtSwitch.get());
         FakeCodec fresh = made.get(1);
-        fresh.emit(MediaCodec.BUFFER_FLAG_CODEC_CONFIG, CONFIG);
         fresh.emit(MediaCodec.BUFFER_FLAG_KEY_FRAME, IDR);
         assertTrue(fresh.awaitDrained());
         byte[] still = s.nextVideo(1000);
@@ -857,29 +878,167 @@ public class VideoEncoderTest {
         assertArrayEquals(VideoEncoder.unit(1, true, CONFIG, ByteBuffer.wrap(IDR)), s.nextVideo(1000));
     }
 
-    // A turn the encoder cannot follow: video goes on as it was, and only control ends, as it does for pictures.
-    @Test public void aTurnNoFreshEncoderCanTakeKeepsTheVideoAndEndsOnlyControl() throws Exception {
+    // A phone that runs one encoder at a time refuses a second while the first runs. The old one stops first and
+    // stays the video, stopped: the engine waits on it and never sees the screen end. Then the next takes over.
+    @Test public void aPhoneWithOneEncoderTurnsByStoppingTheOldOneFirst() throws Exception {
         HostSessionService s = hosting();
         FakeMirror mirror = new FakeMirror();
         List<FakeCodec> made = new java.util.concurrent.CopyOnWriteArrayList<>();
-        captured(s, mirror, made, codec -> codec.refuseConfigure = !made.isEmpty());
+        captured(s, mirror, made, oneAtATime(made));
         MnetAccessibilityService sink = controlled(s);
         assertEquals("720x1600", s.startVideo("h264", 2_000_000));
+        settleTurn(s);
+        mirror.calls.clear();
+        // Between the two encoders, the engine asking for a unit waits for the next, and gets none.
+        java.util.concurrent.atomic.AtomicLong waitedMs = new java.util.concurrent.atomic.AtomicLong(-1);
+        java.util.concurrent.atomic.AtomicReference<byte[]> between = new java.util.concurrent.atomic.AtomicReference<>();
+        mirror.onSurface = surface -> {
+            if (made.size() < 3 || surface != made.get(2).surface || waitedMs.get() >= 0) return;
+            long started = System.nanoTime();
+            between.set(s.nextVideo(150));
+            waitedMs.set((System.nanoTime() - started) / 1_000_000);
+        };
+        java.util.concurrent.atomic.AtomicBoolean polling = new java.util.concurrent.atomic.AtomicBoolean(true);
+        List<byte[]> polled = new java.util.concurrent.CopyOnWriteArrayList<>();
+        Thread engine = new Thread(() -> {
+            while (polling.get()) {
+                byte[] unit = s.nextVideo(20);
+                if (unit != null) polled.add(unit);
+            }
+        }, "engine");
+        engine.start();
+        turn(s, 1600, 720, Surface.ROTATION_90);
+        settleTurn(s);
+        polling.set(false);
+        engine.join(2000);
+        assertFalse("the engine is stuck asking for units", engine.isAlive());
+        for (byte[] unit : polled) assertFalse("the screen ended while the video turned", Arrays.equals(VideoEncoder.FAILED, unit));
+        assertEquals("a fresh encoder beside the old one, then one more once it stopped", 3, made.size());
+        assertEquals(1600, made.get(1).asked.getInteger(MediaFormat.KEY_WIDTH));
+        assertNull("two encoders ran at once", made.get(1).configured);
+        assertTrue(made.get(1).released);
+        assertTrue("the old encoder ran on", made.get(0).released);
+        FakeCodec next = made.get(2);
+        assertEquals("the video is not at the turned size", 1600, next.configured.getInteger(MediaFormat.KEY_WIDTH));
+        assertEquals(720, next.configured.getInteger(MediaFormat.KEY_HEIGHT));
+        assertFalse(next.released);
+        assertEquals(Arrays.asList("none", "none", "resize 1600x720@" + DPI, next.surface), mirror.calls);
+        assertNull("a unit came between the two encoders", between.get());
+        assertTrue("the engine was not kept waiting between the encoders: " + waitedMs.get() + " ms", waitedMs.get() >= 100);
+        assertEquals(1600, s.screenWidth());
+        assertEquals(720, s.screenHeight());
+        next.emit(MediaCodec.BUFFER_FLAG_CODEC_CONFIG, CONFIG);
+        next.emit(MediaCodec.BUFFER_FLAG_KEY_FRAME, IDR);
+        assertArrayEquals(VideoEncoder.unit(1, true, CONFIG, ByteBuffer.wrap(IDR)), s.nextVideo(1000));
+        // Control goes on, in the turned screen.
+        s.inject(click(1200, 600));
+        assertEquals("control stopped when a phone with one encoder turned", 1, sink.injections);
+        assertFalse((Boolean) get(s, "inputGeometryInvalid"));
+        assertTrue(HostSessionService.controlAllowed());
+    }
+
+    // One encoder at a time, and none takes the turned size: one at the old size takes over, video goes on as it
+    // was, and only control ends, as it does for pictures. The same screen is not tried again; another turn is.
+    @Test public void aTurnNoEncoderCanTakeGoesBackToTheOldSizeAndEndsOnlyControl() throws Exception {
+        HostSessionService s = hosting();
+        FakeMirror mirror = new FakeMirror();
+        List<FakeCodec> made = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.function.Consumer<FakeCodec> one = oneAtATime(made);
+        // The third, the one tried once the old encoder stopped, refuses the turned size.
+        captured(s, mirror, made, codec -> {
+            one.accept(codec);
+            codec.refuseConfigure = made.size() == 2;
+        });
+        MnetAccessibilityService sink = controlled(s);
+        assertEquals("720x1600", s.startVideo("h264", 2_000_000));
+        settleTurn(s);
         mirror.calls.clear();
         turn(s, 1600, 720, Surface.ROTATION_90);
         settleTurn(s);
-        assertEquals(2, made.size());
-        assertTrue("the encoder that did not start ran on", made.get(1).released);
-        assertTrue("the display changed for a turn that did not happen", mirror.calls.isEmpty());
-        keptTheVideo(s, made.get(0), mirror, sink);
-        // Changes of other kinds with the phone still turned do not make encoders again; another turn tries again.
+        assertEquals(4, made.size());
+        assertEquals(1600, made.get(2).asked.getInteger(MediaFormat.KEY_WIDTH));
+        FakeCodec back = made.get(3);
+        assertEquals("the video is not back at its own size", 720, back.configured.getInteger(MediaFormat.KEY_WIDTH));
+        assertEquals(1600, back.configured.getInteger(MediaFormat.KEY_HEIGHT));
+        assertTrue(made.get(0).released && made.get(1).released && made.get(2).released);
+        assertEquals(Arrays.asList("none", "none", "resize 720x1600@" + DPI, back.surface), mirror.calls);
+        keptTheVideo(s, back, mirror, sink);
+        // Changes of other kinds with the phone still turned stop no encoder again; another turn tries again.
         otherChange(s);
         settleTurn(s);
-        assertEquals("a turn already refused was tried again", 2, made.size());
+        assertEquals("a turn already refused was tried again", 4, made.size());
+        assertFalse(back.released);
         turn(s, 1600, 720, Surface.ROTATION_270);
         settleTurn(s);
-        assertEquals(3, made.size());
-        assertFalse(made.get(0).released);
+        assertEquals(6, made.size());
+        assertEquals(1600, s.screenWidth());
+    }
+
+    // One encoder at a time, and the display refuses the turned size: the encoder started for it goes before
+    // the one at the old size is asked for, which takes over; only control ends.
+    @Test public void aTurnTheDisplayRefusesOnAPhoneWithOneEncoderGoesBackToTheOldSize() throws Exception {
+        HostSessionService s = hosting();
+        FakeMirror mirror = new FakeMirror();
+        List<FakeCodec> made = new java.util.concurrent.CopyOnWriteArrayList<>();
+        captured(s, mirror, made, oneAtATime(made));
+        MnetAccessibilityService sink = controlled(s);
+        assertEquals("720x1600", s.startVideo("h264", 2_000_000));
+        settleTurn(s);
+        mirror.calls.clear();
+        mirror.refuse = "1600x720";
+        turn(s, 1600, 720, Surface.ROTATION_90);
+        settleTurn(s);
+        assertEquals(4, made.size());
+        assertNotNull("no encoder started at the turned size once the old one stopped", made.get(2).configured);
+        assertTrue(made.get(2).released);
+        assertFalse("the display drew into the encoder it refused", mirror.calls.contains(made.get(2).surface));
+        FakeCodec back = made.get(3);
+        assertNotNull("the encoder at the old size did not start", back.configured);
+        assertEquals(720, back.configured.getInteger(MediaFormat.KEY_WIDTH));
+        assertEquals(Arrays.asList("none", "none", "none", "resize 720x1600@" + DPI, back.surface), mirror.calls);
+        keptTheVideo(s, back, mirror, sink);
+    }
+
+    // No encoder starts at all once the old one stopped: video ends, and only after one at the old size was tried.
+    // The engine's next unit is FAILED, which ends the viewer's screen; coming back, it starts again, the encoder free.
+    @Test public void aTurnNoEncoderAtAllCanTakeEndsVideoAfterTryingTheOldSize() throws Exception {
+        HostSessionService s = hosting();
+        FakeMirror mirror = new FakeMirror();
+        List<FakeCodec> made = new java.util.concurrent.CopyOnWriteArrayList<>();
+        android.media.ImageReader reader = captured(s, mirror, made, codec -> codec.refuseConfigure = !made.isEmpty());
+        controlled(s);
+        assertEquals("720x1600", s.startVideo("h264", 2_000_000));
+        settleTurn(s);
+        mirror.calls.clear();
+        java.util.concurrent.atomic.AtomicInteger endedAt = new java.util.concurrent.atomic.AtomicInteger(-1);
+        Thread engine = new Thread(() -> {
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (System.nanoTime() < until) {
+                if (Arrays.equals(VideoEncoder.FAILED, s.nextVideo(20))) {
+                    endedAt.set(made.size());
+                    return;
+                }
+            }
+        }, "engine");
+        engine.start();
+        turn(s, 1600, 720, Surface.ROTATION_90);
+        settleTurn(s);
+        engine.join(5000);
+        assertFalse("the screen did not end", engine.isAlive());
+        assertEquals(4, made.size());
+        assertEquals("the screen ended before the old size was tried", 4, endedAt.get());
+        assertEquals(1600, made.get(1).asked.getInteger(MediaFormat.KEY_WIDTH));
+        assertEquals(1600, made.get(2).asked.getInteger(MediaFormat.KEY_WIDTH));
+        assertEquals("the old size was not tried", 720, made.get(3).asked.getInteger(MediaFormat.KEY_WIDTH));
+        assertEquals(1600, made.get(3).asked.getInteger(MediaFormat.KEY_HEIGHT));
+        for (FakeCodec codec : made) assertTrue("an encoder ran on", codec.released);
+        assertArrayEquals(VideoEncoder.FAILED, s.nextVideo(10));
+        assertEquals("the display is not back on the picture reader",
+                Arrays.asList("none", "none", "resize 360x780@" + DPI, reader.getSurface()), mirror.calls);
+        assertEquals(360, s.screenWidth());
+        assertEquals(780, s.screenHeight());
+        assertFalse("still listening once video ended", listensForTurns(s));
+        assertFalse("control ended for good with a session that starts again", (Boolean) get(s, "inputGeometryInvalid"));
     }
 
     @Test public void aTurnTheDisplayRefusesKeepsTheVideoAndEndsOnlyControl() throws Exception {
@@ -943,6 +1102,23 @@ public class VideoEncoderTest {
         s.inject(click(360, 800));
         assertEquals("control stopped after a half turn", 1, sink.injections);
         assertFalse((Boolean) get(s, "inputGeometryInvalid"));
+    }
+
+    // The virtual display video draws into is a display too, as is any other: only the phone's own screen turns video.
+    @Test public void aChangeOfAnotherDisplayTurnsNothing() throws Exception {
+        HostSessionService s = hosting();
+        FakeMirror mirror = new FakeMirror();
+        List<FakeCodec> made = new java.util.concurrent.CopyOnWriteArrayList<>();
+        captured(s, mirror, made);
+        assertEquals("720x1600", s.startVideo("h264", 2_000_000));
+        settleTurn(s);
+        int other = org.robolectric.shadows.ShadowDisplayManager.addDisplay("w320dp-h470dp");
+        settleCapture(s);
+        org.robolectric.shadows.ShadowDisplayManager.changeDisplay(other, "w470dp-h320dp");
+        settleCapture(s);
+        assertFalse("another display's change was taken for the phone's", (Boolean) get(s, "turnAsked"));
+        settleTurn(s);
+        assertEquals(1, made.size());
     }
 
     // Video that stopped no longer turns. Pictures go on with the geometry they were set up for, control as before.
@@ -1124,8 +1300,11 @@ public class VideoEncoderTest {
         final LinkedBlockingQueue<Object[]> outputs = new LinkedBlockingQueue<>();
         final Map<Integer, ByteBuffer> lent = new ConcurrentHashMap<>();
         final List<Bundle> params = new java.util.concurrent.CopyOnWriteArrayList<>();
-        volatile MediaFormat configured;
+        volatile MediaFormat configured, asked;
         volatile Surface surface;
+        volatile VideoEncoder owner;
+        // Refuses to start while this says another codec is in use (a phone that runs one encoder at a time).
+        volatile java.util.function.BooleanSupplier busy = () -> false;
         volatile Thread releasedOn;
         private android.media.ImageReader surfaceOwner;
         volatile boolean started, released, calledAfterRelease, fail, refuseConfigure;
@@ -1157,7 +1336,8 @@ public class VideoEncoderTest {
         @Override public boolean supports(int w, int h) { return w <= largest && h <= largest; }
         @Override public void configure(MediaFormat format) {
             use();
-            if (refuseConfigure) throw new IllegalArgumentException("unsupported");
+            asked = format;
+            if (refuseConfigure || busy.getAsBoolean()) throw new IllegalArgumentException("unsupported");
             configured = format;
         }
         @Override public Surface createInputSurface() {
