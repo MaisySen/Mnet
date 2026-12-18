@@ -12,10 +12,11 @@ import (
 // carry its bytes as they are.
 //
 //	byte 0       version (2)
-//	byte 1       flags: 1 full picture, 2 tiles
+//	byte 1       flags: 1 full picture, 2 tiles, 4 video (8 added: a keyframe)
 //	bytes 2-5    sequence number
 //	bytes 6-13   when the host captured it, Unix nanoseconds on the host's clock
 //	full:        the picture's bytes to the end
+//	video:       the access unit's Annex-B bytes to the end
 //	tiles:       count (2 bytes), then for each: x, y, w, h (2 bytes each),
 //	             length (4 bytes) and that many bytes
 const (
@@ -23,6 +24,8 @@ const (
 	screenWireHeader  = 14
 	screenFlagFull    = 1
 	screenFlagTiles   = 2
+	screenFlagVideo   = 4
+	screenFlagKey     = 8
 	screenTileHeader  = 12
 )
 
@@ -32,7 +35,18 @@ var errScreenWire = errors.New("session: malformed screen frame")
 func encodeScreenFrame(fr ScreenFrame, captured time.Time) ([]byte, error) {
 	n := screenWireHeader
 	var flags byte
-	if fr.Full {
+	if len(fr.Video) > 0 {
+		if fr.Full || len(fr.Tiles) != 0 {
+			return nil, errScreenWire
+		}
+		flags = screenFlagVideo
+		if fr.Key {
+			flags |= screenFlagKey
+		}
+		n += len(fr.Video)
+	} else if fr.Key {
+		return nil, errScreenWire
+	} else if fr.Full {
 		flags = screenFlagFull
 		n += len(fr.Image)
 	} else {
@@ -55,6 +69,9 @@ func encodeScreenFrame(fr ScreenFrame, captured time.Time) ([]byte, error) {
 	b[0], b[1] = screenWireVersion, flags
 	binary.BigEndian.PutUint32(b[2:6], fr.Seq)
 	binary.BigEndian.PutUint64(b[6:14], uint64(captured.UnixNano()))
+	if flags&screenFlagVideo != 0 {
+		return append(b, fr.Video...), nil
+	}
 	if fr.Full {
 		return append(b, fr.Image...), nil
 	}
@@ -85,6 +102,12 @@ func decodeScreenFrame(b []byte) (ScreenFrame, time.Time, error) {
 	captured := time.Unix(0, int64(binary.BigEndian.Uint64(b[6:14])))
 	rest := b[screenWireHeader:]
 	switch b[1] {
+	case screenFlagVideo, screenFlagVideo | screenFlagKey:
+		if len(rest) == 0 {
+			return ScreenFrame{}, time.Time{}, errScreenWire
+		}
+		fr.Video, fr.Key = rest, b[1]&screenFlagKey != 0
+		return fr, captured, nil
 	case screenFlagFull:
 		if len(rest) == 0 {
 			return ScreenFrame{}, time.Time{}, errScreenWire
