@@ -52,6 +52,29 @@ func TestPacerKeepsABoundedBurstAfterAQuietScreen(t *testing.T) {
 	}
 }
 
+// After an update larger than what was saved, the allowance is back in the
+// black long before it could carry a like one again. banked tells the two
+// apart.
+func TestPacerBankedNeedsTheBytesSavedUp(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	var p pacer
+	if !p.banked(now, 1000, 2000) {
+		t.Fatal("a fresh allowance does not hold its burst")
+	}
+	p.sent(2500) // 500 bytes overdrawn
+	now = now.Add(600 * time.Millisecond)
+	if !p.ready(now, 1000) || p.banked(now, 1000, 1000) {
+		t.Fatal("100 bytes saved counted as 1000")
+	}
+	now = now.Add(time.Second)
+	if !p.banked(now, 1000, 1000) {
+		t.Fatal("1100 bytes saved did not count as 1000")
+	}
+	if !p.banked(now, 0, 1<<30) {
+		t.Fatal("a direct path was limited")
+	}
+}
+
 type countingCapturer struct{ asked atomic.Int64 }
 
 func (c *countingCapturer) Capture() ([]byte, bool, error) {

@@ -42,6 +42,13 @@ func (p *pacer) ready(now time.Time, rate int) bool {
 	return p.level > 0
 }
 
+// banked reports whether at least n bytes of allowance are saved up at rate
+// bytes a second: ready only says the allowance is not overdrawn. Zero or less
+// means no limit.
+func (p *pacer) banked(now time.Time, rate, n int) bool {
+	return p.ready(now, rate) && (rate <= 0 || p.level >= float64(n))
+}
+
 func (p *pacer) sent(n int) {
 	if p.rate > 0 {
 		p.level -= float64(n)
