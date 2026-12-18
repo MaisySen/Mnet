@@ -323,6 +323,13 @@ final class VideoEncoder {
         }
     }
 
+    /** Whether stop() has been called: nothing more comes from this encoder. */
+    boolean stopped() {
+        synchronized (lock) {
+            return released;
+        }
+    }
+
     /** Ends the output thread, then releases the codec and its surface. Safe from any thread, at any time, more than once. */
     void stop() {
         Thread drainer;

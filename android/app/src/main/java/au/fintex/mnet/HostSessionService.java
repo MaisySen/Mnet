@@ -382,6 +382,8 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     // The screen a turn of this encoder could not be followed to, on the capture thread only (turnVideo).
     private VideoEncoder refusedFor;
     private int[] refusedScreen;
+    // Notified whenever the video becomes another encoder or none (awaitNextEncoder). Taken before hostLifecycle, never inside it.
+    private final Object videoSwitch = new Object();
     // How long the screen is given to settle after it changes before video turns with it: a turn is one rebuild.
     static volatile long turnSettleMs = 200;
     private volatile boolean inputGeometryInvalid;
@@ -874,10 +876,15 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     }
 
     private byte[] darkPicture() {
+        int w, h;
+        // Both sides of the same size: video changes them together.
+        synchronized (hostLifecycle) { w = frameW; h = frameH; }
+        return darkPicture(w, h);
+    }
+
+    // The notice at this size, made once for each size.
+    private byte[] darkPicture(int w, int h) {
         synchronized (darkLock) {
-            int w, h;
-            // Both sides of the same size: video changes them together.
-            synchronized (hostLifecycle) { w = frameW; h = frameH; }
             if (w <= 0 || h <= 0) return null;
             if (darkPicture != null && darkW == w && darkH == h) return darkPicture;
             android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
@@ -1168,11 +1175,18 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     // On the capture thread, where every display switch happens. While video
     // goes it turns with the screen: an encoder at the turned size is started
     // and the display switched to it, then in one step under hostLifecycle it
-    // takes the old one's place with the geometry input maps through, and
-    // the old one stops. nextVideo always finds an encoder (none would end
-    // the viewer's screen), and a fresh encoder's first unit is a keyframe.
-    // Two encoders run for that moment. When the turn cannot be followed,
-    // video goes on as it was and only control ends, as it does for pictures.
+    // takes the old one's place with the geometry input maps through, and the
+    // old one stops. A fresh encoder's first unit is a keyframe, and nextVideo
+    // always finds an encoder: none would end the viewer's screen.
+    //
+    // A phone that runs one encoder at a time refuses the second. Then the old
+    // one stops first and stays the video, stopped, so that nextVideo waits on
+    // it (awaitNextEncoder) and gets null, never FAILED, until the next one
+    // takes over. If none starts at the turned size, one at the old size takes
+    // over and only control ends, as it does for pictures. If none starts at
+    // all, video ends, and the viewer's screen with it: coming back, it starts
+    // again with the encoder free. While the old encoder still runs, a turn
+    // that cannot be followed keeps it, and only control ends.
     // A half turn, or a size the video already has, needs no new encoder.
     private void turnVideo() {
         VideoEncoder old;
@@ -1210,25 +1224,35 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             }
             return;
         }
-        VideoEncoder fresh = null;
+        VideoEncoder taking = null;
         boolean live = false;
         try {
-            if (size != null) {
+            // Make before break: the old encoder runs until the fresh one has taken over.
+            taking = startEncoder(size, bitrate);
+            boolean oldStopped = false;
+            if (taking == null && size != null && stillTurning(turn, shown, old)) {
+                // Refused, as by a phone that runs one encoder at a time: the old
+                // one goes first, the display no longer drawing into it.
                 try {
-                    fresh = encoders.get();
-                } catch (RuntimeException none) {
+                    shown.setSurface(null);
+                } catch (RuntimeException released) {
                 }
+                old.stop();
+                oldStopped = true;
+                taking = startEncoder(size, bitrate);
             }
-            android.view.Surface input = fresh != null && fresh.start(size[0], size[1], bitrate) ? fresh.surface() : null;
-            // Whether the display no longer draws into the old encoder, and whether it draws into the fresh one.
-            boolean left = false, switched = false;
-            if (input != null) {
-                if (!stillTurning(turn, shown, old)) return;
+            if (taking == null) {
+                if (oldStopped) restoreOrEndVideo(turn, shown, old, oldW, oldH, bitrate, dpi, screen);
+                else turnRefused(turn, old, screen);
+                return;
+            }
+            darkIfOff(taking, size[0], size[1]);
+            boolean switched = false;
+            if (stillTurning(turn, shown, old)) {
                 try {
-                    left = true;
                     shown.setSurface(null);
                     shown.resize(size[0], size[1], dpi);
-                    shown.setSurface(input);
+                    shown.setSurface(taking.surface());
                     switched = true;
                 } catch (RuntimeException refused) {
                 }
@@ -1237,7 +1261,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             synchronized (hostLifecycle) {
                 current = turn == videoTurn && video == old && running && mirror == shown;
                 if (current && switched) {
-                    video = fresh;
+                    video = taking;
                     frameW = size[0];
                     frameH = size[1];
                     captureDisplayW = screen[0];
@@ -1247,50 +1271,190 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                 }
             }
             if (live) {
-                // The screen may be off: the notice at the turned size, before black video from the fresh encoder can go.
+                videoSwitched();
+                // The screen may have gone off since: the notice, at the turned size.
                 publish(null);
-                old.stop();
                 int asked;
                 synchronized (hostLifecycle) {
                     asked = videoBitrate;
                 }
-                if (asked != bitrate) fresh.setBitrate(asked);
+                if (asked != bitrate) taking.setBitrate(asked);
                 return;
             }
             if (!current) {
                 // Video stopped or started again meanwhile. What that posted
-                // here, behind this, sets the display; only the fresh encoder's
-                // surface, about to be released, must not be drawn into.
-                if (left) {
-                    try {
-                        shown.setSurface(null);
-                    } catch (RuntimeException released) {
-                    }
+                // here, behind this, sets the display; only the surface about to
+                // be released must not be drawn into.
+                try {
+                    shown.setSurface(null);
+                } catch (RuntimeException released) {
                 }
                 return;
             }
-            // Video goes on as it was: the display back on the encoder it had, at its size.
-            refusedFor = old;
-            refusedScreen = screen;
-            if (left) {
-                try {
-                    shown.setSurface(null);
-                    shown.resize(oldW, oldH, dpi);
-                    shown.setSurface(old.surface());
-                } catch (RuntimeException released) {
+            // The display refused the turned size.
+            if (oldStopped) {
+                // The one encoder this phone may run goes before another is asked for.
+                taking.stop();
+                restoreOrEndVideo(turn, shown, old, oldW, oldH, bitrate, dpi, screen);
+                return;
+            }
+            // The old encoder runs on: the display back on it, at its size.
+            try {
+                shown.setSurface(null);
+                shown.resize(oldW, oldH, dpi);
+                shown.setSurface(old.surface());
+            } catch (RuntimeException released) {
+            }
+            turnRefused(turn, old, screen);
+        } finally {
+            if (!live && taking != null) taking.stop();
+            // Once the fresh encoder has taken over, the old one is this turn's to stop, whatever happened after.
+            if (live) old.stop();
+        }
+    }
+
+    // The old encoder stopped first and none took over at the turned size: one
+    // at the old size and geometry takes over, with control ended. If none
+    // starts, video ends: nextVideo gives FAILED from here on, the display is
+    // back on the picture reader, and pictures are what they were before video.
+    private void restoreOrEndVideo(int turn, Mirror shown, VideoEncoder old, int oldW, int oldH, int bitrate, int dpi, int[] screen) {
+        VideoEncoder back = startEncoder(new int[]{oldW, oldH}, bitrate);
+        boolean live = false;
+        try {
+            if (back != null) {
+                darkIfOff(back, oldW, oldH);
+                boolean switched = false;
+                if (stillTurning(turn, shown, old)) {
+                    try {
+                        shown.setSurface(null);
+                        shown.resize(oldW, oldH, dpi);
+                        shown.setSurface(back.surface());
+                        switched = true;
+                    } catch (RuntimeException refused) {
+                    }
+                }
+                synchronized (hostLifecycle) {
+                    if (switched && turn == videoTurn && video == old && running && mirror == shown) {
+                        video = back;
+                        live = true;
+                    }
+                }
+                if (live) {
+                    videoSwitched();
+                    int asked;
+                    synchronized (hostLifecycle) {
+                        asked = videoBitrate;
+                    }
+                    if (asked != bitrate) back.setBitrate(asked);
+                    turnRefused(turn, back, screen);
+                    return;
                 }
             }
-            boolean ended;
+            ImageReader pictures = null;
+            int w = 0, h = 0;
             synchronized (hostLifecycle) {
-                ended = turn == videoTurn && video == old && running && !inputGeometryInvalid;
-                if (ended) inputGeometryInvalid = true;
+                if (turn == videoTurn && video == old && running && mirror == shown && reader != null) {
+                    video = null;
+                    videoTurn++;
+                    frameW = jpegW;
+                    frameH = jpegH;
+                    captureDisplayW = jpegDisplayW;
+                    captureDisplayH = jpegDisplayH;
+                    captureRotation = jpegRotation;
+                    latestJpeg = null;
+                    servedSeq = latestSeq;
+                    pictures = reader;
+                    w = jpegW;
+                    h = jpegH;
+                }
             }
-            if (ended) {
-                controlUnavailable();
-                log("display changed; stop and start sharing again to use remote control");
+            if (pictures == null) {
+                // Video stopped or started again meanwhile: what that posted here sets the display.
+                try {
+                    shown.setSurface(null);
+                } catch (RuntimeException released) {
+                }
+                return;
             }
+            videoSwitched();
+            stopListeningForTurns();
+            try {
+                shown.setSurface(null);
+                shown.resize(w, h, dpi);
+                shown.setSurface(pictures.getSurface());
+            } catch (RuntimeException released) {
+            }
+            log("the screen turned and video could not follow it; the viewer's screen starts again");
+            publish(null);
         } finally {
-            if (!live && fresh != null) fresh.stop();
+            if (!live && back != null) back.stop();
+        }
+    }
+
+    // An encoder started at this size, with its surface, or null.
+    private VideoEncoder startEncoder(int[] size, int bitrate) {
+        if (size == null) return null;
+        VideoEncoder encoder;
+        try {
+            encoder = encoders.get();
+        } catch (RuntimeException none) {
+            return null;
+        }
+        if (encoder == null) return null;
+        if (encoder.start(size[0], size[1], bitrate) && encoder.surface() != null) return encoder;
+        encoder.stop();
+        return null;
+    }
+
+    // With the screen off, an encoder about to take over shows the notice at
+    // its own size from its first unit: no black video goes first.
+    private void darkIfOff(VideoEncoder encoder, int w, int h) {
+        if (interactive()) return;
+        byte[] notice = darkPicture(w, h);
+        if (notice != null) encoder.queueStill(notice);
+    }
+
+    // A turn this video cannot follow: control ends, once, as it does for
+    // pictures, and this screen is not tried again for this encoder.
+    private void turnRefused(int turn, VideoEncoder showing, int[] screen) {
+        refusedFor = showing;
+        refusedScreen = screen;
+        boolean ended;
+        synchronized (hostLifecycle) {
+            ended = turn == videoTurn && video == showing && running && !inputGeometryInvalid;
+            if (ended) inputGeometryInvalid = true;
+        }
+        if (ended) {
+            controlUnavailable();
+            log("display changed; stop and start sharing again to use remote control");
+        }
+    }
+
+    // Wakes a nextVideo waiting on a stopped encoder (awaitNextEncoder): the video is another now, or none.
+    private void videoSwitched() {
+        synchronized (videoSwitch) {
+            videoSwitch.notifyAll();
+        }
+    }
+
+    // While the screen turns on a phone that runs one encoder at a time, the
+    // video is the stopped old encoder until the next takes over: the engine
+    // waits for that, up to the time it asked to wait, instead of asking again at once.
+    private void awaitNextEncoder(VideoEncoder stopped, long until) {
+        synchronized (videoSwitch) {
+            while (true) {
+                synchronized (hostLifecycle) {
+                    if (!running || video != stopped) return;
+                }
+                long left = (until - System.nanoTime()) / 1_000_000;
+                if (left <= 0) return;
+                try {
+                    videoSwitch.wait(left);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
         }
     }
 
@@ -1373,6 +1537,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             shown = running ? mirror : null;
             capture = captureHandler;
         }
+        videoSwitched();
         stopListeningForTurns();
         awaitSwitch(toPictures(turn, shown, capture));
         ending.stop();
@@ -1397,7 +1562,11 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             if (showing == null) return VideoEncoder.FAILED;
             // A screen that came on unheard (a broadcast missed) is noticed here.
             if (showing.dark() && interactive()) showing.screenOn();
-            return showing.next(wait);
+            long until = System.nanoTime() + wait * 1_000_000L;
+            byte[] unit = showing.next(wait);
+            // Stopped first while the screen turns (turnVideo): the next encoder is waited for.
+            if (unit == null && showing.stopped()) awaitNextEncoder(showing, until);
+            return unit;
         } catch (RuntimeException unavailable) {
             return null;
         }
@@ -1781,6 +1950,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             Node engine = stoppingNode;
             engine(() -> { try { engine.stopSessionHost(); } catch (Exception ignored) { } });
         }
+        videoSwitched();
         stopListeningForTurns();
         if (screenHeard) { screenHeard = false; try { unregisterReceiver(screenChanged); } catch (IllegalArgumentException gone) { } }
         if (display != null) { display.release(); display = null; }
