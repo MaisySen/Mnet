@@ -185,6 +185,9 @@ type hostApp struct {
 	served bool
 	fails  bool          // the screen can no longer be captured
 	hold   chan struct{} // a question waits for it
+
+	video                   string // what StartVideo answers: "" for no encoder
+	videoStarts, videoStops int
 }
 
 func (a *hostApp) with(f func()) { a.mu.Lock(); defer a.mu.Unlock(); f() }
@@ -205,14 +208,21 @@ func (a *hostApp) Capture() ([]byte, error) {
 	a.served = true
 	return a.still, nil
 }
-func (a *hostApp) ScreenWidth() int              { return 16 }
-func (a *hostApp) ScreenHeight() int             { return 16 }
-func (a *hostApp) SetQuality(int)                {}
-func (a *hostApp) StartVideo(string, int) string { return "" }
-func (a *hostApp) NextVideo(int) []byte          { return nil }
-func (a *hostApp) SetVideoBitrate(int)           {}
-func (a *hostApp) RequestKeyFrame()              {}
-func (a *hostApp) StopVideo()                    {}
+func (a *hostApp) ScreenWidth() int  { return 16 }
+func (a *hostApp) ScreenHeight() int { return 16 }
+func (a *hostApp) SetQuality(int)    {}
+func (a *hostApp) StartVideo(string, int) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.video != "" {
+		a.videoStarts++
+	}
+	return a.video
+}
+func (a *hostApp) NextVideo(int) []byte { return nil } // an encoder that makes nothing
+func (a *hostApp) SetVideoBitrate(int)  {}
+func (a *hostApp) RequestKeyFrame()     {}
+func (a *hostApp) StopVideo()           { a.with(func() { a.videoStops++ }) }
 func (a *hostApp) Inject(event string) {
 	a.with(func() { a.taps++; a.inputs = append(a.inputs, event) })
 }
@@ -258,6 +268,7 @@ type viewerApp struct {
 	mu     sync.Mutex
 	frames int
 	state  string
+	codecs string // what it decodes, set before it dials
 	closed chan struct{}
 	once   sync.Once
 }
@@ -266,7 +277,7 @@ func newViewerApp() *viewerApp            { return &viewerApp{closed: make(chan 
 func (v *viewerApp) pictures() int        { v.mu.Lock(); defer v.mu.Unlock(); return v.frames }
 func (v *viewerApp) OnFrame([]byte)       { v.mu.Lock(); v.frames++; v.mu.Unlock() }
 func (v *viewerApp) OnChat(string)        {}
-func (v *viewerApp) VideoCodecs() string  { return "" }
+func (v *viewerApp) VideoCodecs() string  { return v.codecs }
 func (v *viewerApp) OnVideo([]byte, bool) {}
 func (v *viewerApp) OnClosed()            { v.once.Do(func() { close(v.closed) }) }
 func (v *viewerApp) OnControl(s string) {
@@ -293,7 +304,8 @@ type workspaceRig struct {
 	app          *hostApp
 	sharing      *Sharing
 	arrivals     chan net.Conn
-	direct       bool // the devices may reach each other without the relay
+	direct       bool   // the devices may reach each other without the relay
+	codecs       string // what the viewer's app decodes
 }
 
 const rigHost, rigViewer = "enr_host", "enr_viewer"

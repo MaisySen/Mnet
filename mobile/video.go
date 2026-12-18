@@ -46,6 +46,11 @@ func isKeyAppUnit(b []byte) bool {
 	return len(b) >= 2 && b[0] == appUnitVideo && b[1]&appUnitKey != 0
 }
 
+// isStillAppUnit reports a still JPEG.
+func isStillAppUnit(b []byte) bool {
+	return len(b) >= 3 && b[0] == appUnitStill
+}
+
 var _ session.VideoSource = (*appCapturer)(nil)
 
 // Same limits as the engine's screen dimension policy (image_limits.go),
@@ -82,9 +87,16 @@ func parseVideoSize(s string) (int, int, error) {
 }
 
 // StartVideo, NextVideo, SetBitrate, RequestKeyFrame and StopVideo make the
-// app's encoder a session.VideoSource.
+// app's encoder a session.VideoSource. An encoder the app started at a size
+// that cannot be used is released at once: the engine calls nothing else of
+// a start that failed.
 func (a *appCapturer) StartVideo(codec string, bitrate int) (int, int, error) {
-	return parseVideoSize(a.cb.StartVideo(codec, bitrate))
+	size := a.cb.StartVideo(codec, bitrate)
+	w, h, err := parseVideoSize(size)
+	if err != nil && size != "" {
+		a.cb.StopVideo()
+	}
+	return w, h, err
 }
 
 func (a *appCapturer) NextVideo(wait time.Duration) (session.VideoUnit, error) {

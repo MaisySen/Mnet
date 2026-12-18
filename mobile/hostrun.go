@@ -387,7 +387,7 @@ func (r *sessionHostRun) connect(c *hostConn, m *session.Mux, name string, cb Ho
 			session.CutOff(c.conn)
 		}
 	}
-	guarded := &authorizedHostCallbacks{HostCallbacks: cb, access: guard, mayControl: mayControl, conn: c}
+	guarded := &authorizedHostCallbacks{HostCallbacks: cb, access: guard, mayControl: mayControl, conn: c, video: &r.video}
 	var control *session.HostControl
 	if r.controlCB != nil {
 		tell := func(status session.ControlStatus) {
@@ -450,6 +450,8 @@ func (r *sessionHostRun) connect(c *hostConn, m *session.Mux, name string, cb Ho
 	h := session.ServeHostWithOptions(m, &appCapturer{cb: guarded}, &appInjector{cb: guarded}, hostFPS, session.HostOptions{
 		Control: control, NegotiateControl: c.control,
 		ScreenBytesPerSecond: r.owner.screenRate(c.source),
+		// A session whose video could not be shown goes on as pictures.
+		NoVideo: s.noVideo.Load(),
 		// One line every few seconds while pictures go: what the link and the
 		// relay allow, for comparing devices and paths. No picture content.
 		OnScreenStats: func(st session.ScreenStats) { log.Print(st.String()) },
@@ -709,104 +711,12 @@ type authorizedHostCallbacks struct {
 	shut bool                          // the connection ended
 	sent bool                          // this connection has had a picture
 
-	vmu      sync.Mutex // video pause state, below
-	vpaused  bool       // NextVideo saw the viewer paused
-	vwaitKey bool       // dropping delta units until a keyframe
-	vlastAsk time.Time  // when a keyframe was last asked for
-}
-
-// videoAsk is how often a keyframe is asked for again while none has come.
-const videoAsk = time.Second
-
-func (c *authorizedHostCallbacks) StartVideo(codec string, bitrate int) string {
-	if !c.access.allowed() {
-		return ""
-	}
-	return c.HostCallbacks.StartVideo(codec, bitrate)
-}
-
-func (c *authorizedHostCallbacks) SetVideoBitrate(bitrate int) {
-	if c.access.allowed() {
-		c.HostCallbacks.SetVideoBitrate(bitrate)
-	}
-}
-
-func (c *authorizedHostCallbacks) RequestKeyFrame() {
-	if c.access.allowed() {
-		c.HostCallbacks.RequestKeyFrame()
-	}
-}
-
-// StopVideo always reaches the app: the encoder must be released even after
-// authorization ended.
-func (c *authorizedHostCallbacks) StopVideo() { c.HostCallbacks.StopVideo() }
-
-// badAppUnit makes parseAppUnit fail, which ends the screen.
-var badAppUnit = []byte{0}
-
-// NextVideo mirrors Capture. After a pause it asks the app for a keyframe and
-// drops delta units until one arrives, since the viewer never saw the
-// references they depend on.
-func (c *authorizedHostCallbacks) NextVideo(waitMs int) []byte {
-	if !c.access.allowed() {
-		return badAppUnit
-	}
-	if c.conn != nil && c.conn.paused.Load() {
-		c.vmu.Lock()
-		c.vpaused = true
-		c.vmu.Unlock()
-		return nil
-	}
-	c.vmu.Lock()
-	if c.vpaused {
-		c.vpaused, c.vwaitKey = false, true
-		c.vlastAsk = time.Now()
-		c.vmu.Unlock()
-		c.HostCallbacks.RequestKeyFrame()
-	} else {
-		c.vmu.Unlock()
-	}
-	unit := c.HostCallbacks.NextVideo(waitMs)
-	// Do not publish a unit whose platform call outlived authorization.
-	if !c.access.allowed() {
-		return badAppUnit
-	}
-	if c.conn != nil {
-		s := c.conn.session
-		sessMu.Lock()
-		over := s.over || s.live != c.conn
-		sessMu.Unlock()
-		if over {
-			return badAppUnit
-		}
-		if c.conn.paused.Load() {
-			c.vmu.Lock()
-			c.vpaused = true
-			c.vmu.Unlock()
-			return nil
-		}
-	}
-	c.vmu.Lock()
-	if !c.vwaitKey {
-		c.vmu.Unlock()
-		return unit
-	}
-	if isDeltaAppUnit(unit) || len(unit) == 0 {
-		ask := time.Since(c.vlastAsk) >= videoAsk
-		if ask {
-			c.vlastAsk = time.Now()
-		}
-		c.vmu.Unlock()
-		if ask {
-			c.HostCallbacks.RequestKeyFrame()
-		}
-		return nil
-	}
-	if isKeyAppUnit(unit) {
-		c.vwaitKey = false
-	}
-	c.vmu.Unlock()
-	return unit
+	video    *videoOwner // the run's encoder; nil in tests of access alone
+	vmu      sync.Mutex  // video state, below
+	vpaused  bool        // NextVideo saw the viewer paused
+	vwaitKey bool        // dropping delta units until a keyframe
+	vlastAsk time.Time   // when a keyframe was last asked for
+	vkeyDue  time.Time   // the encoder's first keyframe is due by then; zero once one, or a still, came
 }
 
 func (c *authorizedHostCallbacks) Capture() ([]byte, error) {
