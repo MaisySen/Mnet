@@ -55,12 +55,35 @@ type HostCallbacks interface {
 	// follow. It goes down while the link or the relay's allowance holds
 	// pictures back, so that more of them get through.
 	SetQuality(q int)
+	// StartVideo starts the hardware H.264 encoder for the named codec at
+	// bitrate bits a second and returns the video's size as "WxH", or ""
+	// when it cannot, in which case the screen goes as JPEG pictures.
+	StartVideo(codec string, bitrate int) string
+	// NextVideo returns the next unit, or nil when none came in time. It
+	// must return within about waitMs milliseconds: the engine waits for it
+	// before StopVideo. A unit is [kind][flags][data...]: kind 1 is an
+	// Annex-B H.264 access unit, kind 2 is a still JPEG; flags bit 0 marks
+	// a keyframe. Anything else ends the screen.
+	NextVideo(waitMs int) []byte
+	// SetVideoBitrate changes the encoder's bitrate, in bits a second.
+	SetVideoBitrate(bitrate int)
+	// RequestKeyFrame asks for a keyframe as soon as the encoder can make one.
+	RequestKeyFrame()
+	// StopVideo releases the encoder. Nothing is called after it.
+	StopVideo()
 }
 
 // ViewerCallbacks is implemented by the app viewing a session.
 type ViewerCallbacks interface {
 	// OnFrame delivers one screen update's JPEG bytes.
 	OnFrame(jpeg []byte)
+	// VideoCodecs lists the video codecs this device can decode, comma
+	// separated and lowercase ("h264"), or "" for none. Read once per
+	// connection.
+	VideoCodecs() string
+	// OnVideo delivers one H.264 access unit of a video screen, in order;
+	// key marks a unit decoding can start at.
+	OnVideo(data []byte, key bool)
 	// OnChat delivers one incoming chat message, JSON-encoded.
 	OnChat(msgJSON string)
 	// OnClosed fires when the session ends.
@@ -488,6 +511,7 @@ func (n *Node) connectVerifiedSession(conn net.Conn, name string, cb ViewerCallb
 		return nil, err
 	}
 	hello.ControlV1, hello.ResumeV1 = control != nil, true
+	hello.Codecs = viewerCodecs(cb.VideoCodecs())
 	m, ticket, err := session.DialHello(conn, name, verify, hello)
 	if err != nil {
 		return nil, err
@@ -512,6 +536,11 @@ func (n *Node) connectVerifiedSession(conn net.Conn, name string, cb ViewerCallb
 		OnFrame: func(fr session.ScreenFrame) {
 			if !viewer.closing.Load() {
 				cb.OnFrame(fr.Image)
+			}
+		},
+		OnVideo: func(fr session.ScreenFrame) {
+			if !viewer.closing.Load() {
+				cb.OnVideo(fr.Video, fr.Key)
 			}
 		},
 		OnChat: func(cm session.ChatMessage) { b, _ := json.Marshal(cm); cb.OnChat(string(b)) },
@@ -670,6 +699,11 @@ type authorizedViewerCallbacks struct {
 func (c *authorizedViewerCallbacks) OnFrame(frame []byte) {
 	if c.access.allowed() {
 		c.ViewerCallbacks.OnFrame(frame)
+	}
+}
+func (c *authorizedViewerCallbacks) OnVideo(data []byte, key bool) {
+	if c.access.allowed() {
+		c.ViewerCallbacks.OnVideo(data, key)
 	}
 }
 func (c *authorizedViewerCallbacks) OnChat(message string) {

@@ -205,9 +205,14 @@ func (a *hostApp) Capture() ([]byte, error) {
 	a.served = true
 	return a.still, nil
 }
-func (a *hostApp) ScreenWidth() int  { return 16 }
-func (a *hostApp) ScreenHeight() int { return 16 }
-func (a *hostApp) SetQuality(int)    {}
+func (a *hostApp) ScreenWidth() int              { return 16 }
+func (a *hostApp) ScreenHeight() int             { return 16 }
+func (a *hostApp) SetQuality(int)                {}
+func (a *hostApp) StartVideo(string, int) string { return "" }
+func (a *hostApp) NextVideo(int) []byte          { return nil }
+func (a *hostApp) SetVideoBitrate(int)           {}
+func (a *hostApp) RequestKeyFrame()              {}
+func (a *hostApp) StopVideo()                    {}
 func (a *hostApp) Inject(event string) {
 	a.with(func() { a.taps++; a.inputs = append(a.inputs, event) })
 }
@@ -257,11 +262,13 @@ type viewerApp struct {
 	once   sync.Once
 }
 
-func newViewerApp() *viewerApp      { return &viewerApp{closed: make(chan struct{})} }
-func (v *viewerApp) pictures() int  { v.mu.Lock(); defer v.mu.Unlock(); return v.frames }
-func (v *viewerApp) OnFrame([]byte) { v.mu.Lock(); v.frames++; v.mu.Unlock() }
-func (v *viewerApp) OnChat(string)  {}
-func (v *viewerApp) OnClosed()      { v.once.Do(func() { close(v.closed) }) }
+func newViewerApp() *viewerApp            { return &viewerApp{closed: make(chan struct{})} }
+func (v *viewerApp) pictures() int        { v.mu.Lock(); defer v.mu.Unlock(); return v.frames }
+func (v *viewerApp) OnFrame([]byte)       { v.mu.Lock(); v.frames++; v.mu.Unlock() }
+func (v *viewerApp) OnChat(string)        {}
+func (v *viewerApp) VideoCodecs() string  { return "" }
+func (v *viewerApp) OnVideo([]byte, bool) {}
+func (v *viewerApp) OnClosed()            { v.once.Do(func() { close(v.closed) }) }
 func (v *viewerApp) OnControl(s string) {
 	var st session.ControlStatus
 	json.Unmarshal([]byte(s), &st)
