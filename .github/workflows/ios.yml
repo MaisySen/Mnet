@@ -99,7 +99,7 @@ jobs:
           # Each is ranked by the version it reports, not by its folder name.
           newest=$(for app in /Applications/Xcode_[0-9]*.app; do
             real=$(cd "$app" && pwd -P)
-            case "$real" in *[Bb]eta*|*[Rr]elease_[Cc]andidate*|*_RC*) continue ;; esac
+            if printf '%s' "$real" | grep -qiE 'beta|release_candidate|_rc'; then continue; fi
             echo "$(defaults read "$real/Contents/Info" CFBundleShortVersionString) $real"
           done | sort -V | tail -1 | cut -d' ' -f2-)
           [ -n "$newest" ] || { echo 'no fully released Xcode on this Mac' >&2; exit 1; }
