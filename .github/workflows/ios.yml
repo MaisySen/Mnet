@@ -287,7 +287,20 @@ jobs:
           # The app writes the page's name to its caches folder once the page is
           # on the screen; the picture is taken then, and a blank one fails.
           ready=""
+          # The simulator service sometimes drops its connection on these Macs
+          # ("CoreSimulatorService: Connection interrupted"). A picture is then
+          # taken once more, after the simulator is up again.
           picture() {
+            if ! (picture_once "$1" "$2"); then
+              echo "::warning::$1 ($2) failed once; trying again"
+              if ! xcrun simctl bootstatus "$device" -b; then
+                xcrun simctl boot "$device"
+                xcrun simctl bootstatus "$device" -b
+              fi
+              picture_once "$1" "$2"
+            fi
+          }
+          picture_once() {
             date +%T
             [ -z "$ready" ] || rm -f "$ready"
             xcrun simctl launch --terminate-running-process "$device" au.fintex.mnet -mnet-preview "$1"
