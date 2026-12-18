@@ -48,6 +48,7 @@ public class VideoDecoderTest {
         ViewerActivity.videos = ViewerActivity.HARDWARE;
         MnetVpnService.node = null;
         ShadowMediaCodecList.reset();
+        ViewerActivity.forgetKept();
     }
 
     // ---- Annex-B ------------------------------------------------------------
@@ -337,6 +338,7 @@ public class VideoDecoderTest {
     // SurfaceHolder.Callback.surfaceDestroyed: nothing may draw into the surface after it returns.
     @Test public void detachingStopsTheCodecBeforeItReturns() throws Exception {
         FakeCodecs codecs = new FakeCodecs();
+        codecs.stopMs = 60;
         VideoDecoder decoder = new VideoDecoder(codecs, (w, h) -> { });
         try {
             decoder.attach(surface());
@@ -497,6 +499,7 @@ public class VideoDecoderTest {
     // Each session starts from a fresh decoder; ending one, in any way, releases it.
     @Test public void eachSessionGetsAFreshDecoderAndEndingItReleasesIt() throws Exception {
         FakeVideos videos = new FakeVideos();
+        videos.codecs.stopMs = 60;
         ViewerActivity.videos = videos;
         Session s = open();
         try {
@@ -511,7 +514,7 @@ public class VideoDecoderTest {
             // The connection goes and this host cannot be come back to: the page dials again.
             first.onClosed();
             Pages.idle();
-            await(() -> codec.released, "the lost session's decoder is released");
+            assertTrue("the codec stops before its surface is hidden", codec.released);
             assertEquals("its picture goes", View.GONE, video.getVisibility());
             assertEquals(View.VISIBLE, screen.getVisibility());
             assertEquals(0, frameWidth(s.activity));
@@ -532,7 +535,7 @@ public class VideoDecoderTest {
             await(() -> next.fed.size() == 1, "the new session decodes");
             // End: released, and a late unit makes nothing.
             ((android.widget.Button) Pages.field(s.activity, "endViewing")).performClick();
-            await(() -> next.released, "End releases the decoder");
+            assertTrue("End stops the codec before its surface is hidden", next.released);
             second.onVideo(key(sps(720, 1600)), true);
             Pages.idle();
             assertEquals(2, videos.made.size());
@@ -545,10 +548,12 @@ public class VideoDecoderTest {
     // A connection that goes with a ticket keeps the last picture while the page comes back; the session that comes back decodes afresh.
     @Test public void comingBackKeepsTheLastPictureAndStartsAFreshDecoder() throws Exception {
         FakeVideos videos = new FakeVideos();
+        videos.codecs.stopMs = 60;
         ViewerActivity.videos = videos;
-        mobile.SessionViewer resumed = new mobile.SessionViewer();
+        mobile.SessionViewer resumed = new mobile.SessionViewer() {{ ticket = "fixture-ticket-2"; }};
         AtomicReference<mobile.ViewerCallbacks> back = new AtomicReference<>();
         Session s = open(new mobile.SessionViewer() {{ ticket = "fixture-ticket"; }}, (peer, ticket, cb) -> { back.set(cb); return resumed; });
+        boolean closed = false;
         try {
             SurfaceView video = (SurfaceView) Pages.field(s.activity, "video");
             mobile.ViewerCallbacks first = s.callbacks.get();
@@ -574,13 +579,18 @@ public class VideoDecoderTest {
             FakeCodec next = videos.codecs.await(2);
             await(() -> next.fed.size() == 1, "decoding again");
             assertEquals(2, videos.made.size());
+            // Android makes the page again (a dark mode switch): the window goes, so the codec stops first.
+            s.controller.pause().stop().destroy();
+            closed = true;
+            assertTrue(next.released);
         } finally {
-            s.close();
+            if (!closed) s.close();
         }
     }
 
     @Test public void theSurfaceGoingStopsTheCodecAndDestroyReleasesIt() throws Exception {
         FakeVideos videos = new FakeVideos();
+        videos.codecs.stopMs = 60;
         ViewerActivity.videos = videos;
         Session s = open();
         boolean closed = false;
@@ -599,9 +609,10 @@ public class VideoDecoderTest {
             FakeCodec again = videos.codecs.await(2);
             await(() -> again.fed.size() == 1, "the same session decodes on the new surface");
             assertEquals("the same decoder", 1, videos.made.size());
+            s.activity.finish();
             s.controller.pause().stop().destroy();
             closed = true;
-            await(() -> again.released, "onDestroy releases the decoder");
+            assertTrue("onDestroy stops the codec before the window goes", again.released);
         } finally {
             if (!closed) s.close();
         }
@@ -817,9 +828,12 @@ public class VideoDecoderTest {
     static final class FakeCodecs implements VideoDecoder.Codecs {
         final List<FakeCodec> made = new CopyOnWriteArrayList<>();
         volatile boolean refuse;
+        // How long stopping takes: long enough that a caller who does not wait for it sees it unfinished.
+        volatile long stopMs;
         @Override public VideoDecoder.Codec create() {
             FakeCodec c = new FakeCodec();
             c.refuse = refuse;
+            c.stopMs = stopMs;
             made.add(c);
             return c;
         }
@@ -839,6 +853,7 @@ public class VideoDecoderTest {
         volatile MediaFormat format, output;
         volatile Surface surface;
         volatile boolean refuse, started, stopped, released, calledAfterRelease, failQueue;
+        volatile long stopMs;
         // An input buffer used that this codec did not offer (another codec's, or one already queued).
         volatile boolean misused;
         private final java.util.Set<Integer> offered = ConcurrentHashMap.newKeySet();
@@ -898,7 +913,13 @@ public class VideoDecoderTest {
             (render ? rendered : dropped).add(index);
         }
         @Override public MediaFormat getOutputFormat() { use(); return output; }
-        @Override public void stop() { use(); stopped = true; }
+        @Override public void stop() {
+            use();
+            if (stopMs > 0) {
+                try { Thread.sleep(stopMs); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
+            stopped = true;
+        }
         @Override public void release() { released = true; }
     }
 }
