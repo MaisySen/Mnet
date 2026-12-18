@@ -335,6 +335,70 @@ public class VideoDecoderTest {
         }
     }
 
+    // An SPS is the sender's word for the size: one claiming more than any screen opens no decoder,
+    // and input buffers are held to what the engine carries whatever it claims.
+    @Test public void anSpsClaimingAHugePictureOpensNoDecoder() throws Exception {
+        assertArrayEquals(new int[]{16384, 16384}, VideoDecoder.spsSize(sps(16384, 16384)));
+        assertEquals(VideoDecoder.MOST_INPUT, VideoDecoder.inputSize(16384, 16384, 0));
+        assertEquals(VideoDecoder.MOST_INPUT, VideoDecoder.inputSize(4096, 4096, 0));
+        assertEquals(VideoDecoder.MOST_INPUT, VideoDecoder.inputSize(720, 1600, 64 << 20));
+        assertEquals(720 * 1600 * 3 / 2, VideoDecoder.inputSize(720, 1600, 0));
+        assertEquals(1 << 16, VideoDecoder.inputSize(16, 16, 0));
+        assertTrue("room for the largest unit the engine carries (1 MiB)", VideoDecoder.MOST_INPUT >= 1 << 20);
+        FakeCodecs codecs = new FakeCodecs();
+        VideoDecoder decoder = new VideoDecoder(codecs, (w, h) -> { });
+        try {
+            decoder.attach(surface());
+            decoder.queue(key(sps(16384, 16384)), true);
+            decoder.queue(DELTA, false);
+            Thread.sleep(50);
+            assertTrue("nothing is configured", codecs.made.isEmpty());
+            assertEquals("what follows waits for a keyframe", 0, decoder.waiting());
+            decoder.queue(DELTA, false);
+            assertEquals(0, decoder.waiting());
+            decoder.queue(key(sps(4096, 2304)), true);
+            FakeCodec codec = codecs.await(1);
+            await(() -> codec.fed.size() == 1, "a picture as large as allowed decodes");
+            assertEquals(4096, codec.format.getInteger(MediaFormat.KEY_WIDTH));
+            assertEquals(VideoDecoder.MOST_INPUT, codec.format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE));
+        } finally {
+            decoder.release();
+        }
+    }
+
+    // A few large units fill the queue long before 120 of them: the byte budget drops them too.
+    @Test public void aQueueOverItsByteBudgetDropsUntilTheNextKeyframe() throws Exception {
+        FakeCodecs codecs = new FakeCodecs();
+        VideoDecoder decoder = new VideoDecoder(codecs, (w, h) -> { });
+        try {
+            byte[] key = key(sps(720, 1600));
+            byte[] big = new byte[1 << 20];
+            big[3] = 1;
+            big[4] = 0x41;
+            decoder.queue(key, true);
+            int fits = (VideoDecoder.MOST_BYTES - key.length) / big.length;
+            for (int i = 0; i < fits; i++) decoder.queue(big, false);
+            assertEquals(1 + fits, decoder.waiting());
+            assertTrue("far fewer than the count allows", 1 + fits < VideoDecoder.MOST_UNITS);
+            assertEquals(key.length + (long) fits * big.length, decoder.waitingBytes());
+            decoder.queue(big, false);
+            assertEquals("over the budget: all of it goes", 0, decoder.waiting());
+            assertEquals(0, decoder.waitingBytes());
+            decoder.queue(DELTA, false);
+            assertEquals("and deltas wait for a keyframe", 0, decoder.waiting());
+            decoder.queue(key, true);
+            decoder.queue(DELTA, false);
+            assertEquals(2, decoder.waiting());
+            assertEquals(key.length + DELTA.length, decoder.waitingBytes());
+            decoder.attach(surface());
+            FakeCodec codec = codecs.await(1);
+            await(() -> codec.fed.size() == 2, "fed");
+            assertEquals("units fed leave the budget", 0, decoder.waitingBytes());
+        } finally {
+            decoder.release();
+        }
+    }
+
     // SurfaceHolder.Callback.surfaceDestroyed: nothing may draw into the surface after it returns.
     @Test public void detachingStopsTheCodecBeforeItReturns() throws Exception {
         FakeCodecs codecs = new FakeCodecs();
@@ -456,9 +520,7 @@ public class VideoDecoderTest {
             assertEquals(1600, (int) Pages.field(s.activity, "frameH"));
             s.controls.get().onControl("{\"state\":\"allowed\"}");
             Pages.idle();
-            ViewGroup root = (ViewGroup) ((ViewGroup) s.activity.findViewById(android.R.id.content)).getChildAt(0);
-            root.measure(View.MeasureSpec.makeMeasureSpec(390, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY));
-            root.layout(0, 0, 390, 640);
+            Page page = new Page(s);
             View picture = (View) video.getParent();
             // The video keeps its shape inside the picture's area, centred, as FIT_CENTER shows a picture.
             assertTrue(video.getWidth() > 0 && video.getHeight() > 0);
@@ -468,29 +530,50 @@ public class VideoDecoderTest {
             assertEquals(picture.getWidth() / 2.0, video.getLeft() + video.getWidth() / 2.0, 1);
             assertEquals(picture.getHeight() / 2.0, video.getTop() + video.getHeight() / 2.0, 1);
             // A finger on the middle of the video, through the real page.
-            android.graphics.Rect bounds = new android.graphics.Rect();
-            video.getDrawingRect(bounds);
-            root.offsetDescendantRectToMyCoords(video, bounds);
-            android.widget.ScrollView viewport = null;
-            for (int i = 0; i < root.getChildCount(); i++) if (root.getChildAt(i) instanceof android.widget.ScrollView) viewport = (android.widget.ScrollView) root.getChildAt(i);
-            viewport.scrollBy(0, Math.max(0, Math.round(bounds.exactCenterY() - viewport.getHeight() / 2f)));
+            assertArrayEquals(new int[]{360, 800}, page.tap(video, video.getWidth() / 2f, video.getHeight() / 2f));
+            assertTrue(s.viewer.input.get(0), s.viewer.input.get(0).contains("\"action\":\"click\""));
+            // Near two corners: through the video's own size, not the area's, whose shape differs.
+            assertNotEquals("the area is not the video's shape", 720.0 / 1600, (double) picture.getWidth() / picture.getHeight(), 0.05);
+            float perX = video.getWidth() / 720f, perY = video.getHeight() / 1600f;
+            near(new int[]{12, 20}, page.tap(video, 12.5f * perX, 20.5f * perY));
+            near(new int[]{700, 1580}, page.tap(video, 700.5f * perX, 1580.5f * perY));
+            // Beside the video, in the picture's area: nothing.
+            assertTrue("bars beside the video", video.getLeft() >= 4 || video.getTop() >= 4);
+            if (video.getLeft() >= 4) assertNull(page.tap(picture, video.getLeft() / 2f, picture.getHeight() / 2f));
+            else assertNull(page.tap(picture, picture.getWidth() / 2f, video.getTop() / 2f));
+            assertEquals(3, s.viewer.input.size());
+        } finally {
+            s.close();
+        }
+    }
+
+    // A still letterboxed in the picture's area maps taps through its own size; a keyframe
+    // before the decoder has said the video's size sends none, rather than map them by the still's.
+    @Test public void aKeyframeBeforeItsSizeSendsNoTaps() throws Exception {
+        FakeVideos videos = new FakeVideos();
+        ViewerActivity.videos = videos;
+        Session s = open();
+        try {
+            ImageView screen = (ImageView) Pages.field(s.activity, "screen");
+            SurfaceView video = (SurfaceView) Pages.field(s.activity, "video");
+            s.controls.get().onControl("{\"state\":\"allowed\"}");
             Pages.idle();
-            video.getDrawingRect(bounds);
-            root.offsetDescendantRectToMyCoords(video, bounds);
-            float x = bounds.exactCenterX(), y = bounds.exactCenterY();
-            assertTrue("the video's middle is on the page", y > viewport.getTop() && y < viewport.getBottom());
-            long now = android.os.SystemClock.uptimeMillis();
-            for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
-                MotionEvent e = MotionEvent.obtain(now, now + 10, action, x, y, 0);
-                root.dispatchTouchEvent(e);
-                e.recycle();
-            }
-            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
-            while (s.viewer.input.isEmpty() && System.nanoTime() < end) Thread.sleep(1);
-            assertEquals(1, s.viewer.input.size());
-            String sent = s.viewer.input.get(0);
-            assertTrue(sent, sent.contains("\"x\":360,\"y\":800"));
-            assertTrue(sent, sent.contains("\"action\":\"click\""));
+            Page page = new Page(s);
+            frame(s.callbacks.get(), 72, 160);
+            page.layout();
+            float fit = Math.min(screen.getWidth() / 72f, screen.getHeight() / 160f);
+            float offX = (screen.getWidth() - 72 * fit) / 2, offY = (screen.getHeight() - 160 * fit) / 2;
+            assertTrue("the still is letterboxed", offX >= 4 || offY >= 4);
+            assertArrayEquals(new int[]{10, 20}, page.tap(screen, offX + 10.5f * fit, offY + 20.5f * fit));
+            assertArrayEquals(new int[]{70, 150}, page.tap(screen, offX + 70.5f * fit, offY + 150.5f * fit));
+            if (offX >= 4) assertNull("on a bar", page.tap(screen, offX / 2, screen.getHeight() / 2f));
+            else assertNull("on a bar", page.tap(screen, screen.getWidth() / 2f, offY / 2));
+            s.callbacks.get().onVideo(key(sps(720, 1600)), true);
+            Pages.idle();
+            assertEquals(View.VISIBLE, video.getVisibility());
+            assertEquals("no size yet", 0, frameWidth(s.activity));
+            assertNull(page.tap(video, video.getWidth() / 2f, video.getHeight() / 2f));
+            assertEquals(2, s.viewer.input.size());
         } finally {
             s.close();
         }
@@ -563,7 +646,7 @@ public class VideoDecoderTest {
             FakeCodec codec = videos.codecs.await(1);
             first.onClosed();
             Pages.idle();
-            await(() -> codec.released, "released");
+            assertTrue("the codec lets go of the surface before the session that comes back can take it", codec.released);
             until(() -> back.get() != null, "came back");
             until(() -> s.gate().current() == resumed, "the same session");
             assertEquals("the last picture stays while coming back", View.VISIBLE, video.getVisibility());
@@ -643,6 +726,59 @@ public class VideoDecoderTest {
     }
 
     // ---- Fixtures -----------------------------------------------------------
+
+    private static void near(int[] expected, int[] got) {
+        assertNotNull("nothing was sent", got);
+        assertTrue(Arrays.toString(expected) + " vs " + Arrays.toString(got),
+                Math.abs(expected[0] - got[0]) <= 1 && Math.abs(expected[1] - got[1]) <= 1);
+    }
+
+    /** The viewer page laid out at a phone's size, tapped through its real root and scrolling page. */
+    private static final class Page {
+        final ViewGroup root;
+        final android.widget.ScrollView viewport;
+        final mobile.SessionViewer viewer;
+
+        Page(Session s) {
+            root = (ViewGroup) ((ViewGroup) s.activity.findViewById(android.R.id.content)).getChildAt(0);
+            viewer = s.viewer;
+            layout();
+            android.widget.ScrollView found = null;
+            for (int i = 0; i < root.getChildCount(); i++) if (root.getChildAt(i) instanceof android.widget.ScrollView) found = (android.widget.ScrollView) root.getChildAt(i);
+            viewport = found;
+        }
+
+        void layout() {
+            root.measure(View.MeasureSpec.makeMeasureSpec(390, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY));
+            root.layout(0, 0, 390, 640);
+        }
+
+        /** Taps this point of the view (its own coordinates), scrolled into sight first: the {x, y} sent, or null. */
+        int[] tap(View v, float x, float y) throws Exception {
+            layout();
+            android.graphics.Rect bounds = new android.graphics.Rect();
+            v.getDrawingRect(bounds);
+            root.offsetDescendantRectToMyCoords(v, bounds);
+            viewport.scrollBy(0, Math.round(bounds.top + y - (viewport.getTop() + viewport.getHeight() / 2f)));
+            Pages.idle();
+            v.getDrawingRect(bounds);
+            root.offsetDescendantRectToMyCoords(v, bounds);
+            float rx = bounds.left + x, ry = bounds.top + y;
+            assertTrue("the point is on the page", ry > viewport.getTop() && ry < viewport.getBottom());
+            int before = viewer.input.size();
+            long now = android.os.SystemClock.uptimeMillis();
+            for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+                MotionEvent e = MotionEvent.obtain(now, now + 10, action, rx, ry, 0);
+                root.dispatchTouchEvent(e);
+                e.recycle();
+            }
+            long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500);
+            while (viewer.input.size() == before && System.nanoTime() < end) Thread.sleep(1);
+            if (viewer.input.size() == before) return null;
+            org.json.JSONObject sent = new org.json.JSONObject(viewer.input.get(before));
+            return new int[]{sent.getInt("x"), sent.getInt("y")};
+        }
+    }
 
     private interface Resume { mobile.SessionViewer resume(String peer, String ticket, mobile.ViewerCallbacks cb) throws Exception; }
 

@@ -742,10 +742,16 @@ public class ViewerActivity extends Activity {
             self[0] = made;
             decoder = made;
             decoderFor = attempt;
-            if (videoSurface != null) made.attach(videoSurface);
+            if (earlier == null && videoSurface != null) made.attach(videoSurface);
         }
-        // An earlier session's, if its end was missed: never two at once.
-        if (earlier != null) earlier.release();
+        if (earlier != null) {
+            // An earlier session's, if its end was missed: never two at once, and
+            // it lets go of the surface before this one takes it.
+            retire(earlier);
+            synchronized (decoding) {
+                if (decoder == made && videoSurface != null) made.attach(videoSurface);
+            }
+        }
         return made;
     }
 
@@ -773,7 +779,9 @@ public class ViewerActivity extends Activity {
         video.setVisibility(android.view.View.VISIBLE);
         screen.setVisibility(android.view.View.INVISIBLE);
         screen.setImageDrawable(null);
-        if (videoW > 0 && (frameW != videoW || frameH != videoH)) {
+        // Taps map through the video's size, and until its decoder has said it
+        // (onSize) none are sent: a still's size would map them wrong.
+        if (frameW != videoW || frameH != videoH) {
             taps.cancel();
             frameW = videoW;
             frameH = videoH;
@@ -810,19 +818,23 @@ public class ViewerActivity extends Activity {
         if (d != null && s == null) d.attach(null);
     }
 
-    // The session's decoder goes, released on its own thread; the next session
-    // makes a fresh one. When its surface goes too (the video is hidden, or the
-    // page closes), the codec is stopped first, a bounded wait, so nothing draws
-    // into a surface that is gone. Otherwise this thread never waits for a codec.
-    private void endVideo(boolean surfaceGoes) {
+    // The session's decoder goes; the next session makes a fresh one.
+    private void endVideo() {
         VideoDecoder d;
         synchronized (decoding) {
             d = decoder;
             decoder = null;
             decoderFor = null;
         }
-        if (d == null) return;
-        if (surfaceGoes) d.attach(null);
+        if (d != null) retire(d);
+    }
+
+    // The codec stops drawing into the surface first, a bounded wait (it takes
+    // milliseconds): the surface may be about to go (the video hidden, the page
+    // closing), or the next session's decoder may take it (coming back). Then
+    // the decoder is released on its own thread.
+    private static void retire(VideoDecoder d) {
+        d.attach(null);
         d.release();
     }
 
@@ -839,7 +851,7 @@ public class ViewerActivity extends Activity {
     // A session ended with nothing to show: called after the gate has ended it,
     // so its engine thread cannot make another decoder.
     private void noVideo() {
-        endVideo(true);
+        endVideo();
         hideVideo();
     }
 
@@ -888,7 +900,7 @@ public class ViewerActivity extends Activity {
         if (!answered || ticket.isEmpty()) { failed(attempt, "connection lost"); return; }
         viewers.abandon();
         // The last picture stays while coming back; the session that comes back decodes afresh.
-        endVideo(false);
+        endVideo();
         if (lostAt == 0) lostAt = android.os.SystemClock.elapsedRealtime();
         comeBack();
     }
@@ -928,7 +940,7 @@ public class ViewerActivity extends Activity {
                 if (userClosed || viewers.current() != v) return;
                 if (lives) { showComingBack(false); return; }
                 viewers.abandon();
-                endVideo(false);
+                endVideo();
                 if (lostAt == 0) lostAt = android.os.SystemClock.elapsedRealtime();
                 comeBack();
             });
@@ -985,7 +997,7 @@ public class ViewerActivity extends Activity {
                 if (!viewers.active(attempt)) return;
                 viewers.end(attempt);
                 // The attempt is over: a decoder it made goes. The last picture stays only while trying again.
-                endVideo(false);
+                endVideo();
                 if (reason.endsWith(ENDED)) {
                     showComingBack(false);
                     frameW = frameH = 0;
@@ -1147,7 +1159,7 @@ public class ViewerActivity extends Activity {
             for (Runnable r : new Runnable[]{retryTask, noAnswer, rate, comeBackTask}) reconnects.removeCallbacks(r);
             if (pendingConnect != null) { pendingConnect.cancel(); pendingConnect = null; }
             viewers.close();
-            endVideo(true);
+            endVideo();
         } else {
             stopViewing();
         }
