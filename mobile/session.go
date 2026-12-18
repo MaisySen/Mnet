@@ -51,6 +51,10 @@ type HostCallbacks interface {
 	OnFile(name string, size int64)
 	// OnSessionEnd fires when the session closes.
 	OnSessionEnd()
+	// SetQuality asks for a JPEG quality, 35 to 90, for the pictures that
+	// follow. It goes down while the link or the relay's allowance holds
+	// pictures back, so that more of them get through.
+	SetQuality(q int)
 }
 
 // ViewerCallbacks is implemented by the app viewing a session.
@@ -678,7 +682,7 @@ const levelView, levelControl = access.View, access.Control
 
 // hostFPS is the most screen updates a second a phone sends. The app makes a
 // new picture only when the screen changed, so a still screen sends nothing.
-const hostFPS = 12
+const hostFPS = 20
 
 // pathCheckEvery is how long one answer about a peer's path is used.
 const pathCheckEvery = 2 * time.Second
@@ -729,6 +733,9 @@ func (a *appCapturer) Capture() ([]byte, bool, error) {
 }
 
 func (a *appCapturer) Geometry() (int, int) { return a.cb.ScreenWidth(), a.cb.ScreenHeight() }
+
+// SetQuality makes the app's pictures follow the link (session.TuneableCapturer).
+func (a *appCapturer) SetQuality(q int) { a.cb.SetQuality(q) }
 
 // appInjector adapts HostCallbacks to session.Injector.
 type appInjector struct{ cb HostCallbacks }

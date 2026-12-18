@@ -207,6 +207,7 @@ func (a *hostApp) Capture() ([]byte, error) {
 }
 func (a *hostApp) ScreenWidth() int  { return 16 }
 func (a *hostApp) ScreenHeight() int { return 16 }
+func (a *hostApp) SetQuality(int)    {}
 func (a *hostApp) Inject(event string) {
 	a.with(func() { a.taps++; a.inputs = append(a.inputs, event) })
 }

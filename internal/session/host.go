@@ -72,6 +72,11 @@ type Host struct {
 	control   *HostControl
 	authorize func() bool
 	byteRate  func() int
+	screenV2  bool
+	onStats   func(ScreenStats)
+	fmu       sync.Mutex
+	flight    flight // version 2 pictures on their way; under fmu
+	acking    atomic.Bool
 	revoked   atomic.Bool
 	rec       *Recorder // optional session recording tap
 	stop      chan struct{}
@@ -123,6 +128,12 @@ type HostOptions struct {
 	// byte rate. It is asked before every update, so a session that moves
 	// between the relay and a direct path follows it. Zero is no limit.
 	ScreenBytesPerSecond func() int
+	// LegacyScreen keeps JSON frames without acknowledgements even for a
+	// viewer whose hello offered version 2 (for tests of older viewers).
+	LegacyScreen bool
+	// OnScreenStats, when set, hears how the screen stream went about every
+	// five seconds while pictures are sent.
+	OnScreenStats func(ScreenStats)
 	// FileApprovalRequired opts into a local per-offer decision gate.
 	// Default false retains legacy configured-directory policy.
 	FileApprovalRequired bool
@@ -159,6 +170,9 @@ func ServeHostWithOptions(m *Mux, cap Capturer, inj Injector, fps int, opts Host
 	h.control = opts.Control
 	h.authorize = opts.Authorized
 	h.byteRate = opts.ScreenBytesPerSecond
+	// Version 2 only for a viewer that offered it in its hello.
+	h.screenV2 = m.viewerScreenV2 && !opts.LegacyScreen
+	h.onStats = opts.OnScreenStats
 	h.onChat = opts.OnChat
 	h.onFile = opts.OnFile
 	h.rec = opts.Recorder
@@ -195,6 +209,10 @@ func ServeHostWithOptions(m *Mux, cap Capturer, inj Injector, fps int, opts Host
 	// then mark it opened so screen frames don't trigger the
 	// mux's implicit OPEN.
 	open := ScreenOpen{Codec: "jpeg", Width: w, Height: hh, FPS: fps}
+	if h.screenV2 {
+		_, deltas := cap.(DeltaCapturer)
+		open.V2, open.Deltas = true, deltas
+	}
 	if err := m.sendJSON(StreamScreen, msgOpen, PriScreen, open); err == nil {
 		m.wmu.Lock()
 		m.opened[StreamScreen] = true
@@ -216,6 +234,15 @@ func (h *Host) handleStream(s Stream) {
 	case <-h.stop:
 		return
 	default:
+	}
+	if h.screenV2 && isScreenAckStream(s) {
+		if h.acking.CompareAndSwap(false, true) {
+			h.wg.Add(1)
+			go h.ackLoop(s)
+		} else {
+			s.release()
+		}
+		return
 	}
 	switch {
 	case s.ID == StreamInput:
@@ -251,22 +278,30 @@ func (h *Host) screenLoop() {
 	defer tick.Stop()
 	dc, _ := h.Cap.(DeltaCapturer)
 	tune, _ := h.Cap.(TuneableCapturer)
-	adapt := time.NewTicker(5 * time.Second)
+	adapt := time.NewTicker(time.Second)
 	defer adapt.Stop()
 	var seq uint32
 	var pace pacer
+	quality := screenQuality{}
+	stats := ScreenStats{V2: h.screenV2}
+	statsFrom := time.Now()
 	for {
 		select {
 		case <-h.stop:
 			return
 		case <-h.Mux.closed:
 			return
-		case <-adapt.C:
+		case now := <-adapt.C:
 			if !h.allowed() {
 				return
 			}
 			if tune != nil {
-				tune.SetQuality(qualityForRTT(h.Mux.RTT()))
+				stats.Quality = quality.next(h.Mux.RTT())
+				tune.SetQuality(stats.Quality)
+			}
+			if now.Sub(statsFrom) >= screenStatsEvery {
+				h.report(&stats, now.Sub(statsFrom))
+				statsFrom = now
 			}
 			continue
 		case <-tick.C:
@@ -274,14 +309,20 @@ func (h *Host) screenLoop() {
 		if !h.allowed() {
 			return
 		}
+		quality.ticks++
 		rate := 0
 		if h.byteRate != nil {
 			rate = h.byteRate()
 		}
-		// Asked before capturing, which uses up the latest picture.
-		if !pace.ready(time.Now(), rate) {
+		stats.Relayed = rate > 0
+		// Both are asked before capturing, which uses up the latest picture:
+		// a picture that has to wait would be an old one by the time it goes.
+		if !pace.ready(time.Now(), rate) || !h.mayCapture() {
+			quality.held++
+			stats.Held++
 			continue
 		}
+		captured := time.Now()
 		var fr ScreenFrame
 		if dc != nil {
 			full, tiles, err := dc.CaptureDelta()
@@ -327,7 +368,13 @@ func (h *Host) screenLoop() {
 		if rec != nil {
 			rec.OnFrame(fr)
 		}
-		b, err := json.Marshal(fr)
+		var b []byte
+		var err error
+		if h.screenV2 {
+			b, err = encodeScreenFrame(fr, captured)
+		} else {
+			b, err = json.Marshal(fr)
+		}
 		if err != nil {
 			continue
 		}
@@ -335,7 +382,59 @@ func (h *Host) screenLoop() {
 			return
 		}
 		pace.sent(len(b))
+		if h.screenV2 {
+			h.fmu.Lock()
+			h.flight.add(fr.Seq, len(b), time.Now())
+			h.fmu.Unlock()
+		}
+		stats.Frames++
+		stats.Bytes += len(b)
 	}
+}
+
+// mayCapture reports whether the link has taken what was sent before. A
+// version 2 viewer says what it has read; for an older one, only a picture
+// still waiting in this side's queue is known.
+func (h *Host) mayCapture() bool {
+	if !h.screenV2 {
+		return h.Mux.queuedAt(PriScreen) == 0
+	}
+	h.fmu.Lock()
+	defer h.fmu.Unlock()
+	return h.flight.ready(time.Now())
+}
+
+func (h *Host) ackLoop(s Stream) {
+	defer h.wg.Done()
+	defer s.release()
+	for {
+		f, err := s.Recv(0)
+		if err != nil {
+			return
+		}
+		seq, ok := decodeScreenAck(f.Payload)
+		if !ok {
+			continue
+		}
+		h.fmu.Lock()
+		h.flight.ack(seq, time.Now())
+		h.fmu.Unlock()
+	}
+}
+
+// report hands one period's figures to OnScreenStats and starts the next.
+func (h *Host) report(stats *ScreenStats, period time.Duration) {
+	if h.onStats != nil && (stats.Frames > 0 || stats.Held > 0) {
+		out := *stats
+		out.Period = period
+		out.RTT = h.Mux.RTT()
+		h.fmu.Lock()
+		out.Window, out.InFlight = h.flight.size(), h.flight.inFlight()
+		out.AckDelay, out.BaseDelay = h.flight.last, h.flight.base
+		h.fmu.Unlock()
+		h.onStats(out)
+	}
+	*stats = ScreenStats{V2: stats.V2, Quality: stats.Quality, Relayed: stats.Relayed}
 }
 
 func (h *Host) inputLoop(s Stream) {

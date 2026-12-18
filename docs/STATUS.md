@@ -1,5 +1,28 @@
 # Mnet project status
 
+## Screen pictures that keep up with the link, 18 December 2026
+
+Source on `claude/realtime-screen`, not released. The owner viewed and controlled the Android phone from the iPhone on separate networks and found it slow and far from HD. Read from the source, three things stacked up:
+- the session went through the free relay in Singapore, where pictures are held to about 1 Mbit/s, so each whole-screen JPEG (sent as base64 inside JSON) took about a second;
+- a host made pictures at its own pace and queued up to 16 MiB of them, so on any slow link the viewer saw pictures seconds old;
+- the phone sent at most 12 pictures a second and accepted only taps and scrolls.
+
+**Changed (phase 1 of the plan).**
+- Viewers say `screen_v2` in their hello. A host that hears it sends binary frames and makes a new picture only while few enough are unacknowledged ([session layer](session-layer.md#screen-v2-binary-frames-and-acknowledgements-18-december-2026)).
+- The viewer passes a phone's JPEG to the app without decoding it in Go.
+- JPEG quality follows how often pictures are held back.
+- A phone sends up to 20 pictures a second and encodes only when its last picture was taken.
+- Every five seconds the phone logs one `screen:` line with the rate, quality, path and delays.
+- Older apps keep JSON frames in both directions.
+
+**Tested.**
+- On a simulated 300 KB/s link with a 512 KB buffer, pictures arrived about 2.15 s old before and about 0.31 s old after, with more per second.
+- Go: unit and compatibility tests (an older viewer gets JSON; a new viewer opens no acknowledgement channel to an older host), fuzzing of the frame reader, and every Go package under the race detector on Linux (WSL). On Windows, `cmd/mnetd`'s `TestInviteCannotBeWrittenIntoAServiceDefinition` fails as it does on `main`.
+- The Android app built with the new engine (`android/build.sh`).
+- Robolectric test for the encoder quality, not yet run.
+
+**Not established.** Any phone or the live relay; the iPhone needs a new build to send `screen_v2`. The relay will still hold pictures to about 1 Mbit/s: smaller JPEGs get through more often, but HD at full frame rate through the free relay needs hardware video (phase 3) and, above all, a direct path between the devices (phase 2: IPv6, coordinated hole punching, router port mapping). Control beyond taps and scrolls, and Windows hosting, are later phases.
+
 ## Release 0.11.0: live, 18 December 2026
 
 **Live.** The control server runs this release (merged in #10 and #11). Multies runs device permissions (multies #128) and the public privacy policy at https://multies.si/mnet/privacy (multies #129). The Android app 0.11.0 (version code 20) is installed on the test phone; the iPhone app 0.11.0 (build 20) is in TestFlight for the internal testers.
