@@ -11,8 +11,10 @@ import UIKit
 // Threads: the engine's thread only splits a unit into copies of its NAL units
 // and hands them to a serial queue of this renderer's own, where every sample
 // is made and given to the layer; the engine never waits for the main thread.
-// The size is told on the main queue. The view that owns the layer is made and
-// let go of on the main thread.
+// What waits on the queue is bounded in units and bytes, as on Android: past
+// that, and when the layer has no room for a delta, decoding is behind, and it
+// starts again at the next keyframe. The size is told on the main queue. The
+// view that owns the layer is made and let go of on the main thread.
 final class VideoRenderer: ObservableObject, @unchecked Sendable {
     // The picture's size in its own pixels, from the stream's SPS. nil until
     // the first keyframe is given to the layer.
@@ -30,6 +32,10 @@ final class VideoRenderer: ObservableObject, @unchecked Sendable {
     // While no keyframe has come, asked again after this many seconds: a request
     // can be lost on the way or come too early to be kept.
     static let askAgain: Double = 1
+    // At most this many units wait on the queue, and at most this many bytes:
+    // two seconds of video at 60 a second, as on Android (VideoDecoder).
+    static let mostUnits = 120
+    static let mostBytes = 16 << 20
 
     private let queue = DispatchQueue(label: "au.fintex.mnet.video", qos: .userInteractive)
     private let askKey: @Sendable (VideoRenderer) -> Void
@@ -42,6 +48,19 @@ final class VideoRenderer: ObservableObject, @unchecked Sendable {
     private var awaitKey = true
     private var stopped = false
     private var askedAt: UInt64 = 0 // uptime of the last request that left; 0 for none
+
+    // What waits on the queue, under pending: counted on the engine's thread as
+    // each unit is handed over, and on the queue as each one is taken, on every
+    // path. A keyframe, or a queue over its bound, makes everything waiting
+    // before it unnecessary: it starts a new generation, and units of an older
+    // one are dropped as they come up, without counting.
+    private let pending = NSLock()
+    private var waitingUnits = 0
+    private var waitingBytes = 0
+    private var generation = 0
+    // After an overflow, deltas are dropped on the engine's thread until a
+    // keyframe, without a block on the queue for each.
+    private var shedding = false
 
     // askKey is told, on this renderer's queue, that the other side should send
     // a keyframe. It must not block.
@@ -66,8 +85,35 @@ final class VideoRenderer: ObservableObject, @unchecked Sendable {
     // units are copied out of the engine's buffer before this returns.
     func enqueue(_ data: Data, key: Bool) {
         let units = H264Stream.units(data)
-        guard !units.isEmpty else { return }
-        queue.async { self.decode(units, key: key) }
+        guard !units.isEmpty else {
+            // Bytes with no start code hold no unit: the picture they were is lost.
+            if !data.isEmpty { queue.async { self.lose() } }
+            return
+        }
+        let bytes = units.reduce(0) { $0 + $1.count }
+        pending.lock()
+        if key {
+            generation += 1
+            waitingUnits = 0
+            waitingBytes = 0
+            shedding = false
+        } else if shedding {
+            pending.unlock()
+            return
+        } else if waitingUnits >= Self.mostUnits || waitingBytes + bytes > Self.mostBytes {
+            generation += 1
+            waitingUnits = 0
+            waitingBytes = 0
+            shedding = true
+            pending.unlock()
+            queue.async { self.lose() }
+            return
+        }
+        waitingUnits += 1
+        waitingBytes += bytes
+        let mine = generation
+        pending.unlock()
+        queue.async { self.take(units, key: key, bytes: bytes, generation: mine) }
     }
 
     // Any thread: what waits is dropped and decoding starts again at the next
@@ -99,6 +145,20 @@ final class VideoRenderer: ObservableObject, @unchecked Sendable {
         queue.async { self.askedAt = 0 }
     }
 
+    // The queue: a unit handed over, unless a newer keyframe or an overflow
+    // made it unnecessary. Its count is given back first, whatever comes next.
+    private func take(_ units: [Data], key: Bool, bytes: Int, generation mine: Int) {
+        pending.lock()
+        let current = mine == generation
+        if current {
+            waitingUnits -= 1
+            waitingBytes -= bytes
+        }
+        pending.unlock()
+        guard current else { return }
+        decode(units, key: key)
+    }
+
     // The queue: one access unit into a sample for the layer.
     private func decode(_ units: [Data], key: Bool) {
         guard !stopped else { return }
@@ -113,21 +173,23 @@ final class VideoRenderer: ObservableObject, @unchecked Sendable {
             }
         }
         if !key && awaitKey { return }
-        var resized: CGSize?
-        if key {
-            awaitKey = false
-            if let next = H264Stream.parameterSets(units), format == nil || sets?.sps != next.sps || sets?.pps != next.pps {
-                guard let made = Self.describe(next) else {
-                    format = nil
-                    sets = nil
-                    lose()
-                    return
-                }
-                format = made
-                sets = next
-                let dimensions = CMVideoFormatDescriptionGetDimensions(made)
-                resized = CGSize(width: CGFloat(dimensions.width), height: CGFloat(dimensions.height))
+        // A delta the layer has no room for: decoding is behind, and the units
+        // after it cannot be decoded without it.
+        if !key && !layer.isReadyForMoreMediaData {
+            lose()
+            return
+        }
+        var changed = false
+        if key, let next = H264Stream.parameterSets(units), format == nil || sets?.sps != next.sps || sets?.pps != next.pps {
+            guard let made = Self.describe(next) else {
+                format = nil
+                sets = nil
+                lose()
+                return
             }
+            format = made
+            sets = next
+            changed = true
         }
         // A keyframe without its parameter sets, and none before it: nothing to decode with.
         guard let format else {
@@ -135,15 +197,28 @@ final class VideoRenderer: ObservableObject, @unchecked Sendable {
             return
         }
         let avcc = H264Stream.avcc(units)
-        guard !avcc.isEmpty else { return } // only parameter sets or a delimiter
+        guard !avcc.isEmpty else {
+            // Only parameter sets or a delimiter: no picture. New sets leave
+            // nothing that the units after them can be decoded against, and a
+            // keyframe still awaited is asked for.
+            if changed || awaitKey { lose() }
+            return
+        }
         guard let sample = Self.sample(avcc, format) else {
             lose()
             return
         }
+        // A keyframe makes what the layer still holds unnecessary, and must find room.
+        if key && !layer.isReadyForMoreMediaData { layer.flush() }
         layer.enqueue(sample)
-        if let resized, resized != told {
-            told = resized
-            DispatchQueue.main.async { self.size = resized }
+        guard key else { return }
+        // Only now, with a picture to decode from, does video go on, at this size.
+        awaitKey = false
+        let dimensions = CMVideoFormatDescriptionGetDimensions(format)
+        let shown = CGSize(width: CGFloat(dimensions.width), height: CGFloat(dimensions.height))
+        if shown != told {
+            told = shown
+            DispatchQueue.main.async { self.size = shown }
         }
     }
 
