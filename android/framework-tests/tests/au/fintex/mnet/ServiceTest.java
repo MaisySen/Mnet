@@ -527,6 +527,15 @@ public class ServiceTest{
   }
   try{CaptureEncoder.jpeg(java.nio.ByteBuffer.allocate(4),16,8,4,64);fail("short frame accepted");}catch(RuntimeException expected){}
  }
+ @Test public void captureQualityFollowsTheEngineWithinJpegLimits() {
+  assertEquals(20,CaptureEncoder.quality(5));assertEquals(90,CaptureEncoder.quality(200));
+  assertEquals(55,CaptureEncoder.quality(55));assertEquals(70,CaptureEncoder.DEFAULT_QUALITY);
+  int width=16,height=8;java.nio.ByteBuffer pixels=java.nio.ByteBuffer.allocate(width*4*height);
+  while(pixels.hasRemaining())pixels.put((byte)0x40);pixels.rewind();
+  byte[] encoded=CaptureEncoder.jpeg(pixels,width,height,4,width*4,35);
+  android.graphics.Bitmap decoded=android.graphics.BitmapFactory.decodeByteArray(encoded,0,encoded.length);
+  assertNotNull(decoded);assertEquals(width,decoded.getWidth());decoded.recycle();
+ }
  @Test public void stopAndProcessRestartStayNonSticky(){
   ServiceController<HostSessionService> c=Robolectric.buildService(HostSessionService.class).create();HostSessionService s=c.get();
   assertEquals(Service.START_NOT_STICKY,s.onStartCommand(null,0,1));

@@ -40,6 +40,7 @@ type ownerCallbacks struct {
 func (c *ownerCallbacks) Capture() ([]byte, error)  { c.captures.Add(1); return nil, nil }
 func (c *ownerCallbacks) ScreenWidth() int          { return 16 }
 func (c *ownerCallbacks) ScreenHeight() int         { return 16 }
+func (c *ownerCallbacks) SetQuality(int)            {}
 func (c *ownerCallbacks) Inject(string)             {}
 func (c *ownerCallbacks) AcceptSession(string) bool { close(c.entered); <-c.release; return true }
 func (c *ownerCallbacks) OnChat(string)             {}

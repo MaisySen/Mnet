@@ -123,7 +123,7 @@ func TestFrameCallbackCoalescesPendingImagesAtStreamEnd(t *testing.T) {
 	}}
 	incoming := make(chan Frame)
 	decoded := make(chan struct{})
-	go func() { viewer.screenLoop(Stream{Mux: client, in: incoming}); close(decoded) }()
+	go func() { viewer.screenLoop(Stream{Mux: client, in: incoming}, ScreenOpen{}); close(decoded) }()
 	var encoded bytes.Buffer
 	if err := jpeg.Encode(&encoded, solid(16, 16, color.RGBA{R: 90, A: 255}), nil); err != nil {
 		t.Fatal(err)

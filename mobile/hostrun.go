@@ -3,6 +3,7 @@ package mobile
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -449,8 +450,11 @@ func (r *sessionHostRun) connect(c *hostConn, m *session.Mux, name string, cb Ho
 	h := session.ServeHostWithOptions(m, &appCapturer{cb: guarded}, &appInjector{cb: guarded}, hostFPS, session.HostOptions{
 		Control: control, NegotiateControl: c.control,
 		ScreenBytesPerSecond: r.owner.screenRate(c.source),
-		OnChat:               func(cm session.ChatMessage) { b, _ := json.Marshal(cm); guarded.OnChat(string(b)) },
-		OnFile:               guarded.OnFile,
+		// One line every few seconds while pictures go: what the link and the
+		// relay allow, for comparing devices and paths. No picture content.
+		OnScreenStats: func(st session.ScreenStats) { log.Print(st.String()) },
+		OnChat:        func(cm session.ChatMessage) { b, _ := json.Marshal(cm); guarded.OnChat(string(b)) },
+		OnFile:        guarded.OnFile,
 	})
 	if c.offers {
 		_ = session.ServePresence(m, func(state string) bool { return r.presence(c, m, state, cb) })

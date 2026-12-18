@@ -354,6 +354,10 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     private volatile byte[] latestJpeg;
     private volatile long latestSeq;
     private volatile long servedSeq;
+    // When the newest picture was made, and the JPEG quality the engine asks
+    // for: lower while the link or the relay holds pictures back.
+    private volatile long publishedAt;
+    private volatile int jpegQuality = CaptureEncoder.DEFAULT_QUALITY;
     private volatile boolean captureImageSeen;
     private volatile boolean captureEncodingFailed;
     private static volatile java.lang.ref.WeakReference<HostSessionService> diagnosticInstance;
@@ -721,11 +725,15 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
      * Turns the images of one sharing session into pictures for the viewer.
      * The screen can change 60 times a second and a viewer is sent far fewer
      * pictures, so it encodes at their pace and always ends with the newest
-     * image: a screen that stops changing is shown as it is. Everything here
-     * runs on that session's capture thread.
+     * image: a screen that stops changing is shown as it is. While the last
+     * picture has not been taken, the link is slower than the screen, and a
+     * new one would only be thrown away: the newest image is kept instead, and
+     * encoded once the engine takes the last, or once that one is STALE_MS
+     * old. Everything here runs on that session's capture thread.
      */
     private final class Pictures implements ImageReader.OnImageAvailableListener, Runnable {
-        private static final long EVERY_MS = 80;
+        private static final long EVERY_MS = 50;
+        private static final long STALE_MS = 250;
         private final Handler thread;
         private Image held;
         private boolean queued, closed;
@@ -763,10 +771,11 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             // The first image can come before hosting is marked as running, and
             // a still screen sends no second one. Keep it until it can be used.
             if (!running) { queue(); return; }
+            if (latestSeq != servedSeq && last - publishedAt < STALE_MS) { queue(); return; }
             try {
                 Image.Plane plane = held.getPlanes()[0];
                 byte[] encoded = CaptureEncoder.jpeg(plane.getBuffer(), held.getWidth(), held.getHeight(),
-                        plane.getPixelStride(), plane.getRowStride());
+                        plane.getPixelStride(), plane.getRowStride(), jpegQuality);
                 publish(encoded);
             } catch (Exception ignored) {
                 captureEncodingFailed = true;
@@ -806,6 +815,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             if (!running || (dark && latestJpeg == picture)) return;
             latestJpeg = picture;
             latestSeq++;
+            publishedAt = android.os.SystemClock.uptimeMillis();
         }
     }
 
@@ -869,6 +879,11 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             servedSeq = latestSeq;
             return latestJpeg;
         }
+    }
+
+    @Override
+    public void setQuality(long q) {
+        jpegQuality = CaptureEncoder.quality(q);
     }
 
     @Override

@@ -55,8 +55,8 @@ type ViewerOptions struct {
 	Control *ViewerControl
 	// Presence, when set, lets the viewer say that it is away, back or done.
 	Presence *ViewerPresence
-	OnFrame func(ScreenFrame)
-	OnChat  func(ChatMessage)
+	OnFrame  func(ScreenFrame)
+	OnChat   func(ChatMessage)
 }
 
 func ConnectViewer(m *Mux) *Viewer {
@@ -103,8 +103,9 @@ func (v *Viewer) handleStream(s Stream) {
 	case s.ID == StreamScreen:
 		v.vmu.Lock()
 		json.Unmarshal(s.OpenJSON, &v.geo)
+		geo := v.geo
 		v.vmu.Unlock()
-		go v.screenLoop(s)
+		go v.screenLoop(s, geo)
 	case s.ID == StreamChat:
 		go v.chatLoop(s)
 	case s.ID >= StreamFile:
@@ -130,7 +131,7 @@ func (v *Viewer) SendChat(from, text string) error {
 	return v.Mux.SendJSON(StreamChat, PriChat, ChatMessage{From: from, Text: text, At: time.Now().Unix()})
 }
 
-func (v *Viewer) screenLoop(s Stream) {
+func (v *Viewer) screenLoop(s Stream, geo ScreenOpen) {
 	// Keep rendering callbacks off the wire decoder. Only completed full images
 	// may be coalesced: dropping an incoming delta would corrupt the next image.
 	// One running callback and one pending image bound retained display work.
@@ -156,19 +157,37 @@ func (v *Viewer) screenLoop(s Stream) {
 		v.base = nil
 		v.frameMu.Unlock()
 	}()
+	// A version 2 host waits for acknowledgements before it sends more. They
+	// never wait for room: a later one covers one that could not be sent.
+	ack := uint32(0)
+	acking := false
+	if geo.V2 {
+		if st, err := v.Mux.open(PriInteractive, screenAckOpen{Kind: screenAckKind}, false); err == nil {
+			ack, acking = st.ID, true
+			defer st.release()
+		}
+	}
 	for {
 		f, err := s.Recv(0)
 		if err != nil {
 			return
 		}
 		var fr ScreenFrame
-		if err := json.Unmarshal(f.Payload, &fr); err != nil {
+		if geo.V2 {
+			fr, _, err = decodeScreenFrame(f.Payload)
+		} else {
+			err = json.Unmarshal(f.Payload, &fr)
+		}
+		if err != nil {
 			v.frameMu.Lock()
 			v.base = nil // A missing wire frame breaks the delta chain too.
 			v.frameMu.Unlock()
 			continue
 		}
-		if !v.resolveFrame(&fr) {
+		if acking {
+			_ = v.Mux.sendWithWait(ack, msgData, PriInteractive, encodeScreenAck(fr.Seq), false)
+		}
+		if !v.resolveFrame(&fr, geo.V2 && !geo.Deltas) {
 			continue // delta with no base yet: wait for a keyframe
 		}
 		select {
@@ -187,10 +206,20 @@ func (v *Viewer) screenLoop(s Stream) {
 
 // resolveFrame turns delta frames into full frames: composites tiles
 // onto the stored base and re-encodes, so OnFrame always delivers a
-// complete JPEG. Returns false when the frame must be skipped.
-func (v *Viewer) resolveFrame(fr *ScreenFrame) bool {
+// complete JPEG. Returns false when the frame must be skipped. With
+// passThrough the host sends no deltas: a full picture is checked against the
+// size limits from its header and handed on undecoded, since the
+// application decodes it anyway.
+func (v *Viewer) resolveFrame(fr *ScreenFrame, passThrough bool) bool {
 	v.frameMu.Lock()
 	defer v.frameMu.Unlock()
+	if passThrough {
+		if !fr.Full || len(fr.Tiles) != 0 {
+			return false
+		}
+		_, err := screenJPEGConfig(fr.Image)
+		return err == nil
+	}
 	if fr.Full || len(fr.Tiles) == 0 {
 		img, err := decodeScreenJPEG(fr.Image)
 		if err != nil {

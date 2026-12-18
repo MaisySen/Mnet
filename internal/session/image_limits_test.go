@@ -43,7 +43,7 @@ func TestScreenJPEGPolicyBeforePixelDecode(t *testing.T) {
 	}
 	v := &Viewer{base: solid(8, 8, color.RGBA{A: 255})}
 	fr := ScreenFrame{Full: true, Image: data}
-	if v.resolveFrame(&fr) || v.base != nil {
+	if v.resolveFrame(&fr, false) || v.base != nil {
 		t.Fatal("viewer kept oversized keyframe chain")
 	}
 	r, err := NewRecorder(t.TempDir() + "/record.mjpeg")
