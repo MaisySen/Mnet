@@ -1,5 +1,26 @@
 # Mnet project status
 
+## Screen video from the phone's hardware encoder, 19 December 2026
+
+Source on `claude/realtime-video` (built on `claude/realtime-screen`, pull request 15), not released. A new Android build and a new TestFlight build are needed to try it; the 0.11.0 apps keep getting JPEG pictures.
+
+**Changed.**
+- An Android phone sharing its screen sends H.264 from its hardware encoder, at the screen's shape in multiples of 16, to a viewer that lists `h264` in its hello. The Android viewer decodes it with MediaCodec into a SurfaceView, the iPhone viewer with VideoToolbox through `AVSampleBufferDisplayLayer`. Computers, older apps and sessions with a recorder keep JPEG.
+- The bitrate follows the viewer's acknowledgements (2 Mbit/s at most to start, 150 kbit/s to 12 Mbit/s, never above 85% of the relay's allowance). When acknowledgements fall behind, the host drops video, waits until the link has caught up, and resumes from one keyframe, so lag does not build up.
+- A viewer whose decoder falls behind or fails asks the phone for a keyframe. The phone sends a "screen is off" notice as a still and a keyframe when the screen is back.
+- The picture turns with the phone and control keeps working; a phone that runs one encoder at a time releases the old one before starting the new, and ends the session for a resume only if that also fails.
+- Details are in the [session layer](session-layer.md#screen-video-h264-19-december-2026).
+
+**Tested.**
+- Go: unit and end-to-end tests for negotiation, the wire flags, bitrate, drop mode, the access and pause guard and the keyframe request. `go test ./internal/session` and `go test ./mobile` pass, and both pass under the race detector on Linux.
+- Android: the framework suite (997 cases, with a fake MediaCodec) passes locally, and `android/build.sh` builds the APK.
+
+**Not established.**
+- Any phone: no real encoder or decoder has run, so vendor codec quirks, 120 Hz panels, a display that refuses the switch to the encoder's surface, and two encoders at once are open.
+- The live relay: the bitrate rules ran against a simulated link only.
+- The iPhone app and its Swift tests compile only in hosted CI; there is no Swift compiler here. They are unproven until CI and a TestFlight build.
+- A decoder that refuses the stream for the whole session leaves the viewer black until it reconnects. A tap sent just before a turn may land in the old orientation. Sound is not part of this.
+
 ## Screen pictures that keep up with the link, 18 December 2026
 
 Source on `claude/realtime-screen`, not released. The owner viewed and controlled the Android phone from the iPhone on separate networks and found it slow and far from HD. Read from the source, three things stacked up:

@@ -170,6 +170,8 @@ The actual viewer now uses the same native screen/card/button styling. It has ex
 
 The image canvas retains FIT_CENTER mapping and frame-readiness/gesture gating. A framework regression dispatches a completed tap and a multi-move scroll through the actual nested root: the tap sends one fake remote click, scrolling moves the local viewport without becoming remote input. Existing resize/cancel/revocation/late-publication tests remain passing. The first new scroll fixture contained only one move, which initiated parent interception but did not produce a subsequent drag delta; a realistic multi-move sequence passes. That failed fixture is not a passing scroll result.
 
+When the host sends screen video, the viewer also holds a SurfaceView under the image (hidden until the first keyframe). It is shaped to the video's aspect inside the same area, and a still such as the screen-off notice is drawn in the ImageView over it. Taps on the video go through the same fit and letterbox arithmetic with the video's size. The SurfaceView is made secure on Android 12 and earlier, where the window's secure flag does not cover it.
+
 The exit-node field has since been removed from the form. `VpnStartupConfig` still refuses a saved exit node, and the app saves an empty one.
 
 ## Inspected pixels
