@@ -1,0 +1,169 @@
+package session
+
+import (
+	"bytes"
+	"image/color"
+	"image/jpeg"
+	"testing"
+	"time"
+)
+
+// videoRig drives a viewer screen loop with hand-made version 2 frames and
+// collects what the host side of the mux receives on the acknowledgement stream.
+type videoRig struct {
+	t     *testing.T
+	in    chan Frame
+	acks  chan uint32
+	video chan ScreenFrame
+	still chan ScreenFrame
+	done  chan struct{}
+}
+
+func newVideoRig(t *testing.T, onVideo func(ScreenFrame)) *videoRig {
+	t.Helper()
+	client, host := pipe(t)
+	t.Cleanup(func() { client.Close(); host.Close() })
+	r := &videoRig{t: t, in: make(chan Frame), acks: make(chan uint32, 1024),
+		video: make(chan ScreenFrame, 1024), still: make(chan ScreenFrame, 1024), done: make(chan struct{})}
+	host.OnStream(func(s Stream) {
+		if !isScreenAckStream(s) {
+			return
+		}
+		go func() {
+			for {
+				f, err := s.Recv(0)
+				if err != nil {
+					return
+				}
+				if seq, ok := decodeScreenAck(f.Payload); ok {
+					r.acks <- seq
+				}
+			}
+		}()
+	})
+	if onVideo == nil {
+		onVideo = func(fr ScreenFrame) { r.video <- fr }
+	}
+	v := &Viewer{Mux: client, onFrame: func(fr ScreenFrame) { r.still <- fr }, onVideo: onVideo}
+	go func() {
+		v.screenLoop(Stream{Mux: client, ID: StreamScreen, in: r.in}, ScreenOpen{Codec: "h264", V2: true})
+		close(r.done)
+	}()
+	return r
+}
+
+func (r *videoRig) send(fr ScreenFrame) {
+	r.t.Helper()
+	b, err := encodeScreenFrame(fr, time.Unix(1, 0))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	select {
+	case r.in <- Frame{Type: msgData, Payload: b}:
+	case <-time.After(5 * time.Second):
+		r.t.Fatal("screen loop stopped reading")
+	}
+}
+
+func (r *videoRig) unit(seq uint32, key bool) {
+	r.send(ScreenFrame{Seq: seq, Video: []byte{0, 0, 0, 1, byte(seq)}, Key: key})
+}
+
+func (r *videoRig) finish() {
+	r.t.Helper()
+	close(r.in)
+	select {
+	case <-r.done:
+	case <-time.After(5 * time.Second):
+		r.t.Fatal("screen loop did not finish")
+	}
+}
+
+func wantSeqs(t *testing.T, ch chan ScreenFrame, want []uint32) {
+	t.Helper()
+	for _, w := range want {
+		select {
+		case fr := <-ch:
+			if fr.Seq != w {
+				t.Fatalf("got seq %d, want %d", fr.Seq, w)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("seq %d never delivered", w)
+		}
+	}
+	select {
+	case fr := <-ch:
+		t.Fatalf("unexpected extra seq %d", fr.Seq)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestVideoViewerWaitsForKeyframe(t *testing.T) {
+	r := newVideoRig(t, nil)
+	r.unit(1, false)
+	r.unit(2, false)
+	r.unit(3, true)
+	r.unit(4, false)
+	r.finish()
+	wantSeqs(t, r.video, []uint32{3, 4})
+}
+
+func TestVideoViewerDeliversEveryUnitInOrder(t *testing.T) {
+	var got []uint32
+	r := newVideoRig(t, func(fr ScreenFrame) {
+		time.Sleep(time.Millisecond)
+		got = append(got, fr.Seq)
+	})
+	for i := uint32(1); i <= 200; i++ {
+		r.unit(i, i == 1)
+	}
+	r.finish()
+	if len(got) != 200 {
+		t.Fatalf("delivered %d units, want 200", len(got))
+	}
+	for i, s := range got {
+		if s != uint32(i+1) {
+			t.Fatalf("position %d has seq %d", i, s)
+		}
+	}
+}
+
+func TestVideoStillGoesToOnFrame(t *testing.T) {
+	r := newVideoRig(t, nil)
+	var enc bytes.Buffer
+	if err := jpeg.Encode(&enc, solid(16, 16, color.RGBA{R: 200, A: 255}), nil); err != nil {
+		t.Fatal(err)
+	}
+	r.unit(1, true)
+	r.send(ScreenFrame{Seq: 2, Full: true, Image: enc.Bytes()})
+	r.unit(3, true)
+	r.finish()
+	wantSeqs(t, r.video, []uint32{1, 3})
+	select {
+	case fr := <-r.still:
+		if fr.Seq != 2 || !fr.Full || len(fr.Image) == 0 {
+			t.Fatalf("still %+v", fr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("still never reached OnFrame")
+	}
+}
+
+func TestVideoViewerAcksEveryUnit(t *testing.T) {
+	r := newVideoRig(t, nil)
+	r.unit(1, false) // held: no keyframe yet
+	r.unit(2, false)
+	r.unit(3, true)
+	r.unit(4, false)
+	r.finish()
+	for want := uint32(1); want <= 4; want++ {
+		select {
+		case seq := <-r.acks:
+			if seq != want {
+				t.Fatalf("ack %d, want %d", seq, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("ack %d never arrived", want)
+		}
+	}
+}
