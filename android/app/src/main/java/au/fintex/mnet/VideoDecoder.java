@@ -33,6 +33,17 @@ final class VideoDecoder {
     static final String MIME = MediaFormat.MIMETYPE_VIDEO_AVC;
     /** At most this many units wait to be decoded: two seconds of video at 60 a second. */
     static final int MOST_UNITS = 120;
+    /** And at most this many bytes, whatever the count: sixteen of the largest units the engine carries. */
+    static final int MOST_BYTES = 16 << 20;
+    /**
+     * An input buffer is never made larger than this. The engine carries no
+     * unit over 1 MiB (internal/session/frame.go maxPayload), and an SPS is
+     * the sender's word for the size, not a reason to set aside hundreds of
+     * megabytes.
+     */
+    static final int MOST_INPUT = 2 << 20;
+    /** A larger side than this is not a screen: such an SPS opens no decoder. */
+    static final int LARGEST_SIDE = 4096;
     /** How long a surface going away waits for the codec to stop drawing into it. */
     static final long DETACH_WAIT_MS = 300;
     private static final int NAL_SLICE = 1, NAL_IDR = 5, NAL_SPS = 7, NAL_PPS = 8;
@@ -337,6 +348,7 @@ final class VideoDecoder {
     // Deltas are dropped until a keyframe: what they follow from is gone, or never came.
     private boolean awaitKey = true;
     private boolean released, feedPosted;
+    private long queuedBytes;
 
     // The decoder's thread only.
     private Codec codec;
@@ -395,16 +407,17 @@ final class VideoDecoder {
         synchronized (lock) {
             if (released) return;
             if (key) {
-                units.clear();
+                clearUnits();
                 awaitKey = false;
             } else if (awaitKey) {
                 return;
-            } else if (units.size() >= MOST_UNITS) {
-                units.clear();
+            } else if (units.size() >= MOST_UNITS || queuedBytes + unit.length > MOST_BYTES) {
+                clearUnits();
                 awaitKey = true;
                 return;
             }
             units.addLast(new Unit(unit.clone(), key));
+            queuedBytes += unit.length;
             postFeed();
         }
     }
@@ -414,7 +427,7 @@ final class VideoDecoder {
         synchronized (lock) {
             if (released) return;
             released = true;
-            units.clear();
+            clearUnits();
             surface = null;
         }
         if (!handler.post(() -> {
@@ -430,6 +443,18 @@ final class VideoDecoder {
         }
     }
 
+    /** How many bytes wait to be decoded; for tests. */
+    long waitingBytes() {
+        synchronized (lock) {
+            return queuedBytes;
+        }
+    }
+
+    private void clearUnits() { // under lock
+        units.clear();
+        queuedBytes = 0;
+    }
+
     private void postFeed() { // under lock
         if (feedPosted) return;
         feedPosted = true;
@@ -440,13 +465,15 @@ final class VideoDecoder {
     private void awaitKeyframe() { // under lock
         Unit first = units.peekFirst();
         if (first != null && first.key) return;
-        units.clear();
+        clearUnits();
         awaitKey = true;
     }
 
     // Takes u off the front, unless a newer keyframe has replaced everything meanwhile.
     private void taken(Unit u) { // under lock
-        if (units.peekFirst() == u) units.pollFirst();
+        if (units.peekFirst() != u) return;
+        units.pollFirst();
+        queuedBytes -= u.data.length;
     }
 
     // The decoder's thread: hands the codec what waits, while it has free input buffers.
@@ -487,8 +514,9 @@ final class VideoDecoder {
         if (sets == null) return false;
         int[] size = spsSize(sets[0]);
         if (size == null) size = SOME_SIZE;
-        // A coded picture is never larger than the raw one.
-        int maxInput = Math.max(neededInput, Math.max(1 << 16, size[0] * size[1] * 3 / 2));
+        // No screen is this large: nothing is configured, and the next keyframe is waited for.
+        if (size[0] > LARGEST_SIDE || size[1] > LARGEST_SIDE) return false;
+        int maxInput = inputSize(size[0], size[1], neededInput);
         Codec c = null;
         try {
             c = codecs.create();
@@ -531,6 +559,16 @@ final class VideoDecoder {
         return true;
     }
 
+    /**
+     * Room for one unit: a coded picture is never larger than the raw one
+     * (w*h*3/2), with room for one that once did not fit, between 64 KiB and
+     * MOST_INPUT.
+     */
+    static int inputSize(int w, int h, int needed) {
+        long raw = (long) w * h * 3 / 2;
+        return (int) Math.min(MOST_INPUT, Math.max(1 << 16, Math.max(raw, needed)));
+    }
+
     private boolean write(int index, Unit u) {
         try {
             ByteBuffer in = codec.getInputBuffer(index);
@@ -538,7 +576,7 @@ final class VideoDecoder {
             in.clear();
             if (in.remaining() < u.data.length) {
                 // The next decoder is made with room for it, and for a keyframe somewhat larger.
-                neededInput = u.data.length * 2;
+                neededInput = (int) Math.min(MOST_INPUT, u.data.length * 2L);
                 return false;
             }
             in.put(u.data);
