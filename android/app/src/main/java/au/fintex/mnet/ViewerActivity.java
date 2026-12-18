@@ -83,6 +83,14 @@ public class ViewerActivity extends Activity {
     // Video units arrive on the engine's thread, many a second: how they arrive, for the quality line.
     private volatile long unitAt;
     private volatile double unitGap = -1;
+    // After this many times in one session that a decoder could not show the
+    // video, the screen comes as pictures. Counted under decoding, across the
+    // decoders of the session's connections.
+    static final int VIDEO_FAILURES = 3;
+    private int videoFailures;
+    // The devices whose video this phone could not show: from their next
+    // connection on, for as long as the app runs, this phone asks for pictures.
+    static final java.util.Set<String> picturesOnly = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -698,10 +706,12 @@ public class ViewerActivity extends Activity {
             public void onClosed() {
                 reconnects.post(() -> lost(attempt));
             }
-            // Read once before dialling: "h264" when this phone has an AVC decoder.
-            // With "" the host sends pictures.
+            // Read once before dialling: "h264" when this phone has an AVC decoder,
+            // unless it could not show this device's video before. With "" the host
+            // sends pictures.
             @Override
             public String videoCodecs() {
+                if (picturesOnly.contains(peerIp)) return "";
                 try {
                     String listed = videos.codecs();
                     return listed == null ? "" : listed;
@@ -741,6 +751,7 @@ public class ViewerActivity extends Activity {
             made = videos.decoder((w, h) -> videoSize(attempt, self[0], w, h));
             self[0] = made;
             made.setKeyListener(() -> requestKeyFrame(attempt, self[0]));
+            made.setFailureListener(() -> videoFailed(attempt, self[0]));
             decoder = made;
             decoderFor = attempt;
             keyRequestedAt = 0;
@@ -786,6 +797,27 @@ public class ViewerActivity extends Activity {
                 }
             }
         }).start();
+    }
+
+    // A decoder's thread: this phone could not decode the video. The third time
+    // in a session, the device's screen comes as pictures from its next
+    // connection on, and with a ticket the page comes straight back to the
+    // session for them; without one the next connection asks for them.
+    private void videoFailed(ViewerGate.Ticket attempt, VideoDecoder d) {
+        synchronized (decoding) {
+            if (decoder != d || ++videoFailures < VIDEO_FAILURES) return;
+        }
+        if (!picturesOnly.add(peerIp)) return;
+        reconnects.post(() -> {
+            if (userClosed || !viewers.active(attempt) || !current(d) || !answered || ticket.isEmpty()) return;
+            appendChat("video could not be shown here; switching to pictures");
+            // The host takes the session over to the connection that comes back,
+            // and closes this one: no goodbye, which would end the session.
+            viewers.abandon();
+            endVideo();
+            if (lostAt == 0) lostAt = android.os.SystemClock.elapsedRealtime();
+            comeBack();
+        });
     }
 
     private boolean decodes(ViewerGate.Ticket attempt) {

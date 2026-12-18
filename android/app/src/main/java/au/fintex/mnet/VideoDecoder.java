@@ -83,7 +83,10 @@ final class VideoDecoder {
         Codec create() throws Exception;
     }
 
-    /** The phone's own AVC decoder. */
+    /**
+     * The phone's own AVC decoder: the one MediaCodec picks for the type,
+     * which on a phone is its hardware decoder, listed first.
+     */
     static final Codecs HARDWARE = () -> new Hardware(MediaCodec.createDecoderByType(MIME));
 
     private static final class Hardware implements Codec {
@@ -117,7 +120,12 @@ final class VideoDecoder {
         @Override public void release() { codec.release(); }
     }
 
-    /** "h264" when this phone has an AVC decoder, else "": what the viewer tells a host it can decode. */
+    /**
+     * "h264" when this phone has an AVC decoder of any kind, else "": what the
+     * viewer tells a host it can decode. A software one counts too: telling
+     * them apart needs Android 10, and a stream this phone cannot show after
+     * all falls back to pictures (ViewerActivity.VIDEO_FAILURES).
+     */
     static String codecs() {
         try {
             for (MediaCodecInfo info : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
@@ -340,6 +348,8 @@ final class VideoDecoder {
     private final Listener listener;
     // Told, on whichever thread noticed, that decoding waits for a keyframe the host may not send for a while.
     private volatile Runnable keyListener;
+    // Told, on the decoder's thread, that the stream could not be decoded.
+    private volatile Runnable failureListener;
     private final HandlerThread thread;
     private final Handler handler;
 
@@ -377,6 +387,18 @@ final class VideoDecoder {
      */
     void setKeyListener(Runnable listener) {
         keyListener = listener;
+    }
+
+    /**
+     * What to do each time the stream could not be decoded: a keyframe that
+     * opened no decoder (its parameter sets unreadable, its size beyond the
+     * limits, configure or start refused), or a decoder that failed while
+     * decoding. Not a full queue, a surface going or a unit that needs a
+     * larger input buffer: those are not the stream's. Called on the
+     * decoder's thread with no lock held; it must not block.
+     */
+    void setFailureListener(Runnable listener) {
+        failureListener = listener;
     }
 
     /**
@@ -541,13 +563,18 @@ final class VideoDecoder {
                     awaitKeyframe();
                 }
                 askForKey();
+                if (u.key) failed();
                 continue;
             }
             if (inputs.isEmpty()) return; // the codec's next free input buffer brings this back
             synchronized (lock) {
                 taken(u);
             }
-            if (!write(inputs.pollFirst(), u)) broken();
+            int before = neededInput;
+            if (!write(inputs.pollFirst(), u)) {
+                // A unit too large for the buffer only needs the next decoder to be made larger.
+                broken(neededInput == before);
+            }
         }
     }
 
@@ -573,15 +600,15 @@ final class VideoDecoder {
                     try {
                         if (shown == null) sized(mine.getOutputFormat());
                         mine.releaseOutputBuffer(index, true);
-                    } catch (RuntimeException failed) {
-                        broken();
+                    } catch (RuntimeException failure) {
+                        broken(true);
                     }
                 }
                 @Override public void onOutputFormatChanged(MediaFormat format) {
                     if (codec == mine) sized(format);
                 }
                 @Override public void onError(Exception e) {
-                    if (codec == mine) broken();
+                    if (codec == mine) broken(true);
                 }
             }, handler);
             c.configure(format(size[0], size[1], sets[0], sets[1], maxInput, Build.VERSION.SDK_INT, c.lowLatency()), s);
@@ -642,13 +669,25 @@ final class VideoDecoder {
     }
 
     // The codec failed: it goes, and decoding starts again at the next keyframe.
-    private void broken() {
+    // failure: the stream's fault, not a buffer to be made larger.
+    private void broken(boolean failure) {
         close();
         synchronized (lock) {
             keyNeeded = true;
             awaitKeyframe();
         }
         askForKey();
+        if (failure) failed();
+    }
+
+    // The decoder's thread, no lock held: the stream could not be decoded.
+    private void failed() {
+        Runnable r = failureListener;
+        if (r == null) return;
+        try {
+            r.run();
+        } catch (RuntimeException ignored) {
+        }
     }
 
     private void close() {

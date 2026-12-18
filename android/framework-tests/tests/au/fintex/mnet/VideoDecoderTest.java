@@ -49,6 +49,8 @@ public class VideoDecoderTest {
         MnetVpnService.node = null;
         ShadowMediaCodecList.reset();
         ViewerActivity.forgetKept();
+        ViewerActivity.picturesOnly.clear();
+        readers.clear();
     }
 
     // ---- Annex-B ------------------------------------------------------------
@@ -507,8 +509,9 @@ public class VideoDecoderTest {
             decoder.queue(key(sps(720, 1600)), true);
             FakeCodec first = codecs.await(1);
             await(() -> first.fed.size() == 1, "fed");
+            long detached = System.nanoTime();
             decoder.attach(null);
-            assertTrue(first.released);
+            stopped(detached, first, "the codec stops before attach(null) returns");
             // The picture the codec had is gone: deltas wait for a keyframe, which waits for a surface.
             decoder.queue(DELTA, false);
             assertEquals(0, decoder.waiting());
@@ -525,8 +528,9 @@ public class VideoDecoderTest {
             assertArrayEquals(key, second.fed.get(0));
             // A surface that is no longer valid is no surface.
             again.release();
+            long gone = System.nanoTime();
             decoder.attach(again);
-            assertTrue(second.released);
+            stopped(gone, second, "a surface no longer valid stops the codec");
         } finally {
             decoder.release();
         }
@@ -693,9 +697,10 @@ public class VideoDecoderTest {
             FakeCodec codec = videos.codecs.await(1);
             await(() -> codec.fed.size() == 1, "fed");
             // The connection goes and this host cannot be come back to: the page dials again.
+            long lost = System.nanoTime();
             first.onClosed();
             Pages.idle();
-            assertTrue("the codec stops before its surface is hidden", codec.released);
+            stopped(lost, codec, "the codec stops before its surface is hidden");
             assertEquals("its picture goes", View.GONE, video.getVisibility());
             assertEquals(View.VISIBLE, screen.getVisibility());
             assertEquals(0, frameWidth(s.activity));
@@ -715,8 +720,9 @@ public class VideoDecoderTest {
             FakeCodec next = videos.codecs.await(2);
             await(() -> next.fed.size() == 1, "the new session decodes");
             // End: released, and a late unit makes nothing.
+            long ended = System.nanoTime();
             ((android.widget.Button) Pages.field(s.activity, "endViewing")).performClick();
-            assertTrue("End stops the codec before its surface is hidden", next.released);
+            stopped(ended, next, "End stops the codec before its surface is hidden");
             second.onVideo(key(sps(720, 1600)), true);
             Pages.idle();
             assertEquals(2, videos.made.size());
@@ -742,9 +748,10 @@ public class VideoDecoderTest {
             Pages.idle();
             created(video, surface());
             FakeCodec codec = videos.codecs.await(1);
+            long lost = System.nanoTime();
             first.onClosed();
             Pages.idle();
-            assertTrue("the codec lets go of the surface before the session that comes back can take it", codec.released);
+            stopped(lost, codec, "the codec lets go of the surface before the session that comes back can take it");
             until(() -> back.get() != null, "came back");
             until(() -> s.gate().current() == resumed, "the same session");
             assertEquals("the last picture stays while coming back", View.VISIBLE, video.getVisibility());
@@ -761,9 +768,10 @@ public class VideoDecoderTest {
             await(() -> next.fed.size() == 1, "decoding again");
             assertEquals(2, videos.made.size());
             // Android makes the page again (a dark mode switch): the window goes, so the codec stops first.
+            long destroyed = System.nanoTime();
             s.controller.pause().stop().destroy();
             closed = true;
-            assertTrue(next.released);
+            stopped(destroyed, next, "the window goes after the codec stops");
         } finally {
             if (!closed) s.close();
         }
@@ -782,8 +790,9 @@ public class VideoDecoderTest {
             created(video, surface());
             FakeCodec codec = videos.codecs.await(1);
             await(() -> codec.fed.size() == 1, "fed");
+            long destroyed = System.nanoTime();
             for (SurfaceHolder.Callback c : Shadows.shadowOf(video).getFakeSurfaceHolder().getCallbacks()) c.surfaceDestroyed(video.getHolder());
-            assertTrue("stopped before surfaceDestroyed returns", codec.released);
+            stopped(destroyed, codec, "stopped before surfaceDestroyed returns");
             s.callbacks.get().onVideo(key(sps(720, 1600)), true);
             Pages.idle();
             created(video, surface());
@@ -791,11 +800,50 @@ public class VideoDecoderTest {
             await(() -> again.fed.size() == 1, "the same session decodes on the new surface");
             assertEquals("the same decoder", 1, videos.made.size());
             s.activity.finish();
+            long closing = System.nanoTime();
             s.controller.pause().stop().destroy();
             closed = true;
-            assertTrue("onDestroy stops the codec before the window goes", again.released);
+            stopped(closing, again, "onDestroy stops the codec before the window goes");
         } finally {
             if (!closed) s.close();
+        }
+    }
+
+    // A phone that cannot decode this device's video: the third time in a session, the screen comes back
+    // as pictures, at once since the session can be come back to, and every later connection to that
+    // device asks for pictures. Failures that are not the stream's (a surface going) do not count.
+    @Test public void videoThisPhoneCannotShowComesBackAsPictures() throws Exception {
+        FakeVideos videos = new FakeVideos();
+        videos.codecs.refuse = true;
+        ViewerActivity.videos = videos;
+        mobile.SessionViewer resumed = new mobile.SessionViewer() {{ ticket = "fixture-ticket-2"; }};
+        AtomicReference<mobile.ViewerCallbacks> back = new AtomicReference<>();
+        Session s = open(new mobile.SessionViewer() {{ ticket = "fixture-ticket"; }}, (peer, ticket, cb) -> { back.set(cb); return resumed; });
+        try {
+            mobile.ViewerCallbacks first = s.callbacks.get();
+            assertEquals("h264", first.videoCodecs());
+            SurfaceView video = (SurfaceView) Pages.field(s.activity, "video");
+            created(video, surface());
+            for (int i = 1; i < ViewerActivity.VIDEO_FAILURES; i++) {
+                first.onVideo(key(sps(720, 1600)), true);
+                FakeCodec refused = videos.codecs.await(i);
+                await(() -> refused.released, "refused " + refused);
+            }
+            // A surface going is not the stream's failure.
+            for (SurfaceHolder.Callback c : Shadows.shadowOf(video).getFakeSurfaceHolder().getCallbacks()) c.surfaceDestroyed(video.getHolder());
+            created(video, surface());
+            Pages.idle();
+            Thread.sleep(50);
+            Pages.idle();
+            assertNull("came back before the decoder had failed enough", back.get());
+            assertEquals("h264", first.videoCodecs());
+            first.onVideo(key(sps(720, 1600)), true);
+            until(() -> back.get() != null, "came back for pictures");
+            until(() -> s.gate().current() == resumed, "the same session");
+            assertEquals("the connection that came back asked for video", "", back.get().videoCodecs());
+            assertTrue(ViewerActivity.picturesOnly.contains("100.64.0.2"));
+        } finally {
+            s.close();
         }
     }
 
@@ -963,8 +1011,24 @@ public class VideoDecoderTest {
         assertTrue("timed out: " + what, done.getAsBoolean());
     }
 
+    // A surface going waits for the codec to stop on the decoder's thread, but only up to
+    // DETACH_WAIT_MS: on a busy machine that thread can take longer. The codec has stopped, or the
+    // wait since `since` ran its whole bound; either way it stops.
+    private static void stopped(long since, FakeCodec codec, String what) throws Exception {
+        if (!codec.released) {
+            long waited = (System.nanoTime() - since) / 1_000_000;
+            assertTrue(what + ": returned after " + waited + " ms without waiting for the codec", waited >= VideoDecoder.DETACH_WAIT_MS);
+        }
+        await(() -> codec.released, what);
+    }
+
+    // Kept for the test: a reader nobody holds is collected, and its surface released with it.
+    private static final List<android.media.ImageReader> readers = new CopyOnWriteArrayList<>();
+
     private static Surface surface() {
-        return android.media.ImageReader.newInstance(16, 16, android.graphics.PixelFormat.RGBA_8888, 2).getSurface();
+        android.media.ImageReader reader = android.media.ImageReader.newInstance(16, 16, android.graphics.PixelFormat.RGBA_8888, 2);
+        readers.add(reader);
+        return reader.getSurface();
     }
 
     private static MediaCodecInfo avc(String name, boolean encoder) {

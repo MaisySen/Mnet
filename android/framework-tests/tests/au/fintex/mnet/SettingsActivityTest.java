@@ -88,6 +88,22 @@ public class SettingsActivityTest {
   assertFalse("Mnet offers to stop a connection Android controls",power.isEnabled());
   assertEquals("Android Settings controls this always-on connection.",text("powerHint"));
  }
+ // Under Advanced: this phone's screen goes to viewers as video unless it is turned off here, for a
+ // viewer whose screen stays black. The choice is kept, and the sharing service reads it at each start.
+ @Test public void sendScreenAsVideoIsOnUntilTurnedOffUnderAdvanced()throws Exception{
+  Switch video=activity.findViewById(R.id.screen_video_switch);
+  assertNotNull(video);assertTrue("off by default",video.isChecked());assertTrue(HostSessionService.sendsVideo(activity));
+  assertEquals("Send screen as video",String.valueOf(video.getContentDescription()));
+  assertFalse("on the main page",visible(video));
+  button(R.id.advanced_button).performClick();idle();
+  assertTrue("not under Advanced",visible(video));
+  video.setChecked(false);idle();
+  assertFalse(prefs().getBoolean(HostSessionService.VIDEO_KEY,true));assertFalse(HostSessionService.sendsVideo(activity));
+  restart();video=activity.findViewById(R.id.screen_video_switch);
+  assertFalse("turned off did not stay off",video.isChecked());
+  video.setChecked(true);idle();
+  assertTrue(HostSessionService.sendsVideo(activity));
+ }
  @Test public void inviteLinkUnderAdvancedOpensTheInviteFieldOnlyOnAPhoneWithNoNetwork()throws Exception{
   button(R.id.invite_link_button).performClick();
   Intent open=Shadows.shadowOf(activity).getNextStartedActivity();assertEquals(MainActivity.ACTION_OPEN_INVITE,open.getAction());
