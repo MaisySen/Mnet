@@ -56,7 +56,13 @@ def main():
             builds = check.look('builds', lambda: check.rows(bearer, '/v1/builds', **{
                 'filter[app]': app, 'filter[version]': args.build, 'fields[builds]': 'version,processingState'})) or []
             state = builds[0]['attributes']['processingState'] if builds else 'not uploaded yet'
-            if state == 'VALID' or time.monotonic() >= until:
+            if state == 'VALID':
+                # TestFlight's own record of the build comes a little after Apple calls it valid.
+                beta = check.look('beta state', lambda: check.rows(bearer, '/v1/buildBetaDetails', **{'filter[build]': builds[0]['id']})) or []
+                if beta and beta[0]['attributes'].get('internalBuildState') not in (None, 'PROCESSING'):
+                    break
+                state = 'valid, TestFlight not ready yet'
+            if time.monotonic() >= until:
                 break
             print(f'build {args.build}: {state}, waiting')
             time.sleep(60)
