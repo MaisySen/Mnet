@@ -105,7 +105,7 @@
   - `ScreenOpen.Codec == "h264"` streams send video frames there, and still JPEG frames (`Full`) to `OnFrame` as today.
 
 - [ ] **Step 1: Write failing tests.** Drive `screenLoop` with hand-made version 2 frames over a `Stream` fed from a channel, as `viewer_backpressure_test.go` does, with `ScreenOpen{Codec: "h264", V2: true}`.
-  - `TestVideoViewerWaitsForKeyframe`: non-key units 1–2, then key 3, then 4 → `OnVideo` sees exactly seqs 3, 4 in order.
+  - `TestVideoViewerWaitsForKeyframe`: non-key units 1 and 2, then key 3, then 4 → `OnVideo` sees exactly seqs 3, 4 in order.
   - `TestVideoViewerDeliversEveryUnitInOrder`: 200 units (the first is key) with a slow `OnVideo` (1 ms sleep each) → all 200 delivered, in order, none dropped.
   - `TestVideoStillGoesToOnFrame`: key 1 (video), a full JPEG at 2, key 3 → `OnVideo` gets 1 and 3, and `OnFrame` gets the JPEG.
   - `TestVideoViewerAcksEveryUnit`: the ack stream receives an ack for every seq, including held non-key units.
@@ -125,7 +125,7 @@
 - Test: `internal/session/hostvideo_test.go`
 
 **Interfaces:**
-- Consumes: Tasks 1–3 (`viewerOffers`, the video flags, `videoRate`, `OnVideo`).
+- Consumes: Tasks 1 to 3 (`viewerOffers`, the video flags, `videoRate`, `OnVideo`).
 - Produces:
   - `type VideoUnit struct { Data []byte; Key bool; Still []byte }` (exactly one of Data/Still is set; Still is a JPEG);
   - `type VideoSource interface { StartVideo(codec string, bitrate int) (width, height int, err error); NextVideo(wait time.Duration) (VideoUnit, error); SetBitrate(bitrate int); RequestKeyFrame(); StopVideo() }`;
