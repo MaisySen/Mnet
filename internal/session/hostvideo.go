@@ -87,9 +87,10 @@ func (h *Host) relayRate() int {
 // unacknowledged frame has waited videoLate longer than the shortest
 // acknowledgement delay lately, or when the relay's allowance is spent. Then
 // the loop halves the bitrate and sends no video until every frame sent is
-// acknowledged and the allowance is back, so nothing more queues behind the
-// backlog; it then asks for one keyframe and goes on from it. At the start it
-// waits for a keyframe the same way, without the halving.
+// acknowledged and a second's worth of allowance is saved again, so nothing
+// more queues behind the backlog and the keyframe fits; it then asks for one
+// keyframe and goes on from it. At the start it waits for a keyframe the same
+// way, without the halving.
 //
 // Stills go whenever they come: they need no keyframe. The flight keeps the
 // books on every frame but never holds one back, since a video unit cannot be
@@ -161,7 +162,9 @@ func (h *Host) videoLoop(vs VideoSource, rate videoRate) {
 		late := unacked && now.Sub(oldest) > h.flight.base+videoLate
 		h.fmu.Unlock()
 		paced := pace.ready(now, relay)
-		caughtUp := !unacked && paced
+		// Just out of the red is not enough: the keyframe asked for next would
+		// spend the allowance again, and only keyframes would ever go.
+		caughtUp := !unacked && pace.banked(now, relay, relay)
 
 		// The bitrate: within the relay cap at all times, following the
 		// acknowledgements when there are new ones, halved when the link is
@@ -201,6 +204,9 @@ func (h *Host) videoLoop(vs VideoSource, rate videoRate) {
 			}
 			if waiting {
 				stats.Dropped++
+				if u.Key {
+					asked = false // that was the one asked for: ask again once caught up
+				}
 				if caughtUp && !asked {
 					vs.RequestKeyFrame()
 					asked = true

@@ -26,6 +26,9 @@ type fakeVideo struct {
 	keyOnAsk      bool // no keyframe until one is asked for
 	failAfter     int  // NextVideo fails once this many units were made; 0 never
 	stillAt       int  // unit number that is a still JPEG instead of video; 0 none
+	firstKeyBytes int  // size of the first keyframe; 0 sizes it as the others
+	keyBytes      int  // size of later keyframes; 0 follows the bitrate
+	bigAt         int  // unit number made too large for any frame; 0 none
 
 	mu       sync.Mutex
 	stop     chan struct{}
@@ -128,6 +131,14 @@ func (f *fakeVideo) NextVideo(wait time.Duration) (VideoUnit, error) {
 	}
 	if size < 32 {
 		size = 32
+	}
+	switch {
+	case f.made == f.bigAt:
+		size = maxPayload
+	case key && f.made == 1 && f.firstKeyBytes > 0:
+		size = f.firstKeyBytes
+	case key && f.made > 1 && f.keyBytes > 0:
+		size = f.keyBytes
 	}
 	data := make([]byte, size)
 	copy(data, []byte{0, 0, 0, 1, 0x41})
@@ -534,6 +545,118 @@ func TestVideoBitrateFollowsTheRelayCapWhenThePathChanges(t *testing.T) {
 		if b > 850_000 {
 			t.Fatalf("bitrate %d over the relay cap after the move: %v", b, src.counts().bitrates)
 		}
+	}
+}
+
+// A keyframe larger than the relay's saved allowance spends it, which starts
+// drop mode. The keyframe the host then asks for must fit what has been saved
+// again, or every keyframe would start another drop and nothing but keyframes
+// would get through.
+func TestVideoRelayAllowanceDropsToAKeyframeThatFits(t *testing.T) {
+	src := newFakeVideo(t)
+	src.firstKeyBytes = 48 << 10 // over the 40 KB a 20 KB/s allowance saves
+	src.keyBytes = 8 << 10
+	var mu sync.Mutex
+	var keys []bool
+	hostConn, viewerConn := net.Pipe()
+	start := time.Now()
+	startVideoSession(t, hostConn, viewerConn, src, HostOptions{ScreenBytesPerSecond: func() int { return 20_000 }}, []string{"h264"}, ViewerOptions{OnVideo: func(fr ScreenFrame) {
+		mu.Lock()
+		keys = append(keys, fr.Key)
+		mu.Unlock()
+	}})
+	time.Sleep(3*time.Second - time.Since(start))
+	mu.Lock()
+	defer mu.Unlock()
+	c := src.counts()
+	seen, after := 0, 0
+	for _, key := range keys {
+		if key {
+			seen++
+		} else if seen >= 2 {
+			after++
+		}
+	}
+	t.Logf("%d units delivered, %d keyframes, %d units after the second; %d keyframes asked", len(keys), seen, after, c.keyAsks)
+	if seen < 2 || after < 10 {
+		t.Fatalf("%d keyframes and %d units after the second: video did not go on after the drop", seen, after)
+	}
+	if c.keyAsks < 1 || c.keyAsks > 2 {
+		t.Fatalf("asked for %d keyframes, want 1 or 2", c.keyAsks)
+	}
+}
+
+// A keyframe that comes while a still is still on its way is dropped with the
+// rest. The host must ask for another once the link has caught up, not wait
+// for one it already used up.
+func TestVideoAsksAgainWhenTheKeyframeCameTooSoon(t *testing.T) {
+	src := newFakeVideo(t)
+	src.keyOnAsk = true
+	src.stillAt = 2 // between the keyframe asked for and its arrival
+	units, onVideo := sink(64)
+	hostConn, viewerConn := slowLink(5_000, 64<<10) // the still takes a while
+	startVideoSession(t, hostConn, viewerConn, src, HostOptions{}, []string{"h264"}, ViewerOptions{OnVideo: onVideo, OnFrame: func(ScreenFrame) {}})
+	fr := nextFrame(t, units, "video unit")
+	if !fr.Key {
+		t.Fatal("video started without a keyframe")
+	}
+	if c := src.counts(); c.keyAsks != 2 {
+		t.Fatalf("asked for %d keyframes, want 2: one used up while the still was on its way, one after", c.keyAsks)
+	}
+}
+
+// A unit too large for any frame cannot be sent, and the ones after it cannot
+// be decoded without it: the host drops to a keyframe and halves the bitrate.
+func TestVideoDropsAUnitTooLargeForAFrame(t *testing.T) {
+	src := newFakeVideo(t)
+	src.bigAt = 5
+	var mu sync.Mutex
+	var got []ScreenFrame
+	hostConn, viewerConn := net.Pipe()
+	startVideoSession(t, hostConn, viewerConn, src, HostOptions{}, []string{"h264"}, ViewerOptions{OnVideo: func(fr ScreenFrame) {
+		mu.Lock()
+		got = append(got, fr)
+		mu.Unlock()
+	}})
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		mu.Lock()
+		n := len(got)
+		mu.Unlock()
+		if n >= 8 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d units delivered", n)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	var order []uint32
+	for _, fr := range got {
+		n, _, _ := fakeUnit(fr.Video)
+		order = append(order, n)
+	}
+	for i, n := range order {
+		if n == 5 {
+			t.Fatalf("the oversized unit was delivered: %v", order)
+		}
+		if i > 0 && n != order[i-1]+1 && !got[i].Key {
+			t.Fatalf("units %v: a gap must end at a keyframe", order)
+		}
+	}
+	if order[3] != 4 || order[4] <= 5 || !got[4].Key {
+		t.Fatalf("units %v: want 1-4, then a keyframe after 5", order)
+	}
+	c := src.counts()
+	if c.keyAsks != 1 {
+		t.Fatalf("asked for %d keyframes, want 1", c.keyAsks)
+	}
+	halved := false
+	for _, b := range c.bitrates[1:] {
+		halved = halved || b <= videoStartBitrate*108/100/2
+	}
+	if !halved {
+		t.Fatalf("bitrate not halved: %v", c.bitrates)
 	}
 }
 
