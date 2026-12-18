@@ -139,7 +139,12 @@ final class VideoEncoder {
         return null;
     }
 
-    /** What the encoder is set up with. KEY_PRIORITY needs Android 6 and KEY_LATENCY Android 11. */
+    /**
+     * What the encoder is set up with. KEY_PRIORITY needs Android 6,
+     * KEY_MAX_B_FRAMES Android 10 and KEY_LATENCY Android 11. No B-frames:
+     * units go in decode order with no presentation times, and a B-frame
+     * would hold a picture back until the one after it.
+     */
     static MediaFormat format(int w, int h, int bitrate, int sdk) {
         MediaFormat f = MediaFormat.createVideoFormat(MIME, w, h);
         f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
@@ -148,6 +153,7 @@ final class VideoEncoder {
         f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, KEY_INTERVAL_SECONDS);
         f.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, REPEAT_AFTER_US);
         if (sdk >= 23) f.setInteger(MediaFormat.KEY_PRIORITY, 0); // realtime
+        if (sdk >= 29) f.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
         if (sdk >= 30) f.setInteger(MediaFormat.KEY_LATENCY, 1);
         f.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR);
         return f;
@@ -283,16 +289,18 @@ final class VideoEncoder {
     }
 
     /**
-     * The screen went off: the viewer is shown this picture, after the video
-     * made before it, and no video goes until the screen comes on. What a
-     * dark screen encodes is black, keyframes too.
+     * The screen went off: the viewer is shown this picture, and no video
+     * goes until the screen comes on. What a dark screen encodes is black,
+     * keyframes too. The still is a whole picture and video after it starts
+     * at a keyframe, so nothing still waiting before it is needed: a viewer
+     * away meanwhile comes back to the notice, not to old video first.
      */
     void queueStill(byte[] jpeg) {
         if (jpeg == null || jpeg.length == 0) return;
         synchronized (lock) {
             if (!running) return;
             dark = true;
-            if (units.size() >= MOST_UNITS) dropDeltas();
+            units.clear();
             units.addLast(unit(STILL, false, null, ByteBuffer.wrap(jpeg)));
             lock.notifyAll();
         }
@@ -436,34 +444,46 @@ final class VideoEncoder {
                     askedAt = now;
                     ask = true;
                 }
+            } else if (key) {
+                // Decoding starts again here: no video still waiting before
+                // it is needed, keyframes included, so a viewer away for a
+                // while comes back to this picture, not to a slideshow of old
+                // ones. Only the newest still stays, in front.
+                awaitKey = false;
+                keepNewestStill();
+                units.addLast(unit(VIDEO, true, selfContained ? null : config, ByteBuffer.wrap(data)));
+                lock.notifyAll();
+            } else if (units.size() >= MOST_UNITS) {
+                // Nobody has taken units for two seconds. Deltas are worth
+                // nothing without what they follow from: they all go, and
+                // video goes on from a keyframe, asked for now.
+                dropDeltas();
+                awaitKey = true;
+                askedAt = now;
+                ask = true;
             } else {
-                if (key) awaitKey = false;
-                if (units.size() >= MOST_UNITS) {
-                    // Nobody has taken units for two seconds. Deltas are worth
-                    // nothing without what they follow from: they all go, and
-                    // video goes on from a keyframe.
-                    dropDeltas();
-                    if (!key) {
-                        awaitKey = true;
-                        askedAt = now;
-                        ask = true;
-                    }
-                }
-                if (key || !awaitKey) {
-                    units.addLast(unit(VIDEO, key, selfContained ? null : config, ByteBuffer.wrap(data)));
-                    lock.notifyAll();
-                }
+                units.addLast(unit(VIDEO, false, null, ByteBuffer.wrap(data)));
+                lock.notifyAll();
             }
         }
         if (ask) requestKeyFrame();
     }
 
-    // Keyframes and stills stand on their own and stay; at most MOST_UNITS - 1 remain.
+    // Before a keyframe: everything waiting goes but the newest still. With
+    // lock held. So the queue holds at most one still, then at most one
+    // keyframe, then the deltas that follow it.
+    private void keepNewestStill() {
+        byte[] still = null;
+        for (byte[] u : units) if (u[0] == STILL) still = u;
+        units.clear();
+        if (still != null) units.addLast(still);
+    }
+
+    // A full queue: the deltas go; the still and the keyframe in front of them stay. With lock held.
     private void dropDeltas() {
         for (Iterator<byte[]> it = units.iterator(); it.hasNext(); ) {
             byte[] u = it.next();
             if (u[0] == VIDEO && (u[1] & KEY) == 0) it.remove();
         }
-        while (units.size() >= MOST_UNITS) units.pollFirst();
     }
 }

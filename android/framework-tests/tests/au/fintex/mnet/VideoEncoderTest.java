@@ -76,11 +76,13 @@ public class VideoEncoderTest {
         assertEquals(10, format.getInteger(MediaFormat.KEY_I_FRAME_INTERVAL));
         assertEquals(100_000L, format.getLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER));
         assertEquals(0, format.getInteger(MediaFormat.KEY_PRIORITY));
+        assertEquals("B-frames hold pictures back", 0, format.getInteger(MediaFormat.KEY_MAX_B_FRAMES));
         assertEquals(1, format.getInteger(MediaFormat.KEY_LATENCY));
         assertEquals(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR, format.getInteger(MediaFormat.KEY_BITRATE_MODE));
         MediaFormat older = VideoEncoder.format(720, 1600, 2_000_000, 24);
         assertEquals(0, older.getInteger(MediaFormat.KEY_PRIORITY));
         assertFalse("KEY_LATENCY is Android 11 and later", older.containsKey(MediaFormat.KEY_LATENCY));
+        assertFalse("KEY_MAX_B_FRAMES is Android 10 and later", older.containsKey(MediaFormat.KEY_MAX_B_FRAMES));
     }
 
     @Test public void unitFramesKeyWithConfig() {
@@ -188,16 +190,101 @@ public class VideoEncoderTest {
             for (int i = 0; i < 130; i++) codec.emit(0, DELTA);
             assertTrue(codec.awaitDrained());
             assertTrue("a full queue asked for no keyframe", codec.askedForKey());
-            codec.emit(MediaCodec.BUFFER_FLAG_KEY_FRAME, IDR);
+            byte[] newer = {0, 0, 0, 1, 0x65, 9, 9};
+            codec.emit(MediaCodec.BUFFER_FLAG_KEY_FRAME, newer);
             assertTrue(codec.awaitDrained());
-            List<byte[]> queued = new ArrayList<>();
-            for (byte[] unit; (unit = encoder.next(30)) != null; ) queued.add(unit);
-            assertTrue("queue grew to " + queued.size(), queued.size() <= VideoEncoder.MOST_UNITS);
-            assertEquals("the first keyframe went", 2, queued.size());
-            for (byte[] unit : queued) assertEquals("a delta whose references were dropped stayed", 1, unit[1]);
+            List<byte[]> queued = drain(encoder);
+            assertEquals("old video waited in front of the newest keyframe", 1, queued.size());
+            assertArrayEquals(VideoEncoder.unit(1, true, CONFIG, ByteBuffer.wrap(newer)), queued.get(0));
         } finally {
             encoder.stop();
         }
+    }
+
+    // Decoding starts again at a keyframe and a still is a whole picture: nothing waiting before either is needed.
+    @Test public void aNewerKeyframeOrStillSupersedesWhatCameBefore() throws Exception {
+        FakeCodec codec = new FakeCodec();
+        VideoEncoder encoder = new VideoEncoder(codec);
+        assertTrue(encoder.start(720, 1600, 2_000_000));
+        try {
+            byte[] newer = {0, 0, 0, 1, 0x65, 9, 9};
+            codec.emit(MediaCodec.BUFFER_FLAG_CODEC_CONFIG, CONFIG);
+            codec.emit(MediaCodec.BUFFER_FLAG_KEY_FRAME, IDR);
+            codec.emit(0, DELTA);
+            codec.emit(0, DELTA);
+            codec.emit(MediaCodec.BUFFER_FLAG_KEY_FRAME, newer);
+            codec.emit(0, DELTA);
+            assertTrue(codec.awaitDrained());
+            List<byte[]> queued = drain(encoder);
+            assertEquals(2, queued.size());
+            assertArrayEquals(VideoEncoder.unit(1, true, CONFIG, ByteBuffer.wrap(newer)), queued.get(0));
+            assertArrayEquals(VideoEncoder.unit(1, false, null, ByteBuffer.wrap(DELTA)), queued.get(1));
+            // The screen goes off twice while nobody reads: the newest notice alone.
+            codec.emit(0, DELTA);
+            assertTrue(codec.awaitDrained());
+            byte[] one = {(byte) 0xFF, (byte) 0xD8, 1}, two = {(byte) 0xFF, (byte) 0xD8, 2}, three = {(byte) 0xFF, (byte) 0xD8, 3};
+            encoder.queueStill(one);
+            encoder.queueStill(two);
+            queued = drain(encoder);
+            assertEquals(1, queued.size());
+            assertArrayEquals(VideoEncoder.unit(2, false, null, ByteBuffer.wrap(two)), queued.get(0));
+            // A keyframe after the screen comes on keeps the notice still waiting, in front of it.
+            encoder.queueStill(three);
+            encoder.screenOn();
+            codec.emit(0, DELTA);
+            codec.emit(MediaCodec.BUFFER_FLAG_KEY_FRAME, IDR);
+            assertTrue(codec.awaitDrained());
+            queued = drain(encoder);
+            assertEquals(2, queued.size());
+            assertArrayEquals(VideoEncoder.unit(2, false, null, ByteBuffer.wrap(three)), queued.get(0));
+            assertArrayEquals(VideoEncoder.unit(1, true, CONFIG, ByteBuffer.wrap(IDR)), queued.get(1));
+        } finally {
+            encoder.stop();
+        }
+    }
+
+    // A viewer away for a long time: the queue fills again and again, and holds one keyframe and what follows it.
+    @Test public void fillCyclesWhileNobodyReadsKeepOneKeyframe() throws Exception {
+        FakeCodec codec = new FakeCodec();
+        VideoEncoder encoder = new VideoEncoder(codec);
+        assertTrue(encoder.start(720, 1600, 2_000_000));
+        try {
+            codec.emit(MediaCodec.BUFFER_FLAG_CODEC_CONFIG, CONFIG);
+            for (int cycle = 0; cycle < 6; cycle++) {
+                codec.emit(MediaCodec.BUFFER_FLAG_KEY_FRAME, bigKey(cycle));
+                for (int i = 0; i < 130; i++) codec.emit(0, DELTA);
+                assertTrue(codec.awaitDrained());
+            }
+            codec.emit(MediaCodec.BUFFER_FLAG_KEY_FRAME, bigKey(6));
+            for (int i = 0; i < 5; i++) codec.emit(0, DELTA);
+            assertTrue(codec.awaitDrained());
+            List<byte[]> queued = drain(encoder);
+            int keys = 0;
+            long bytes = 0;
+            for (byte[] unit : queued) {
+                if (unit[1] == 1) keys++;
+                bytes += unit.length;
+            }
+            assertEquals("old keyframes piled up", 1, keys);
+            assertArrayEquals("the newest keyframe is not the one kept", VideoEncoder.unit(1, true, CONFIG, ByteBuffer.wrap(bigKey(6))), queued.get(0));
+            assertEquals(6, queued.size());
+            assertTrue("the queue held " + bytes + " bytes", bytes < 2 * bigKey(0).length);
+        } finally {
+            encoder.stop();
+        }
+    }
+
+    private static byte[] bigKey(int n) {
+        byte[] key = new byte[10_000];
+        System.arraycopy(IDR, 0, key, 0, IDR.length);
+        key[IDR.length] = (byte) n;
+        return key;
+    }
+
+    private static List<byte[]> drain(VideoEncoder encoder) {
+        List<byte[]> queued = new ArrayList<>();
+        for (byte[] unit; (unit = encoder.next(30)) != null; ) queued.add(unit);
+        return queued;
     }
 
     // An encoder that fails ends the screen, as a failed capture does, instead of freezing it.
@@ -314,9 +401,6 @@ public class VideoEncoderTest {
         HostSessionService s = hosting();
         assertEquals("video without a screen capture", "", s.startVideo("h264", 2_000_000));
         assertEquals("", s.startVideo("vp8", 2_000_000));
-        long started = System.nanoTime();
-        assertNull(s.nextVideo(50));
-        assertTrue("no video and no wait", (System.nanoTime() - started) / 1_000_000 >= 40);
         s.setVideoBitrate(1_000_000);
         s.requestKeyFrame();
         s.stopVideo();
@@ -368,17 +452,18 @@ public class VideoEncoderTest {
 
     @Test public void stoppingVideoGoesBackToPicturesAndIsSafeTwice() throws Exception {
         HostSessionService s = hosting();
+        java.lang.reflect.Method publishing = HostSessionService.class.getDeclaredMethod("publish", byte[].class);
+        publishing.setAccessible(true);
+        publishing.invoke(s, (Object) new byte[]{7, 7, 7});
         FakeCodec codec = videoOn(s, 720, 1600);
         s.stopVideo();
+        assertNull("the picture from before video was served after it", s.capture());
         assertTrue("the encoder was not released", codec.released);
         assertEquals("pictures are not back at their own size", 360, s.screenWidth());
         assertEquals(780, s.screenHeight());
         s.stopVideo();
         s.requestKeyFrame();
         assertFalse(codec.calledAfterRelease);
-        long started = System.nanoTime();
-        assertNull(s.nextVideo(50));
-        assertTrue((System.nanoTime() - started) / 1_000_000 < 1000);
         // Pictures go on as before.
         java.lang.reflect.Method publish = HostSessionService.class.getDeclaredMethod("publish", byte[].class);
         publish.setAccessible(true);
@@ -396,9 +481,168 @@ public class VideoEncoderTest {
         FakeCodec second = videoOn(s, 720, 1600);
         controller.destroy();
         controller = null;
+        for (int i = 0; i < 200 && !second.released; i++) Thread.sleep(10);
         assertTrue("sharing stopped and the encoder ran on", second.released);
+        assertNotSame("the main thread waited for the encoder", android.os.Looper.getMainLooper().getThread(), second.releasedOn);
         s.stopVideo();
         assertFalse(first.calledAfterRelease || second.calledAfterRelease);
+    }
+
+    // The engine asks for units only between its start and its stop of video. Video this phone stopped
+    // itself (the session ended, sharing stopped) ends the screen instead of freezing it.
+    @Test public void videoThisPhoneStoppedEndsTheScreen() throws Exception {
+        HostSessionService s = hosting();
+        long started = System.nanoTime();
+        assertArrayEquals("no video and the engine waits on", VideoEncoder.FAILED, s.nextVideo(500));
+        assertTrue("no video and it waited", (System.nanoTime() - started) / 1_000_000 < 400);
+        videoOn(s, 720, 1600);
+        assertNull(s.nextVideo(30));
+        s.onSessionEnd();
+        assertArrayEquals(VideoEncoder.FAILED, s.nextVideo(500));
+    }
+
+    // Android's word that the screen came on can be missed: the next unit asked for notices it.
+    @Test public void aScreenThatCameOnUnheardIsNoticedAtTheNextUnit() throws Exception {
+        HostSessionService s = hosting();
+        FakeCodec codec = videoOn(s, 720, 1600);
+        codec.emit(MediaCodec.BUFFER_FLAG_CODEC_CONFIG, CONFIG);
+        codec.emit(MediaCodec.BUFFER_FLAG_KEY_FRAME, IDR);
+        assertEquals(1, s.nextVideo(1000)[1]);
+        java.lang.reflect.Method publish = HostSessionService.class.getDeclaredMethod("publish", byte[].class);
+        publish.setAccessible(true);
+        power().setIsInteractive(false);
+        publish.invoke(s, (Object) null);
+        assertEquals(2, s.nextVideo(1000)[0]);
+        codec.params.clear();
+        power().setIsInteractive(true);
+        assertNull(s.nextVideo(50));
+        assertTrue("a screen that came on unheard kept the notice up", codec.askedForKey());
+        codec.emit(MediaCodec.BUFFER_FLAG_KEY_FRAME, IDR);
+        assertEquals(1, s.nextVideo(1000)[1]);
+    }
+
+    // ---- The display switch, through the Mirror seam on a real capture thread ----
+
+    private static final int DPI = 320;
+
+    // Capture as startCapture leaves it for a 720x1600 screen shared as 360x780 pictures; every encoder made is kept.
+    private static android.media.ImageReader captured(HostSessionService s, FakeMirror mirror, List<FakeCodec> made) throws Exception {
+        android.os.HandlerThread thread = new android.os.HandlerThread("capture");
+        thread.start();
+        set(s, "captureThread", thread);
+        set(s, "captureHandler", new android.os.Handler(thread.getLooper()));
+        android.media.ImageReader reader = android.media.ImageReader.newInstance(360, 780, android.graphics.PixelFormat.RGBA_8888, 3);
+        set(s, "reader", reader);
+        set(s, "mirror", mirror);
+        set(s, "jpegW", 360);
+        set(s, "jpegH", 780);
+        set(s, "frameW", 360);
+        set(s, "frameH", 780);
+        set(s, "captureDisplayW", 720);
+        set(s, "captureDisplayH", 1600);
+        set(s, "captureDpi", DPI);
+        set(s, "encoders", (java.util.function.Supplier<VideoEncoder>) () -> {
+            FakeCodec codec = new FakeCodec();
+            made.add(codec);
+            return new VideoEncoder(codec);
+        });
+        return reader;
+    }
+
+    // Waits for what is queued on the capture thread.
+    private static void settleCapture(HostSessionService s) throws Exception {
+        java.lang.reflect.Field f = HostSessionService.class.getDeclaredField("captureHandler");
+        f.setAccessible(true);
+        java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        assertTrue(((android.os.Handler) f.get(s)).post(done::countDown));
+        assertTrue("the capture thread is stuck", done.await(5, TimeUnit.SECONDS));
+    }
+
+    @Test public void startAndStopSwitchTheDisplayBetweenTheReaderAndTheEncoder() throws Exception {
+        HostSessionService s = hosting();
+        FakeMirror mirror = new FakeMirror();
+        List<FakeCodec> made = new java.util.concurrent.CopyOnWriteArrayList<>();
+        android.media.ImageReader reader = captured(s, mirror, made);
+        java.lang.reflect.Method publish = HostSessionService.class.getDeclaredMethod("publish", byte[].class);
+        publish.setAccessible(true);
+        publish.invoke(s, (Object) new byte[]{1, 2, 3});
+        assertEquals("720x1600", s.startVideo("h264", 2_000_000));
+        FakeCodec first = made.get(0);
+        assertNotNull(first.surface);
+        assertEquals("the display is not drawing into the encoder", Arrays.asList("none", "resize 720x1600@" + DPI, first.surface), mirror.calls);
+        assertEquals(720, s.screenWidth());
+        assertEquals(1600, s.screenHeight());
+        mirror.calls.clear();
+        s.stopVideo();
+        assertEquals("the display is not back on the picture reader", Arrays.asList("none", "resize 360x780@" + DPI, reader.getSurface()), mirror.calls);
+        assertTrue("the encoder ran on", first.released);
+        assertEquals(360, s.screenWidth());
+        assertEquals(780, s.screenHeight());
+        settleCapture(s);
+        assertNull("a picture from before video was served after it", s.capture());
+        // Again, with a fresh encoder, and this time the screen is off when video stops.
+        mirror.calls.clear();
+        assertEquals("720x1600", s.startVideo("h264", 2_000_000));
+        assertEquals("no fresh encoder for the new start", 2, made.size());
+        assertSame(made.get(1).surface, mirror.surface);
+        settleCapture(s); // the start's own look at the screen, while it is on
+        assertNull(s.capture());
+        power().setIsInteractive(false);
+        s.stopVideo();
+        assertSame(reader.getSurface(), mirror.surface);
+        assertTrue(made.get(1).released);
+        settleCapture(s);
+        byte[] notice = s.capture();
+        assertNotNull("a viewer of pictures after video was not told the screen is off", notice);
+        android.graphics.Bitmap shown = android.graphics.BitmapFactory.decodeByteArray(notice, 0, notice.length);
+        assertNotNull(shown);
+        assertEquals("the notice is not the picture's size", 360, shown.getWidth());
+    }
+
+    @Test public void aDisplayThatRefusesTheSwitchKeepsThePictureReader() throws Exception {
+        HostSessionService s = hosting();
+        FakeMirror mirror = new FakeMirror();
+        mirror.refuse = "720x1600";
+        List<FakeCodec> made = new java.util.concurrent.CopyOnWriteArrayList<>();
+        android.media.ImageReader reader = captured(s, mirror, made);
+        assertEquals("", s.startVideo("h264", 2_000_000));
+        assertTrue("the encoder ran on", made.get(0).released);
+        assertSame("the picture reader was not put back", reader.getSurface(), mirror.surface);
+        assertFalse("the display drew into the encoder", mirror.calls.contains(made.get(0).surface));
+        assertEquals(360, s.screenWidth());
+        assertEquals(780, s.screenHeight());
+    }
+
+    @Test public void aStuckCaptureThreadMakesAStartGiveUpWithinTwoSeconds() throws Exception {
+        HostSessionService s = hosting();
+        FakeMirror mirror = new FakeMirror();
+        List<FakeCodec> made = new java.util.concurrent.CopyOnWriteArrayList<>();
+        android.media.ImageReader reader = captured(s, mirror, made);
+        java.lang.reflect.Field f = HostSessionService.class.getDeclaredField("captureHandler");
+        f.setAccessible(true);
+        java.util.concurrent.CountDownLatch stuck = new java.util.concurrent.CountDownLatch(1);
+        ((android.os.Handler) f.get(s)).post(() -> {
+            try {
+                stuck.await(20, TimeUnit.SECONDS);
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        long started = System.nanoTime();
+        assertEquals("", s.startVideo("h264", 2_000_000));
+        long tookMs = (System.nanoTime() - started) / 1_000_000;
+        assertTrue("took " + tookMs + " ms", tookMs >= HostSessionService.VIDEO_SWITCH_MS - 100 && tookMs < HostSessionService.VIDEO_SWITCH_MS + 1500);
+        assertTrue("the encoder ran on", made.get(0).released);
+        assertTrue("the display changed while the capture thread was stuck", mirror.calls.isEmpty());
+        stuck.countDown();
+        settleCapture(s);
+        assertFalse("a late switch drew into a released encoder", mirror.calls.contains(made.get(0).surface));
+        assertSame("the picture reader was not put back", reader.getSurface(), mirror.surface);
+        assertEquals(360, s.screenWidth());
+        // The capture thread is back: video starts, the late switch long superseded.
+        mirror.calls.clear();
+        assertEquals("720x1600", s.startVideo("h264", 2_000_000));
+        assertSame(made.get(1).surface, mirror.surface);
     }
 
     // While video goes, taps come in video pixels and reach the same place on the screen.
@@ -453,6 +697,9 @@ public class VideoEncoderTest {
         final Map<Integer, ByteBuffer> lent = new ConcurrentHashMap<>();
         final List<Bundle> params = new java.util.concurrent.CopyOnWriteArrayList<>();
         volatile MediaFormat configured;
+        volatile Surface surface;
+        volatile Thread releasedOn;
+        private android.media.ImageReader surfaceOwner;
         volatile boolean started, released, calledAfterRelease, fail, refuseConfigure;
         volatile int largest = Integer.MAX_VALUE;
         private int index;
@@ -485,7 +732,12 @@ public class VideoEncoderTest {
             if (refuseConfigure) throw new IllegalArgumentException("unsupported");
             configured = format;
         }
-        @Override public Surface createInputSurface() { use(); return null; }
+        @Override public Surface createInputSurface() {
+            use();
+            surfaceOwner = android.media.ImageReader.newInstance(16, 16, android.graphics.PixelFormat.RGBA_8888, 2);
+            surface = surfaceOwner.getSurface();
+            return surface;
+        }
         @Override public void start() { use(); started = true; }
         @Override public int dequeueOutputBuffer(MediaCodec.BufferInfo info, long timeoutUs) {
             use();
@@ -514,6 +766,26 @@ public class VideoEncoderTest {
         @Override public void releaseOutputBuffer(int i) { use(); lent.remove(i); }
         @Override public void setParameters(Bundle b) { use(); params.add(b); }
         @Override public void stop() { use(); }
-        @Override public void release() { released = true; }
+        @Override public void release() {
+            releasedOn = Thread.currentThread();
+            released = true;
+        }
+    }
+
+    // The virtual display's switches, recorded: "none" for no surface, "resize WxH@dpi", or the surface set.
+    static final class FakeMirror implements HostSessionService.Mirror {
+        final List<Object> calls = new java.util.concurrent.CopyOnWriteArrayList<>();
+        volatile Surface surface;
+        volatile String refuse = "";
+
+        @Override public void setSurface(Surface s) {
+            calls.add(s == null ? "none" : s);
+            surface = s;
+        }
+
+        @Override public void resize(int width, int height, int dpi) {
+            if (refuse.equals(width + "x" + height)) throw new IllegalStateException("refused");
+            calls.add("resize " + width + "x" + height + "@" + dpi);
+        }
     }
 }

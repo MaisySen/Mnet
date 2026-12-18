@@ -355,6 +355,15 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     private int jpegW, jpegH, captureDpi;
     // The running H.264 encoder, under hostLifecycle.
     private VideoEncoder video;
+    // Where encoders come from: the phone's AVC encoder. Tests give a fake.
+    java.util.function.Supplier<VideoEncoder> encoders = VideoEncoder::avc;
+    // The virtual display as video switches it between the reader and the
+    // encoder, under hostLifecycle; null when there is none. Tests watch it.
+    interface Mirror {
+        void setSurface(android.view.Surface surface);
+        void resize(int width, int height, int dpi);
+    }
+    private Mirror mirror;
     // Counts every start and stop of video, under hostLifecycle. A display
     // change posted to the capture thread for an earlier one does nothing.
     private int videoTurn;
@@ -732,6 +741,12 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                 dm.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 reader.getSurface(), null, captureHandler);
         if (display == null) throw new IllegalStateException("Screen capture display unavailable");
+        VirtualDisplay made = display;
+        Mirror switches = new Mirror() {
+            @Override public void setSurface(android.view.Surface surface) { made.setSurface(surface); }
+            @Override public void resize(int width, int height, int dpi) { made.resize(width, height, dpi); }
+        };
+        synchronized (hostLifecycle) { mirror = switches; }
     }
 
     /**
@@ -955,18 +970,18 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         if (!"h264".equals(codec)) return "";
         // A fresh encoder for every start: the first unit a codec makes is a keyframe.
         endVideo();
-        VirtualDisplay shown;
+        Mirror shown;
         Handler capture;
         int screenW, screenH, dpi;
         synchronized (hostLifecycle) {
-            if (!running || display == null || reader == null || captureHandler == null) return "";
-            shown = display;
+            if (!running || mirror == null || reader == null || captureHandler == null) return "";
+            shown = mirror;
             capture = captureHandler;
             screenW = captureDisplayW;
             screenH = captureDisplayH;
             dpi = captureDpi;
         }
-        VideoEncoder encoder = VideoEncoder.avc();
+        VideoEncoder encoder = encoders.get();
         if (encoder == null) return "";
         boolean live = false;
         try {
@@ -997,7 +1012,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             boolean done = posted && awaitSwitch(switched);
             int back = 0;
             synchronized (hostLifecycle) {
-                live = done && drawn.get() && turn == videoTurn && running && display == shown;
+                live = done && drawn.get() && turn == videoTurn && running && mirror == shown;
                 if (live) {
                     video = encoder;
                     frameW = w;
@@ -1021,9 +1036,9 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         }
     }
 
-    private boolean videoTurnIs(int turn, VirtualDisplay shown) {
+    private boolean videoTurnIs(int turn, Mirror shown) {
         synchronized (hostLifecycle) {
-            return turn == videoTurn && running && display == shown;
+            return turn == videoTurn && running && mirror == shown;
         }
     }
 
@@ -1041,14 +1056,14 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     // capture thread, behind any switch to video posted before it. The latch
     // opens once that is done, or not needed: a later start or stop took
     // over, sharing stopped, or there is no capture.
-    private java.util.concurrent.CountDownLatch toPictures(int turn, VirtualDisplay shown, Handler capture) {
+    private java.util.concurrent.CountDownLatch toPictures(int turn, Mirror shown, Handler capture) {
         java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
         Runnable back = () -> {
             try {
                 ImageReader pictures;
                 int w, h, dpi;
                 synchronized (hostLifecycle) {
-                    if (turn != videoTurn || !running || display != shown || reader == null) return;
+                    if (turn != videoTurn || !running || mirror != shown || reader == null) return;
                     pictures = reader;
                     w = jpegW;
                     h = jpegH;
@@ -1069,11 +1084,13 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     // Stops video and goes back to pictures: the engine's geometry and input
     // are the picture's again at once, the display is back on the reader,
     // and then the encoder is released, before this returns, so that a start
-    // right after it can have the hardware encoder. Called on an engine
-    // thread, never the main or capture thread (it waits for the latter).
+    // right after it can have the hardware encoder. The picture from before
+    // video is not served: a viewer of pictures next gets a new one, or the
+    // notice while the screen is off. Called on an engine thread, never the
+    // main or capture thread (it waits for the latter).
     private void endVideo() {
         VideoEncoder ending;
-        VirtualDisplay shown;
+        Mirror shown;
         Handler capture;
         int turn;
         synchronized (hostLifecycle) {
@@ -1083,11 +1100,14 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             turn = ++videoTurn;
             frameW = jpegW;
             frameH = jpegH;
-            shown = running ? display : null;
+            latestJpeg = null;
+            servedSeq = latestSeq;
+            shown = running ? mirror : null;
             capture = captureHandler;
         }
         awaitSwitch(toPictures(turn, shown, capture));
         ending.stop();
+        if (shown != null && capture != null) capture.post(() -> publish(null));
     }
 
     private VideoEncoder runningVideo() {
@@ -1102,14 +1122,21 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         long wait = Math.max(0, Math.min(waitMs, 1_000));
         try {
             VideoEncoder showing = runningVideo();
-            if (showing != null) return showing.next(wait);
-            // No video now (sharing stopped): nothing, after the wait, so the engine's loop never spins.
-            Thread.sleep(wait);
-        } catch (InterruptedException stopped) {
-            Thread.currentThread().interrupt();
+            // The engine asks only between its start and its stop of video:
+            // with no encoder, this phone stopped it (sharing stopped, the
+            // session ended), and the screen ends instead of freezing.
+            if (showing == null) return VideoEncoder.FAILED;
+            // A screen that came on unheard (a broadcast missed) is noticed here.
+            if (showing.dark() && interactive()) showing.screenOn();
+            return showing.next(wait);
         } catch (RuntimeException unavailable) {
+            return null;
         }
-        return null;
+    }
+
+    private boolean interactive() {
+        android.os.PowerManager power = getSystemService(android.os.PowerManager.class);
+        return power == null || power.isInteractive();
     }
 
     @Override
@@ -1449,6 +1476,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         synchronized (hostLifecycle) {
             endingVideo = video;
             video = null;
+            mirror = null;
             videoTurn++;
             running = false;
             autoAccept = false;
@@ -1471,8 +1499,10 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         }
         if (screenHeard) { screenHeard = false; try { unregisterReceiver(screenChanged); } catch (IllegalArgumentException gone) { } }
         if (display != null) { display.release(); display = null; }
-        // After the display, which draws into the encoder's surface until it is released.
-        if (endingVideo != null) endingVideo.stop();
+        // After the display, which draws into the encoder's surface until it
+        // is released, and off the main thread: stopping waits for the
+        // encoder's output thread, then MediaCodec's own stop and release.
+        if (endingVideo != null) new Thread(endingVideo::stop, "video-stop").start();
         // The reader is closed on the capture thread, after any image that
         // thread is still encoding: closed from here, it could free that
         // image's memory while the capture thread reads it.
