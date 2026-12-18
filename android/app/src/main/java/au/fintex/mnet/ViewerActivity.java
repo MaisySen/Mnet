@@ -647,6 +647,15 @@ public class ViewerActivity extends Activity {
             public void onClosed() {
                 reconnects.post(() -> lost(attempt));
             }
+            // This viewer decodes no video yet: it lists no codec, so a host sends it pictures.
+            @Override
+            public String videoCodecs() {
+                return "";
+            }
+            @Override
+            public void onVideo(byte[] data, boolean key) {
+                // Never sent to a viewer that lists no codec.
+            }
         };
     }
 
