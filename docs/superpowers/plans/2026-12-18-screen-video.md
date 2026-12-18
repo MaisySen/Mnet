@@ -325,3 +325,36 @@
   - `android/build.sh` → `OK: .../mnet.apk`.
 - [ ] **Step 3: Push and open the pull request** into `main`. Say it includes pull request 15's commits until that merges. Record the hosted CI results.
 - [ ] **Step 4: Commit any doc fixes.**
+
+### Task 11: Viewer asks for a keyframe (runs after Task 7, before Task 8)
+
+Added during execution: without it, a viewer whose decoder fails, overflows or is rebuilt freezes until the host's next periodic keyframe (up to 10 s), against the spec's anti-goal of a frozen picture.
+
+**Files:**
+- Modify: `internal/session/screenwire.go` (encode/decode a keyframe request on the ack channel)
+- Modify: `internal/session/viewer.go` (`func (v *Viewer) RequestKeyFrame() error`)
+- Modify: `internal/session/hostvideo.go` (the ack loop or the video loop handles the request)
+- Modify: `mobile/session.go` (`func (v *SessionViewer) RequestKeyFrame() error`, exported to the apps)
+- Modify: `android/framework-tests/stubs/mobile/SessionViewer.java` (add `void requestKeyFrame() throws Exception` in the stub's style)
+- Modify: `android/app/src/main/java/au/fintex/mnet/ViewerActivity.java` and/or `VideoDecoder.java` (call it on decoder error, queue overflow, failed configure, and a new decoder waiting for a key)
+- Test: `internal/session/screenwire_test.go`, `internal/session/hostvideo_test.go`, `mobile/video_test.go`, `android/framework-tests/tests/au/fintex/mnet/VideoDecoderTest.java`
+
+**Interfaces:**
+- Wire: on the ack channel, a 1-byte payload `{1}` means "send a keyframe". Acks stay 4 bytes. `decodeScreenAck` keeps rejecting other lengths, so a version 2 JPEG host (pull request 15) ignores the request.
+- Host: a request reaches `VideoSource.RequestKeyFrame()` through the existing guard, at most once per 500 ms. It is ignored while drop mode already waits for a key, since drop mode asks on its own.
+- `Viewer.RequestKeyFrame()` returns an error when the stream has no ack channel (not version 2 video). It never waits for outbound room.
+
+- [ ] **Step 1: Write failing tests.**
+  - `TestScreenKeyRequestRoundTrip`.
+  - `TestVideoViewerKeyRequestReachesSource`: the host's source sees `RequestKeyFrame`, and two requests 100 ms apart reach it once.
+  - `TestKeyRequestIgnoredByJPEGHost`: a JPEG v2 host keeps working.
+  - A mobile test that `SessionViewer.RequestKeyFrame` reaches the session.
+  - A Robolectric test: a decoder error makes the activity call `requestKeyFrame()` on its viewer.
+- [ ] **Step 2: Run them and see them fail.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run the tests.**
+  - `go test ./internal/session ./mobile`;
+  - the WSL race run;
+  - `RUN=... sh <scripts>/rt-robo.sh`;
+  - `sh android/build.sh`.
+- [ ] **Step 5: Commit.** "Let a viewer ask the sharing phone for a fresh keyframe".
