@@ -527,6 +527,12 @@ public class VideoEncoderTest {
 
     // Capture as startCapture leaves it for a 720x1600 screen shared as 360x780 pictures; every encoder made is kept.
     private static android.media.ImageReader captured(HostSessionService s, FakeMirror mirror, List<FakeCodec> made) throws Exception {
+        return captured(s, mirror, made, codec -> { });
+    }
+
+    // The same, with each new codec prepared before it is used (to refuse, for one).
+    private static android.media.ImageReader captured(HostSessionService s, FakeMirror mirror, List<FakeCodec> made,
+            java.util.function.Consumer<FakeCodec> prepare) throws Exception {
         android.os.HandlerThread thread = new android.os.HandlerThread("capture");
         thread.start();
         set(s, "captureThread", thread);
@@ -538,11 +544,15 @@ public class VideoEncoderTest {
         set(s, "jpegH", 780);
         set(s, "frameW", 360);
         set(s, "frameH", 780);
-        set(s, "captureDisplayW", 720);
-        set(s, "captureDisplayH", 1600);
+        // The phone's screen is the 720x1600 one capture was set up for.
+        turn(s, 720, 1600, Surface.ROTATION_0);
+        for (String field : new String[]{"captureDisplayW", "jpegDisplayW"}) set(s, field, 720);
+        for (String field : new String[]{"captureDisplayH", "jpegDisplayH"}) set(s, field, 1600);
+        for (String field : new String[]{"captureRotation", "jpegRotation"}) set(s, field, Surface.ROTATION_0);
         set(s, "captureDpi", DPI);
         set(s, "encoders", (java.util.function.Supplier<VideoEncoder>) () -> {
             FakeCodec codec = new FakeCodec();
+            prepare.accept(codec);
             made.add(codec);
             return new VideoEncoder(codec);
         });
@@ -675,6 +685,341 @@ public class VideoEncoderTest {
         assertEquals("a tap outside the video", 1, sink.injections);
     }
 
+    // ---- The video turns with the phone --------------------------------------
+
+    @Test public void turnedSwapsForQuarterTurns() {
+        assertArrayEquals(new int[]{1080, 2400}, HostSessionService.turned(1080, 2400, Surface.ROTATION_0));
+        assertArrayEquals(new int[]{2400, 1080}, HostSessionService.turned(1080, 2400, Surface.ROTATION_90));
+        assertArrayEquals(new int[]{1080, 2400}, HostSessionService.turned(1080, 2400, Surface.ROTATION_180));
+        assertArrayEquals(new int[]{2400, 1080}, HostSessionService.turned(1080, 2400, Surface.ROTATION_270));
+        // The quarter turns between two rotations, either way round.
+        assertArrayEquals(new int[]{2400, 1080}, HostSessionService.turned(1080, 2400, Surface.ROTATION_0 - Surface.ROTATION_270));
+        assertArrayEquals(new int[]{1080, 2400}, HostSessionService.turned(1080, 2400, Surface.ROTATION_90 - Surface.ROTATION_270));
+        // The screen after a turn, from the geometry known before it: as the display reports it once it has turned...
+        assertArrayEquals(new int[]{2400, 1080, Surface.ROTATION_90},
+                HostSessionService.turnedScreen(2400, 1080, Surface.ROTATION_90, 1080, 2400, Surface.ROTATION_0));
+        // ...while the size it reports is still the one from before the turn...
+        assertArrayEquals(new int[]{2400, 1080, Surface.ROTATION_90},
+                HostSessionService.turnedScreen(1080, 2400, Surface.ROTATION_90, 1080, 2400, Surface.ROTATION_0));
+        assertArrayEquals("the size had not caught up after the video turned", new int[]{2400, 1080, Surface.ROTATION_90},
+                HostSessionService.turnedScreen(1080, 2400, Surface.ROTATION_90, 2400, 1080, Surface.ROTATION_90));
+        // ...or already the turned one while the rotation is not.
+        assertArrayEquals(new int[]{1080, 2400, Surface.ROTATION_0},
+                HostSessionService.turnedScreen(2400, 1080, Surface.ROTATION_0, 1080, 2400, Surface.ROTATION_0));
+        // A half turn keeps the sides. A size of the display's own (a fold, a new resolution) is taken as it is.
+        assertArrayEquals(new int[]{1080, 2400, Surface.ROTATION_180},
+                HostSessionService.turnedScreen(1080, 2400, Surface.ROTATION_180, 1080, 2400, Surface.ROTATION_0));
+        assertArrayEquals(new int[]{1768, 2208, Surface.ROTATION_0},
+                HostSessionService.turnedScreen(1768, 2208, Surface.ROTATION_0, 1080, 2400, Surface.ROTATION_0));
+    }
+
+    @Test public void rotationDuringVideoKeepsControl() throws Exception {
+        HostSessionService s = hosting();
+        FakeMirror mirror = new FakeMirror();
+        List<FakeCodec> made = new java.util.concurrent.CopyOnWriteArrayList<>();
+        captured(s, mirror, made);
+        MnetAccessibilityService sink = controlled(s);
+        assertEquals("720x1600", s.startVideo("h264", 2_000_000));
+        assertTrue("video does not hear of the screen turning", listensForTurns(s));
+        s.setVideoBitrate(1_500_000);
+        FakeCodec first = made.get(0);
+        mirror.calls.clear();
+        // The engine asks for units all the while, and must never find no video: that would end the screen.
+        java.util.concurrent.atomic.AtomicBoolean polling = new java.util.concurrent.atomic.AtomicBoolean(true);
+        List<byte[]> polled = new java.util.concurrent.CopyOnWriteArrayList<>();
+        Thread engine = new Thread(() -> {
+            while (polling.get()) {
+                byte[] unit = s.nextVideo(20);
+                if (unit != null) polled.add(unit);
+            }
+        }, "engine");
+        engine.start();
+        // The phone turns. Android tells of its size and its rotation one at a time.
+        turn(s, 1600, 720, Surface.ROTATION_90);
+        // A tap before the video has turned is not mapped into a screen it no longer shows, and control stays.
+        s.inject(click(400, 800));
+        assertEquals("a tap went into the turned screen through the old picture", 0, sink.injections);
+        assertFalse((Boolean) get(s, "inputGeometryInvalid"));
+        settleTurn(s);
+        polling.set(false);
+        engine.join(2000);
+        for (byte[] unit : polled) assertFalse("the screen ended while the video turned", Arrays.equals(VideoEncoder.FAILED, unit));
+        assertEquals("one turn makes one fresh encoder", 2, made.size());
+        FakeCodec second = made.get(1);
+        assertEquals("the video is not at the turned size", 1600, second.configured.getInteger(MediaFormat.KEY_WIDTH));
+        assertEquals(720, second.configured.getInteger(MediaFormat.KEY_HEIGHT));
+        assertEquals("the bitrate did not go on", 1_500_000, second.configured.getInteger(MediaFormat.KEY_BIT_RATE));
+        assertEquals("the display is not drawing into the fresh encoder", Arrays.asList("none", "resize 1600x720@" + DPI, second.surface), mirror.calls);
+        assertTrue("the encoder from before the turn ran on", first.released);
+        assertFalse(second.released);
+        assertEquals(1600, s.screenWidth());
+        assertEquals(720, s.screenHeight());
+        // The fresh encoder's first unit is the keyframe the viewer starts again from.
+        second.emit(MediaCodec.BUFFER_FLAG_CODEC_CONFIG, CONFIG);
+        second.emit(MediaCodec.BUFFER_FLAG_KEY_FRAME, IDR);
+        assertArrayEquals(VideoEncoder.unit(1, true, CONFIG, ByteBuffer.wrap(IDR)), s.nextVideo(1000));
+        s.setVideoBitrate(900_000);
+        assertEquals(900_000, second.last(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE));
+        // Control goes on, in the turned screen.
+        s.inject(click(1200, 600));
+        assertEquals("control stopped when the phone turned", 1, sink.injections);
+        assertFalse((Boolean) get(s, "inputGeometryInvalid"));
+        assertTrue(HostSessionService.controlAllowed());
+        org.json.JSONObject sent = new org.json.JSONObject(sink.lastJson);
+        assertEquals(1200, sent.getDouble("x"), 0.01);
+        assertEquals(600, sent.getDouble("y"), 0.01);
+        assertEquals(1f, sink.lastScale, 0f);
+    }
+
+    // Android can report the size from before a turn for a moment after it: the turn is told by the rotation.
+    @Test public void aTurnIsSeenWhileTheSizeReportedLags() throws Exception {
+        HostSessionService s = hosting();
+        FakeMirror mirror = new FakeMirror();
+        List<FakeCodec> made = new java.util.concurrent.CopyOnWriteArrayList<>();
+        captured(s, mirror, made);
+        MnetAccessibilityService sink = controlled(s);
+        assertEquals("720x1600", s.startVideo("h264", 2_000_000));
+        shadowOf(display(s)).setRotation(Surface.ROTATION_270);
+        settleTurn(s);
+        assertEquals(2, made.size());
+        assertEquals(1600, made.get(1).configured.getInteger(MediaFormat.KEY_WIDTH));
+        assertEquals(720, s.screenHeight());
+        // Still the old size reported: the tap goes where the turned screen has it.
+        s.inject(click(1599, 0));
+        assertEquals(1, sink.injections);
+        org.json.JSONObject sent = new org.json.JSONObject(sink.lastJson);
+        assertEquals(1599, sent.getDouble("x"), 0.01);
+        assertEquals(0, sent.getDouble("y"), 0.01);
+        assertFalse((Boolean) get(s, "inputGeometryInvalid"));
+    }
+
+    // A turn the encoder cannot follow: video goes on as it was, and only control ends, as it does for pictures.
+    @Test public void aTurnNoFreshEncoderCanTakeKeepsTheVideoAndEndsOnlyControl() throws Exception {
+        HostSessionService s = hosting();
+        FakeMirror mirror = new FakeMirror();
+        List<FakeCodec> made = new java.util.concurrent.CopyOnWriteArrayList<>();
+        captured(s, mirror, made, codec -> codec.refuseConfigure = !made.isEmpty());
+        MnetAccessibilityService sink = controlled(s);
+        assertEquals("720x1600", s.startVideo("h264", 2_000_000));
+        mirror.calls.clear();
+        turn(s, 1600, 720, Surface.ROTATION_90);
+        settleTurn(s);
+        assertEquals(2, made.size());
+        assertTrue("the encoder that did not start ran on", made.get(1).released);
+        assertTrue("the display changed for a turn that did not happen", mirror.calls.isEmpty());
+        keptTheVideo(s, made.get(0), mirror, sink);
+        // Changes of other kinds with the phone still turned do not make encoders again; another turn tries again.
+        otherChange(s);
+        settleTurn(s);
+        assertEquals("a turn already refused was tried again", 2, made.size());
+        turn(s, 1600, 720, Surface.ROTATION_270);
+        settleTurn(s);
+        assertEquals(3, made.size());
+        assertFalse(made.get(0).released);
+    }
+
+    @Test public void aTurnTheDisplayRefusesKeepsTheVideoAndEndsOnlyControl() throws Exception {
+        HostSessionService s = hosting();
+        FakeMirror mirror = new FakeMirror();
+        List<FakeCodec> made = new java.util.concurrent.CopyOnWriteArrayList<>();
+        captured(s, mirror, made);
+        MnetAccessibilityService sink = controlled(s);
+        assertEquals("720x1600", s.startVideo("h264", 2_000_000));
+        mirror.calls.clear();
+        mirror.refuse = "1600x720";
+        turn(s, 1600, 720, Surface.ROTATION_90);
+        settleTurn(s);
+        assertEquals(2, made.size());
+        assertTrue("the encoder that could not take over ran on", made.get(1).released);
+        assertFalse("the display drew into the encoder that could not take over", mirror.calls.contains(made.get(1).surface));
+        assertEquals("the display is not back on the encoder it had", Arrays.asList("none", "none", "resize 720x1600@" + DPI, made.get(0).surface), mirror.calls);
+        keptTheVideo(s, made.get(0), mirror, sink);
+        // Turning back needs nothing: the video was never turned.
+        mirror.calls.clear();
+        turn(s, 720, 1600, Surface.ROTATION_0);
+        settleTurn(s);
+        assertEquals(2, made.size());
+        assertTrue(mirror.calls.isEmpty());
+    }
+
+    // After a turn that could not be followed: the same encoder at the same size, the screen not ended, control off.
+    private static void keptTheVideo(HostSessionService s, FakeCodec codec, FakeMirror mirror, MnetAccessibilityService sink) throws Exception {
+        assertFalse("the encoder that was running stopped", codec.released);
+        assertSame(codec.surface, mirror.surface);
+        assertEquals(720, s.screenWidth());
+        assertEquals(1600, s.screenHeight());
+        codec.emit(MediaCodec.BUFFER_FLAG_CODEC_CONFIG, CONFIG);
+        codec.emit(MediaCodec.BUFFER_FLAG_KEY_FRAME, IDR);
+        assertArrayEquals("viewing did not go on", VideoEncoder.unit(1, true, CONFIG, ByteBuffer.wrap(IDR)), s.nextVideo(1000));
+        assertTrue("control went on in a screen the video does not show", (Boolean) get(s, "inputGeometryInvalid"));
+        assertFalse(HostSessionService.controlAllowed());
+        s.inject(click(360, 800));
+        assertEquals(0, sink.injections);
+    }
+
+    // A half turn keeps the video's size: nothing is made again, and control follows the screen.
+    // A change of another kind (here the screen's state) changes nothing.
+    @Test public void aHalfTurnOrAnotherChangeOfTheDisplayMakesNoEncoder() throws Exception {
+        HostSessionService s = hosting();
+        FakeMirror mirror = new FakeMirror();
+        List<FakeCodec> made = new java.util.concurrent.CopyOnWriteArrayList<>();
+        captured(s, mirror, made);
+        MnetAccessibilityService sink = controlled(s);
+        assertEquals("720x1600", s.startVideo("h264", 2_000_000));
+        settleTurn(s); // the start's own look at the screen
+        mirror.calls.clear();
+        otherChange(s);
+        settleTurn(s);
+        assertEquals(1, made.size());
+        turn(s, 720, 1600, Surface.ROTATION_180);
+        settleTurn(s);
+        assertEquals("a half turn made a fresh encoder", 1, made.size());
+        assertTrue(mirror.calls.isEmpty());
+        assertFalse(made.get(0).released);
+        s.inject(click(360, 800));
+        assertEquals("control stopped after a half turn", 1, sink.injections);
+        assertFalse((Boolean) get(s, "inputGeometryInvalid"));
+    }
+
+    // Video that stopped no longer turns. Pictures go on with the geometry they were set up for, control as before.
+    @Test public void aTurnAfterVideoStoppedLeavesPicturesAsTheyWere() throws Exception {
+        HostSessionService s = hosting();
+        FakeMirror mirror = new FakeMirror();
+        List<FakeCodec> made = new java.util.concurrent.CopyOnWriteArrayList<>();
+        android.media.ImageReader reader = captured(s, mirror, made);
+        MnetAccessibilityService sink = controlled(s);
+        assertEquals("720x1600", s.startVideo("h264", 2_000_000));
+        turn(s, 1600, 720, Surface.ROTATION_90);
+        settleTurn(s);
+        assertEquals(2, made.size());
+        s.stopVideo();
+        assertFalse("still listening after video stopped", listensForTurns(s));
+        assertSame(reader.getSurface(), mirror.surface);
+        assertEquals(360, s.screenWidth());
+        assertEquals(780, s.screenHeight());
+        // A picture tap with the phone still turned ends control, as it always has for pictures.
+        s.inject(click(100, 100));
+        assertEquals(0, sink.injections);
+        assertTrue("a picture tap was mapped into a turned screen", (Boolean) get(s, "inputGeometryInvalid"));
+        // Turning again makes nothing: video is not running.
+        turn(s, 720, 1600, Surface.ROTATION_0);
+        settleTurn(s);
+        assertEquals(2, made.size());
+        // Every way video ends stops listening.
+        assertEquals("720x1600", s.startVideo("h264", 2_000_000));
+        assertTrue(listensForTurns(s));
+        s.onSessionEnd();
+        assertFalse("still listening after the session ended", listensForTurns(s));
+        assertEquals("720x1600", s.startVideo("h264", 2_000_000));
+        assertTrue(listensForTurns(s));
+        controller.destroy();
+        controller = null;
+        assertFalse("still listening after sharing stopped", listensForTurns(s));
+    }
+
+    // Video stopping just as the display switched to the fresh encoder: it goes too, and the display ends on the picture reader.
+    @Test public void videoStoppingWhileItTurnsReleasesBothEncoders() throws Exception {
+        HostSessionService s = hosting();
+        FakeMirror mirror = new FakeMirror();
+        List<FakeCodec> made = new java.util.concurrent.CopyOnWriteArrayList<>();
+        android.media.ImageReader reader = captured(s, mirror, made);
+        assertEquals("720x1600", s.startVideo("h264", 2_000_000));
+        java.util.concurrent.atomic.AtomicReference<Thread> stopping = new java.util.concurrent.atomic.AtomicReference<>();
+        mirror.onSurface = surface -> {
+            if (made.size() < 2 || surface != made.get(1).surface || stopping.get() != null) return;
+            Thread stop = new Thread(s::stopVideo, "engine-stop");
+            stopping.set(stop);
+            stop.start();
+            // Until the stop has taken the video: its switch back to pictures waits behind this turn.
+            try {
+                for (int i = 0; i < 400 && get(s, "video") != null; i++) Thread.sleep(5);
+            } catch (Exception interrupted) {
+                throw new AssertionError(interrupted);
+            }
+        };
+        turn(s, 1600, 720, Surface.ROTATION_90);
+        settleTurn(s);
+        assertNotNull("the display never switched to a fresh encoder", stopping.get());
+        stopping.get().join(5000);
+        assertFalse(stopping.get().isAlive());
+        assertEquals(2, made.size());
+        assertTrue("the fresh encoder ran on after video stopped", made.get(1).released);
+        assertTrue(made.get(0).released);
+        assertSame("the display is not back on the picture reader", reader.getSurface(), mirror.surface);
+        assertEquals(360, s.screenWidth());
+        assertEquals(780, s.screenHeight());
+        assertFalse((Boolean) get(s, "inputGeometryInvalid"));
+        assertFalse(listensForTurns(s));
+        assertArrayEquals("video this phone stopped goes on", VideoEncoder.FAILED, s.nextVideo(10));
+    }
+
+    private static android.view.Display display(HostSessionService s) {
+        return ((android.view.WindowManager) s.getSystemService(Context.WINDOW_SERVICE)).getDefaultDisplay();
+    }
+
+    // The phone's screen as Android reports it: its width, its height and its rotation, each a change
+    // of its own that reaches the capture thread before the next. Halfway, the screen is neither shape.
+    private static void turn(HostSessionService s, int w, int h, int rotation) throws Exception {
+        org.robolectric.shadows.ShadowDisplay screen = shadowOf(display(s));
+        screen.setRealWidth(w);
+        settleCapture(s);
+        screen.setRealHeight(h);
+        settleCapture(s);
+        screen.setRotation(rotation);
+    }
+
+    // A change of the screen that is not its size or rotation (it dozes), heard by the service.
+    private static void otherChange(HostSessionService s) throws Exception {
+        shadowOf(display(s)).setState(android.view.Display.STATE_DOZE);
+        settleCapture(s);
+        assertTrue("the service did not hear of the change", (Boolean) get(s, "turnAsked"));
+    }
+
+    // Lets Android's word of a change reach the capture thread, then the screen settle and video turn with it.
+    private static void settleTurn(HostSessionService s) throws Exception {
+        settleCapture(s);
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(HostSessionService.turnSettleMs));
+        settleCapture(s);
+    }
+
+    // Control allowed for the viewer, as the person here allows it; taps reach the returned stub.
+    private static MnetAccessibilityService controlled(HostSessionService s) throws Exception {
+        MnetAccessibilityService sink = new MnetAccessibilityService();
+        MnetAccessibilityService.current = sink;
+        set(s, "autoAccept", true);
+        assertTrue(s.acceptSession("viewer"));
+        ServiceTest.requestControl(s);
+        assertTrue(HostSessionService.answerControl(HostSessionService.controlSession(), true));
+        ServiceTest.settle();
+        assertTrue(HostSessionService.controlAllowed());
+        return sink;
+    }
+
+    private static String click(int x, int y) {
+        return "{\"kind\":\"pointer\",\"action\":\"click\",\"x\":" + x + ",\"y\":" + y + "}";
+    }
+
+    // Whether the service's display listener is registered with Android now.
+    private static boolean listensForTurns(HostSessionService s) throws Exception {
+        Object turns = get(s, "turns");
+        Class<?> global = Class.forName("android.hardware.display.DisplayManagerGlobal");
+        Object instance = global.getMethod("getInstance").invoke(null);
+        java.lang.reflect.Field listeners = global.getDeclaredField("mDisplayListeners");
+        listeners.setAccessible(true);
+        for (Object delegate : (Iterable<?>) listeners.get(instance)) {
+            java.lang.reflect.Field listener = delegate.getClass().getDeclaredField("mListener");
+            listener.setAccessible(true);
+            if (listener.get(delegate) == turns) return true;
+        }
+        return false;
+    }
+
+    private static Object get(Object o, String field) throws Exception {
+        java.lang.reflect.Field f = o.getClass().getDeclaredField(field);
+        f.setAccessible(true);
+        return f.get(o);
+    }
+
     private static android.content.BroadcastReceiver receiver(HostSessionService s) throws Exception {
         java.lang.reflect.Field f = HostSessionService.class.getDeclaredField("screenChanged");
         f.setAccessible(true);
@@ -777,10 +1122,13 @@ public class VideoEncoderTest {
         final List<Object> calls = new java.util.concurrent.CopyOnWriteArrayList<>();
         volatile Surface surface;
         volatile String refuse = "";
+        // Called on the capture thread once a surface is set: what else happens at that moment.
+        volatile java.util.function.Consumer<Surface> onSurface = s -> { };
 
         @Override public void setSurface(Surface s) {
             calls.add(s == null ? "none" : s);
             surface = s;
+            onSurface.accept(s);
         }
 
         @Override public void resize(int width, int height, int dpi) {
