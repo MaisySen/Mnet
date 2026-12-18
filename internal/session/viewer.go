@@ -22,6 +22,7 @@ type Viewer struct {
 
 	vmu     sync.RWMutex
 	onFrame func(ScreenFrame)
+	onVideo func(ScreenFrame)
 	onChat  func(ChatMessage)
 	geo     ScreenOpen
 
@@ -56,7 +57,12 @@ type ViewerOptions struct {
 	// Presence, when set, lets the viewer say that it is away, back or done.
 	Presence *ViewerPresence
 	OnFrame  func(ScreenFrame)
-	OnChat   func(ChatMessage)
+	// OnVideo receives every H.264 unit of a video screen, in order, from the
+	// first keyframe, on the screen-loop goroutine. It is never coalesced: a slow
+	// handler slows receiving, which the host sees as acknowledgement delay. Still
+	// pictures inside a video stream go to OnFrame. Without it, video is dropped.
+	OnVideo func(ScreenFrame)
+	OnChat  func(ChatMessage)
 }
 
 func ConnectViewer(m *Mux) *Viewer {
@@ -65,7 +71,7 @@ func ConnectViewer(m *Mux) *Viewer {
 
 func ConnectViewerWithOptions(m *Mux, opts ViewerOptions) *Viewer {
 	m.Keepalive(15*time.Second, 45*time.Second)
-	v := &Viewer{Mux: m, onFrame: opts.OnFrame, onChat: opts.OnChat, control: opts.Control, present: opts.Presence}
+	v := &Viewer{Mux: m, onFrame: opts.OnFrame, onVideo: opts.OnVideo, onChat: opts.OnChat, control: opts.Control, present: opts.Presence}
 	m.OnStream(v.handleStream)
 	return v
 }
@@ -167,6 +173,8 @@ func (v *Viewer) screenLoop(s Stream, geo ScreenOpen) {
 			defer st.release()
 		}
 	}
+	video := geo.Codec == "h264"
+	keySeen := false // video only: a delta is useless until a keyframe has arrived
 	for {
 		f, err := s.Recv(0)
 		if err != nil {
@@ -182,10 +190,24 @@ func (v *Viewer) screenLoop(s Stream, geo ScreenOpen) {
 			v.frameMu.Lock()
 			v.base = nil // A missing wire frame breaks the delta chain too.
 			v.frameMu.Unlock()
+			keySeen = false
 			continue
 		}
 		if acking {
 			_ = v.Mux.sendWithWait(ack, msgData, PriInteractive, encodeScreenAck(fr.Seq), false)
+		}
+		if len(fr.Video) > 0 {
+			// Every unit is needed by the decoder, in order: no coalescing here.
+			keySeen = keySeen || fr.Key
+			if keySeen && video {
+				v.vmu.RLock()
+				cb := v.onVideo
+				v.vmu.RUnlock()
+				if cb != nil {
+					cb(fr)
+				}
+			}
+			continue
 		}
 		if !v.resolveFrame(&fr, geo.V2 && !geo.Deltas) {
 			continue // delta with no base yet: wait for a keyframe
