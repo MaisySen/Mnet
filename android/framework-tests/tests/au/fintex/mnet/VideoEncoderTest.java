@@ -1222,7 +1222,7 @@ public class VideoEncoderTest {
         assertFalse("still listening after sharing stopped", listensForTurns(s));
     }
 
-    // An earlier video's stop that comes late (a session's end, on another thread) leaves a newer video listening,
+    // An earlier video's stop that comes late (from an older connection, on another thread) leaves a newer video listening,
     // with the look at the screen it asked for still on its way.
     @Test public void aLateStopLeavesANewerVideoTurning() throws Exception {
         HostSessionService s = hosting();

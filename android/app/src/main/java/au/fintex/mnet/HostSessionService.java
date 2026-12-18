@@ -971,9 +971,10 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     //
     // The engine asks for video for a viewer that decodes it and makes its
     // video calls one at a time, never on the main or capture thread. Video
-    // stops with stopVideo, and also when sharing stops and when the session
-    // ends, so every stop is safe in any order and more than once. No
-    // exception leaves these calls: the engine cannot take one.
+    // stops with stopVideo, and also when sharing stops or a turn cannot be
+    // followed, so every stop is safe in any order and more than once. The
+    // end of a session does not stop it: the engine stops each connection's
+    // video itself. No exception leaves these calls: the engine cannot take one.
     //
     // The virtual display is never made again (Android 14 allows one per
     // projection). It switches between the picture reader and the encoder's
@@ -999,12 +1000,11 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     }
 
     private String beginVideo(String codec, long bitrate) {
-        if (!"h264".equals(codec)) return "";
         // A fresh encoder for every start: the first unit a codec makes is a keyframe.
         // The engine relies on a start releasing what ran before, also when
         // it starts nothing: it then sends the older connection's calls nowhere.
         endVideo();
-        if (!sendsVideo(this)) return "";
+        if (!"h264".equals(codec) || !sendsVideo(this)) return "";
         Mirror shown;
         Handler capture;
         int knownW, knownH, knownRotation, dpi;
@@ -1568,8 +1568,8 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         try {
             VideoEncoder showing = runningVideo();
             // The engine asks only between its start and its stop of video:
-            // with no encoder, this phone stopped it (sharing stopped, the
-            // session ended), and the screen ends instead of freezing.
+            // with no encoder, this phone stopped it (sharing stopped, a turn
+            // it could not follow), and the screen ends instead of freezing.
             if (showing == null) return VideoEncoder.FAILED;
             // A screen that came on unheard (a broadcast missed) is noticed here.
             if (showing.dark() && interactive()) showing.screenOn();
