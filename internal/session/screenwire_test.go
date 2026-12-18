@@ -158,6 +158,19 @@ func TestScreenAckRoundTrip(t *testing.T) {
 	}
 }
 
+func TestScreenKeyRequestRoundTrip(t *testing.T) {
+	b := encodeScreenKeyRequest()
+	if len(b) != 1 || !isScreenKeyRequest(b) {
+		t.Fatalf("request %v not recognised", b)
+	}
+	if _, ok := decodeScreenAck(b); ok {
+		t.Fatal("a key request read as an acknowledgement")
+	}
+	if isScreenKeyRequest(encodeScreenAck(1)) || isScreenKeyRequest(nil) || isScreenKeyRequest([]byte{2}) || isScreenKeyRequest([]byte{1, 1}) {
+		t.Fatal("something else read as a key request")
+	}
+}
+
 func FuzzDecodeScreenFrame(f *testing.F) {
 	full, _ := encodeScreenFrame(ScreenFrame{Seq: 1, Full: true, Image: []byte{1, 2}}, time.Unix(1, 0))
 	tiles, _ := encodeScreenFrame(ScreenFrame{Seq: 2, Tiles: []Tile{{Rect: Rect{X: 1, Y: 2, W: 3, H: 4}, Image: []byte{5}}}}, time.Unix(2, 0))

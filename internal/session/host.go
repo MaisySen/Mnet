@@ -75,8 +75,9 @@ type Host struct {
 	screenV2  bool
 	onStats   func(ScreenStats)
 	fmu       sync.Mutex
-	flight    flight      // version 2 pictures on their way; under fmu
-	video     *videoGuard // the started encoder; nil while the screen is pictures
+	flight    flight        // version 2 pictures on their way; under fmu
+	video     *videoGuard   // the started encoder; nil while the screen is pictures
+	keyReq    chan struct{} // a viewer's request for a keyframe, for the video loop; one waits at most
 	acking    atomic.Bool
 	revoked   atomic.Bool
 	rec       *Recorder // optional session recording tap
@@ -170,6 +171,8 @@ func ServeHostWithOptions(m *Mux, cap Capturer, inj Injector, fps int, opts Host
 		Inj:  inj,
 		FPS:  fps,
 		stop: make(chan struct{}),
+
+		keyReq: make(chan struct{}, 1),
 	}
 	h.control = opts.Control
 	h.authorize = opts.Authorized
@@ -427,6 +430,15 @@ func (h *Host) ackLoop(s Stream) {
 		f, err := s.Recv(0)
 		if err != nil {
 			return
+		}
+		if isScreenKeyRequest(f.Payload) {
+			// The video loop is the only caller of the encoder; it takes the
+			// request from here. One already waiting says the same.
+			select {
+			case h.keyReq <- struct{}{}:
+			default:
+			}
+			continue
 		}
 		seq, ok := decodeScreenAck(f.Payload)
 		if !ok {

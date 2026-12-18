@@ -338,6 +338,8 @@ final class VideoDecoder {
 
     private final Codecs codecs;
     private final Listener listener;
+    // Told, on whichever thread noticed, that decoding waits for a keyframe the host may not send for a while.
+    private volatile Runnable keyListener;
     private final HandlerThread thread;
     private final Handler handler;
 
@@ -347,7 +349,7 @@ final class VideoDecoder {
     private Surface surface;
     // Deltas are dropped until a keyframe: what they follow from is gone, or never came.
     private boolean awaitKey = true;
-    private boolean released, feedPosted;
+    private boolean released, feedPosted, keyNeeded;
     private long queuedBytes;
 
     // The decoder's thread only.
@@ -368,6 +370,16 @@ final class VideoDecoder {
     }
 
     /**
+     * What to do when this decoder has lost the picture and waits for a
+     * keyframe: after a codec error, a codec that would not configure, a queue
+     * that overflowed, or a surface that went. It is called once per loss, on
+     * the thread that noticed and with no lock held, and must not block.
+     */
+    void setKeyListener(Runnable listener) {
+        keyListener = listener;
+    }
+
+    /**
      * The surface to draw into, or null when it goes. Going waits, a bounded
      * time, for the codec to stop: SurfaceHolder.Callback.surfaceDestroyed
      * must not return while anything still draws into it. Decoding then
@@ -384,6 +396,7 @@ final class VideoDecoder {
             }
             awaitKeyframe();
         }
+        askForKey();
         CountDownLatch stopped = new CountDownLatch(1);
         if (!handler.post(() -> {
             close();
@@ -404,6 +417,7 @@ final class VideoDecoder {
      */
     void queue(byte[] unit, boolean key) {
         if (unit == null || unit.length == 0) return;
+        boolean overflowed = false;
         synchronized (lock) {
             if (released) return;
             if (key) {
@@ -414,12 +428,16 @@ final class VideoDecoder {
             } else if (units.size() >= MOST_UNITS || queuedBytes + unit.length > MOST_BYTES) {
                 clearUnits();
                 awaitKey = true;
-                return;
+                keyNeeded = true;
+                overflowed = true;
             }
-            units.addLast(new Unit(unit.clone(), key));
-            queuedBytes += unit.length;
-            postFeed();
+            if (!overflowed) {
+                units.addLast(new Unit(unit.clone(), key));
+                queuedBytes += unit.length;
+                postFeed();
+            }
         }
+        if (overflowed) askForKey();
     }
 
     /** Ends this decoder: the codec is released on its own thread, which then ends. Safe from any thread, more than once. */
@@ -466,7 +484,22 @@ final class VideoDecoder {
         Unit first = units.peekFirst();
         if (first != null && first.key) return;
         clearUnits();
+        if (!awaitKey) keyNeeded = true;
         awaitKey = true;
+    }
+
+    // Outside the lock: tells the listener of a keyframe now needed, once.
+    private void askForKey() {
+        synchronized (lock) {
+            if (!keyNeeded) return;
+            keyNeeded = false;
+        }
+        Runnable r = keyListener;
+        if (r == null) return;
+        try {
+            r.run();
+        } catch (RuntimeException ignored) {
+        }
     }
 
     // Takes u off the front, unless a newer keyframe has replaced everything meanwhile.
@@ -500,6 +533,7 @@ final class VideoDecoder {
                     taken(u);
                     awaitKeyframe();
                 }
+                askForKey();
                 continue;
             }
             if (inputs.isEmpty()) return; // the codec's next free input buffer brings this back
@@ -604,8 +638,10 @@ final class VideoDecoder {
     private void broken() {
         close();
         synchronized (lock) {
+            keyNeeded = true;
             awaitKeyframe();
         }
+        askForKey();
     }
 
     private void close() {

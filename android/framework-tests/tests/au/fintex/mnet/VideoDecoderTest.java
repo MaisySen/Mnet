@@ -307,6 +307,83 @@ public class VideoDecoderTest {
         }
     }
 
+    // A decoder that lost the picture asks, once, for a keyframe: after an error, a codec
+    // that cannot be configured, a full queue and a surface going.
+    @Test public void aDecoderThatLostThePictureAsksForAKeyframe() throws Exception {
+        FakeCodecs codecs = new FakeCodecs();
+        VideoDecoder decoder = new VideoDecoder(codecs, (w, h) -> { });
+        java.util.concurrent.atomic.AtomicInteger asked = new java.util.concurrent.atomic.AtomicInteger();
+        decoder.setKeyListener(asked::incrementAndGet);
+        try {
+            // A queue that overflows, before any surface.
+            decoder.queue(key(sps(720, 1600)), true);
+            for (int i = 0; i < VideoDecoder.MOST_UNITS + 10; i++) decoder.queue(DELTA, false);
+            assertEquals("a full queue", 1, asked.get());
+            decoder.queue(DELTA, false);
+            assertEquals("deltas while waiting do not ask again", 1, asked.get());
+            decoder.attach(surface());
+            decoder.queue(key(sps(720, 1600)), true);
+            FakeCodec first = codecs.await(1);
+            await(() -> first.fed.size() == 1, "keyframe fed");
+            assertEquals("a keyframe that decodes asks for nothing", 1, asked.get());
+            first.error();
+            await(() -> asked.get() == 2, "a decoder error asks");
+            codecs.refuse = true;
+            decoder.queue(key(sps(720, 1600)), true);
+            await(() -> asked.get() == 3, "a refused configure asks");
+            codecs.refuse = false;
+            decoder.queue(key(sps(720, 1600)), true);
+            FakeCodec ok = codecs.await(3);
+            await(() -> ok.fed.size() == 1, "fed");
+            decoder.attach(null);
+            await(() -> asked.get() == 4, "a surface going asks");
+            assertEquals(4, asked.get());
+        } finally {
+            decoder.release();
+        }
+    }
+
+    // The activity relays that to the host through its viewer, off the main thread, and
+    // a decoder that fails again at once does not ask again at once.
+    @Test public void aDecoderErrorMakesTheActivityRequestAKeyframe() throws Exception {
+        FakeVideos videos = new FakeVideos();
+        ViewerActivity.videos = videos;
+        Session s = open();
+        try {
+            SurfaceView video = (SurfaceView) Pages.field(s.activity, "video");
+            created(video, surface());
+            s.callbacks.get().onVideo(key(sps(720, 1600)), true);
+            Pages.idle();
+            FakeCodec first = videos.codecs.await(1);
+            await(() -> first.fed.size() == 1, "keyframe fed");
+            assertEquals(0, s.viewer.keyRequests);
+            first.error();
+            await(() -> s.viewer.keyRequests == 1, "the viewer is asked for a keyframe");
+            s.callbacks.get().onVideo(key(sps(720, 1600)), true);
+            FakeCodec second = videos.codecs.await(2);
+            await(() -> second.fed.size() == 1, "decoding goes on");
+            second.error();
+            Thread.sleep(150);
+            assertEquals("a second failure within 500 ms does not ask again", 1, s.viewer.keyRequests);
+            Thread.sleep(500);
+            s.callbacks.get().onVideo(key(sps(720, 1600)), true);
+            FakeCodec third = videos.codecs.await(3);
+            await(() -> third.fed.size() == 1, "decoding goes on again");
+            third.error();
+            await(() -> s.viewer.keyRequests == 2, "asks again after the quiet time");
+            // A viewer that refuses (not video) is not a crash.
+            s.viewer.keyRequestFails = true;
+            Thread.sleep(550);
+            s.callbacks.get().onVideo(key(sps(720, 1600)), true);
+            FakeCodec fourth = videos.codecs.await(4);
+            await(() -> fourth.fed.size() == 1, "fed");
+            fourth.error();
+            await(() -> s.viewer.keyRequests == 3, "asked, and refused quietly");
+        } finally {
+            s.close();
+        }
+    }
+
     // Two seconds of units nobody decoded: they all go, and decoding waits for a keyframe.
     @Test public void aFullQueueDropsUntilTheNextKeyframe() throws Exception {
         FakeCodecs codecs = new FakeCodecs();
