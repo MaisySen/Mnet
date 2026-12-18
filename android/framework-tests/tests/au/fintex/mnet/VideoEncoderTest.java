@@ -65,6 +65,39 @@ public class VideoEncoderTest {
         assertNull(encoder.size(1080, 2400));
     }
 
+    // A size the encoder cannot run at 60 a second goes at 30, and the encoder is told so: an
+    // encoder set for a rate it cannot keep falls behind and stutters. A size it runs at no rate is stepped down from.
+    @Test public void aSizeTheEncoderCannotRunAt60GoesAt30() throws Exception {
+        FakeCodec codec = new FakeCodec();
+        codec.fastest = 1280;
+        VideoEncoder encoder = new VideoEncoder(codec);
+        assertEquals(60, encoder.frameRate(720, 1280));
+        assertEquals(30, encoder.frameRate(1072, 2336));
+        int[] size = encoder.size(1080, 2340);
+        assertNotNull(size);
+        assertTrue("the size went down for a rate it was not chosen for: " + Arrays.toString(size), size[1] > 1280);
+        assertTrue(encoder.start(size[0], size[1], 2_000_000));
+        try {
+            assertEquals(30, codec.configured.getInteger(MediaFormat.KEY_FRAME_RATE));
+        } finally {
+            encoder.stop();
+        }
+        FakeCodec quick = new FakeCodec();
+        VideoEncoder full = new VideoEncoder(quick);
+        assertTrue(full.start(720, 1600, 2_000_000));
+        try {
+            assertEquals(60, quick.configured.getInteger(MediaFormat.KEY_FRAME_RATE));
+        } finally {
+            full.stop();
+        }
+        // An encoder that takes a large size at no rate at all: a smaller one.
+        FakeCodec small = new FakeCodec();
+        small.largest = 1088;
+        int[] fitted = new VideoEncoder(small).size(1080, 2400);
+        assertNotNull(fitted);
+        assertTrue(Arrays.toString(fitted), fitted[0] <= 1088 && fitted[1] <= 1088);
+    }
+
     @Test public void formatHasLowLatencyKeys() {
         MediaFormat format = VideoEncoder.format(720, 1600, 2_000_000, 33);
         assertEquals(MediaFormat.MIMETYPE_VIDEO_AVC, format.getString(MediaFormat.KEY_MIME));
@@ -472,24 +505,30 @@ public class VideoEncoderTest {
         assertSame(frame, s.capture());
     }
 
-    @Test public void theSessionEndingAndSharingStoppingReleaseTheEncoder() throws Exception {
+    // The engine stops each connection's video itself, from the connection that started it. The end of
+    // a session can be told after the next session's video started: it leaves that video running, and
+    // its screen goes on. Sharing stopping releases the encoder.
+    @Test public void aSessionEndLeavesTheVideoAndSharingStoppingReleasesIt() throws Exception {
         HostSessionService s = hosting();
-        FakeCodec first = videoOn(s, 720, 1600);
+        FakeCodec next = videoOn(s, 720, 1600);
+        next.emit(MediaCodec.BUFFER_FLAG_CODEC_CONFIG, CONFIG);
+        next.emit(MediaCodec.BUFFER_FLAG_KEY_FRAME, IDR);
         s.onSessionEnd();
-        assertTrue("the session ended and the encoder ran on", first.released);
-        s.stopVideo();
-        FakeCodec second = videoOn(s, 720, 1600);
+        assertFalse("the end of an earlier session stopped the video", next.released);
+        byte[] unit = s.nextVideo(1000);
+        assertNotNull("the video's screen was ended", unit);
+        assertEquals("the video's screen was ended", 1, unit[1]);
         controller.destroy();
         controller = null;
-        for (int i = 0; i < 200 && !second.released; i++) Thread.sleep(10);
-        assertTrue("sharing stopped and the encoder ran on", second.released);
-        assertNotSame("the main thread waited for the encoder", android.os.Looper.getMainLooper().getThread(), second.releasedOn);
+        for (int i = 0; i < 200 && !next.released; i++) Thread.sleep(10);
+        assertTrue("sharing stopped and the encoder ran on", next.released);
+        assertNotSame("the main thread waited for the encoder", android.os.Looper.getMainLooper().getThread(), next.releasedOn);
         s.stopVideo();
-        assertFalse(first.calledAfterRelease || second.calledAfterRelease);
+        assertFalse(next.calledAfterRelease);
     }
 
     // The engine asks for units only between its start and its stop of video. Video this phone stopped
-    // itself (the session ended, sharing stopped) ends the screen instead of freezing it.
+    // itself (sharing stopped) ends the screen instead of freezing it.
     @Test public void videoThisPhoneStoppedEndsTheScreen() throws Exception {
         HostSessionService s = hosting();
         long started = System.nanoTime();
@@ -497,8 +536,31 @@ public class VideoEncoderTest {
         assertTrue("no video and it waited", (System.nanoTime() - started) / 1_000_000 < 400);
         videoOn(s, 720, 1600);
         assertNull(s.nextVideo(30));
-        s.onSessionEnd();
+        controller.destroy();
+        controller = null;
         assertArrayEquals(VideoEncoder.FAILED, s.nextVideo(500));
+    }
+
+    // Settings, Advanced, "Send screen as video" off: a start gives pictures and makes no encoder, and
+    // the video that ran before it stops, as any start stops it. On again, video starts again.
+    @Test public void videoTurnedOffInSettingsStartsNoEncoder() throws Exception {
+        HostSessionService s = hosting();
+        FakeMirror mirror = new FakeMirror();
+        List<FakeCodec> made = new java.util.concurrent.CopyOnWriteArrayList<>();
+        android.media.ImageReader reader = captured(s, mirror, made);
+        assertTrue("on unless turned off", HostSessionService.sendsVideo(s));
+        assertEquals("720x1600", s.startVideo("h264", 2_000_000));
+        FakeCodec running = made.get(0);
+        s.getSharedPreferences("mnet", Context.MODE_PRIVATE).edit().putBoolean(HostSessionService.VIDEO_KEY, false).commit();
+        assertEquals("video went on with it turned off", "", s.startVideo("h264", 2_000_000));
+        assertEquals("an encoder was made with video turned off", 1, made.size());
+        assertTrue("the video that ran before went on", running.released);
+        assertSame("the display is not back on the picture reader", reader.getSurface(), mirror.surface);
+        assertEquals(360, s.screenWidth());
+        s.getSharedPreferences("mnet", Context.MODE_PRIVATE).edit().putBoolean(HostSessionService.VIDEO_KEY, true).commit();
+        assertEquals("720x1600", s.startVideo("h264", 2_000_000));
+        assertEquals(2, made.size());
+        s.stopVideo();
     }
 
     // Android's word that the screen came on can be missed: the next unit asked for notices it.
@@ -1145,11 +1207,14 @@ public class VideoEncoderTest {
         turn(s, 720, 1600, Surface.ROTATION_0);
         settleTurn(s);
         assertEquals(2, made.size());
-        // Every way video ends stops listening.
+        // Every way video ends stops listening. The end of a session is not one: the engine stops each
+        // connection's video itself, and a late end must leave the next session's video turning.
         assertEquals("720x1600", s.startVideo("h264", 2_000_000));
         assertTrue(listensForTurns(s));
         s.onSessionEnd();
-        assertFalse("still listening after the session ended", listensForTurns(s));
+        assertTrue("the end of a session stopped the video turning", listensForTurns(s));
+        s.stopVideo();
+        assertFalse("still listening after video stopped", listensForTurns(s));
         assertEquals("720x1600", s.startVideo("h264", 2_000_000));
         assertTrue(listensForTurns(s));
         controller.destroy();
@@ -1309,6 +1374,8 @@ public class VideoEncoderTest {
         private android.media.ImageReader surfaceOwner;
         volatile boolean started, released, calledAfterRelease, fail, refuseConfigure;
         volatile int largest = Integer.MAX_VALUE;
+        // The largest side it runs at 60 a second; larger ones, up to largest, only at 30.
+        volatile int fastest = Integer.MAX_VALUE;
         private int index;
 
         void emit(int flags, byte[] data) { outputs.add(new Object[]{flags, data}); }
@@ -1333,7 +1400,9 @@ public class VideoEncoderTest {
 
         private void use() { if (released) calledAfterRelease = true; }
 
-        @Override public boolean supports(int w, int h) { return w <= largest && h <= largest; }
+        @Override public boolean supports(int w, int h, int fps) {
+            return w <= largest && h <= largest && (fps <= VideoEncoder.SLOWER_RATE || (w <= fastest && h <= fastest));
+        }
         @Override public void configure(MediaFormat format) {
             use();
             asked = format;

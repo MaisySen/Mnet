@@ -980,6 +980,14 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     // surface on the capture thread, in the order asked, each switch ignored
     // once a later start or stop has come (videoTurn).
 
+    // Settings, Advanced, "Send screen as video": on unless turned off. Off,
+    // every viewer gets pictures, as from a phone without an encoder.
+    static final String VIDEO_KEY = "send_screen_video";
+
+    static boolean sendsVideo(Context context) {
+        return context.getSharedPreferences("mnet", MODE_PRIVATE).getBoolean(VIDEO_KEY, true);
+    }
+
     /** "WxH" when video started at that size, "" when it did not and pictures go on as before. */
     @Override
     public String startVideo(String codec, long bitrate) {
@@ -993,7 +1001,10 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     private String beginVideo(String codec, long bitrate) {
         if (!"h264".equals(codec)) return "";
         // A fresh encoder for every start: the first unit a codec makes is a keyframe.
+        // The engine relies on a start releasing what ran before, also when
+        // it starts nothing: it then sends the older connection's calls nowhere.
         endVideo();
+        if (!sendsVideo(this)) return "";
         Mirror shown;
         Handler capture;
         int knownW, knownH, knownRotation, dpi;
@@ -1852,11 +1863,10 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     @Override
     public void onSessionEnd() {
         synchronized(hostLifecycle){control.end();clearWireControl();MnetAccessibilityService.setHosting(false);controlAsked=false;unattended=false;unattendedLevel="none";awayUntil=0;screen.letGo();}
-        // The engine stops a connection's video before it tells of the end
-        // of its session, and tells of it before another session can be let
-        // in: this releases an encoder it never stopped, and the display goes
-        // back to pictures for whoever views next.
-        stopVideo();
+        // Video is left alone: the engine stops each connection's video
+        // itself, from the connection that started it. This end can be told
+        // after the next session's video started, and stopping here would
+        // end that one's screen.
         clearControlNotification();
         clearAnnouncement();
         setViewing(null);

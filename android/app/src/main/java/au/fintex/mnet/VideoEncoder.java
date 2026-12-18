@@ -34,6 +34,8 @@ final class VideoEncoder {
     static final byte[] FAILED = {0};
 
     static final int FRAME_RATE = 60;
+    /** The rate for a size the encoder cannot run at 60 a second: what it is asked for, and the least a size must take. */
+    static final int SLOWER_RATE = 30;
     static final int KEY_INTERVAL_SECONDS = 10;
     /** A still screen is encoded again after this long, so it sharpens and a keyframe asked for comes. */
     static final long REPEAT_AFTER_US = 100_000;
@@ -44,7 +46,8 @@ final class VideoEncoder {
 
     /** The MediaCodec calls this class makes; tests give it a fake. */
     interface Codec {
-        boolean supports(int width, int height);
+        /** Whether the encoder takes this size at this many pictures a second. */
+        boolean supports(int width, int height, int fps);
         void configure(MediaFormat format);
         Surface createInputSurface();
         void start();
@@ -82,7 +85,7 @@ final class VideoEncoder {
             this.sizes = sizes;
         }
 
-        @Override public boolean supports(int width, int height) { return sizes != null && sizes.isSizeSupported(width, height); }
+        @Override public boolean supports(int width, int height, int fps) { return sizes != null && sizes.areSizeAndRateSupported(width, height, fps); }
         @Override public void configure(MediaFormat format) { codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE); }
         @Override public Surface createInputSurface() { return codec.createInputSurface(); }
         @Override public void start() { codec.start(); }
@@ -114,11 +117,12 @@ final class VideoEncoder {
     }
 
     /**
-     * The video size for a screen: the largest this encoder takes, up to the
-     * size pictures are shared at (CaptureEncoder.size). It steps down a
-     * sixteenth at a time while VideoCapabilities.isSizeSupported says no,
-     * which covers both the encoder's largest sides and its block limits.
-     * Null when it takes no size at all.
+     * The video size for a screen: the largest this encoder takes at 30
+     * pictures a second at least, up to the size pictures are shared at
+     * (CaptureEncoder.size). It steps down a sixteenth at a time while
+     * VideoCapabilities.areSizeAndRateSupported says no, which covers the
+     * encoder's largest sides, its block limits and its speed. Null when it
+     * takes no size at all.
      */
     int[] size(int screenW, int screenH) {
         int[] largest = CaptureEncoder.size(screenW, screenH);
@@ -128,7 +132,7 @@ final class VideoEncoder {
             int[] s = fit(screenW, screenH, maxW, maxH);
             if (last != null && s[0] == last[0] && s[1] == last[1]) return null;
             try {
-                if (codec.supports(s[0], s[1])) return s;
+                if (codec.supports(s[0], s[1], SLOWER_RATE)) return s;
             } catch (RuntimeException unknown) {
                 return null;
             }
@@ -146,10 +150,15 @@ final class VideoEncoder {
      * would hold a picture back until the one after it.
      */
     static MediaFormat format(int w, int h, int bitrate, int sdk) {
+        return format(w, h, bitrate, FRAME_RATE, sdk);
+    }
+
+    /** The same at fps pictures a second, the rate the encoder is told to expect. */
+    static MediaFormat format(int w, int h, int bitrate, int fps, int sdk) {
         MediaFormat f = MediaFormat.createVideoFormat(MIME, w, h);
         f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         f.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
-        f.setInteger(MediaFormat.KEY_FRAME_RATE, FRAME_RATE);
+        f.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
         f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, KEY_INTERVAL_SECONDS);
         f.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, REPEAT_AFTER_US);
         if (sdk >= 23) f.setInteger(MediaFormat.KEY_PRIORITY, 0); // realtime
@@ -214,9 +223,22 @@ final class VideoEncoder {
     VideoEncoder(Codec codec) { this.codec = codec; }
 
     /**
-     * Configures and starts the codec at this size and bitrate, and its
-     * output thread. False, with the codec released, when it cannot. A
-     * fresh codec's first unit is a keyframe, which the engine relies on.
+     * The rate to run this size at: 60 a second when the encoder takes that,
+     * else 30, which size() made sure it takes.
+     */
+    int frameRate(int w, int h) {
+        try {
+            return codec.supports(w, h, FRAME_RATE) ? FRAME_RATE : SLOWER_RATE;
+        } catch (RuntimeException unknown) {
+            return SLOWER_RATE;
+        }
+    }
+
+    /**
+     * Configures and starts the codec at this size and bitrate, at the rate
+     * frameRate gives, and its output thread. False, with the codec released,
+     * when it cannot. A fresh codec's first unit is a keyframe, which the
+     * engine relies on.
      */
     boolean start(int w, int h, int bitrate) {
         synchronized (lock) {
@@ -224,7 +246,7 @@ final class VideoEncoder {
         }
         Surface input = null;
         try {
-            codec.configure(format(w, h, bitrate, Build.VERSION.SDK_INT));
+            codec.configure(format(w, h, bitrate, frameRate(w, h), Build.VERSION.SDK_INT));
             input = codec.createInputSurface();
             codec.start();
             synchronized (lock) {
