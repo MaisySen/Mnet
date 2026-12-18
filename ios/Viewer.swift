@@ -596,8 +596,12 @@ private final class ViewerEvents: NSObject, MobileViewerCallbacksProtocol, Mobil
     }
 
     func onFrame(_ jpeg: Data?) {
-        // Decoded here so the main thread only draws.
-        guard let jpeg, let image = UIImage(data: jpeg, scale: 1) else { return }
+        // The bytes are the engine's, lent for this call only, and an image
+        // may read them later: they are copied first. Decoded here so the main
+        // thread only draws.
+        guard let jpeg else { return }
+        let owned = Data([UInt8](jpeg))
+        guard let image = UIImage(data: owned, scale: 1) else { return }
         frame(image.preparingForDisplay() ?? image)
     }
     // Read once per connection: the display layer decodes H.264 in hardware.
