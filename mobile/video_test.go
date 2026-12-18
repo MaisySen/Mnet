@@ -481,13 +481,14 @@ func TestOnlyTheNewestConnectionReachesTheEncoder(t *testing.T) {
 // The owner check and the call are one step: a stop already in the app ends
 // before a newer start reaches it, so the stop never lands on the new encoder.
 func TestALateStopNeverLandsOnANewerStart(t *testing.T) {
-	app := &guardVideoApp{stopIn: make(chan struct{}), stopRelease: make(chan struct{})}
+	stopIn := make(chan struct{})
+	app := &guardVideoApp{stopIn: stopIn, stopRelease: make(chan struct{})}
 	run := &videoOwner{}
 	older, _ := hostedVideo(app, run)
 	newer, _ := hostedVideo(app, run)
 	older.StartVideo("h264", 1)
 	go older.StopVideo()
-	<-app.stopIn
+	<-stopIn
 	started := make(chan string, 1)
 	go func() { started <- newer.StartVideo("h264", 1) }()
 	select {
