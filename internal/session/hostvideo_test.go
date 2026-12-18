@@ -31,6 +31,7 @@ type fakeVideo struct {
 	keyBytes      int  // size of later keyframes; 0 follows the bitrate
 	bigAt         int  // unit number made too large for any frame; 0 none
 	ignoreAsks    int  // this many RequestKeyFrame calls make no keyframe
+	keyEvery      int  // every this many units is a keyframe, as an encoder's interval makes; 0 none
 	// strict, when set, fails its test on any call after StopVideo and on a
 	// StopVideo that comes while NextVideo runs.
 	strict *testing.T
@@ -153,7 +154,7 @@ func (f *fakeVideo) nextUnit(wait time.Duration) (VideoUnit, error) {
 	if f.made == f.stillAt {
 		return VideoUnit{Still: f.img}, nil
 	}
-	key := f.wantKey || (f.made == 1 && !f.keyOnAsk)
+	key := f.wantKey || (f.made == 1 && !f.keyOnAsk) || (f.keyEvery > 0 && f.made%f.keyEvery == 0)
 	f.wantKey = false
 	size := int(int64(fakeVideoUnitBytes) * int64(f.bitrate) / videoStartBitrate)
 	if key {
@@ -1105,6 +1106,93 @@ func TestScreenStatsCarryCodecBitrateAndDropped(t *testing.T) {
 	for _, want := range []string{"h264", "850 kbit/s asked", "dropped 3"} {
 		if !strings.Contains(line, want) {
 			t.Fatalf("%q lacks %q", line, want)
+		}
+	}
+}
+
+// idleVideo is an encoder with nothing to give that says so at once, as a
+// phone's does while its viewer is away.
+type idleVideo struct {
+	calls atomic.Int64
+}
+
+func (s *idleVideo) Capture() ([]byte, bool, error)           { return nil, false, nil }
+func (s *idleVideo) Geometry() (int, int)                     { return 320, 240 }
+func (s *idleVideo) StartVideo(string, int) (int, int, error) { return 720, 1280, nil }
+func (s *idleVideo) NextVideo(time.Duration) (VideoUnit, error) {
+	s.calls.Add(1)
+	return VideoUnit{}, nil
+}
+func (s *idleVideo) SetBitrate(int)   {}
+func (s *idleVideo) RequestKeyFrame() {}
+func (s *idleVideo) StopVideo()       {}
+
+// A source that answers at once with nothing must not make the loop spin: it
+// is asked about once each videoWait, not millions of times a second.
+func TestVideoLoopWaitsOutASourceWithNothingToGive(t *testing.T) {
+	src := &idleVideo{}
+	hostConn, viewerConn := net.Pipe()
+	s := startVideoSession(t, hostConn, viewerConn, src, HostOptions{}, []string{"h264"}, ViewerOptions{OnVideo: func(ScreenFrame) {}})
+	if g := waitGeometry(t, s.viewer); g.Codec != "h264" {
+		t.Fatalf("geometry %+v, want h264", g)
+	}
+	before := src.calls.Load()
+	time.Sleep(time.Second)
+	n := src.calls.Load() - before
+	t.Logf("%d calls in a second", n)
+	if most := int64(time.Second/videoWait) + 3; n > most {
+		t.Fatalf("asked %d times in a second, want at most %d", n, most)
+	}
+	if n < 4 {
+		t.Fatalf("asked only %d times in a second: the loop stopped asking", n)
+	}
+	// Stop is not held up by the wait.
+	stopped := make(chan struct{})
+	go func() { s.host.Stop(); close(stopped) }()
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("Stop waited on an idle loop")
+	}
+}
+
+// An encoder's periodic keyframe is larger than the units around it and takes
+// longer to cross, and the units sent behind it wait for it. That is no queue:
+// on a link that carries the stream with room to spare, periodic keyframes
+// must not lower the bitrate.
+func TestVideoPeriodicKeyframesOnASteadyLinkKeepTheBitrate(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs for several seconds")
+	}
+	src := newFakeVideo(t)
+	src.keyEvery = fakeVideoFPS / 2 // twice a second, so a run sees several
+	src.keyBytes = 40 << 10         // about 200 ms on the link: more than the 150 ms that counts as queueing
+	var mu sync.Mutex
+	var got int
+	var keys int
+	hostConn, viewerConn := distantLink(50*time.Millisecond, 200_000)
+	startVideoSession(t, hostConn, viewerConn, src, HostOptions{}, []string{"h264"}, ViewerOptions{OnVideo: func(fr ScreenFrame) {
+		mu.Lock()
+		got++
+		if fr.Key {
+			keys++
+		}
+		mu.Unlock()
+	}})
+	time.Sleep(3 * time.Second)
+	mu.Lock()
+	defer mu.Unlock()
+	c := src.counts()
+	t.Logf("%d units delivered, %d keyframes; %d asked; bitrates %v", got, keys, c.keyAsks, c.bitrates)
+	if keys < 4 {
+		t.Fatalf("only %d keyframes delivered: the link did not carry the stream", keys)
+	}
+	if c.keyAsks != 0 {
+		t.Fatalf("asked for %d keyframes: the host dropped on a link with room", c.keyAsks)
+	}
+	for _, b := range c.bitrates {
+		if b < videoStartBitrate {
+			t.Fatalf("periodic keyframes lowered the bitrate: %v", c.bitrates)
 		}
 	}
 }

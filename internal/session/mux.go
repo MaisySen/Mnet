@@ -271,10 +271,6 @@ func listenCapabilities(ln net.Listener, nodeName string, accept func(Hello, net
 	return acceptCapabilities(conn, nodeName, accept, attended)
 }
 
-// Accept is Listen for a connection the caller has already accepted, so a
-// host can read several hellos at once instead of one per listener turn.
-// Ownership of conn transfers to Accept: errors and refusals close it. The
-// caller must set any handshake deadline beforehand.
 // viewerOffers reports whether the accepted viewer listed codec in its hello.
 func (m *Mux) viewerOffers(codec string) bool {
 	for _, c := range m.viewerCodecs {
@@ -285,6 +281,10 @@ func (m *Mux) viewerOffers(codec string) bool {
 	return false
 }
 
+// Accept is Listen for a connection the caller has already accepted, so a
+// host can read several hellos at once instead of one per listener turn.
+// Ownership of conn transfers to Accept: errors and refusals close it. The
+// caller must set any handshake deadline beforehand.
 func Accept(conn net.Conn, nodeName string, accept func(Hello, net.Addr) (bool, string)) (*Mux, error) {
 	return acceptCapabilities(conn, nodeName, accept, false)
 }

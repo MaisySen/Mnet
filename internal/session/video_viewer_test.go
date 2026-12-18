@@ -16,6 +16,7 @@ type videoRig struct {
 	t     *testing.T
 	in    chan Frame
 	acks  chan uint32
+	keys  chan struct{} // the viewer's requests for a keyframe
 	video chan ScreenFrame
 	still chan ScreenFrame
 	done  chan struct{}
@@ -27,7 +28,7 @@ func newVideoRig(t *testing.T, onVideo func(ScreenFrame)) *videoRig {
 	t.Helper()
 	client, host := pipe(t)
 	t.Cleanup(func() { client.Close(); host.Close() })
-	r := &videoRig{t: t, in: make(chan Frame), acks: make(chan uint32, 1024),
+	r := &videoRig{t: t, in: make(chan Frame), acks: make(chan uint32, 1024), keys: make(chan struct{}, 64),
 		video: make(chan ScreenFrame, 1024), still: make(chan ScreenFrame, 1024), done: make(chan struct{})}
 	host.OnStream(func(s Stream) {
 		if !isScreenAckStream(s) {
@@ -39,7 +40,9 @@ func newVideoRig(t *testing.T, onVideo func(ScreenFrame)) *videoRig {
 				if err != nil {
 					return
 				}
-				if seq, ok := decodeScreenAck(f.Payload); ok {
+				if isScreenKeyRequest(f.Payload) {
+					r.keys <- struct{}{}
+				} else if seq, ok := decodeScreenAck(f.Payload); ok {
 					r.acks <- seq
 				}
 			}
@@ -202,5 +205,56 @@ func TestVideoStillOrderedWithVideo(t *testing.T) {
 	want := []string{"video 1", "still 2", "video 3", "video 4"}
 	if fmt.Sprint(log) != fmt.Sprint(want) {
 		t.Fatalf("order %v, want %v", log, want)
+	}
+}
+
+// A frame that cannot be read breaks the video: what follows it is dropped
+// until a keyframe. The viewer asks for one at once, not after the encoder's
+// next periodic keyframe, and again each second while none comes. A viewer
+// with no broken frame asks for nothing: the host starts with a keyframe.
+func TestVideoViewerAsksForAKeyframeAfterABrokenFrame(t *testing.T) {
+	r := newVideoRig(t, nil)
+	r.unit(1, true)
+	r.unit(2, false)
+	select {
+	case <-r.keys:
+		t.Fatal("asked for a keyframe with nothing lost")
+	case <-time.After(100 * time.Millisecond):
+	}
+	select {
+	case r.in <- Frame{Type: msgData, Payload: []byte{1, 2, 3}}:
+	case <-time.After(5 * time.Second):
+		t.Fatal("screen loop stopped reading")
+	}
+	select {
+	case <-r.keys:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a broken frame did not ask for a keyframe")
+	}
+	// Deltas while it waits: one more request after a second, not one each.
+	for i := uint32(4); i < 10; i++ {
+		r.unit(i, false)
+	}
+	select {
+	case <-r.keys:
+		t.Fatal("asked again within a second")
+	case <-time.After(300 * time.Millisecond):
+	}
+	time.Sleep(800 * time.Millisecond)
+	r.unit(10, false)
+	select {
+	case <-r.keys:
+	case <-time.After(5 * time.Second):
+		t.Fatal("did not ask again while no keyframe came")
+	}
+	r.unit(11, true)
+	time.Sleep(1100 * time.Millisecond)
+	r.unit(12, false)
+	r.finish()
+	wantSeqs(t, r.video, []uint32{1, 2, 11, 12})
+	select {
+	case <-r.keys:
+		t.Fatal("asked after the keyframe came")
+	default:
 	}
 }

@@ -126,13 +126,15 @@ func (v *Viewer) handleStream(s Stream) {
 // lost the picture. It fails when the screen is not version 2 video. It never
 // waits for room: a request that cannot be sent now is made good by the next.
 func (v *Viewer) RequestKeyFrame() error {
+	// Held across the send: the screen loop clears keyAck under this lock before
+	// it releases the channel, so a request never goes out on a released id,
+	// which would open a new stream at the host instead.
 	v.vmu.RLock()
-	ack := v.keyAck
-	v.vmu.RUnlock()
-	if ack == 0 {
+	defer v.vmu.RUnlock()
+	if v.keyAck == 0 {
 		return errors.New("session: the screen is not video")
 	}
-	return v.Mux.sendWithWait(ack, msgData, PriInteractive, encodeScreenKeyRequest(), false)
+	return v.Mux.sendWithWait(v.keyAck, msgData, PriInteractive, encodeScreenKeyRequest(), false)
 }
 
 // SendInput sends one input event to the host; the stream is opened
@@ -201,6 +203,20 @@ func (v *Viewer) screenLoop(s Stream, geo ScreenOpen) {
 	}
 	video := geo.Codec == "h264"
 	keySeen := false // video only: a delta is useless until a keyframe has arrived
+	// A video frame that could not be read leaves the picture broken until the
+	// next keyframe, which may be the encoder's periodic one, seconds away. The
+	// viewer asks for one then, and again each videoKeyAgain while none comes;
+	// before the first keyframe it does not, as the host starts with one.
+	lost := false
+	var askedAt time.Time
+	askKey := func() {
+		if !video || !acking || (!askedAt.IsZero() && time.Since(askedAt) < videoKeyAgain) {
+			return
+		}
+		if v.Mux.sendWithWait(ack, msgData, PriInteractive, encodeScreenKeyRequest(), false) == nil {
+			askedAt = time.Now()
+		}
+	}
 	for {
 		f, err := s.Recv(0)
 		if err != nil {
@@ -217,6 +233,10 @@ func (v *Viewer) screenLoop(s Stream, geo ScreenOpen) {
 			v.base = nil // A missing wire frame breaks the delta chain too.
 			v.frameMu.Unlock()
 			keySeen = false
+			if video {
+				lost = true
+				askKey()
+			}
 			continue
 		}
 		if acking {
@@ -235,7 +255,11 @@ func (v *Viewer) screenLoop(s Stream, geo ScreenOpen) {
 			v.vmu.RUnlock()
 			if len(fr.Video) > 0 {
 				keySeen = keySeen || fr.Key
+				lost = lost && !fr.Key
 				if !keySeen {
+					if lost {
+						askKey()
+					}
 					continue
 				}
 			} else if !v.resolveFrame(&fr, true) {
