@@ -96,14 +96,16 @@ func (r *videoRate) observe(now time.Time, queueing time.Duration, relayCap int)
 }
 
 // halve cuts the rate in half because the host fell back to a keyframe: the
-// link was behind. It counts as a cut, and the caller applies the result
-// whatever its size.
+// link was behind. It counts as a cut, and as a change the next raise waits a
+// second after, so that one clear acknowledgement cannot undo it. The caller
+// applies the result whatever its size.
 func (r *videoRate) halve(now time.Time) (bps int) {
 	r.cur = r.cur / 2
 	if r.cur < videoMinBitrate {
 		r.cur = videoMinBitrate
 	}
 	r.cutAt = now
+	r.raisedAt = now
 	r.lastApplied = r.cur
 	return r.cur
 }

@@ -123,3 +123,23 @@ func TestVideoRateFloor(t *testing.T) {
 		t.Fatalf("got %d, want %d", got, videoMinBitrate)
 	}
 }
+
+// A drop to a keyframe halves the rate. One clear acknowledgement straight
+// after it must not climb back at once: the halving counts as a change, and
+// the next raise waits its usual second.
+func TestVideoRateHalveHoldsOffTheNextRaise(t *testing.T) {
+	r := newVideoRate(0)
+	now := time.Unix(1000, 0)
+	if bps := r.halve(now); bps != 1_000_000 {
+		t.Fatalf("halve from 2000000: got %d, want 1000000", bps)
+	}
+	if bps, apply := r.observe(now.Add(20*time.Millisecond), 20*time.Millisecond, 0); bps != 1_000_000 || apply {
+		t.Fatalf("clear ack 20 ms after halving: got %d, %v, want 1000000 unapplied", bps, apply)
+	}
+	if bps, _ := r.observe(now.Add(900*time.Millisecond), 20*time.Millisecond, 0); bps != 1_000_000 {
+		t.Fatalf("clear ack 900 ms after halving raised to %d", bps)
+	}
+	if bps, apply := r.observe(now.Add(time.Second), 20*time.Millisecond, 0); bps != 1_080_000 || !apply {
+		t.Fatalf("clear ack a second after halving: got %d, %v, want 1080000 applied", bps, apply)
+	}
+}
