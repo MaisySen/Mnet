@@ -196,16 +196,32 @@ func (v *Viewer) screenLoop(s Stream, geo ScreenOpen) {
 		if acking {
 			_ = v.Mux.sendWithWait(ack, msgData, PriInteractive, encodeScreenAck(fr.Seq), false)
 		}
-		if len(fr.Video) > 0 {
-			// Every unit is needed by the decoder, in order: no coalescing here.
-			keySeen = keySeen || fr.Key
-			if keySeen && video {
-				v.vmu.RLock()
-				cb := v.onVideo
-				v.vmu.RUnlock()
-				if cb != nil {
-					cb(fr)
+		if video {
+			// Units and stills share one ordered, synchronous path: a still shows
+			// until the next keyframe, so it must not arrive after later video.
+			var cb func(ScreenFrame)
+			v.vmu.RLock()
+			if len(fr.Video) > 0 {
+				cb = v.onVideo
+			} else {
+				cb = v.onFrame
+			}
+			v.vmu.RUnlock()
+			if len(fr.Video) > 0 {
+				keySeen = keySeen || fr.Key
+				if !keySeen {
+					continue
 				}
+			} else if !v.resolveFrame(&fr, true) {
+				continue
+			}
+			select {
+			case <-s.Mux.closed:
+				return
+			default:
+			}
+			if cb != nil {
+				cb(fr)
 			}
 			continue
 		}
