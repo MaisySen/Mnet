@@ -83,6 +83,52 @@ JPEG quality now follows how often pictures are held back, by the link or by the
 
 Measured on a simulated link of about 300 KB/s behind a 512 KB send buffer, at 60 pictures a second asked: pictures arrived about 2.15 s old with JSON frames and about 0.31 s old with version 2, with more of them a second (`TestScreenDoesNotQueueOnASlowLink`, `TestScreenLegacyQueuesOnASlowLink`). This is a fixture, not a phone or the relay.
 
+## Screen video (H.264, 19 December 2026)
+
+A phone that shares its screen can send hardware H.264 video instead of JPEG pictures, to a viewer that decodes it. Video sends only what changed between pictures, so the same link carries a sharper, smoother screen. `protoVersion` stays 1.
+
+**Negotiation.**
+- A viewer lists the codecs it decodes in its hello (`codecs`, for example `["h264"]`; the match is exact and lower case). The Android viewer lists `h264` when the phone has a hardware AVC decoder, the iPhone viewer always.
+- A host uses video only for a viewer that says `screen_v2` and lists `h264`, only when its capturer can make video, and only after the encoder has started. The screen stream's OPEN then says `codec: "h264"` and carries the video's size.
+- Anything else gets JPEG exactly as in Screen v2: an older app, a computer host or viewer, an encoder that will not start. A session that has a recorder stays JPEG, because the recorder is MJPEG.
+
+**Frames.** Flags in the version 2 frame header: 4 means video, an Annex-B access unit of the stream's codec; 8 means a keyframe, with its parameter sets (SPS and PPS) in front, where decoding can start. Flag 1 (a whole JPEG) may still appear in a video stream as a still: the "screen is off" notice, shown until the next keyframe. A viewer hands video units to the application in order, never joined or skipped, and none before the first keyframe. A still reaches the application in order with the video around it.
+
+**The viewer asks for a keyframe.** When its decoder fails, falls behind or loses the surface, the viewer sends one byte, `{1}`, on the acknowledgement channel (acknowledgements stay four bytes). The host asks its encoder for a keyframe, at most about once in half a second; a request that comes too early is held, not lost. A host that is older, or sends JPEG, ignores it. The viewer asks again every second while it still waits for a keyframe. A decoder that refuses the stream for the whole session cannot be repaired this way: the screen stays black until the viewer reconnects without video.
+
+**Bitrate.** From the viewer's acknowledgements:
+- start at 2 Mbit/s, or at the relay cap if that is lower; range 150 kbit/s to 12 Mbit/s;
+- cut to 70% when acknowledgements show more than 150 ms of queueing, at most every 500 ms;
+- raise by 8% when they show less than 50 ms, at most every second;
+- a change is sent to the encoder only if it moves the rate by 5% or more, except that the relay cap always applies: the rate never exceeds 85% of `HostOptions.ScreenBytesPerSecond` (about 850 kbit/s at 125 KB/s), however small the trim.
+
+**Drop mode.** The host never lets lag build up. It enters drop mode when the oldest unacknowledged unit is older than the shortest acknowledgement delay plus 400 ms, or when the relay's allowance is spent. In drop mode it halves the bitrate (once per episode, and a clear acknowledgement cannot undo the halving at once), discards every unit it pulls, and waits until all units already sent are acknowledged and about a second of relay allowance has built up. Only then does it ask the encoder for one keyframe and resume from it. Leaving at the next keyframe, as first planned, would put a stalled link straight back into drop mode with a flood of keyframes. If the keyframe does not come within a second it asks once more. Before the first acknowledgement after a start or a resume the host is patient: 2 seconds, not 400 ms, so a slow first round trip is not mistaken for a backlog. An oversized unit is dropped the same way.
+
+**Access and pause.** Video goes through the same checks as pictures: no unit leaves unless the viewer's access allows the screen. While the viewer is paused (away) nothing is asked of the encoder; when the viewer is back the host asks for a keyframe and discards units until one arrives, so the viewer never decodes new frames against pictures it did not see.
+
+**Android host (`VideoEncoder`).** A MediaCodec AVC encoder with an input surface; the virtual display draws straight into it, and the picture reader returns when video stops.
+- Size: the screen's shape fitted to the encoder's capabilities, in multiples of 16 (the screen is letterboxed into it, and taps are mapped through the bars).
+- Settings: repeat the previous frame after 100 ms, so a still screen sharpens; a keyframe every 10 seconds; no B-frames on Android 10 (SDK 29) and later; realtime priority and `KEY_LATENCY` where the SDK has them (minSdk 24 stays). Parameter sets are put in front of every keyframe.
+- Queue: at most 120 units wait. A keyframe replaces everything queued before it, apart from the newest still. When it fills, the deltas are dropped and a keyframe is requested.
+- Screen off: the notice is sent as a still, video (keyframes included) is held until the screen is on again, and then a keyframe is requested.
+- A failed encoder ends the screen cleanly, so the viewer's resume makes a new session.
+
+**Rotation.** When the phone turns, the host rebuilds the encoder at the turned size, swaps it in atomically, starts with a keyframe and updates the input geometry, so taps keep landing where they should. A phone that cannot run two hardware encoders at once releases the old one and starts again; during that swap it sends empty units, and if the second start also fails it tries once more at the old size, and then ends the session so a resume makes a fresh one. A tap sent just before a turn may land in the old orientation; fixing that needs the tap to carry the frame size, which belongs to the control project.
+
+**Android viewer (`VideoDecoder`).** A hardware MediaCodec decoder into a `SurfaceView` under the picture, configured from the first keyframe's parameter sets and rebuilt when they change. It refuses sizes beyond the Android viewer's limits and bounds its input buffer from the picture size, so a hostile parameter set cannot ask for a huge buffer. Waiting units are capped in count (120) and in bytes (about 16 MiB); past that it drops until a keyframe and asks for one. Any decoder error, a surface change or a unit that does not fit restarts decoding at the next keyframe and asks for it. The surface is released before a reconnect takes it.
+
+**iPhone viewer.** `H264Stream` splits Annex-B, extracts SPS and PPS and makes AVCC data; `VideoRenderer` builds the format description and sample buffers for an `AVSampleBufferDisplayLayer` (VideoToolbox decodes in hardware). It keeps to the same size limit as Android, and asks for a keyframe when a format cannot be made or the layer fails.
+
+**Tested.**
+- Go: unit and end-to-end tests for the wire flags and their encoder rules, the codec negotiation (an older viewer or host gets JPEG, a recorder keeps JPEG), the bitrate rules, drop mode and its stall recovery, the patience before the first acknowledgement, the access and pause guard, the keyframe request both ways and in the phone bridge. `go test ./internal/session` and `go test ./mobile` pass, and both pass under the race detector on Linux.
+- Android: the framework (Robolectric) suite, 997 cases, passes locally; it covers the encoder, the decoder, the viewer page, the service's start, stop and rotation, and the one-encoder fallback with a fake MediaCodec. The APK builds (`android/build.sh`).
+
+**Not tested.**
+- Any phone: no real encoder or decoder has run, so device behaviour is open. That includes vendor codec quirks, how 120 Hz panels and variable-rate encoders behave, and what a phone does when the display refuses the switch to the encoder's surface.
+- Two encoders at once, and rotation, on real devices.
+- The live relay: the bitrate rules have run against a simulated link only.
+- The iPhone app and its Swift tests: they compile only in hosted CI (there is no Swift compiler here), so the Swift code is unproven until CI and a TestFlight build run it.
+
 ## Input v1
 
 New Android source makes session admission view-only, including its auto-accept option. The host can use **Remote control** to approve taps/scrolling separately for that viewer, or revoke input while viewing continues. Session end/hosting stop clears the approval. Each new control dialog and answer rotates a one-use handle, so stale dialogs cannot approve a later viewer or restore control after a newer same-viewer decision. Opening control management pauses remote input before the dialog appears; Keep explicitly resumes, while Revoke/cancel stays off. Android's actual input callback and accessibility-hosting gate enforce that decision. This is a local attended control boundary, not Multies authentication, a viewer-side request/status protocol or cross-platform separate consent. Disposable API34/36 native runs have exercised separate approval, real taps, revoke preserving viewing and stop closing the peer, with inspected revoke screenshots. Same-viewer stale-answer rejection has framework simulation coverage; physical/OEM behavior is unverified. Native DNS reliability still fails intermittently and is tracked separately in STATUS. A gesture already dispatched to Android may finish when control is revoked.
