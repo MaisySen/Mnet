@@ -37,7 +37,7 @@ The owner viewed and controlled their Android phone from their iPhone with the t
 ## Approaches considered
 
 1. **H.264 over the existing session connection (chosen).** The hardware encoder on the phone, frames in the version 2 screen stream with keyframe flags, bitrate from the acknowledgements, VideoToolbox on iPhone and MediaCodec on Android. It keeps every consent, return and presence rule as it is. It trades away the loss recovery and forward error correction real-time media stacks have: on a lossy mobile path a TCP retransmission can stall a moment.
-2. **WebRTC media (Google's library on both phones).** A mature congestion control and loss recovery stack. But it replaces the transport, so admission, presence and return would need rebuilding around it. It adds 10–20 MB to each app and repeats encryption and NAT traversal the mesh already does.
+2. **WebRTC media (Google's library on both phones).** A mature congestion control and loss recovery stack. But it replaces the transport, so admission, presence and return would need rebuilding around it. It adds 10 to 20 MB to each app and repeats encryption and NAT traversal the mesh already does.
 3. **Smarter JPEG (changed regions only, lower size).** A small change, but with no compression between pictures it cannot reach HD within about 1 Mbit/s.
 
 The owner handed over the how ("be autonomous"). Approach 1 was chosen as the one that keeps every existing authority boundary and reaches HD.
