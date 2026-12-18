@@ -2,8 +2,10 @@ package session
 
 import (
 	"bytes"
+	"fmt"
 	"image/color"
 	"image/jpeg"
+	"sync"
 	"testing"
 	"time"
 )
@@ -17,6 +19,8 @@ type videoRig struct {
 	video chan ScreenFrame
 	still chan ScreenFrame
 	done  chan struct{}
+	// onFrame, when set before frames are sent, replaces the default still sink.
+	onFrame func(ScreenFrame)
 }
 
 func newVideoRig(t *testing.T, onVideo func(ScreenFrame)) *videoRig {
@@ -44,7 +48,13 @@ func newVideoRig(t *testing.T, onVideo func(ScreenFrame)) *videoRig {
 	if onVideo == nil {
 		onVideo = func(fr ScreenFrame) { r.video <- fr }
 	}
-	v := &Viewer{Mux: client, onFrame: func(fr ScreenFrame) { r.still <- fr }, onVideo: onVideo}
+	v := &Viewer{Mux: client, onFrame: func(fr ScreenFrame) {
+		if r.onFrame != nil {
+			r.onFrame(fr)
+			return
+		}
+		r.still <- fr
+	}, onVideo: onVideo}
 	go func() {
 		v.screenLoop(Stream{Mux: client, ID: StreamScreen, in: r.in}, ScreenOpen{Codec: "h264", V2: true})
 		close(r.done)
@@ -165,5 +175,32 @@ func TestVideoViewerAcksEveryUnit(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatalf("ack %d never arrived", want)
 		}
+	}
+}
+
+func TestVideoStillOrderedWithVideo(t *testing.T) {
+	var mu sync.Mutex
+	var log []string
+	add := func(s string) { mu.Lock(); log = append(log, s); mu.Unlock() }
+	r := newVideoRig(t, func(fr ScreenFrame) { add(fmt.Sprintf("video %d", fr.Seq)) })
+	r.onFrame = func(fr ScreenFrame) {
+		time.Sleep(30 * time.Millisecond) // a slow still must still precede later video
+		add(fmt.Sprintf("still %d", fr.Seq))
+	}
+	var enc bytes.Buffer
+	if err := jpeg.Encode(&enc, solid(16, 16, color.RGBA{R: 200, A: 255}), nil); err != nil {
+		t.Fatal(err)
+	}
+	r.unit(1, true)
+	r.send(ScreenFrame{Seq: 2, Full: true, Image: enc.Bytes()})
+	r.unit(3, true)
+	r.unit(4, false)
+	r.finish()
+	time.Sleep(100 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{"video 1", "still 2", "video 3", "video 4"}
+	if fmt.Sprint(log) != fmt.Sprint(want) {
+		t.Fatalf("order %v, want %v", log, want)
 	}
 }
