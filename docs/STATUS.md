@@ -9,17 +9,19 @@ Source on `claude/realtime-video` (built on `claude/realtime-screen`, pull reque
 - The bitrate follows the viewer's acknowledgements (2 Mbit/s at most to start, 150 kbit/s to 12 Mbit/s, never above 85% of the relay's allowance). When acknowledgements fall behind, the host drops video, waits until the link has caught up, and resumes from one keyframe, so lag does not build up.
 - A viewer whose decoder falls behind or fails asks the phone for a keyframe. The phone sends a "screen is off" notice as a still and a keyframe when the screen is back.
 - The picture turns with the phone and control keeps working; a phone that runs one encoder at a time releases the old one before starting the new, and ends the session for a resume only if that also fails.
+- Ways back to pictures: video that never starts (no keyframe within 3 seconds) ends the screen and the session comes back as pictures; an Android viewer that cannot decode a device's video three times in a session asks it for pictures; and Settings, Advanced, Send screen as video, on the sharing phone, turns video off.
+- The final whole-branch review's findings are fixed: a paused viewer no longer makes the sharing phone spin, an older connection's late stop no longer ends a newer session's video, the iPhone's video queue is bounded, periodic keyframes no longer cut the bitrate, and a broken frame asks for a keyframe.
 - Details are in the [session layer](session-layer.md#screen-video-h264-19-december-2026).
 
 **Tested.**
-- Go: unit and end-to-end tests for negotiation, the wire flags, bitrate, drop mode, the access and pause guard and the keyframe request. `go test ./internal/session` and `go test ./mobile` pass, and both pass under the race detector on Linux.
-- Android: the framework suite (997 cases, with a fake MediaCodec) passes locally, and `android/build.sh` builds the APK.
+- Go: unit and end-to-end tests for negotiation, the wire flags, bitrate, drop mode, the access and pause guard, the encoder's one owner, the ways back to pictures and the keyframe request. `go test ./internal/session` and `go test ./mobile` pass, and both pass under the race detector on Linux.
+- Android: the framework suite (1007 cases, with a fake MediaCodec) passes locally, and `android/build.sh` builds the APK.
 
 **Not established.**
 - Any phone: no real encoder or decoder has run, so vendor codec quirks, 120 Hz panels, a display that refuses the switch to the encoder's surface, and two encoders at once are open.
 - The live relay: the bitrate rules ran against a simulated link only.
 - The iPhone app and its Swift tests compile only in hosted CI; there is no Swift compiler here. They are unproven until CI and a TestFlight build.
-- A decoder that refuses the stream for the whole session leaves the viewer black until it reconnects. A tap sent just before a turn may land in the old orientation. Sound is not part of this.
+- An iPhone viewer has no fallback of its own for a stream it cannot decode: the sharing phone's Send screen as video covers it. A tap sent just before a turn may land in the old orientation. Sound is not part of this.
 
 ## Screen pictures that keep up with the link, 18 December 2026
 

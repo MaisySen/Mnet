@@ -20,7 +20,7 @@
 - No sound, no changes to consent, admission, control scopes or the relay.
 - Android minSdk 24: set `MediaFormat.KEY_LATENCY` only on SDK ≥ 30 and `KEY_PRIORITY` only on SDK ≥ 23. iOS deployment target 16.0.
 - Free hosting only. The repository is public: no machine, account or other-project names in docs or commits.
-- Environment (Windows): Go is at `/c/Users/Crater/sdk/go1.26.12/go/bin` (`export PATH="/c/Users/Crater/sdk/go1.26.12/go/bin:$PATH"`). Files are CRLF in the working tree (autocrlf); gofmt-check with `tr -d '\r'` first. `-race` needs WSL: commit, then `MSYS2_ARG_CONV_EXCL='*' wsl.exe -d Ubuntu-22.04 -- bash /mnt/c/tmp/rt-race.sh <packages>` (it fetches the branch `claude/realtime-video` from the main checkout `C:/Users/Crater/Documents/GitHub/Mnet`, so the commit must exist there: worktree commits do). Java and Swift tests run in hosted CI (`scripts/test-android-framework.sh`, `scripts/test-ios-source.sh`); locally, Java compiles through `android/build.sh` (JDK 17 at `/c/Program Files/Java/jdk-17`, `ANDROID_HOME=$LOCALAPPDATA/Android/Sdk`, `ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018`, gomobile in `/c/Users/Crater/go/bin`).
+- Environment (a Windows computer): Go 1.26.12, the version in `go.mod`, on `PATH`. Files are CRLF in the working tree (autocrlf); gofmt-check with `tr -d '\r'` first. The race detector needs Linux (WSL here): commit first, since the Linux copy fetches the branch `claude/realtime-video` from the local checkout. Java and Swift tests run in hosted CI (`scripts/test-android-framework.sh`, `scripts/test-ios-source.sh`); locally, Java compiles through `android/build.sh` (JDK 17, `ANDROID_HOME` and `ANDROID_NDK_HOME` set, NDK 27.2.12479018, gomobile on `PATH`).
 - Commits: plain-English subject in the repository's style, ending with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 
 ## Review Focus
@@ -154,7 +154,7 @@
   - Errors from `NextVideo` end the loop and close the mux.
   - Wire negotiation into `ServeHostWithOptions` before the `ScreenOpen` is sent.
 - [ ] **Step 4: Run.**
-  `go test ./internal/session` → `ok`. Then commit and run `rt-race.sh ./internal/session/` in WSL → `ok`.
+  `go test ./internal/session` → `ok`. Then commit and run `go test -race ./internal/session/` on Linux (WSL here) → `ok`.
 - [ ] **Step 5: Commit.** "Send phone screens as video to viewers that decode it, with JPEG as the fallback".
 
 ### Task 5: Mobile bridge for video
@@ -321,7 +321,7 @@
 - [ ] **Step 1: Write the docs.** Cover the wire flags, negotiation, bitrate rules, drop mode, the fallbacks, what was tested and what was not (any phone, the live relay, the TestFlight build).
 - [ ] **Step 2: Run everything.**
   - `go vet ./...` and `go test ./internal/session ./mobile` on Windows;
-  - `rt-race.sh ./...` in WSL → every package `ok`;
+  - `go test -race ./...` on Linux (WSL here) → every package `ok`;
   - `android/build.sh` → `OK: .../mnet.apk`.
 - [ ] **Step 3: Push and open the pull request** into `main`. Say it includes pull request 15's commits until that merges. Record the hosted CI results.
 - [ ] **Step 4: Commit any doc fixes.**
@@ -355,6 +355,6 @@ Added during execution: without it, a viewer whose decoder fails, overflows or i
 - [ ] **Step 4: Run the tests.**
   - `go test ./internal/session ./mobile`;
   - the WSL race run;
-  - `RUN=... sh /c/tmp/rt-robo.sh`;
+  - the framework tests named, through a local Robolectric harness without Maven;
   - `sh android/build.sh`.
 - [ ] **Step 5: Commit.** "Let a viewer ask the sharing phone for a fresh keyframe".
