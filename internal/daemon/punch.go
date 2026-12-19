@@ -22,8 +22,10 @@ import (
 // sent to that address, so probes sent together get through where one side
 // alone is refused.
 //
-// A round is one handshake initiation, the same one to every candidate
-// (probeDirect): the data stays on the relay until an answer moves it.
+// A round is one handshake initiation, the same one to every candidate, a
+// moment apart (probeDirect): the data stays on the relay until an answer
+// moves it.
+//
 // Both sides send initiations, so two can cross. That costs nothing here:
 // each side moves to the address the other's initiation came from, and the
 // session the relay carried goes on over the direct path.
@@ -90,18 +92,22 @@ func (d *Daemon) punch(ctx context.Context, peer string, key device.NoisePublicK
 }
 
 // punchRound sends one round and reports whether another is worth sending:
-// false once the peer is direct, gone, or has no address to try.
+// false once the peer is direct, gone, or has no address to try. The round's
+// copies leave probeSpacing apart (probeDirect), and the next round waits
+// for them.
 func (d *Daemon) punchRound(peer string, key device.NoisePublicKey) bool {
 	d.deviceMu.RLock()
-	defer d.deviceMu.RUnlock()
 	if d.dev == nil || d.bind == nil {
+		d.deviceMu.RUnlock()
 		return false
 	}
 	var current bytes.Buffer
 	if err := d.dev.IpcGetOperation(&current); err != nil {
+		d.deviceMu.RUnlock()
 		return false
 	}
 	if s := parsePeerStats(current.String())[peer]; s == nil || s.endpoint != "" && !strings.HasPrefix(s.endpoint, bind.RelayPrefix) {
+		d.deviceMu.RUnlock()
 		return false
 	}
 	d.peersMu.Lock()
@@ -111,9 +117,11 @@ func (d *Daemon) punchRound(peer string, key device.NoisePublicKey) bool {
 		to = slices.Clone(st.node.Endpoints)
 	}
 	d.peersMu.Unlock()
-	if len(to) == 0 {
+	packet, b := d.initiation(key), d.bind
+	d.deviceMu.RUnlock()
+	if packet == nil || len(to) == 0 {
 		return false
 	}
-	d.probeDirect(directProbe{key: key, to: to})
+	sendCopies(b, packet, to)
 	return true
 }

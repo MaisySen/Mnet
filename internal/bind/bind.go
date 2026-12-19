@@ -88,6 +88,8 @@ type Bind struct {
 	done   chan struct{}
 	closed bool
 	port   uint16
+	// copies passes only the first copy of an initiation (copies.go).
+	copies seenInitiations
 }
 
 type relayPacket struct {
@@ -315,6 +317,9 @@ func (b *Bind) receiveUDP(u PacketConn, done <-chan struct{}, packets [][]byte, 
 				copy(cp, msg)
 				go h(cp)
 			}
+			continue
+		}
+		if !b.copies.first(msg, time.Now()) {
 			continue
 		}
 		sizes[0] = n

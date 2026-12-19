@@ -95,10 +95,10 @@ func TestAPeerIsReachedDirectlyOverIPv6Alone(t *testing.T) {
 }
 
 // A peer advertises its public address, its LAN addresses and, now, its
-// IPv6 ones. One handshake goes to all of them at once: WireGuard keeps only
-// the newest initiation, so one per address would leave only the last
-// address able to answer, and one address per five-second tick took up to a
-// whole window to reach the one that works.
+// IPv6 ones. One handshake goes to all of them, a moment apart: WireGuard
+// keeps only the newest initiation, so one per address would leave only the
+// last address able to answer, and one address per five-second tick took up
+// to a whole window to reach the one that works.
 func TestAProbeTriesEveryCandidateAtOnce(t *testing.T) {
 	a, b := newRelayNode(t, "100.64.0.1"), newRelayNode(t, "100.64.0.2")
 	joinByRelay(a, b)
