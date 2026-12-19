@@ -151,7 +151,7 @@ func (i *attendedInput) decide(s session.ControlStatus, allow bool) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	current := i.gate.Snapshot()
-	if i.failed || (i.live != nil && !i.live()) || current != s || (s.State != "pending" && s.State != "paused") {
+	if i.failed || (i.live != nil && !i.live()) || !current.Same(s) || (s.State != "pending" && s.State != "paused") {
 		return errors.New("retired local decision")
 	}
 	i.closeLocked()
@@ -292,7 +292,7 @@ func serveAttendedSession(parent context.Context, m *session.Mux, peer string, n
 			case <-ctx.Done():
 				return
 			case s := <-requests:
-				if gate.Snapshot() != s {
+				if !gate.Snapshot().Same(s) {
 					continue
 				}
 				decisionCtx, stop := context.WithTimeout(ctx, 30*time.Second)
@@ -306,7 +306,7 @@ func serveAttendedSession(parent context.Context, m *session.Mux, peer string, n
 						case <-decisionCtx.Done():
 							return
 						case <-tick.C:
-							if gate.Snapshot() != s {
+							if !gate.Snapshot().Same(s) {
 								stop()
 								return
 							}

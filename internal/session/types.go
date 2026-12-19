@@ -42,7 +42,7 @@ type Rect struct {
 type InputEvent struct {
 	ControlSession string `json:"control_session,omitempty"`
 	ControlRequest string `json:"control_request,omitempty"`
-	Kind           string `json:"kind"` // "pointer" or "key"
+	Kind           string `json:"kind"` // "pointer", "key" or "nav"
 	X              int    `json:"x,omitempty"`
 	Y              int    `json:"y,omitempty"`
 	Button         string `json:"button,omitempty"` // "left", "right", "middle"
@@ -50,6 +50,15 @@ type InputEvent struct {
 	DX             int    `json:"dx,omitempty"`     // scroll delta
 	DY             int    `json:"dy,omitempty"`
 	Text           string `json:"text,omitempty"` // for kind=key
+	// ID names one finger of a live touch, so several can be down at once.
+	ID int `json:"id,omitempty"`
+	// Key is a navigation target (kind=nav: back, home, recents,
+	// notifications) or a named key (kind=key: enter, backspace).
+	Key string `json:"key,omitempty"`
+	// FW and FH are the size of the picture the viewer was looking at, so the
+	// host can drop an event made against a picture it no longer shows.
+	FW int `json:"fw,omitempty"`
+	FH int `json:"fh,omitempty"`
 }
 
 // ChatMessage is one chat line.

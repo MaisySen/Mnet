@@ -49,7 +49,7 @@ func TestViewerToolbarPointerButtonsRespectSupportAndExactRevision(t *testing.T)
 	v.toolButton(1, true, x, 30)
 	v.toolButton(1, false, x, 30)
 	actions := v.PointerActions()
-	if len(actions) != 1 || actions[0].Kind != "request" || actions[0].Grant != v.pointerGrant {
+	if len(actions) != 1 || actions[0].Kind != "request" || !actions[0].Grant.Same(v.pointerGrant) {
 		t.Fatal(actions)
 	}
 	v.pointerGrant.PointerV1 = false

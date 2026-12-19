@@ -149,7 +149,7 @@ func TestPointerRequestRefusesOldHostAndNeverDowngrades(t *testing.T) {
 		t.Fatal(err)
 	}
 	available := waitControl(t, vc, "available")
-	if available.PointerV1 || vc.RequestPointer() == nil || vc.Snapshot() != available {
+	if available.PointerV1 || vc.RequestPointer() == nil || !vc.Snapshot().Same(available) {
 		t.Fatal("old peer got broader request", vc.Snapshot())
 	}
 	select {

@@ -54,14 +54,14 @@ func (v *xDesktopView) toolButton(button byte, down bool, x, y int) (bool, error
 	if pressed == "end" {
 		return true, nil
 	}
-	if grant != v.pointerGrant {
+	if !grant.Same(v.pointerGrant) {
 		return false, nil
 	}
 	return false, v.queuePointer(desktopPointerAction{Kind: pressed, Grant: grant})
 }
 
 func viewerToolGrantChanged(pressed string, before, after session.ControlStatus) string {
-	if pressed != "end" && before != after {
+	if pressed != "end" && !before.Same(after) {
 		return ""
 	}
 	return pressed
