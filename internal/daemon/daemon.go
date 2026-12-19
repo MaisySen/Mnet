@@ -74,6 +74,9 @@ type Daemon struct {
 	// anything, finished when it is done.
 	testLocalUpScheduled func()
 	testLocalUpFinished  func()
+	// viewerRetry is how often the local API tries again to make the
+	// read-only capability available while it is not; zero means a minute.
+	viewerRetry time.Duration
 	// joinMu serializes join and rejoin: the control-plane identity
 	// (node id, token, auth key, control client) swaps as one step,
 	// never concurrently from two loops.

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 )
 
 var ErrCredential = errors.New("local API capability unavailable; use the daemon state directory")
@@ -21,16 +22,22 @@ var ErrCredential = errors.New("local API capability unavailable; use the daemon
 // request needs more than it allows. The request was not sent.
 var ErrNeedsAdministrator = errors.New(needsAdministrator)
 
+// ErrDamagedCredential: the full capability file was read and holds no
+// capability. It is not a matter of rights, so the read-only one is not used.
+var ErrDamagedCredential = errors.New("local API token file is damaged")
+
 const needsAdministrator = "this needs an administrator: run the command elevated"
+
+// errDamaged marks a capability file that was opened and read but does not
+// hold a capability, as opposed to one that could not be opened or read.
+var errDamaged = errors.New("invalid local API token file")
 
 const TokenHeader = "X-Mnet-Local-Token"
 
-func tokenPath(dir string) string { return filepath.Join(dir, "local-api-token") }
+// fullSize is the full capability's length on disk: 32 random bytes in hex.
+const fullSize = 64
 
-// viewerTokenPath holds the read-only capability. On Windows every program
-// in a signed-in person's session may read it; elsewhere it is as private as
-// the full one.
-func viewerTokenPath(dir string) string { return filepath.Join(dir, "local-api-viewer-token") }
+func tokenPath(dir string) string { return filepath.Join(dir, "local-api-token") }
 
 // viewerRoutes are all the read-only capability may do: GET, exactly these
 // paths. Everything else, a route added later included, is refused.
@@ -49,33 +56,23 @@ func ViewerAllows(method string, u *url.URL) bool {
 	return viewerRoutes[u.Path] && u.EscapedPath() == u.Path
 }
 
-// Tokens are the daemon's two local capabilities: Full allows the whole
-// local API; Viewer allows only what ViewerAllows says.
-type Tokens struct {
-	Full, Viewer string
-}
-
 // ReadToken reads a bounded local capability. Platform-specific readers verify
 // the opened file; Unix additionally requires current-user owner-only mode.
+// Content that is no capability is reported wrapping errDamaged.
 func ReadToken(dir string) (string, error) {
-	return readCapability(tokenPath(dir))
-}
-
-// ReadViewerToken reads the read-only capability, checked like ReadToken.
-func ReadViewerToken(dir string) (string, error) {
-	return readCapability(viewerTokenPath(dir))
-}
-
-func readCapability(path string) (string, error) {
-	b, err := readTokenFile(path)
+	b, err := readTokenFile(tokenPath(dir), fullSize)
 	if err != nil {
 		return "", err
 	}
-	raw, err := hex.DecodeString(string(b))
-	if err != nil || len(raw) != 32 {
-		return "", fmt.Errorf("invalid local API token file")
+	if !validFull(string(b)) {
+		return "", errDamaged
 	}
 	return string(b), nil
+}
+
+func validFull(value string) bool {
+	raw, err := hex.DecodeString(value)
+	return err == nil && len(raw) == 32
 }
 
 func newCapability() (string, error) {
@@ -86,20 +83,57 @@ func newCapability() (string, error) {
 	return hex.EncodeToString(raw[:]), nil
 }
 
-// EnsureToken creates a stable, owner-only capability for the daemon and CLI.
-func EnsureToken(dir string) (string, error) {
+// Capabilities are what the local API server accepts: the full capability,
+// fixed for the server's life, and the read-only one, which comes and goes.
+type Capabilities struct {
+	dir    string
+	full   string
+	viewer atomic.Pointer[string]
+}
+
+// Full is the full capability.
+func (c *Capabilities) Full() string { return c.full }
+
+// Viewer is the read-only capability accepted now, or "" for none.
+func (c *Capabilities) Viewer() string {
+	if v := c.viewer.Load(); v != nil {
+		return *v
+	}
+	return ""
+}
+
+// Prepare creates or reads the stable, owner-only full capability, failing
+// closed on a damaged one. The read-only capability starts unavailable; call
+// RefreshViewer. Nothing about the viewer file can make Prepare fail.
+func Prepare(dir string) (*Capabilities, error) {
 	if err := privatefs.EnsureDir(dir); err != nil {
-		return "", err
+		return nil, err
 	}
-	token, exists, err := existingToken(dir)
-	if err != nil || exists {
-		return token, err
+	full, exists, err := existingToken(dir)
+	if err != nil {
+		return nil, err
 	}
-	value, err := newCapability()
+	if !exists {
+		value, err := newCapability()
+		if err != nil {
+			return nil, err
+		}
+		if full, err = publishToken(dir, value); err != nil {
+			return nil, err
+		}
+	}
+	return &Capabilities{dir: dir, full: full}, nil
+}
+
+// EnsureToken is Prepare plus one try at the read-only capability, whose
+// failure it ignores. It returns the full capability.
+func EnsureToken(dir string) (string, error) {
+	c, err := Prepare(dir)
 	if err != nil {
 		return "", err
 	}
-	return publishToken(dir, value)
+	_ = c.RefreshViewer()
+	return c.Full(), nil
 }
 
 // existingToken protects and reads the full capability if its name exists.
@@ -139,107 +173,6 @@ func publishToken(dir, value string) (string, error) {
 	return value, nil
 }
 
-// EnsureTokens is EnsureToken plus the read-only capability, which has the
-// same strength and lives as long as the full one: it is kept while the full
-// token is kept, and made new whenever the full token is made new.
-func EnsureTokens(dir string) (Tokens, error) {
-	if err := privatefs.EnsureDir(dir); err != nil {
-		return Tokens{}, err
-	}
-	full, exists, err := existingToken(dir)
-	if err != nil {
-		return Tokens{}, err
-	}
-	if !exists {
-		// A new full capability. The viewer one is replaced first, so that no
-		// crash can leave a new full token beside the old viewer token.
-		viewer, err := newCapability()
-		if err != nil {
-			return Tokens{}, err
-		}
-		if err := writeViewerToken(dir, viewer, true); err != nil {
-			return Tokens{}, err
-		}
-		value, err := newCapability()
-		if err != nil {
-			return Tokens{}, err
-		}
-		if full, err = publishToken(dir, value); err != nil {
-			return Tokens{}, err
-		}
-		if full == value {
-			return Tokens{Full: full, Viewer: viewer}, nil
-		}
-		// Another creator published first; it replaced the viewer capability
-		// before that, and whichever replacement came last is the one on
-		// disk. Use what is there.
-	}
-	viewer, err := ensureViewerToken(dir, full)
-	if err != nil {
-		return Tokens{}, err
-	}
-	return Tokens{Full: full, Viewer: viewer}, nil
-}
-
-// ensureViewerToken keeps a usable viewer capability beside an existing full
-// one and makes one where there is none, as after an upgrade. A damaged one,
-// or one equal to the full capability, grants nothing a new one does not and
-// is replaced; a link or other non-regular file needs the operator's eye.
-func ensureViewerToken(dir, full string) (string, error) {
-	path := viewerTokenPath(dir)
-	info, err := os.Lstat(path)
-	switch {
-	case os.IsNotExist(err):
-		viewer, err := newCapability()
-		if err != nil {
-			return "", err
-		}
-		err = writeViewerToken(dir, viewer, false)
-		if errors.Is(err, os.ErrExist) {
-			return ensureViewerToken(dir, full)
-		}
-		if err != nil {
-			return "", err
-		}
-		return viewer, nil
-	case err != nil:
-		return "", err
-	case !info.Mode().IsRegular():
-		return "", fmt.Errorf("local API viewer token %s is not a regular file and was not changed; stop mnetd, remove it and start mnetd again to create a new one", path)
-	}
-	if err := privatefs.ProtectInteractiveReadable(path); err != nil {
-		return "", err
-	}
-	if viewer, err := ReadViewerToken(dir); err == nil && viewer != full {
-		return viewer, nil
-	}
-	viewer, err := newCapability()
-	if err != nil {
-		return "", err
-	}
-	if err := writeViewerToken(dir, viewer, true); err != nil {
-		return "", err
-	}
-	return viewer, nil
-}
-
-// writeViewerToken publishes the read-only capability complete or not at
-// all, with its DACL set before the name appears. replace says whether an
-// existing file is replaced or reported as os.ErrExist.
-func writeViewerToken(dir, value string, replace bool) error {
-	path := viewerTokenPath(dir)
-	var err error
-	if replace {
-		err = privatefs.WriteInteractiveReadable(path, []byte(value))
-	} else {
-		err = privatefs.WriteNewInteractiveReadable(path, []byte(value))
-	}
-	if err != nil && !errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("local API viewer token %s: %w", path, err)
-	}
-	return err
-}
-
 type scopeKey struct{}
 
 // ReadOnly reports whether a request reached its handler with the read-only
@@ -252,31 +185,36 @@ func ReadOnly(ctx context.Context) bool {
 // RequireToken applies to reads too: status can reveal private peer details.
 // Browser-origin requests are rejected even if a token were supplied.
 func RequireToken(token string, next http.Handler) http.Handler {
-	return RequireTokens(token, "", next)
+	return RequireTokens(token, nil, next)
 }
 
-// RequireTokens is RequireToken with a second, read-only capability. With
-// viewer a request may only do what ViewerAllows says, decided here, in front
-// of every route, so a route added later is refused to it by default. An
-// empty capability matches nothing.
-func RequireTokens(full, viewer string, next http.Handler) http.Handler {
-	if viewer == full {
-		viewer = ""
-	}
+// RequireTokens is RequireToken with a second, read-only capability, the one
+// viewer returns at each request (nil or "" for none). With it a request may
+// only do what ViewerAllows says, decided here, in front of every route, so a
+// route added later is refused to it by default. An empty capability
+// matches nothing.
+func RequireTokens(full string, viewer func() string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Header.Get("Origin") != "" || (r.Header.Get("Sec-Fetch-Site") != "" && r.Header.Get("Sec-Fetch-Site") != "none") {
 			http.Error(w, "browser access denied", http.StatusForbidden)
 			return
 		}
+		current := ""
+		if viewer != nil {
+			current = viewer()
+		}
+		if current == full {
+			current = ""
+		}
 		got := []byte(r.Header.Get(TokenHeader))
 		// Both compares always run, each in constant time.
 		isFull := subtle.ConstantTimeCompare(got, []byte(full)) == 1
-		isViewer := subtle.ConstantTimeCompare(got, []byte(viewer)) == 1
+		isViewer := subtle.ConstantTimeCompare(got, []byte(current)) == 1
 		switch {
 		case full != "" && isFull:
 			next.ServeHTTP(w, r)
-		case viewer != "" && isViewer:
+		case current != "" && isViewer:
 			if !ViewerAllows(r.Method, r.URL) {
 				http.Error(w, needsAdministrator, http.StatusForbidden)
 				return
@@ -301,6 +239,9 @@ func (t Transport) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("refusing non-local daemon address")
 	}
 	token, err := ReadToken(t.StateDir)
+	if errors.Is(err, errDamaged) {
+		return nil, ErrDamagedCredential
+	}
 	if err != nil {
 		// A person who cannot open the full capability, as on Windows where
 		// the daemon is a LocalSystem service, may still read status and the

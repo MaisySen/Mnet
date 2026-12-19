@@ -18,29 +18,51 @@ func validCapability(value string) bool {
 	return err == nil && len(raw) == 32
 }
 
+// prepared is the daemon's start: the full capability, then the viewer one.
+func prepared(t *testing.T, dir string) *Capabilities {
+	t.Helper()
+	c, err := Prepare(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RefreshViewer(); err != nil {
+		t.Fatal(err)
+	}
+	if !validCapability(c.Full()) || !viewerMatches(c.Full(), c.Viewer()) {
+		t.Fatal("capabilities are not a full one and a viewer one made for it")
+	}
+	return c
+}
+
+func viewerOnDisk(t *testing.T, dir string) string {
+	t.Helper()
+	b, err := os.ReadFile(viewerTokenPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
 // The read-only capability lives and dies with the full one: stable while
 // the full token is, new whenever the full token is new, never equal to it.
 func TestViewerTokenLifecycleFollowsTheFullToken(t *testing.T) {
 	dir := t.TempDir()
-	first, err := EnsureTokens(dir)
-	if err != nil {
-		t.Fatal(err)
+	first := prepared(t, dir)
+	if first.Viewer() == first.Full() || len(first.Viewer()) != 128 {
+		t.Fatal("viewer capability is not a distinct 256-bit value with its binding")
 	}
-	if !validCapability(first.Full) || !validCapability(first.Viewer) || first.Full == first.Viewer {
-		t.Fatal("capabilities are not two distinct 32-byte random values")
+	again := prepared(t, dir)
+	if again.Full() != first.Full() || again.Viewer() != first.Viewer() {
+		t.Fatal("capabilities not stable")
 	}
-	again, err := EnsureTokens(dir)
-	if err != nil || again != first {
-		t.Fatal("capabilities not stable", err)
-	}
-	if full, err := ReadToken(dir); err != nil || full != first.Full {
+	if full, err := ReadToken(dir); err != nil || full != first.Full() {
 		t.Fatal("full capability not readable", err)
 	}
-	if viewer, err := ReadViewerToken(dir); err != nil || viewer != first.Viewer {
+	if viewer, err := ReadViewerToken(dir); err != nil || viewer != first.Viewer() {
 		t.Fatal("viewer capability not readable", err)
 	}
-	if full, err := EnsureToken(dir); err != nil || full != first.Full {
-		t.Fatal("EnsureToken changed the full capability", err)
+	if full, err := EnsureToken(dir); err != nil || full != first.Full() || viewerOnDisk(t, dir) != first.Viewer() {
+		t.Fatal("EnsureToken changed a capability", err)
 	}
 	if runtime.GOOS != "windows" {
 		info, err := os.Stat(viewerTokenPath(dir))
@@ -49,72 +71,108 @@ func TestViewerTokenLifecycleFollowsTheFullToken(t *testing.T) {
 		}
 	}
 
-	// An operator removes the full token to make a new one: the viewer token
-	// is made new with it, so no reader of the old pair keeps any access.
+	// An operator removes the full token to make a new one. The old viewer
+	// value was made for the old full one: it is read, found not to belong,
+	// and replaced, so no reader of the old pair keeps any access.
 	if err := os.Remove(tokenPath(dir)); err != nil {
 		t.Fatal(err)
 	}
-	second, err := EnsureTokens(dir)
-	if err != nil {
+	second := prepared(t, dir)
+	if second.Full() == first.Full() || second.Viewer() == first.Viewer() || viewerOnDisk(t, dir) != second.Viewer() {
+		t.Fatal("viewer capability outlived the full one it was made with")
+	}
+	// EnsureToken, as the tests of other packages use it, rotates the same way.
+	if err := os.Remove(tokenPath(dir)); err != nil {
 		t.Fatal(err)
 	}
-	if second.Full == first.Full || second.Viewer == first.Viewer || second.Viewer == second.Full || !validCapability(second.Viewer) {
-		t.Fatal("viewer capability outlived the full one it was made with")
+	full, err := EnsureToken(dir)
+	if err != nil || full == second.Full() || !viewerMatches(full, viewerOnDisk(t, dir)) {
+		t.Fatal("EnsureToken left a viewer capability of the previous full one", err)
 	}
 
 	// A daemon from before the viewer capability left only the full token.
 	if err := os.Remove(viewerTokenPath(dir)); err != nil {
 		t.Fatal(err)
 	}
-	third, err := EnsureTokens(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if third.Full != second.Full || !validCapability(third.Viewer) || third.Viewer == second.Viewer {
-		t.Fatal("missing viewer capability not added beside the kept full one")
+	third := prepared(t, dir)
+	if third.Full() != full {
+		t.Fatal("full capability changed while adding the viewer one")
 	}
 
 	// A damaged viewer token authenticates nobody. It grants nothing a new
-	// one does not, so it is replaced; the full token is kept.
-	for _, damaged := range []string{"", "short", strings.Repeat("z", 64), strings.Repeat("a", 65), third.Full} {
+	// one does not, so it is replaced; the full token is kept. That includes
+	// a copy of the full token, which is never made readable to the session.
+	for _, damaged := range []string{"", "short", strings.Repeat("z", 128), strings.Repeat("a", 129), strings.Repeat("a", 128), third.Full()} {
 		if err := os.WriteFile(viewerTokenPath(dir), []byte(damaged), 0600); err != nil {
 			t.Fatal(err)
 		}
-		replaced, err := EnsureTokens(dir)
-		if err != nil {
-			t.Fatalf("damaged viewer capability %q: %v", damaged, err)
-		}
-		if replaced.Full != third.Full || !validCapability(replaced.Viewer) || replaced.Viewer == replaced.Full {
-			t.Fatalf("damaged viewer capability %q not replaced by a distinct valid one", damaged)
-		}
-		if read, err := ReadViewerToken(dir); err != nil || read != replaced.Viewer {
-			t.Fatal("replacement not published", err)
+		replaced := prepared(t, dir)
+		if replaced.Full() != third.Full() || viewerOnDisk(t, dir) != replaced.Viewer() {
+			t.Fatalf("damaged viewer capability %q not replaced by a valid one", damaged)
 		}
 	}
 
 	// A damaged full token still fails closed, and the viewer one is left.
-	viewerBefore, err := os.ReadFile(viewerTokenPath(dir))
-	if err != nil {
-		t.Fatal(err)
-	}
+	viewerBefore := viewerOnDisk(t, dir)
 	if err := os.WriteFile(tokenPath(dir), []byte("invalid"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if tokens, err := EnsureTokens(dir); err == nil || tokens != (Tokens{}) {
+	if c, err := Prepare(dir); err == nil || c != nil {
 		t.Fatal("damaged full capability accepted")
 	}
-	if after, err := os.ReadFile(viewerTokenPath(dir)); err != nil || string(after) != string(viewerBefore) {
-		t.Fatal("refused start changed the viewer capability", err)
+	if viewerOnDisk(t, dir) != viewerBefore {
+		t.Fatal("refused start changed the viewer capability")
+	}
+}
+
+// Whatever is wrong with the viewer file, the full capability and so the
+// local API are not held up by it. What cannot be read is not replaced;
+// it authenticates nothing until it can be checked.
+func TestViewerTokenProblemsNeverStopTheFullCapability(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(viewerTokenPath(dir), 0700); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Prepare(dir)
+	if err != nil {
+		t.Fatal("a directory at the viewer path stopped the full capability:", err)
+	}
+	if err := c.RefreshViewer(); err == nil || !strings.Contains(err.Error(), viewerTokenPath(dir)) {
+		t.Fatalf("viewer problem not reported with its file: %v", err)
+	}
+	if c.Viewer() != "" {
+		t.Fatal("an unusable viewer file left a viewer capability in place")
+	}
+	if full, err := ReadToken(dir); err != nil || full != c.Full() {
+		t.Fatal("full capability not published", err)
+	}
+	if info, err := os.Stat(viewerTokenPath(dir)); err != nil || !info.IsDir() {
+		t.Fatal("an unreadable viewer path was replaced")
+	}
+	// The retry only ever touches the viewer file: a full token the operator
+	// removed to rotate at the next start is not made again here.
+	if err := os.Remove(tokenPath(dir)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(viewerTokenPath(dir)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RefreshViewer(); err != nil {
+		t.Fatal(err)
+	}
+	if !viewerMatches(c.Full(), c.Viewer()) || viewerOnDisk(t, dir) != c.Viewer() {
+		t.Fatal("retry did not make the viewer capability")
+	}
+	if _, err := os.Lstat(tokenPath(dir)); !os.IsNotExist(err) {
+		t.Fatal("the viewer retry wrote a full capability", err)
 	}
 }
 
 func TestViewerTokenLinkRefused(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := EnsureTokens(dir); err != nil {
-		t.Fatal(err)
-	}
+	prepared(t, dir)
 	target := filepath.Join(dir, "target")
-	if err := os.WriteFile(target, []byte(strings.Repeat("a", 64)), 0600); err != nil {
+	if err := os.WriteFile(target, []byte(strings.Repeat("a", 128)), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(viewerTokenPath(dir)); err != nil {
@@ -126,20 +184,24 @@ func TestViewerTokenLinkRefused(t *testing.T) {
 	if _, err := ReadViewerToken(dir); err == nil {
 		t.Fatal("linked viewer capability read")
 	}
-	if _, err := EnsureTokens(dir); err == nil || !strings.Contains(err.Error(), viewerTokenPath(dir)) {
-		t.Fatalf("linked viewer capability accepted or not named: %v", err)
+	c, err := Prepare(dir)
+	if err != nil {
+		t.Fatal("a link at the viewer path stopped the full capability:", err)
 	}
-	if got, err := os.ReadFile(target); err != nil || string(got) != strings.Repeat("a", 64) {
-		t.Fatal("link target changed", err)
+	if err := c.RefreshViewer(); err == nil || c.Viewer() != "" || !strings.Contains(err.Error(), viewerTokenPath(dir)) {
+		t.Fatalf("linked viewer capability accepted or not named: %v", err)
 	}
 	// A new full token must not write through the link either.
 	if err := os.Remove(tokenPath(dir)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := EnsureTokens(dir); err == nil {
+	if c, err = Prepare(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RefreshViewer(); err == nil || c.Viewer() != "" {
 		t.Fatal("viewer capability replaced through a link")
 	}
-	if got, err := os.ReadFile(target); err != nil || string(got) != strings.Repeat("a", 64) {
+	if got, err := os.ReadFile(target); err != nil || string(got) != strings.Repeat("a", 128) {
 		t.Fatal("link target changed", err)
 	}
 }
@@ -147,13 +209,11 @@ func TestViewerTokenLinkRefused(t *testing.T) {
 // The scope is decided in front of every route: a handler never sees a
 // viewer request it was not meant for, whatever the method or path spelling.
 func TestViewerScopeIsDecidedBeforeTheHandler(t *testing.T) {
-	tokens, err := EnsureTokens(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := prepared(t, t.TempDir())
+	full, viewer := c.Full(), c.Viewer()
 	var reached []string
 	var readOnly bool
-	h := RequireTokens(tokens.Full, tokens.Viewer, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := RequireTokens(full, c.Viewer, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reached = append(reached, r.Method+" "+r.URL.Path)
 		readOnly = ReadOnly(r.Context())
 		w.WriteHeader(http.StatusOK)
@@ -163,35 +223,36 @@ func TestViewerScopeIsDecidedBeforeTheHandler(t *testing.T) {
 		header                     [2]string
 		want                       int
 	}{
-		{"GET", "/localapi/status", tokens.Viewer, [2]string{}, 200},
-		{"GET", "/localapi/session-peers", tokens.Viewer, [2]string{}, 200},
-		{"GET", "/localapi/status?verbose=1", tokens.Viewer, [2]string{}, 200},
-		{"GET", "http://127.0.0.1:47373/localapi/status", tokens.Viewer, [2]string{}, 200},
-		{"HEAD", "/localapi/status", tokens.Viewer, [2]string{}, 403},
-		{"POST", "/localapi/status", tokens.Viewer, [2]string{}, 403},
-		{"PUT", "/localapi/session-peers", tokens.Viewer, [2]string{}, 403},
-		{"OPTIONS", "*", tokens.Viewer, [2]string{}, 403},
-		{"GET", "/localapi/up", tokens.Viewer, [2]string{}, 403},
-		{"POST", "/localapi/up", tokens.Viewer, [2]string{}, 403},
-		{"POST", "/localapi/down", tokens.Viewer, [2]string{}, 403},
-		{"POST", "/localapi/leave", tokens.Viewer, [2]string{}, 403},
-		{"POST", "/localapi/down", tokens.Viewer, [2]string{"X-HTTP-Method-Override", "GET"}, 403},
-		{"GET", "/localapi/down", tokens.Viewer, [2]string{"X-HTTP-Method-Override", "POST"}, 403},
-		{"GET", "/localapi/not-a-route", tokens.Viewer, [2]string{}, 403},
-		{"GET", "/localapi/status/", tokens.Viewer, [2]string{}, 403},
-		{"GET", "/localapi/status/../up", tokens.Viewer, [2]string{}, 403},
-		{"GET", "/localapi/session-peers/../down", tokens.Viewer, [2]string{}, 403},
-		{"GET", "//localapi/status", tokens.Viewer, [2]string{}, 403},
-		{"GET", "/localapi/./status", tokens.Viewer, [2]string{}, 403},
-		{"GET", "/localapi%2Fstatus", tokens.Viewer, [2]string{}, 403},
-		{"GET", "/localapi/session%2Dpeers", tokens.Viewer, [2]string{}, 403},
-		{"GET", "/LOCALAPI/STATUS", tokens.Viewer, [2]string{}, 403},
-		{"GET", "/localapi/status", tokens.Viewer, [2]string{"Origin", "http://127.0.0.1:47373"}, 403},
-		{"GET", "/localapi/status", tokens.Viewer, [2]string{"Sec-Fetch-Site", "same-origin"}, 403},
-		{"GET", "/localapi/status", tokens.Viewer + "0", [2]string{}, 401},
+		{"GET", "/localapi/status", viewer, [2]string{}, 200},
+		{"GET", "/localapi/session-peers", viewer, [2]string{}, 200},
+		{"GET", "/localapi/status?verbose=1", viewer, [2]string{}, 200},
+		{"GET", "http://127.0.0.1:47373/localapi/status", viewer, [2]string{}, 200},
+		{"HEAD", "/localapi/status", viewer, [2]string{}, 403},
+		{"POST", "/localapi/status", viewer, [2]string{}, 403},
+		{"PUT", "/localapi/session-peers", viewer, [2]string{}, 403},
+		{"OPTIONS", "*", viewer, [2]string{}, 403},
+		{"GET", "/localapi/up", viewer, [2]string{}, 403},
+		{"POST", "/localapi/up", viewer, [2]string{}, 403},
+		{"POST", "/localapi/down", viewer, [2]string{}, 403},
+		{"POST", "/localapi/leave", viewer, [2]string{}, 403},
+		{"POST", "/localapi/down", viewer, [2]string{"X-HTTP-Method-Override", "GET"}, 403},
+		{"GET", "/localapi/down", viewer, [2]string{"X-HTTP-Method-Override", "POST"}, 403},
+		{"GET", "/localapi/not-a-route", viewer, [2]string{}, 403},
+		{"GET", "/localapi/status/", viewer, [2]string{}, 403},
+		{"GET", "/localapi/status/../up", viewer, [2]string{}, 403},
+		{"GET", "/localapi/session-peers/../down", viewer, [2]string{}, 403},
+		{"GET", "//localapi/status", viewer, [2]string{}, 403},
+		{"GET", "/localapi/./status", viewer, [2]string{}, 403},
+		{"GET", "/localapi%2Fstatus", viewer, [2]string{}, 403},
+		{"GET", "/localapi/session%2Dpeers", viewer, [2]string{}, 403},
+		{"GET", "/LOCALAPI/STATUS", viewer, [2]string{}, 403},
+		{"GET", "/localapi/status", viewer, [2]string{"Origin", "http://127.0.0.1:47373"}, 403},
+		{"GET", "/localapi/status", viewer, [2]string{"Sec-Fetch-Site", "same-origin"}, 403},
+		{"GET", "/localapi/status", viewer + "0", [2]string{}, 401},
+		{"GET", "/localapi/status", viewer[:64], [2]string{}, 401},
 		{"GET", "/localapi/status", "", [2]string{}, 401},
-		{"POST", "/localapi/down", tokens.Full, [2]string{}, 200},
-		{"GET", "/localapi/not-a-route", tokens.Full, [2]string{}, 200},
+		{"POST", "/localapi/down", full, [2]string{}, 200},
+		{"GET", "/localapi/not-a-route", full, [2]string{}, 200},
 	} {
 		t.Run(tc.method+" "+tc.target, func(t *testing.T) {
 			reached, readOnly = nil, false
@@ -207,13 +268,13 @@ func TestViewerScopeIsDecidedBeforeTheHandler(t *testing.T) {
 			if rec.Code != tc.want || (len(reached) == 1) != (tc.want == 200) {
 				t.Fatalf("status %d, reached %v", rec.Code, reached)
 			}
-			if tc.want == 200 && readOnly != (tc.credential == tokens.Viewer) {
+			if tc.want == 200 && readOnly != (tc.credential == viewer) {
 				t.Fatalf("read-only scope %v for this credential", readOnly)
 			}
 			if tc.want == 403 && tc.header[0] != "Origin" && tc.header[0] != "Sec-Fetch-Site" && !strings.Contains(rec.Body.String(), "this needs an administrator: run the command elevated") {
 				t.Fatalf("scope refusal does not say what to do: %q", rec.Body.String())
 			}
-			if strings.Contains(rec.Body.String(), tokens.Full) || strings.Contains(rec.Body.String(), tokens.Viewer) {
+			if strings.Contains(rec.Body.String(), full) || strings.Contains(rec.Body.String(), viewer) {
 				t.Fatal("capability echoed in a response")
 			}
 			if rec.Header().Get("Cache-Control") != "no-store" {
@@ -221,28 +282,31 @@ func TestViewerScopeIsDecidedBeforeTheHandler(t *testing.T) {
 			}
 		})
 	}
-	// No configured viewer capability: an empty header is not a match for it.
-	only := RequireToken(tokens.Full, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
-	for _, credential := range []string{"", tokens.Viewer} {
-		r := httptest.NewRequest("GET", "/localapi/status", nil)
-		r.Header.Set(TokenHeader, credential)
-		rec := httptest.NewRecorder()
-		only.ServeHTTP(rec, r)
-		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("credential %q accepted without a viewer capability: %d", credential, rec.Code)
+	// No viewer capability now, or none at all: an empty header or the old
+	// viewer value is not a match for it.
+	for _, h := range []http.Handler{
+		RequireToken(full, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })),
+		RequireTokens(full, func() string { return "" }, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })),
+	} {
+		for _, credential := range []string{"", viewer} {
+			r := httptest.NewRequest("GET", "/localapi/status", nil)
+			r.Header.Set(TokenHeader, credential)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, r)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("credential %q accepted without a viewer capability: %d", credential, rec.Code)
+			}
 		}
 	}
 }
 
 // A program that can read only the viewer capability uses it for the two
 // reads, and is told, before anything is sent, that the rest needs an
-// administrator. The full capability is preferred whenever it is readable.
+// administrator. The full capability is preferred whenever it is readable,
+// and a damaged one is reported as damaged, not as a lack of rights.
 func TestTransportFallsBackToViewerTokenForReadsOnly(t *testing.T) {
 	dir := t.TempDir()
-	tokens, err := EnsureTokens(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := prepared(t, dir)
 	var sent []string
 	base := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		sent = append(sent, r.Header.Get(TokenHeader))
@@ -257,21 +321,34 @@ func TestTransportFallsBackToViewerTokenForReadsOnly(t *testing.T) {
 		}
 		return err
 	}
-	if err := do("POST", "http://mnetd/localapi/down"); err != nil || len(sent) != 1 || sent[0] != tokens.Full {
+	if err := do("POST", "http://mnetd/localapi/down"); err != nil || len(sent) != 1 || sent[0] != c.Full() {
 		t.Fatal("full capability not preferred", err, len(sent))
+	}
+
+	// A full capability that is there and readable but damaged.
+	if err := os.WriteFile(tokenPath(dir), []byte("damaged"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sent = nil
+	for _, tc := range [][2]string{{"GET", "http://mnetd/localapi/status"}, {"POST", "http://mnetd/localapi/down"}} {
+		if err := do(tc[0], tc[1]); !errors.Is(err, ErrDamagedCredential) || errors.Is(err, ErrNeedsAdministrator) {
+			t.Fatalf("%s %s with a damaged full capability: %v", tc[0], tc[1], err)
+		}
+	}
+	if len(sent) != 0 {
+		t.Fatal("a damaged full capability fell back to the viewer one")
 	}
 
 	// As a person whose account cannot open the full capability.
 	if err := os.Remove(tokenPath(dir)); err != nil {
 		t.Fatal(err)
 	}
-	sent = nil
 	for _, target := range []string{"http://mnetd/localapi/status", "http://127.0.0.1:47373/localapi/session-peers"} {
 		if err := do("GET", target); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(sent) != 2 || sent[0] != tokens.Viewer || sent[1] != tokens.Viewer {
+	if len(sent) != 2 || sent[0] != c.Viewer() || sent[1] != c.Viewer() {
 		t.Fatal("reads did not fall back to the viewer capability")
 	}
 	sent = nil

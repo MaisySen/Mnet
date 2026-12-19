@@ -117,6 +117,8 @@ func main() {
 		if err != nil {
 			if st != nil && st.Status == "waiting-approval" && st.ApprovalURL != "" {
 				fmt.Println("approve this device using the private link from mnet status")
+			} else if st != nil && st.Status == "waiting-approval" && st.ApprovalHidden {
+				fmt.Println(approvalHiddenLine)
 			}
 			fatal(err.Error())
 		}
@@ -220,6 +222,8 @@ Global flag: --state DIR (default: user config dir /mnet)
 The daemon (mnetd) must be running, as root or Administrator.
 `
 
+const approvalHiddenLine = "Run mnet status as an administrator to see the approval link."
+
 func status(hc *http.Client) *daemon.Status {
 	r, err := hc.Get(apiBase() + "/localapi/status")
 	mustReach(err)
@@ -266,6 +270,13 @@ func writeHumanStatus(out io.Writer, st *daemon.Status) {
 	}
 	if st.ApprovalURL != "" {
 		fmt.Fprintf(out, "\napprove this device here:\n%s\n", st.ApprovalURL)
+		return
+	}
+	if st.ApprovalHidden {
+		// Read with the read-only capability, which every program in the
+		// session can read, so the link that can approve this device is left
+		// out.
+		fmt.Fprintf(out, "\n%s\n", approvalHiddenLine)
 		return
 	}
 	if len(st.Peers) == 0 {
@@ -340,6 +351,8 @@ func daemonRequestError(err error) error {
 		// Only the read-only capability was readable, as for a person's own
 		// mnet beside a Windows service. Nothing was sent.
 		return localapi.ErrNeedsAdministrator
+	case errors.Is(err, localapi.ErrDamagedCredential):
+		return errors.New("the local daemon capability local-api-token in the state directory is damaged; stop mnetd, remove that file and start mnetd again to make a new one")
 	case errors.Is(err, localapi.ErrCredential):
 		return errors.New("cannot read the local daemon capability; start mnetd, then run mnet as the same user with the same --state DIR")
 	case errors.As(err, &timeout) && timeout.Timeout():

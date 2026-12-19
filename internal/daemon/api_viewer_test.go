@@ -11,6 +11,11 @@ import (
 	"fintex.au/mnet/internal/netmap"
 )
 
+// localAPIHandler is the local API with only the full capability.
+func (d *Daemon) localAPIHandler(token string) http.Handler {
+	return d.localAPIHandlerFor(token, nil)
+}
+
 // A program in the person's session holds only the read-only capability. It
 // reads status and the session peers, and nothing else in the local API
 // answers it: not the routes that change the device, not a route added
@@ -25,7 +30,7 @@ func TestViewerTokenOnlyReads(t *testing.T) {
 	d.lastMap = &netmap.Map{Network: netmap.Network{Name: "fixture"}, Self: netmap.Node{Name: "this", Approved: true}, Peers: []netmap.Node{{Name: "peer", IPv4: "100.64.0.2", PubKey: pubKeyOf(t, 2), Approved: true}}}
 	d.mu.Unlock()
 	d.testLocalUpScheduled = func() { t.Error("a viewer request started the device") }
-	handler := d.localAPIHandlerFor(full, viewer)
+	handler := d.localAPIHandlerFor(full, func() string { return viewer })
 	call := func(method, target, token, body string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(method, target, strings.NewReader(body))
 		request.Header.Set(localapi.TokenHeader, token)
@@ -45,8 +50,8 @@ func TestViewerTokenOnlyReads(t *testing.T) {
 	// The approval link can carry the device's enrollment token: whoever
 	// opens it may approve this device as themselves. It is not for every
 	// program in every session.
-	if st.ApprovalURL != "" || strings.Contains(got.Body.String(), "fixture-device-token") {
-		t.Fatal("viewer status shows the approval link")
+	if st.ApprovalURL != "" || !st.ApprovalHidden || strings.Contains(got.Body.String(), "fixture-device-token") {
+		t.Fatal("viewer status shows the approval link, or does not say it left it out")
 	}
 	if got := call(http.MethodGet, "http://mnetd/localapi/status?verbose=1", viewer, ""); got.Code != http.StatusOK {
 		t.Fatalf("viewer status with a query: HTTP %d", got.Code)
@@ -86,8 +91,18 @@ func TestViewerTokenOnlyReads(t *testing.T) {
 
 	// The full capability keeps everything, the approval link included.
 	got = call(http.MethodGet, "http://mnetd/localapi/status", full, "")
-	if got.Code != http.StatusOK || json.NewDecoder(got.Body).Decode(&st) != nil || st.ApprovalURL != approval {
+	st = Status{}
+	if got.Code != http.StatusOK || json.NewDecoder(got.Body).Decode(&st) != nil || st.ApprovalURL != approval || st.ApprovalHidden {
 		t.Fatalf("full status: HTTP %d %+v", got.Code, st)
+	}
+	// Nothing to hide: the viewer status does not claim a hidden link.
+	d.mu.Lock()
+	d.approvalURL = ""
+	d.mu.Unlock()
+	got = call(http.MethodGet, "http://mnetd/localapi/status", viewer, "")
+	st = Status{}
+	if got.Code != http.StatusOK || json.NewDecoder(got.Body).Decode(&st) != nil || st.ApprovalHidden {
+		t.Fatalf("viewer status without an approval link: HTTP %d %+v", got.Code, st)
 	}
 	if got := call(http.MethodPost, "http://mnetd/localapi/up", full, "not json"); got.Code != http.StatusBadRequest {
 		t.Fatalf("full capability did not reach the up handler: HTTP %d", got.Code)

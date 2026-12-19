@@ -37,8 +37,11 @@ type Status struct {
 	IPv4        string          `json:"ipv4,omitempty"`
 	PublicKey   string          `json:"public_key,omitempty"`
 	ApprovalURL string          `json:"approval_url,omitempty"`
-	LastError   string          `json:"last_error,omitempty"`
-	StartRetry  *StartRetry     `json:"start_retry,omitempty"` // a failed start that will be tried again
+	// ApprovalHidden: there is an approval link, left out because this
+	// status was read with the read-only capability.
+	ApprovalHidden bool        `json:"approval_hidden,omitempty"`
+	LastError      string      `json:"last_error,omitempty"`
+	StartRetry     *StartRetry `json:"start_retry,omitempty"` // a failed start that will be tried again
 	// Peers leaves out, in a workspace network, devices this one may do
 	// nothing with. Seen are devices it may know about but not open.
 	Peers []PeerStatus `json:"peers,omitempty"`
@@ -197,7 +200,7 @@ func (d *Daemon) ServeLocalAPIContext(ctx context.Context, ready chan<- error) e
 			ready <- err
 		}
 	}
-	tokens, err := localapi.EnsureTokens(d.cfg.StateDir)
+	caps, handler, err := d.prepareLocalAPI()
 	if err != nil {
 		notify(err)
 		return err
@@ -219,9 +222,19 @@ func (d *Daemon) ServeLocalAPIContext(ctx context.Context, ready chan<- error) e
 	if network == "unix" {
 		os.Chmod(addr, 0o600)
 	}
-	server := &http.Server{Handler: d.localAPIHandlerFor(tokens.Full, tokens.Viewer), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
 	stopped := make(chan struct{})
 	defer close(stopped)
+	viewerCtx, stopViewer := context.WithCancel(ctx)
+	defer stopViewer()
+	retry := d.viewerRetry
+	if retry <= 0 {
+		retry = time.Minute
+	}
+	// A read-only capability that cannot be made available now, for example
+	// because a program in the session holds its file open, never holds up
+	// the local API: there is none until a later try succeeds.
+	caps.KeepViewer(viewerCtx, retry, log.Printf)
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -237,25 +250,31 @@ func (d *Daemon) ServeLocalAPIContext(ctx context.Context, ready chan<- error) e
 	return err
 }
 
-// localAPIHandler is the local API with only the full capability, for HTTP
-// lifecycle regressions.
-func (d *Daemon) localAPIHandler(token string) http.Handler {
-	return d.localAPIHandlerFor(token, "")
+// prepareLocalAPI makes the full capability, failing closed, and the handler
+// that accepts it and the read-only one. The read-only capability is not
+// made here: the caller keeps trying for it.
+func (d *Daemon) prepareLocalAPI() (*localapi.Capabilities, http.Handler, error) {
+	caps, err := localapi.Prepare(d.cfg.StateDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	return caps, d.localAPIHandlerFor(caps.Full(), caps.Viewer), nil
 }
 
 // localAPIHandlerFor is the bound server's handler. The read-only viewer
-// capability is scoped in localapi.RequireTokens, in front of every route
-// here: a route added below is refused to it unless localapi allows it.
-func (d *Daemon) localAPIHandlerFor(token, viewer string) http.Handler {
+// capability, as viewer returns it at each request, is scoped in
+// localapi.RequireTokens, in front of every route here: a route added below
+// is refused to it unless localapi allows it.
+func (d *Daemon) localAPIHandlerFor(token string, viewer func() string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/localapi/status", func(w http.ResponseWriter, r *http.Request) {
 		st := d.Status()
-		if localapi.ReadOnly(r.Context()) {
+		if localapi.ReadOnly(r.Context()) && st.ApprovalURL != "" {
 			// The approval link can carry the device's enrollment token, and
 			// whoever opens it may approve this device as themselves. On
 			// Windows every program in a signed-in session can read the
 			// read-only capability.
-			st.ApprovalURL = ""
+			st.ApprovalURL, st.ApprovalHidden = "", true
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(st)

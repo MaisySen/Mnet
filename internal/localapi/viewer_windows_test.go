@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"runtime"
 	"strings"
@@ -28,13 +29,8 @@ func TestViewerTokenFileReadableByInteractiveUsers(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := dacl(t, dir)
-	tokens, err := EnsureTokens(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := EnsureTokens(dir); err != nil {
-		t.Fatal(err)
-	}
+	tokens := prepared(t, dir)
+	prepared(t, dir)
 	if after := dacl(t, dir); after != before {
 		t.Fatalf("state directory DACL changed from %s to %s", before, after)
 	}
@@ -78,7 +74,7 @@ func TestViewerTokenFileReadableByInteractiveUsers(t *testing.T) {
 		t.Fatal("restricted token can read the full capability: the check proves nothing")
 	}
 	read, err := ReadViewerToken(dir)
-	if err != nil || read != tokens.Viewer {
+	if err != nil || read != tokens.Viewer() {
 		t.Fatalf("an interactive user cannot read the viewer capability: %v", err)
 	}
 	var sent []string
@@ -88,7 +84,7 @@ func TestViewerTokenFileReadableByInteractiveUsers(t *testing.T) {
 	})}
 	r, _ := http.NewRequest("GET", "http://127.0.0.1:47373/localapi/session-peers", nil)
 	resp, err := transport.RoundTrip(r)
-	if err != nil || len(sent) != 1 || sent[0] != tokens.Viewer {
+	if err != nil || len(sent) != 1 || sent[0] != tokens.Viewer() {
 		t.Fatal("the session's read did not use the viewer capability", err)
 	}
 	resp.Body.Close()
@@ -96,6 +92,122 @@ func TestViewerTokenFileReadableByInteractiveUsers(t *testing.T) {
 	if _, err := transport.RoundTrip(r); !errors.Is(err, ErrNeedsAdministrator) || len(sent) != 1 {
 		t.Fatal("the session's down was not refused before sending:", err)
 	}
+}
+
+// A program in the session may hold the viewer file open as it likes: with
+// no sharing at all, or with a plain open, which does not share delete. That
+// must never stop the full capability, nor a rotation of it, nor bring an
+// old viewer value back; it can only keep the viewer capability away while
+// the handle is held.
+func TestPinnedViewerTokenNeverHoldsUpTheFullCapability(t *testing.T) {
+	dir := t.TempDir() + `\state`
+	first := prepared(t, dir)
+	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+	answer := func(c *Capabilities, credential string) int {
+		r, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:47373/localapi/status", nil)
+		r.Header.Set(TokenHeader, credential)
+		rec := httptest.NewRecorder()
+		RequireTokens(c.Full(), c.Viewer, ok).ServeHTTP(rec, r)
+		return rec.Code
+	}
+
+	// Held with no sharing at all, across a restart.
+	held := pin(t, viewerTokenPath(dir), 0)
+	c, err := Prepare(dir)
+	if err != nil || c.Full() != first.Full() {
+		t.Fatal("a pinned viewer file held up the full capability:", err)
+	}
+	err = c.RefreshViewer()
+	t.Logf("pinned with no sharing: %v", err)
+	if err == nil || c.Viewer() != "" {
+		t.Fatal("a viewer value that could not be read was accepted")
+	}
+	if answer(c, c.Full()) != http.StatusOK || answer(c, first.Viewer()) != http.StatusUnauthorized {
+		t.Fatal("pinned viewer file: the full capability must work and the viewer one must not")
+	}
+	held.release()
+	if err := c.RefreshViewer(); err != nil || c.Viewer() != first.Viewer() {
+		t.Fatal("a viewer file that could not be opened was replaced, or not taken back once it could:", err)
+	}
+	if grants(t, viewerTokenPath(dir))["S-1-5-4"] != windows.FILE_GENERIC_READ {
+		t.Fatal("viewer file not readable by the session again")
+	}
+
+	// Held by a plain open across a rotation of the full capability.
+	plain, err := os.Open(viewerTokenPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plain.Close()
+	if err := os.Remove(tokenPath(dir)); err != nil {
+		t.Fatal(err)
+	}
+	rotated, err := Prepare(dir)
+	if err != nil || rotated.Full() == first.Full() {
+		t.Fatal("a held viewer file stopped the rotation:", err)
+	}
+	if full, err := ReadToken(dir); err != nil || full != rotated.Full() {
+		t.Fatal("rotated full capability not published", err)
+	}
+	err = rotated.RefreshViewer()
+	t.Logf("held by a plain open across a rotation: %v", err)
+	if err == nil || rotated.Viewer() != "" {
+		t.Fatal("the old viewer value survived a rotation")
+	}
+	if answer(rotated, rotated.Full()) != http.StatusOK || answer(rotated, first.Viewer()) != http.StatusUnauthorized {
+		t.Fatal("after rotation: the full capability must work and the old viewer one must not")
+	}
+	// Still held at the next start: the old value is never taken back, and
+	// what an earlier full capability left is not readable to the session.
+	again, err := Prepare(dir)
+	if err != nil || again.Full() != rotated.Full() {
+		t.Fatal(err)
+	}
+	if err := again.RefreshViewer(); err == nil || again.Viewer() != "" {
+		t.Fatal("the old viewer value came back at the next start")
+	}
+	if _, readable := grants(t, viewerTokenPath(dir))["S-1-5-4"]; readable {
+		t.Fatal("a viewer value of an earlier full capability is readable to the session")
+	}
+	plain.Close()
+	if err := again.RefreshViewer(); err != nil || again.Viewer() == first.Viewer() || !viewerMatches(again.Full(), again.Viewer()) {
+		t.Fatal("no new viewer capability once the handle was closed:", err)
+	}
+	if read, err := ReadViewerToken(dir); err != nil || read != again.Viewer() {
+		t.Fatal("new viewer capability not published", err)
+	}
+	if grants(t, viewerTokenPath(dir))["S-1-5-4"] != windows.FILE_GENERIC_READ {
+		t.Fatal("new viewer file not readable by the session")
+	}
+}
+
+type pinned struct {
+	h    windows.Handle
+	done bool
+}
+
+func (p *pinned) release() {
+	if !p.done {
+		p.done = true
+		windows.CloseHandle(p.h)
+	}
+}
+
+// pin opens path for reading with the given share mode, as any program in
+// the session may, and closes it at the end of the test at the latest.
+func pin(t *testing.T, path string, share uint32) *pinned {
+	t.Helper()
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.CreateFile(name, windows.GENERIC_READ, share, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &pinned{h: h}
+	t.Cleanup(p.release)
+	return p
 }
 
 func dacl(t *testing.T, path string) string {

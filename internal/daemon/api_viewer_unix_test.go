@@ -6,6 +6,8 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -13,11 +15,17 @@ import (
 )
 
 // The bound server answers the viewer capability it wrote to disk, for the
-// two reads only.
+// two reads only. A viewer path it cannot use does not stop it: it serves
+// the full capability and makes the viewer one once it can.
 func TestBoundLocalAPIServesTheViewerTokenOnDisk(t *testing.T) {
 	dir := localAPITestDir(t)
 	d, err := New(Config{StateDir: dir})
 	if err != nil {
+		t.Fatal(err)
+	}
+	d.viewerRetry = 20 * time.Millisecond
+	blocked := filepath.Join(dir, "local-api-viewer-token")
+	if err := os.Mkdir(blocked, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -33,9 +41,9 @@ func TestBoundLocalAPIServesTheViewerTokenOnDisk(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("no readiness")
 	}
-	viewer, err := localapi.ReadViewerToken(dir)
+	full, err := localapi.ReadToken(dir)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("full capability not published beside an unusable viewer path:", err)
 	}
 	network, addr := SocketPath(dir)
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -43,6 +51,7 @@ func TestBoundLocalAPIServesTheViewerTokenOnDisk(t *testing.T) {
 	}}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 10 * time.Second}
+	viewer := full
 	call := func(method, path string) int {
 		request, _ := http.NewRequest(method, "http://mnetd"+path, nil)
 		request.Header.Set(localapi.TokenHeader, viewer)
@@ -52,6 +61,22 @@ func TestBoundLocalAPIServesTheViewerTokenOnDisk(t *testing.T) {
 		}
 		response.Body.Close()
 		return response.StatusCode
+	}
+	if got := call(http.MethodGet, "/localapi/status"); got != http.StatusOK {
+		t.Fatalf("full status beside an unusable viewer path: HTTP %d", got)
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if viewer, err = localapi.ReadViewerToken(dir); err == nil && call(http.MethodGet, "/localapi/status") == http.StatusOK {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("viewer capability not made once its path was usable:", err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if got := call(http.MethodGet, "/localapi/status"); got != http.StatusOK {
 		t.Fatalf("viewer status: HTTP %d", got)
