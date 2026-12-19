@@ -45,8 +45,11 @@ func TestViewerTokenFileReadableByInteractiveUsers(t *testing.T) {
 	if viewer["S-1-5-4"] != windows.FILE_GENERIC_READ {
 		t.Fatalf("viewer capability grants INTERACTIVE %#x, want FILE_GENERIC_READ", viewer["S-1-5-4"])
 	}
-	if len(viewer) != 4 {
-		t.Fatalf("viewer capability grants %v, want the private grants and INTERACTIVE read only", viewer)
+	allowed := map[string]bool{owner(t, viewerTokenPath(dir)): true, "S-1-5-18": true, "S-1-5-32-544": true, "S-1-5-4": true}
+	for principal := range viewer {
+		if !allowed[principal] {
+			t.Fatalf("viewer capability grants %v, want the private grants and INTERACTIVE read only", viewer)
+		}
 	}
 	if _, ok := grants(t, tokenPath(dir))["S-1-5-4"]; ok {
 		t.Fatal("full capability grants interactive users")
@@ -102,6 +105,19 @@ func dacl(t *testing.T, path string) string {
 		t.Fatalf("descriptor: %v", err)
 	}
 	return sd.String()
+}
+
+func owner(t *testing.T, path string) string {
+	t.Helper()
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil || sd == nil {
+		t.Fatalf("descriptor: %v", err)
+	}
+	sid, _, err := sd.Owner()
+	if err != nil || sid == nil {
+		t.Fatal("missing owner")
+	}
+	return sid.String()
 }
 
 // grants maps each allowed principal of a protected DACL to its access mask.

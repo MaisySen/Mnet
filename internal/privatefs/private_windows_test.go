@@ -218,6 +218,18 @@ func assertInteractiveReadableDACL(t *testing.T, path string) {
 	if err != nil || owner == nil {
 		t.Fatal("missing owner")
 	}
+	acl, _, err := sd.DACL()
+	if err != nil || acl == nil {
+		t.Fatal("null DACL")
+	}
+	assertInteractiveReadableGrants(t, acl, owner)
+}
+
+// assertInteractiveReadableGrants checks a DACL built for owner: each of the
+// distinct principals among owner, SYSTEM and Administrators has full access
+// once, INTERACTIVE has FILE_GENERIC_READ once, and nothing is inheritable.
+func assertInteractiveReadableGrants(t *testing.T, acl *windows.ACL, owner *windows.SID) {
+	t.Helper()
 	// FILE_ALL_ACCESS, the "FA" of the private grants.
 	const all = windows.STANDARD_RIGHTS_REQUIRED | windows.SYNCHRONIZE | 0x1ff
 	want := map[string]windows.ACCESS_MASK{
@@ -227,9 +239,8 @@ func assertInteractiveReadableDACL(t *testing.T, path string) {
 		"S-1-5-4":      windows.FILE_GENERIC_READ,
 	}
 	found := make(map[string]int)
-	acl, _, err := sd.DACL()
-	if err != nil || acl == nil || acl.AceCount == 0 {
-		t.Fatal("empty/null DACL")
+	if acl.AceCount == 0 {
+		t.Fatal("empty DACL")
 	}
 	for i := uint32(0); i < uint32(acl.AceCount); i++ {
 		var ace *windows.ACCESS_ALLOWED_ACE
@@ -255,6 +266,32 @@ func assertInteractiveReadableDACL(t *testing.T, path string) {
 	for principal := range want {
 		if found[principal] != 1 {
 			t.Fatalf("%s granted %d times, want once", principal, found[principal])
+		}
+	}
+}
+
+// In service use the state is owned by SYSTEM, and after an elevated
+// console by Administrators: the owner's grant is not repeated then.
+func TestInteractiveReadableDescriptorForServiceOwners(t *testing.T) {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []windows.WELL_KNOWN_SID_TYPE{windows.WinLocalSystemSid, windows.WinBuiltinAdministratorsSid} {
+		owner, err := windows.CreateWellKnownSid(kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, sid := range []*windows.SID{owner, user.User.Sid} {
+			sd, err := readableDescriptor(sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			acl, _, err := sd.DACL()
+			if err != nil || acl == nil {
+				t.Fatal("null DACL")
+			}
+			assertInteractiveReadableGrants(t, acl, sid)
 		}
 	}
 }

@@ -59,7 +59,7 @@ func protectReadable(path string) error {
 	if err != nil || owner == nil {
 		return fmt.Errorf("private state has no owner")
 	}
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + owner.String() + ")(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;IU)")
+	sd, err := readableDescriptor(owner)
 	if err != nil {
 		return err
 	}
@@ -71,6 +71,17 @@ func protectReadable(path string) error {
 		return fmt.Errorf("protect readable state DACL: %w", err)
 	}
 	return nil
+}
+
+// readableDescriptor grants full access to the owner, SYSTEM and
+// Administrators, each once (a service's files are owned by SYSTEM, an
+// elevated console's by Administrators), and read to INTERACTIVE.
+func readableDescriptor(owner *windows.SID) (*windows.SECURITY_DESCRIPTOR, error) {
+	sddl := "D:P"
+	if !owner.IsWellKnown(windows.WinLocalSystemSid) && !owner.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
+		sddl += "(A;;FA;;;" + owner.String() + ")"
+	}
+	return windows.SecurityDescriptorFromString(sddl + "(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;IU)")
 }
 
 func privateDescriptor(user *windows.SID, dir bool) (*windows.SECURITY_DESCRIPTOR, error) {
