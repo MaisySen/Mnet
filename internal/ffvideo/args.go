@@ -58,14 +58,27 @@ func captureOrder(platform string) []string {
 }
 
 // lowLatency holds each encoder's options for low latency, beyond the ones
-// every encoder gets (no B-frames, a keyframe every KeyInterval).
+// every encoder gets (no B-frames, a keyframe every KeyInterval), and makes
+// the keyframes a capture forces IDR pictures, where decoding can start.
+// h264_mf has no such option; its forced keyframes are IDR. -hw_encoding
+// keeps h264_mf to the hardware: without it a computer with no GPU encoder
+// would get Microsoft's software encoder ahead of libx264.
 var lowLatency = map[string][]string{
-	"libx264":    {"-preset", "ultrafast", "-tune", "zerolatency"},
-	"h264_nvenc": {"-preset", "p1", "-tune", "ll", "-zerolatency", "1", "-delay", "0", "-rc", "cbr"},
-	"h264_qsv":   {"-preset", "veryfast", "-async_depth", "1"},
-	"h264_amf":   {"-usage", "ultralowlatency", "-quality", "speed", "-rc", "cbr"},
-	"h264_mf":    {"-scenario", "display_remoting", "-rate_control", "cbr"},
+	"libx264":    {"-preset", "ultrafast", "-tune", "zerolatency", "-forced-idr", "1"},
+	"h264_nvenc": {"-preset", "p1", "-tune", "ull", "-zerolatency", "1", "-delay", "0", "-rc", "cbr", "-forced-idr", "1"},
+	"h264_qsv":   {"-preset", "veryfast", "-async_depth", "1", "-forced_idr", "1"},
+	"h264_amf":   {"-usage", "ultralowlatency", "-quality", "speed", "-rc", "cbr", "-forced_idr", "1"},
+	"h264_mf":    {"-scenario", "display_remoting", "-rate_control", "cbr", "-hw_encoding", "1"},
 }
+
+// forceKeys makes a keyframe once KeyInterval of capture time has passed
+// since the last one forced, for the captures that run slower than
+// FrameRate when the screen is large (gdigrab, x11grab), where -g alone
+// would space keyframes further apart. It is measured from the last forced
+// keyframe rather than as a count, so that a jump in the timestamps (the
+// capture waits while a slow encoder opens) forces one keyframe, not one on
+// every picture until the count catches up.
+var forceKeys = fmt.Sprintf("expr:if(isnan(prev_forced_t),gte(t,%[1]d),gte(t-prev_forced_t,%[1]d))", int(KeyInterval/time.Second))
 
 // pixelFormat is the 4:2:0 format an encoder is given. Captures are BGRA, and
 // left to choose, libx264 would encode it as 4:4:4, which phones and browsers
@@ -127,7 +140,8 @@ func captureArgs(capture, encoder string, w, h, bitrate int, display string) []s
 	case captureDDA:
 		// The first output of the first adapter. ddagrab makes GPU frames:
 		// they are downloaded and scaled in software for every encoder, the
-		// one path that all of them accept.
+		// one path that all of them accept. ddagrab repeats the last picture
+		// to keep FrameRate itself, so -g keeps keyframes KeyInterval apart.
 		args = append(args, "-filter_complex",
 			fmt.Sprintf("ddagrab=output_idx=0:framerate=%d,hwdownload,format=bgra,%s", FrameRate, scale))
 	case captureGDI:
@@ -135,16 +149,21 @@ func captureArgs(capture, encoder string, w, h, bitrate int, display string) []s
 		// at 0, 0 and is the screen's size.
 		args = append(args, "-f", "gdigrab", "-framerate", fps,
 			"-offset_x", "0", "-offset_y", "0", "-video_size", screen,
-			"-i", "desktop", "-vf", scale)
+			"-i", "desktop", "-vf", scale, "-force_key_frames", forceKeys)
 	case captureX11:
 		if display == "" {
 			return nil
 		}
 		args = append(args, "-f", "x11grab", "-framerate", fps, "-video_size", screen,
-			"-i", display, "-vf", scale)
+			"-i", display, "-vf", scale, "-force_key_frames", forceKeys)
 	default:
 		return nil
 	}
+	// Pictures go to the encoder as they are captured. At a constant rate,
+	// the raw H.264 output's default, ffmpeg would fill the time the encoder
+	// takes to open with copies of the first picture, a burst of several
+	// times the bitrate at every start.
+	args = append(args, "-fps_mode", "vfr")
 	args = append(args, enc...)
 	// Each packet is written out at once rather than held in the muxer.
 	return append(args, "-flush_packets", "1", "-f", "h264", "-")

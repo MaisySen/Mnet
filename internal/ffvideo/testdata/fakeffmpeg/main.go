@@ -18,6 +18,11 @@
 //	FAKEFFMPEG_SILENT      when set, a capture writes nothing
 //	FAKEFFMPEG_SHIM        when set, a capture runs itself again as a child that inherits
 //	                       its output and does the capture, as a launcher in front of ffmpeg does
+//	FAKEFFMPEG_SESSION     a loopback address a capture listens on while it runs, failing when
+//	                       it is taken: an encoder that allows one session at a time
+//	FAKEFFMPEG_TRIAL_MS    how long a trial encode takes
+//	FAKEFFMPEG_PAUSE_AFTER a capture pauses after this many pictures (default 0: never)...
+//	FAKEFFMPEG_PAUSE_MS    ...for this long, once
 //
 // Every run ends after a minute at the most, and when its output is closed.
 package main
@@ -25,6 +30,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"strconv"
@@ -33,6 +39,9 @@ import (
 )
 
 const lifetime = time.Minute
+
+// heldSession is FAKEFFMPEG_SESSION's listener.
+var heldSession net.Listener
 
 const encoderLegend = `Encoders:
  V..... = Video
@@ -65,6 +74,7 @@ func main() {
 		os.Exit(1)
 	}
 	if lastValue(args, "-f") == "null" {
+		time.Sleep(time.Duration(envInt("FAKEFFMPEG_TRIAL_MS", 0)) * time.Millisecond)
 		return // a trial encode that worked
 	}
 	capture()
@@ -136,9 +146,20 @@ func capture() {
 	if os.Getenv("FAKEFFMPEG_SILENT") != "" {
 		select {}
 	}
+	if addr := os.Getenv("FAKEFFMPEG_SESSION"); addr != "" {
+		// Held until the process ends (kept referenced, or a collection would
+		// close it); the system frees it however the process ends.
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "fake: no encoder session free")
+			os.Exit(1)
+		}
+		heldSession = ln
+	}
 	fps := envInt("FAKEFFMPEG_FPS", 60)
 	gop := envInt("FAKEFFMPEG_GOP", 0)
 	exitAfter := envInt("FAKEFFMPEG_EXIT_AFTER", 0)
+	pauseAfter := envInt("FAKEFFMPEG_PAUSE_AFTER", 0)
 	time.Sleep(time.Duration(envInt("FAKEFFMPEG_DELAY_MS", 0)) * time.Millisecond)
 	sps := []byte{0x67, 0x42, 0xc0, 0x1f, 0xda, 0x01, 0x40, 0x16, 0xe8}
 	pps := []byte{0x68, 0xce, 0x3c, 0x80}
@@ -161,6 +182,9 @@ func capture() {
 		}
 		if _, err := os.Stdout.Write(frame); err != nil {
 			os.Exit(0) // the reader is gone
+		}
+		if pauseAfter > 0 && n+1 == pauseAfter {
+			time.Sleep(time.Duration(envInt("FAKEFFMPEG_PAUSE_MS", 0)) * time.Millisecond)
 		}
 		time.Sleep(tick)
 	}

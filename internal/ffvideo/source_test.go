@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -294,34 +295,50 @@ func wantPair(t *testing.T, args []string, flag, want string) {
 }
 
 func TestArgsLowLatencyPerEncoder(t *testing.T) {
+	// Each encoder's low-latency options, and the option that makes a forced
+	// keyframe an IDR picture (h264_mf's are IDR without one).
 	want := map[string][]string{
-		"libx264":    {"-preset", "ultrafast", "-tune", "zerolatency"},
-		"h264_nvenc": {"-preset", "p1", "-tune", "ll", "-zerolatency", "1", "-delay", "0"},
-		"h264_qsv":   {"-preset", "veryfast", "-async_depth", "1"},
-		"h264_amf":   {"-usage", "ultralowlatency", "-quality", "speed"},
-		"h264_mf":    {"-scenario", "display_remoting"},
+		"libx264":    {"-preset", "ultrafast", "-tune", "zerolatency", "-forced-idr", "1"},
+		"h264_nvenc": {"-preset", "p1", "-tune", "ull", "-zerolatency", "1", "-delay", "0", "-forced-idr", "1"},
+		"h264_qsv":   {"-preset", "veryfast", "-async_depth", "1", "-forced_idr", "1"},
+		"h264_amf":   {"-usage", "ultralowlatency", "-quality", "speed", "-forced_idr", "1"},
+		"h264_mf":    {"-scenario", "display_remoting", "-hw_encoding", "1"},
 	}
-	for _, platform := range []string{"windows", "linux"} {
-		for _, enc := range encoderOrder(platform) {
-			args := Args(platform, enc, 3840, 2160, 3_000_000, ":0")
+	const forced = "expr:if(isnan(prev_forced_t),gte(t,2),gte(t-prev_forced_t,2))"
+	for _, c := range []struct {
+		capture, platform string
+		force             bool // the capture may run slower than 60 a second
+	}{{"ddagrab", "windows", false}, {"gdigrab", "windows", true}, {"x11grab", "linux", true}} {
+		for _, enc := range encoderOrder(c.platform) {
+			args := Args(c.capture, enc, 3840, 2160, 3_000_000, ":0")
 			if args == nil {
-				t.Fatalf("%s %s: no arguments", platform, enc)
+				t.Fatalf("%s %s: no arguments", c.capture, enc)
 			}
 			for _, p := range [][2]string{
 				{"-loglevel", "error"}, {"-c:v", enc}, {"-bf", "0"}, {"-g", "120"},
 				{"-b:v", "3000000"}, {"-maxrate", "3000000"}, {"-bufsize", "1500000"},
 				{"-flush_packets", "1"},
+				// Pictures as they come: a constant rate fills the encoder's
+				// opening with a burst of copies; passthrough breaks timestamps.
+				{"-fps_mode", "vfr"},
 			} {
 				wantPair(t, args, p[0], p[1])
 			}
 			for i := 0; i+1 < len(want[enc]); i += 2 {
 				wantPair(t, args, want[enc][i], want[enc][i+1])
 			}
-			if !strings.Contains(strings.Join(args, " "), "-nostdin") {
-				t.Errorf("%s %s: ffmpeg would read the console: %q", platform, enc, args)
+			joined := strings.Join(args, " ")
+			if !strings.Contains(joined, "-nostdin") {
+				t.Errorf("%s %s: ffmpeg would read the console: %q", c.capture, enc, args)
+			}
+			if strings.Contains(joined, "passthrough") || strings.Contains(joined, "-vsync") {
+				t.Errorf("%s %s: %q", c.capture, enc, args)
+			}
+			if got := value(args, "-force_key_frames"); c.force && got != forced || !c.force && got != "" {
+				t.Errorf("%s %s: -force_key_frames %q", c.capture, enc, got)
 			}
 			if tail := args[len(args)-3:]; !reflect.DeepEqual(tail, []string{"-f", "h264", "-"}) {
-				t.Errorf("%s %s: output %q, want raw H.264 on stdout", platform, enc, tail)
+				t.Errorf("%s %s: output %q, want raw H.264 on stdout", c.capture, enc, tail)
 			}
 			filter := value(args, "-vf") + value(args, "-filter_complex")
 			format := "format=nv12"
@@ -329,9 +346,14 @@ func TestArgsLowLatencyPerEncoder(t *testing.T) {
 				format = "format=yuv420p"
 			}
 			if !strings.Contains(filter, "scale=1920:1080") || !strings.HasSuffix(filter, format) {
-				t.Errorf("%s %s: filter %q, want 1920x1080 in 4:2:0 (%s)", platform, enc, filter, format)
+				t.Errorf("%s %s: filter %q, want 1920x1080 in 4:2:0 (%s)", c.capture, enc, filter, format)
 			}
 		}
+	}
+	// windows and linux name their first captures.
+	if !reflect.DeepEqual(Args("windows", "h264_qsv", 2560, 1440, 2_000_000, ""), Args("ddagrab", "h264_qsv", 2560, 1440, 2_000_000, "")) ||
+		!reflect.DeepEqual(Args("linux", "libx264", 2560, 1440, 2_000_000, ":0"), Args("x11grab", "libx264", 2560, 1440, 2_000_000, ":0")) {
+		t.Error("a platform's arguments are not its first capture's")
 	}
 
 	// Windows captures with Desktop Duplication first, at 60 a second.
@@ -499,16 +521,38 @@ func TestMissingFFmpegMeansNoVideo(t *testing.T) {
 		f.noProcessLeft()
 	})
 	t.Run("ffmpeg sends nothing", func(t *testing.T) {
-		f := newFixture(t, "linux", "SILENT", "1")
-		f.src.startWait = 300 * time.Millisecond
+		// Each capture waits at most startWait, and all of them startTotal.
+		for _, c := range []struct {
+			each, total time.Duration
+			tried       int
+		}{
+			{time.Second, 1200 * time.Millisecond, 2}, // the second capture gets what is left
+			{time.Second, 400 * time.Millisecond, 1},  // nothing is left for it
+		} {
+			f := newFixture(t, "windows", "SILENT", "1")
+			f.src.startWait, f.src.startTotal = c.each, c.total
+			start := time.Now()
+			if _, _, err := f.src.StartVideo("h264", 2_000_000); err == nil {
+				t.Fatal("StartVideo with an ffmpeg that sends nothing")
+			}
+			if took := time.Since(start); took > c.total+400*time.Millisecond {
+				t.Errorf("StartVideo took %v, bound %v", took, c.total)
+			}
+			f.wantStarted(c.tried)
+			f.noProcessLeft()
+		}
+	})
+	t.Run("trial encodes take too long", func(t *testing.T) {
+		setFake(t, "TRIAL_MS", "2000")
 		start := time.Now()
-		if _, _, err := f.src.StartVideo("h264", 2_000_000); err == nil {
-			t.Fatal("StartVideo with an ffmpeg that sends nothing")
+		_, err := newWithin(Options{FFmpeg: fakeFFmpeg, Platform: "windows", ScreenW: 1920, ScreenH: 1080},
+			300*time.Millisecond, 700*time.Millisecond)
+		if err == nil || !strings.Contains(err.Error(), "not tried") {
+			t.Errorf("New: %v", err)
 		}
-		if took := time.Since(start); took > 5*time.Second {
-			t.Errorf("StartVideo took %v", took)
+		if took := time.Since(start); took > 700*time.Millisecond+time.Second {
+			t.Errorf("New took %v, bound 700ms", took)
 		}
-		f.noProcessLeft()
 	})
 	t.Run("not h264", func(t *testing.T) {
 		f := newFixture(t, "linux")
@@ -557,12 +601,16 @@ func TestUnitsFlowAndFirstIsKey(t *testing.T) {
 	if p, n := mark(first.Data); p != pid || n != 0 {
 		t.Fatalf("first unit is picture %d of %d", n, p)
 	}
+	// In order and none skipped, but for the units a key replaces when they
+	// wait too long (a slow test machine).
+	last := 0
 	for i := 1; i <= 70; i++ {
 		u := f.unit()
 		p, n := mark(u.Data)
-		if p != pid || n != i {
-			t.Fatalf("unit %d is picture %d of ffmpeg %d, want %d of %d", i, n, p, i, pid)
+		if p != pid || n <= last || n != last+1 && !u.Key {
+			t.Fatalf("unit %d is picture %d of ffmpeg %d after picture %d of %d", i, n, p, last, pid)
 		}
+		last = n
 		if u.Key != (n%30 == 0) {
 			t.Fatalf("picture %d key=%v", n, u.Key)
 		}
@@ -636,9 +684,10 @@ func TestFallsBackToTheNextCapture(t *testing.T) {
 	if p, _ := mark(f.unit().Data); p != f.pid(1) {
 		t.Fatal("video does not come from gdigrab")
 	}
-	// Once ddagrab failed and gdigrab worked, every later start and restart
-	// goes straight to gdigrab.
+	// Once ddagrab failed and gdigrab worked, the starts and restarts of the
+	// next minute go straight to gdigrab.
 	f.src.StopVideo()
+	f.clock.Add(50 * time.Second)
 	if _, _, err := f.src.StartVideo("h264", 2_000_000); err != nil {
 		t.Fatal(err)
 	}
@@ -651,6 +700,26 @@ func TestFallsBackToTheNextCapture(t *testing.T) {
 		if p.capture != "gdigrab" {
 			t.Errorf("run %d used %s", i+2, p.capture)
 		}
+	}
+	// A minute on, ddagrab is tried first again: what made it fail may have
+	// passed. Here it fails again, and gdigrab is kept for another minute.
+	f.src.StopVideo()
+	f.clock.Add(7 * time.Second)
+	if _, _, err := f.src.StartVideo("h264", 2_000_000); err != nil {
+		t.Fatal(err)
+	}
+	f.wantStarted(6)
+	if a, b := f.started()[4].capture, f.started()[5].capture; a != "ddagrab" || b != "gdigrab" {
+		t.Fatalf("a minute on, tried %s then %s", a, b)
+	}
+	f.src.StopVideo()
+	f.clock.Add(59 * time.Second)
+	if _, _, err := f.src.StartVideo("h264", 2_000_000); err != nil {
+		t.Fatal(err)
+	}
+	f.wantStarted(7)
+	if c := f.started()[6].capture; c != "gdigrab" {
+		t.Errorf("within the minute, started with %s", c)
 	}
 }
 
@@ -764,8 +833,13 @@ func TestQueueOverflowAsksForKey(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	// The queue holds what came before the drop; nothing after it got in.
+	if n := len(first.units); n != queueUnits {
+		t.Fatalf("%d units wait, want a full queue of %d", n, queueUnits)
+	}
 	f.clock.Add(3 * time.Second)
-	// What waited in the queue is whole and in order; the restart's key follows.
+	// The next NextVideo asks for the restart. What waited comes in order,
+	// for as long as it is handed out before the restart's key takes over.
 	last := 0
 	for {
 		u := f.unit()
@@ -776,15 +850,41 @@ func TestQueueOverflowAsksForKey(t *testing.T) {
 			}
 			break
 		}
-		if n != last+1 {
+		if n != last+1 || n > queueUnits {
 			t.Fatalf("picture %d after %d", n, last)
 		}
 		last = n
 	}
 	f.wantStarted(2)
-	if last < queueUnits-1 {
-		t.Errorf("only %d units were kept", last)
+}
+
+func TestKeyDropsALaggingQueue(t *testing.T) {
+	f := newFixture(t, "linux", "FPS", "400", "GOP", "40")
+	if _, _, err := f.src.StartVideo("h264", 2_000_000); err != nil {
+		t.Fatal(err)
 	}
+	f.unit()
+	first := f.started()[0]
+	// Nobody takes units: they pile up until a key comes, which replaces
+	// them, as the viewer is better off at the key than behind the screen.
+	deadline := time.Now().Add(10 * time.Second)
+	for len(first.units) < 2*lagUnits {
+		if time.Now().After(deadline) {
+			t.Fatal("units never piled up")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	for len(first.units) >= 2*lagUnits {
+		if time.Now().After(deadline) {
+			t.Fatal("no key replaced the units waiting")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	u := f.unit()
+	if _, n := mark(u.Data); !u.Key || n == 0 || n%40 != 0 {
+		t.Fatalf("after the pile-up came picture %d (key=%v), want a later key", n, u.Key)
+	}
+	f.wantStarted(1)
 }
 
 func TestEncoderExitEndsVideoAndLeavesNoProcess(t *testing.T) {
@@ -958,15 +1058,122 @@ func TestAChildHoldingTheOutputHoldsNothingUp(t *testing.T) {
 		t.Errorf("StopVideo took %v", took)
 	}
 	f.noProcessLeft()
-	for _, pid := range []int{child1, child2} {
+	if n := f.childrenGone(); n != 2 {
+		t.Errorf("%d children recorded, want 2", n)
+	}
+}
+
+// childrenGone waits for every launcher's child, the runs the fake recorded
+// that the Source did not start itself, to end, and counts them.
+func (f *fixture) childrenGone() int {
+	f.t.Helper()
+	ours := map[int]bool{}
+	for _, p := range f.started() {
+		ours[p.cmd.Process.Pid] = true
+	}
+	children := 0
+	for _, r := range runs(f.t, f.rec) {
+		if ours[r.Pid] || value(r.Args, "-f") != "h264" {
+			continue
+		}
+		children++
 		deadline := time.Now().Add(5 * time.Second)
-		for !processGone(pid) {
+		for !processGone(r.Pid) {
 			if time.Now().After(deadline) {
-				t.Errorf("the launcher's child %d still runs", pid)
+				f.t.Errorf("the launcher's child %d still runs", r.Pid)
 				break
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
+	}
+	return children
+}
+
+// StopVideo halts every process before it waits for any: two that each take
+// waitDelay to reap take about that together, not twice it.
+func TestStopTakesTheSlowestNotTheSum(t *testing.T) {
+	// Launchers whose children hold the error output open and write nothing
+	// for 3 s after their fourth picture: each reap takes waitDelay.
+	f := newFixture(t, "linux", "SHIM", "1", "PAUSE_AFTER", "4", "PAUSE_MS", "3000")
+	if _, _, err := f.src.StartVideo("h264", 2_000_000); err != nil {
+		t.Fatal(err)
+	}
+	f.unit()
+	f.clock.Add(3 * time.Second)
+	f.src.RequestKeyFrame()
+	f.wantStarted(2)
+	first, second := f.started()[0], f.started()[1]
+	deadline := time.Now().Add(10 * time.Second)
+	// Both children have sent their four pictures and paused.
+	for len(first.units) < 2 || len(second.units) < 3 {
+		if time.Now().After(deadline) {
+			t.Fatal("the children never reached their pause")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	start := time.Now()
+	f.src.StopVideo()
+	took := time.Since(start)
+	if took < waitDelay-100*time.Millisecond {
+		t.Errorf("StopVideo took %v: the children did not hold it up, the test shows nothing", took)
+	}
+	if took > waitDelay+300*time.Millisecond {
+		t.Errorf("StopVideo took %v for two processes of %v each", took, waitDelay)
+	}
+	f.noProcessLeft()
+	if n := f.childrenGone(); n != 2 {
+		t.Errorf("%d children recorded, want 2", n)
+	}
+}
+
+// An encoder that allows one session at a time: a restart's ffmpeg fails
+// while the old one runs. After two such failures in a row, restarts stop
+// the old ffmpeg first.
+func TestRestartsOneAtATimeWhenTwoCannotRun(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	f := newFixture(t, "linux", "SESSION", addr)
+	if _, _, err := f.src.StartVideo("h264", 2_000_000); err != nil {
+		t.Fatal(err)
+	}
+	f.unit()
+	for i := 1; i <= restartTries; i++ {
+		f.clock.Add(3 * time.Second)
+		f.src.RequestKeyFrame()
+		f.wantStarted(i + 1)
+		select {
+		case <-f.started()[i].done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the second session did not fail")
+		}
+		// The failed restart is dropped and the first ffmpeg goes on.
+		if p, _ := mark(f.unit().Data); p != f.pid(0) {
+			t.Fatalf("unit from %d during failed restart %d", p, i)
+		}
+		if f.started()[0].ended() {
+			t.Fatal("a failed restart stopped the running ffmpeg")
+		}
+	}
+	for j := 0; j < 2; j++ {
+		f.clock.Add(3 * time.Second)
+		f.src.RequestKeyFrame()
+		n := len(f.started())
+		if n != restartTries+2+j {
+			t.Fatalf("started %d times", n)
+		}
+		old := f.started()[n-2]
+		if j == 0 {
+			old = f.started()[0]
+		}
+		if !old.ended() {
+			t.Fatal("the old ffmpeg still runs: one at a time stops it first")
+		}
+		f.untilFrom(f.pid(n - 1))
+		f.onlyFrom(f.pid(n-1), 5)
 	}
 }
 
@@ -1017,6 +1224,8 @@ func TestRealFFmpeg(t *testing.T) {
 		if src.capture == len(src.captures) {
 			t.Fatalf("no capture %q on %s", c, runtime.GOOS)
 		}
+		src.fellBackAt = time.Now() // as if it had just taken over
+
 	}
 	var procs []*proc
 	src.spawned = func(p *proc) { procs = append(procs, p) }
