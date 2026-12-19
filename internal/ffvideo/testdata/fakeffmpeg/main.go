@@ -15,12 +15,13 @@
 //	FAKEFFMPEG_GOP         a keyframe every so many pictures (default 0: the first only)
 //	FAKEFFMPEG_EXIT_AFTER  a capture fails after this many pictures (default 0: never)
 //	FAKEFFMPEG_DELAY_MS    how long a capture waits before its first picture
-//	FAKEFFMPEG_SILENT      when set, a capture writes nothing
+//	FAKEFFMPEG_SILENT      words as for FAIL, or 1: a capture they match writes nothing
 //	FAKEFFMPEG_SHIM        when set, a capture runs itself again as a child that inherits
 //	                       its output and does the capture, as a launcher in front of ffmpeg does
 //	FAKEFFMPEG_SESSION     a loopback address a capture listens on while it runs, failing when
 //	                       it is taken: an encoder that allows one session at a time
-//	FAKEFFMPEG_TRIAL_MS    how long a trial encode takes
+//	FAKEFFMPEG_TRIAL_MS    how long a trial encode takes...
+//	FAKEFFMPEG_TRIAL_SLOW  ...when it matches these words as for FAIL (unset: every trial)
 //	FAKEFFMPEG_PAUSE_AFTER a capture pauses after this many pictures (default 0: never)...
 //	FAKEFFMPEG_PAUSE_MS    ...for this long, once
 //
@@ -69,12 +70,14 @@ func main() {
 		listEncoders()
 		return
 	}
-	if failing(args) {
+	if matches(args, os.Getenv("FAKEFFMPEG_FAIL")) {
 		fmt.Fprintln(os.Stderr, "fake: Error while opening encoder")
 		os.Exit(1)
 	}
 	if lastValue(args, "-f") == "null" {
-		time.Sleep(time.Duration(envInt("FAKEFFMPEG_TRIAL_MS", 0)) * time.Millisecond)
+		if slow, ok := os.LookupEnv("FAKEFFMPEG_TRIAL_SLOW"); !ok || matches(args, slow) {
+			time.Sleep(time.Duration(envInt("FAKEFFMPEG_TRIAL_MS", 0)) * time.Millisecond)
+		}
 		return // a trial encode that worked
 	}
 	capture()
@@ -116,12 +119,14 @@ func listEncoders() {
 	os.Stdout.WriteString(b.String())
 }
 
-func failing(args []string) bool {
-	for _, w := range strings.Split(os.Getenv("FAKEFFMPEG_FAIL"), ",") {
+// matches reports whether one of the comma-separated words is an argument,
+// or starts one followed by "="; "all" and "1" match every run.
+func matches(args []string, words string) bool {
+	for _, w := range strings.Split(words, ",") {
 		if w = strings.TrimSpace(w); w == "" {
 			continue
 		}
-		if w == "all" {
+		if w == "all" || w == "1" {
 			return true
 		}
 		for _, a := range args {
@@ -143,7 +148,7 @@ func capture() {
 		}
 		return
 	}
-	if os.Getenv("FAKEFFMPEG_SILENT") != "" {
+	if matches(os.Args[1:], os.Getenv("FAKEFFMPEG_SILENT")) {
 		select {}
 	}
 	if addr := os.Getenv("FAKEFFMPEG_SESSION"); addr != "" {

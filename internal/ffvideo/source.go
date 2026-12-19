@@ -48,13 +48,23 @@ const (
 	startTotal = 12 * time.Second
 	// fallbackFor is how long a later capture that took over from a failed
 	// one is kept before StartVideo tries the first again: what made it fail,
-	// a UAC prompt or a display change, may have passed.
+	// a UAC prompt or a display change, may have passed. That retry has
+	// retryWait at most, so that a first capture that hangs leaves the one
+	// that took over most of startTotal.
 	fallbackFor = time.Minute
-	// trialWait bounds one trial encode and trialTotal all of New's; probeWait
-	// bounds ffmpeg -encoders.
-	trialWait  = 15 * time.Second
-	trialTotal = 30 * time.Second
-	probeWait  = 10 * time.Second
+	retryWait   = 4 * time.Second
+	// oneAtATimeFor is how long restarts stop the old ffmpeg first, once
+	// restarts made beside it failed. Failures under a passing load must not
+	// cost every later restart a gap.
+	oneAtATimeFor = 5 * time.Minute
+	// trialWait bounds one trial encode and trialTotal all of New's; the last
+	// trialReserve of it is kept for the last encoder, libx264, so that
+	// hardware encoders that hang cannot leave it untried. probeWait bounds
+	// ffmpeg -encoders.
+	trialWait    = 15 * time.Second
+	trialTotal   = 30 * time.Second
+	trialReserve = 8 * time.Second
+	probeWait    = 10 * time.Second
 	// waitDelay is how long a killed ffmpeg's error output may stay open, as
 	// when a launcher's child holds it, before it is closed from this side.
 	waitDelay = 500 * time.Millisecond
@@ -101,6 +111,7 @@ type Source struct {
 	now        func() time.Time
 	startWait  time.Duration
 	startTotal time.Duration
+	retryWait  time.Duration
 	spawned    func(*proc)
 
 	mu         sync.Mutex
@@ -115,7 +126,12 @@ type Source struct {
 	startedAt  time.Time // the last start or restart
 	keyAt      time.Time // the last key handed out, or the last start or restart
 	failures   int       // restarts in a row that failed while the old ffmpeg ran
-	oneAtATime bool      // restarts stop the old ffmpeg first
+	oneAtATime bool      // restarts stop the old ffmpeg first...
+	oneSince   time.Time // ...since then, for oneAtATimeFor
+	// fallbackRate is the bitrate the ffmpeg that a one-at-a-time restart
+	// stopped ran at, until the new one's first key: if the new one fails,
+	// video goes on at it.
+	fallbackRate int
 }
 
 var _ session.VideoSource = (*Source)(nil)
@@ -145,15 +161,16 @@ func available(ffmpeg, platform string) (string, bool) {
 
 // New finds ffmpeg and the encoder to use: the first in the platform's order
 // that ffmpeg lists and that opens in a short trial encode, all of them
-// within 30 s. It fails when there is no ffmpeg or no such encoder, and the
-// screen then goes as pictures.
+// within 30 s, the last 8 s of which are kept for the last encoder. It fails
+// when there is no ffmpeg or no such encoder, and the screen then goes as
+// pictures.
 func New(opts Options) (*Source, error) {
-	return newWithin(opts, trialWait, trialTotal)
+	return newWithin(opts, trialWait, trialTotal, trialReserve)
 }
 
-// newWithin is New with each trial encode bounded by each, and all of them
-// by total.
-func newWithin(opts Options, each, total time.Duration) (*Source, error) {
+// newWithin is New with each trial encode bounded by each, all of them by
+// total, and the last reserve of total kept for the last candidate.
+func newWithin(opts Options, each, total, reserve time.Duration) (*Source, error) {
 	order := encoderOrder(opts.Platform)
 	if order == nil {
 		return nil, fmt.Errorf("ffvideo: no ffmpeg capture for %q (windows or linux)", opts.Platform)
@@ -183,11 +200,14 @@ func newWithin(opts Options, each, total time.Duration) (*Source, error) {
 	}
 	deadline := time.Now().Add(total)
 	var errs []error
-	for _, enc := range candidates {
+	for i, enc := range candidates {
 		left := time.Until(deadline)
+		if i < len(candidates)-1 {
+			left -= reserve // kept for the last
+		}
 		if left <= 0 {
-			errs = append(errs, fmt.Errorf("%s and after: not tried within %v", enc, total))
-			break
+			errs = append(errs, fmt.Errorf("%s: not tried within %v", enc, total))
+			continue
 		}
 		if err := trial(path, enc, opts.ScreenW, opts.ScreenH, min(each, left)); err != nil {
 			errs = append(errs, err)
@@ -205,6 +225,7 @@ func newWithin(opts Options, each, total time.Duration) (*Source, error) {
 			now:        time.Now,
 			startWait:  startWait,
 			startTotal: startTotal,
+			retryWait:  retryWait,
 		}, nil
 	}
 	return nil, fmt.Errorf("ffvideo: no H.264 encoder that ffmpeg lists would open: %w", errors.Join(errs...))
@@ -252,23 +273,26 @@ func trial(ffmpeg, encoder string, w, h int, wait time.Duration) error {
 // releases whatever ran before, then tries the captures in order until one
 // sends its first key, which the first NextVideo returns. It starts from the
 // capture that took over when an earlier one failed, for a minute after
-// that, and from the first one again later. It waits for the key up to 10 s
-// a capture and 12 s in all, as some hardware encoders take seconds to open;
-// a viewer waits for the first key anyway. It fails for a codec other than
-// h264, or when no capture works in time, and the screen then goes as
-// pictures.
+// that, and from the first one again later, giving it 4 s then. It waits for
+// the key up to 10 s a capture and 12 s in all, as some hardware encoders
+// take seconds to open; a viewer waits for the first key anyway. It fails for
+// a codec other than h264, or when no capture works in time, and the screen
+// then goes as pictures. Each start begins with restarts made beside the
+// running ffmpeg.
 func (s *Source) StartVideo(codec string, bitrate int) (width, height int, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.stopLocked()
+	s.oneAtATime = false
 	if !strings.EqualFold(codec, "h264") {
 		return 0, 0, fmt.Errorf("ffvideo: codec %q, only h264", codec)
 	}
 	if bitrate <= 0 {
 		bitrate = defaultBitrate
 	}
+	retrying := false // the first capture again, after a later one took over
 	if s.capture > 0 && s.now().Sub(s.fellBackAt) >= fallbackFor {
-		s.capture = 0
+		s.capture, retrying = 0, true
 	}
 	from := s.capture
 	deadline := time.Now().Add(s.startTotal)
@@ -279,12 +303,16 @@ func (s *Source) StartVideo(codec string, bitrate int) (width, height int, err e
 			errs = append(errs, fmt.Errorf("ffvideo: %s not tried: no picture within %v", s.captures[i], s.startTotal))
 			break
 		}
+		wait := min(s.startWait, left)
+		if retrying && i == 0 {
+			wait = min(wait, s.retryWait)
+		}
 		p, err := s.spawn(s.captures[i], bitrate)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		first, err := p.firstKey(min(s.startWait, left))
+		first, err := p.firstKey(wait)
 		if err != nil {
 			p.stop()
 			errs = append(errs, err)
@@ -367,6 +395,7 @@ func (s *Source) NextVideo(wait time.Duration) (session.VideoUnit, error) {
 			if u.key {
 				s.cur.keyed = true
 				s.keyAt = s.now()
+				s.fallbackRate = 0 // a one-at-a-time restart that worked
 			}
 			return session.VideoUnit{Data: u.data, Key: u.key}, nil
 		case <-timer.C:
@@ -423,23 +452,49 @@ func (s *Source) stopLocked() {
 		}
 	}
 	s.cur, s.next, s.retired, s.held, s.lost = nil, nil, nil, nil, nil
-	s.failures = 0
+	s.failures, s.fallbackRate = 0, 0
 }
 
-// failure is why the video cannot go on, or nil.
+// failure is why the video cannot go on, or nil. When the ffmpeg of a
+// one-at-a-time restart fails before its first key, video goes on at the
+// bitrate that ran before instead, once.
 func (s *Source) failure() error {
 	if s.lost != nil {
 		return s.lost
 	}
-	if s.cur.ended() {
-		s.dropNext()
-		return s.cur.endErr()
+	ended := s.cur.ended()
+	if !ended && (s.cur.keyed || time.Since(s.cur.started) < s.startWait) {
+		return nil
 	}
-	if !s.cur.keyed && time.Since(s.cur.started) >= s.startWait {
-		s.lost = fmt.Errorf("ffvideo: ffmpeg (%s) sent no picture within %v of a restart", s.cur.capture, s.startWait)
-		return s.lost
+	err := fmt.Errorf("ffvideo: ffmpeg (%s) sent no picture within %v of a restart", s.cur.capture, s.startWait)
+	if ended {
+		err = s.cur.endErr()
 	}
-	return nil
+	if !s.cur.keyed && s.fallbackRate > 0 && s.restoreLocked() {
+		return nil
+	}
+	s.dropNext()
+	s.lost = err
+	return err
+}
+
+// restoreLocked stops the ffmpeg of a one-at-a-time restart that failed and
+// starts one at fallbackRate, the bitrate that ran before: the one asked for
+// may be one the encoder refuses, or the failure may pass. That bitrate is
+// then the one asked for, so the refused one is not tried every 5 s. It
+// reports whether the new ffmpeg started.
+func (s *Source) restoreLocked() bool {
+	rate := s.fallbackRate
+	s.fallbackRate = 0
+	s.cur.stop() // one at a time: it must be gone first
+	p, err := s.spawn(s.captures[s.capture], rate)
+	if err != nil {
+		return false
+	}
+	s.cur, s.want = p, rate
+	now := s.now()
+	s.startedAt, s.keyAt = now, now
+	return true
 }
 
 // restartable reports whether a restart may begin: none is under way, and
@@ -470,6 +525,9 @@ func (s *Source) keyLocked() {
 func (s *Source) restartLocked() {
 	now := s.now()
 	s.startedAt, s.keyAt = now, now
+	if s.oneAtATime && now.Sub(s.oneSince) >= oneAtATimeFor {
+		s.oneAtATime, s.failures = false, 0
+	}
 	capture := s.captures[s.capture]
 	if !s.oneAtATime {
 		if p, err := s.spawn(capture, s.want); err == nil {
@@ -478,9 +536,12 @@ func (s *Source) restartLocked() {
 		return
 	}
 	s.cur.stop()
+	s.fallbackRate = s.cur.bitrate
 	p, err := s.spawn(capture, s.want)
 	if err != nil {
-		s.lost = err
+		if !s.restoreLocked() {
+			s.lost = err
+		}
 		return
 	}
 	s.cur = p
@@ -488,15 +549,15 @@ func (s *Source) restartLocked() {
 
 // restartFailed drops a restart's ffmpeg that ended or sent no key in time,
 // while the old one goes on. After restartTries of them in a row, restarts
-// stop the old ffmpeg first: a short gap is better than a bitrate never
-// applied.
+// stop the old ffmpeg first, for oneAtATimeFor or until the next start: a
+// short gap is better than a bitrate never applied.
 func (s *Source) restartFailed() {
 	s.dropNext()
 	if s.cur.ended() {
 		return
 	}
-	if s.failures++; s.failures >= restartTries {
-		s.oneAtATime = true
+	if s.failures++; s.failures >= restartTries && !s.oneAtATime {
+		s.oneAtATime, s.oneSince = true, s.now()
 	}
 }
 

@@ -468,6 +468,24 @@ func TestEncoderOrderPerPlatform(t *testing.T) {
 		}
 	})
 
+	// Hardware encoders whose trials hang cannot use up the time kept for the
+	// last one, libx264.
+	t.Run("hanging hardware trials leave libx264 its time", func(t *testing.T) {
+		setFake(t, "TRIAL_MS", "5000", "TRIAL_SLOW", "h264_nvenc,h264_qsv,h264_amf,h264_mf")
+		start := time.Now()
+		src, err := newWithin(Options{FFmpeg: fakeFFmpeg, Platform: "windows", ScreenW: 1920, ScreenH: 1080},
+			300*time.Millisecond, time.Second, 300*time.Millisecond)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		if src.encoder != "libx264" {
+			t.Errorf("uses %s", src.encoder)
+		}
+		if took := time.Since(start); took > 2*time.Second {
+			t.Errorf("New took %v, bound 1s", took)
+		}
+	})
+
 	// A stock build lists hardware encoders the computer may not have: the
 	// first one that opens is used.
 	t.Run("listed but will not open", func(t *testing.T) {
@@ -546,7 +564,7 @@ func TestMissingFFmpegMeansNoVideo(t *testing.T) {
 		setFake(t, "TRIAL_MS", "2000")
 		start := time.Now()
 		_, err := newWithin(Options{FFmpeg: fakeFFmpeg, Platform: "windows", ScreenW: 1920, ScreenH: 1080},
-			300*time.Millisecond, 700*time.Millisecond)
+			300*time.Millisecond, 700*time.Millisecond, 200*time.Millisecond)
 		if err == nil || !strings.Contains(err.Error(), "not tried") {
 			t.Errorf("New: %v", err)
 		}
@@ -1130,50 +1148,164 @@ func TestStopTakesTheSlowestNotTheSum(t *testing.T) {
 // while the old one runs. After two such failures in a row, restarts stop
 // the old ffmpeg first.
 func TestRestartsOneAtATimeWhenTwoCannotRun(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	ln.Close()
-	f := newFixture(t, "linux", "SESSION", addr)
+	f := newFixture(t, "linux", "SESSION", freeAddr(t))
 	if _, _, err := f.src.StartVideo("h264", 2_000_000); err != nil {
 		t.Fatal(err)
 	}
 	f.unit()
-	for i := 1; i <= restartTries; i++ {
-		f.clock.Add(3 * time.Second)
-		f.src.RequestKeyFrame()
-		f.wantStarted(i + 1)
-		select {
-		case <-f.started()[i].done:
-		case <-time.After(5 * time.Second):
-			t.Fatal("the second session did not fail")
-		}
-		// The failed restart is dropped and the first ffmpeg goes on.
-		if p, _ := mark(f.unit().Data); p != f.pid(0) {
-			t.Fatalf("unit from %d during failed restart %d", p, i)
-		}
-		if f.started()[0].ended() {
-			t.Fatal("a failed restart stopped the running ffmpeg")
-		}
-	}
+	f.failRestarts()
 	for j := 0; j < 2; j++ {
-		f.clock.Add(3 * time.Second)
-		f.src.RequestKeyFrame()
-		n := len(f.started())
-		if n != restartTries+2+j {
-			t.Fatalf("started %d times", n)
-		}
-		old := f.started()[n-2]
+		old := f.started()[len(f.started())-1]
 		if j == 0 {
 			old = f.started()[0]
 		}
-		if !old.ended() {
-			t.Fatal("the old ffmpeg still runs: one at a time stops it first")
+		f.restartOneAtATime(old)
+	}
+
+	// A new start begins with restarts beside the running ffmpeg again.
+	f.src.StopVideo()
+	if _, _, err := f.src.StartVideo("h264", 2_000_000); err != nil {
+		t.Fatal(err)
+	}
+	f.unit()
+	f.failRestarts()
+	// And one at a time lasts oneAtATimeFor at most: a second before, it
+	// holds (restartOneAtATime moves the clock 3 s on).
+	f.clock.Add(oneAtATimeFor - 4*time.Second)
+	running := f.started()[len(f.started())-restartTries-1]
+	f.restartOneAtATime(running)
+	f.clock.Add(2 * time.Second)
+	running = f.started()[len(f.started())-1]
+	f.src.RequestKeyFrame()
+	if running.ended() {
+		t.Fatal("still one at a time after oneAtATimeFor")
+	}
+}
+
+// freeAddr is a loopback address nobody listens on.
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().String()
+}
+
+// failRestarts makes restartTries restarts beside the running ffmpeg, each
+// of which fails at once (FAKEFFMPEG_SESSION), and checks that the running
+// one goes on and keeps its place. After it, restarts are one at a time.
+func (f *fixture) failRestarts() {
+	f.t.Helper()
+	running := f.started()[len(f.started())-1]
+	for i := 1; i <= restartTries; i++ {
+		f.clock.Add(3 * time.Second)
+		f.src.RequestKeyFrame()
+		n := len(f.started())
+		failed := f.started()[n-1]
+		if failed == running {
+			f.t.Fatal("no restart was made")
 		}
-		f.untilFrom(f.pid(n - 1))
-		f.onlyFrom(f.pid(n-1), 5)
+		if running.ended() {
+			f.t.Fatal("a restart beside the running ffmpeg stopped it")
+		}
+		select {
+		case <-failed.done:
+		case <-time.After(5 * time.Second):
+			f.t.Fatal("the second session did not fail")
+		}
+		// The failed restart is dropped and the running ffmpeg goes on.
+		if p, _ := mark(f.unit().Data); p != running.cmd.Process.Pid {
+			f.t.Fatalf("unit from %d during failed restart %d", p, i)
+		}
+	}
+}
+
+// restartOneAtATime asks for a keyframe and checks that the restart stopped
+// old before the new ffmpeg, whose key and units then come in order.
+func (f *fixture) restartOneAtATime(old *proc) {
+	f.t.Helper()
+	f.clock.Add(3 * time.Second)
+	n := len(f.started())
+	f.src.RequestKeyFrame()
+	f.wantStarted(n + 1)
+	if !old.ended() {
+		f.t.Fatal("the old ffmpeg still runs: one at a time stops it first")
+	}
+	f.untilFrom(f.pid(n))
+	f.onlyFrom(f.pid(n), 5)
+}
+
+// One at a time, a bitrate the encoder refuses leaves video at the bitrate
+// that ran before instead of ending it; when that fails too, video ends.
+func TestRefusedBitrateKeepsTheOldOne(t *testing.T) {
+	f := newFixture(t, "linux", "SESSION", freeAddr(t), "FAIL", "1100000")
+	if _, _, err := f.src.StartVideo("h264", 2_000_000); err != nil {
+		t.Fatal(err)
+	}
+	f.unit()
+	f.failRestarts()
+	f.clock.Add(6 * time.Second)
+	f.src.SetBitrate(1_100_000) // refused: that ffmpeg fails at once
+	n := len(f.started())
+	refused := f.started()[n-1]
+	if refused.bitrate != 1_100_000 {
+		t.Fatalf("restarted at %d", refused.bitrate)
+	}
+	select {
+	case <-refused.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the refused bitrate's ffmpeg did not fail")
+	}
+	u := f.unit()
+	f.wantStarted(n + 1)
+	restored := f.started()[n]
+	if p, _ := mark(u.Data); !u.Key || p != restored.cmd.Process.Pid || restored.bitrate != 2_000_000 {
+		t.Fatalf("after the refusal: key=%v from %d at %d", u.Key, p, restored.bitrate)
+	}
+	f.onlyFrom(restored.cmd.Process.Pid, 5)
+	// The refused bitrate is not tried again by itself.
+	f.clock.Add(6 * time.Second)
+	f.unit()
+	f.wantStarted(n + 1)
+
+	// When the bitrate that ran before fails as well, video ends.
+	setFake(t, "FAIL", "all")
+	f.src.SetBitrate(1_100_000)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if time.Now().After(deadline) {
+			t.Fatal("video went on with no ffmpeg that works")
+		}
+		if _, err := f.src.NextVideo(100 * time.Millisecond); err != nil {
+			break
+		}
+	}
+	f.wantStarted(n + 3)
+}
+
+// A first capture retried after a fallback, which hangs, leaves the capture
+// that took over enough of StartVideo's time.
+func TestRetriedFirstCaptureLeavesTimeForTheFallback(t *testing.T) {
+	f := newFixture(t, "windows", "FAIL", "ddagrab", "DELAY_MS", "300")
+	f.src.startWait, f.src.startTotal, f.src.retryWait = time.Second, 1200*time.Millisecond, 400*time.Millisecond
+	if _, _, err := f.src.StartVideo("h264", 2_000_000); err != nil {
+		t.Fatal(err)
+	}
+	f.src.StopVideo()
+	// A minute on ddagrab is tried again, and now hangs instead of failing.
+	setFake(t, "FAIL", "", "SILENT", "ddagrab")
+	f.clock.Add(fallbackFor)
+	if _, _, err := f.src.StartVideo("h264", 2_000_000); err != nil {
+		t.Fatalf("StartVideo: %v", err)
+	}
+	f.wantStarted(4)
+	if a, b := f.started()[2].capture, f.started()[3].capture; a != "ddagrab" || b != "gdigrab" {
+		t.Errorf("tried %s then %s", a, b)
+	}
+	if u := f.unit(); !u.Key {
+		t.Error("no key from gdigrab")
 	}
 }
 
