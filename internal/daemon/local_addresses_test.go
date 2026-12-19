@@ -82,11 +82,12 @@ func TestAPhoneOffersTheAddressesItsAppGivesWhenTheInterfaceListIsRefused(t *tes
 		"100.64.0.9",      // Mnet's own address
 		"100.101.102.103", // inside the mesh range: another mesh VPN, or carrier NAT
 		"127.0.0.1", "169.254.10.10", "224.0.0.251", "0.0.0.0", "255.255.255.255",
-		"fe80::1", "2001:db8::20", // the bind is IPv4 only
+		"fe80::1",      // IPv6 link-local: reachable only with an interface named
+		"2001:db8::20", // global IPv6: kept, the bind listens on IPv6 too
 		"phone.example", "192.168.1.30%wlan0", "192.168.1.40:41641", "",
 	})
 	d.discoverEndpoints(context.Background())
-	want := []string{fmt.Sprintf("10.20.30.40:%d", port), fmt.Sprintf("192.168.1.20:%d", port)}
+	want := []string{fmt.Sprintf("10.20.30.40:%d", port), fmt.Sprintf("192.168.1.20:%d", port), fmt.Sprintf("[2001:db8::20]:%d", port)}
 	if got := control.report(t); !slices.Equal(got, want) {
 		t.Fatalf("the device offered %v, want %v", got, want)
 	}

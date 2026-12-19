@@ -35,6 +35,12 @@ type relayNode struct {
 
 func newRelayNode(t *testing.T, ip string) *relayNode {
 	t.Helper()
+	return newRelayNodeWith(t, ip, nil)
+}
+
+// newRelayNodeWith opens the node's sockets with listen, nil for real ones.
+func newRelayNodeWith(t *testing.T, ip string, listen bind.ListenFunc) *relayNode {
+	t.Helper()
 	var priv [32]byte
 	rand.Read(priv[:])
 	priv[0] &= 248
@@ -45,6 +51,9 @@ func newRelayNode(t *testing.T, ip string) *relayNode {
 	}
 	tun := tuntest.NewChannelTUN()
 	b := bind.New()
+	if listen != nil {
+		b.SetListen(listen)
+	}
 	dev := device.NewDevice(tun.TUN(), b, device.NewLogger(device.LogLevelSilent, ip+": "))
 	if err := dev.IpcSetOperation(strings.NewReader("private_key=" + hex.EncodeToString(priv[:]) + "\nlisten_port=0\n")); err != nil {
 		t.Fatal(err)
