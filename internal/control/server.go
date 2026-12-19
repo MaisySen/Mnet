@@ -628,7 +628,7 @@ func (s *Server) handleRelayWS(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, startingMessage)
 		return
 	}
-	ws, err := s.upgrader.Upgrade(w, r, nil)
+	ws, err := relay.Upgrade(&s.upgrader, w, r)
 	if err != nil {
 		log.Printf("relay upgrade: %v", err)
 		return

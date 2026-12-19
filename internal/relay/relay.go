@@ -11,8 +11,10 @@ package relay
 import (
 	"encoding/base64"
 	"errors"
+	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -34,6 +36,18 @@ const (
 	// A short, bounded wait absorbs scheduler bursts without unbounded
 	// queues or holding the hub lock while a destination is slow.
 	forwardQueueWait = 100 * time.Millisecond
+
+	// QueueBytes bounds what waits for one connection: about a tenth of a
+	// second of the screen a relayed session is held to (125 KB/s, see
+	// session.RelayedScreenBytesPerSecond). More would only be delay on a
+	// path that is already behind; a burst over it waits forwardQueueWait
+	// for the writer and is then dropped, as a full network drops it.
+	QueueBytes = 12_500
+	// queuePackets bounds the count as well: QueueBytes of the smallest
+	// packets.
+	queuePackets = 256
+	// batchBytes bounds what one write to the socket carries.
+	batchBytes = 64 << 10
 )
 
 // pingEvery is PingInterval; tests shorten it.
@@ -75,6 +89,12 @@ type conn struct {
 	done   chan struct{}
 	once   sync.Once
 	nodeID string
+	// queued is the bytes waiting in send; room wakes a sender waiting for
+	// some to leave. batch, when the socket came from Upgrade, lets the
+	// writer send what is queued in one write.
+	queued atomic.Int64
+	room   chan struct{}
+	batch  *batchConn
 }
 
 func (c *conn) close() { c.once.Do(func() { close(c.done); c.ws.Close() }) }
@@ -147,7 +167,8 @@ func (h *Hub) AttachScoped(nodeID, scope, pubkey string, ws *websocket.Conn, onP
 // it or a later Detach always sees the connection.
 func (h *Hub) AttachScopedChecked(nodeID, scope, pubkey string, ws *websocket.Conn, admitted func() bool, onPacket func(src, dst string, payload []byte)) {
 	key := scope + "\x00" + pubkey
-	c := &conn{ws: ws, send: make(chan queuedPacket, 64), done: make(chan struct{}), nodeID: nodeID}
+	c := &conn{ws: ws, send: make(chan queuedPacket, queuePackets), done: make(chan struct{}), nodeID: nodeID, room: make(chan struct{}, 1)}
+	c.batch, _ = ws.NetConn().(*batchConn)
 	h.mu.Lock()
 	if old := h.conns[key]; old != nil {
 		old.close()
@@ -186,22 +207,13 @@ func (h *Hub) AttachScopedChecked(nodeID, scope, pubkey string, ws *websocket.Co
 		t := time.NewTicker(pingEvery)
 		defer t.Stop()
 		for {
-			var typ int
-			var msg []byte
 			select {
 			case <-c.done:
 				return
 			case p := <-c.send:
-				if !p.permitted() {
-					continue
-				}
-				select {
-				case <-c.done:
+				if c.writeQueued(p) != nil {
 					return
-				default:
 				}
-				msg = p.data
-				typ = websocket.BinaryMessage
 			case <-t.C:
 				// A proxy in front of the hub may answer pings itself and never
 				// pass them on. The client then hears nothing and reconnects.
@@ -211,11 +223,10 @@ func (h *Hub) AttachScopedChecked(nodeID, scope, pubkey string, ws *websocket.Co
 				if err := c.ws.WriteMessage(websocket.BinaryMessage, keepAlive); err != nil {
 					return
 				}
-				typ = websocket.PingMessage
-			}
-			c.ws.SetWriteDeadline(time.Now().Add(writeWait))
-			if err := c.ws.WriteMessage(typ, msg); err != nil {
-				return
+				c.ws.SetWriteDeadline(time.Now().Add(writeWait))
+				if err := c.ws.WriteMessage(websocket.PingMessage, nil); err != nil {
+					return
+				}
 			}
 		}
 	}()
@@ -287,21 +298,82 @@ func (h *Hub) ForwardScopedChecked(scope, src, dst string, payload []byte, allow
 	frame := make([]byte, 0, KeyLen+len(payload))
 	frame = append(frame, srcRaw...)
 	frame = append(frame, payload...)
+	return c.enqueue(queuedPacket{data: frame, allowed: allowed})
+}
+
+// enqueue queues p for the writer while the queue holds less than
+// QueueBytes and queuePackets. Over either it waits up to
+// forwardQueueWait for the writer to make room, never holding the hub lock,
+// and then refuses.
+func (c *conn) enqueue(p queuedPacket) bool {
+	n := int64(len(p.data))
+	var timer *time.Timer
+	for {
+		send := c.send
+		if c.queued.Load()+n > QueueBytes {
+			send = nil // wait for room instead
+		}
+		select {
+		case <-c.done:
+			return false
+		case send <- p:
+			c.queued.Add(n)
+			return true
+		default:
+		}
+		if timer == nil {
+			timer = time.NewTimer(forwardQueueWait)
+			defer timer.Stop()
+		}
+		select {
+		case <-c.done:
+			return false
+		case send <- p:
+			c.queued.Add(n)
+			return true
+		case <-c.room:
+		case <-timer.C:
+			return false // bounded backpressure, never stall another peer indefinitely
+		}
+	}
+}
+
+// writeQueued writes first and whatever else is queued, up to batchBytes,
+// as one write to the socket. Each packet stays one WebSocket message: a
+// client reads one packet from each and drops a longer message.
+func (c *conn) writeQueued(first queuedPacket) error {
+	c.batch.hold()
+	err := c.writePacket(first)
+	for size := len(first.data); err == nil && size < batchBytes; {
+		select {
+		case p := <-c.send:
+			size += len(p.data)
+			err = c.writePacket(p)
+			continue
+		default:
+		}
+		break
+	}
+	if ferr := c.batch.flush(); err == nil {
+		err = ferr
+	}
 	select {
-	case <-c.done:
-		return false
-	case c.send <- queuedPacket{data: frame, allowed: allowed}:
-		return true
+	case c.room <- struct{}{}:
 	default:
 	}
-	timer := time.NewTimer(forwardQueueWait)
-	defer timer.Stop()
+	return err
+}
+
+func (c *conn) writePacket(p queuedPacket) error {
+	c.queued.Add(-int64(len(p.data)))
+	if !p.permitted() {
+		return nil
+	}
 	select {
 	case <-c.done:
-		return false
-	case c.send <- queuedPacket{data: frame, allowed: allowed}:
-		return true
-	case <-timer.C:
-		return false // bounded backpressure, never stall another peer indefinitely
+		return net.ErrClosed
+	default:
 	}
+	c.ws.SetWriteDeadline(time.Now().Add(writeWait))
+	return c.ws.WriteMessage(websocket.BinaryMessage, p.data)
 }
