@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.zx2c4.com/wireguard/conn"
+
 	"fintex.au/mnet/internal/bind"
 	"fintex.au/mnet/internal/netmap"
 	"fintex.au/mnet/internal/stun"
@@ -172,12 +174,38 @@ func bindingAnswer(txid []byte, src netip.AddrPort) []byte {
 	return append(msg, attr...)
 }
 
+// stunDaemon is endpointReportDaemon whose bind is read as a device reads
+// it, so STUN answers reach the daemon.
+func stunDaemon(t *testing.T, control string) *Daemon {
+	t.Helper()
+	d := endpointReportDaemon(t, control)
+	d.bind.Close()
+	b := bind.New()
+	b.SetStunHandler(d.onStun)
+	fns, _, err := b.Open(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { b.Close() })
+	for _, fn := range fns {
+		go func(fn conn.ReceiveFunc) {
+			for {
+				if _, err := fn([][]byte{make([]byte, 2048)}, make([]int, 1), make([]conn.Endpoint, 1)); err != nil {
+					return
+				}
+			}
+		}(fn)
+	}
+	d.bind = b
+	return d
+}
+
 // A phone learns its global IPv6 address from STUN over IPv6, as it learns
 // its public IPv4 address from STUN over IPv4, and reports both.
 func TestDiscoveryReportsWhatStunFoundInBothFamilies(t *testing.T) {
 	needIPv6(t)
 	control := newReportedEndpoints(t)
-	d := endpointReportDaemon(t, control.URL)
+	d := stunDaemon(t, control.URL)
 	stun.DefaultServers = []string{stunServer(t, "udp4", "127.0.0.1:0"), stunServer(t, "udp6", "[::1]:0")}
 	d.interfaceAddrs = func() ([]string, error) { return nil, nil }
 	d.discoverEndpoints(context.Background())
@@ -193,7 +221,7 @@ func TestDiscoveryReportsWhatStunFoundInBothFamilies(t *testing.T) {
 func TestAnEndpointReportStaysWithinTheServersLimit(t *testing.T) {
 	needIPv6(t)
 	control := newReportedEndpoints(t)
-	d := endpointReportDaemon(t, control.URL)
+	d := stunDaemon(t, control.URL)
 	stun.DefaultServers = []string{stunServer(t, "udp4", "127.0.0.1:0"), stunServer(t, "udp6", "[::1]:0")}
 	var many []string
 	for i := 1; i <= 40; i++ {

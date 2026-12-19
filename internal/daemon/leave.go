@@ -83,8 +83,9 @@ func (d *Daemon) Leave() (LeaveResult, error) {
 	d.peers = map[string]*peerTrack{}
 	d.peersMu.Unlock()
 	d.stunMu.Lock()
-	d.stunResult = ""
+	d.stunResult, d.stunResult6 = "", ""
 	d.stunMu.Unlock()
+	d.lan.Store(nil)
 	d.endpoints = endpointReports{now: d.endpoints.now}
 	log.Printf("mnetd: left the network; the saved identity was removed")
 	return result, nil

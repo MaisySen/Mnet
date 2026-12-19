@@ -164,11 +164,17 @@ type Daemon struct {
 	// replaces that list in tests.
 	localAddrs     atomic.Pointer[[]string]
 	interfaceAddrs func() ([]string, error)
+	// lan holds the /64 of each of this device's unique local IPv6
+	// addresses, as the last discovery round found them: a peer's unique
+	// local address is tried only inside one of them.
+	lan atomic.Pointer[[]netip.Prefix]
 
-	// STUN bookkeeping.
-	stunMu     sync.Mutex
-	stunTx     map[stun.TxID]time.Time
-	stunResult string
+	// STUN bookkeeping: the public endpoint the last round found over IPv4,
+	// and over IPv6.
+	stunMu      sync.Mutex
+	stunTx      map[stun.TxID]time.Time
+	stunResult  string
+	stunResult6 string
 	// endpoints paces endpoint reports. Only the endpoint loop uses it.
 	endpoints endpointReports
 }
