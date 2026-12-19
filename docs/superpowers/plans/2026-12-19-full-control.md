@@ -24,7 +24,7 @@
 - Android:
   - live strokes need API 26 (`continueStroke`); on API 24 and 25 a stroke goes whole on `up`;
   - typing only on API 33 and later through `AccessibilityService.InputMethod` (`flagInputMethodEditor`), never by reading window content.
-- Consent words on the phone: "{who} will be able to tap, swipe, type and use Back, Home and Recents on this phone for this session. You can stop at any time. Viewing continues if you decline."
+- Consent words on the phone: "{who} will be able to tap, swipe, type and use Back, Home, Recents and the notification shade on this phone for this session. You can stop at any time. Viewing continues if you decline."
 - Repository rules:
   - public repository: no machine paths, user names or other-project names in tracked files;
   - `python scripts/check-source.py` forbids en and em dashes.

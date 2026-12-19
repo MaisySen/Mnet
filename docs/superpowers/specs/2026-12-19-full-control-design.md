@@ -68,7 +68,7 @@ The kinds are:
 - **Typing.** Text and keys go through `getInputMethod().getCurrentInputConnection()`: `commitText`, `deleteSurroundingText` and `sendKeyEvent`/`performEditorAction` for Enter.
 - **Supported inputs.** The host advertises `touch` and `nav` when the accessibility service can dispatch gestures, and `text` only on API 33 and later with the input method connected.
 - **Picture size.** Coordinates are validated against the frame. When `FW`/`FH` differ from the current picture, a same-orientation mismatch is scaled and an orientation mismatch is dropped.
-- **Consent words.** The question says the viewer will be able to tap, swipe, type and use Back, Home and Recents on this phone for this session.
+- **Consent words.** The question says the viewer will be able to tap, swipe, type and use Back, Home, Recents and the notification shade on this phone for this session.
 
 **Viewers.**
 - **Android.** The touch listener forwards `down`, `move` and `up` with pointer ids in video pixels, with moves coalesced to at most 60 a second. It adds a navigation bar and a keyboard button that opens the soft keyboard on a hidden field and forwards text, Enter and Backspace.
