@@ -18,7 +18,7 @@ public class HostingActivityTest {
  @After public void destroy(){controller.pause().stop().destroy();MnetAccessibilityService.on=true;}
  private Button accessButton(android.view.View view){if(view instanceof Button && ((Button)view).getText().toString().equals("Open accessibility settings"))return (Button)view;if(view instanceof android.view.ViewGroup){android.view.ViewGroup group=(android.view.ViewGroup)view;for(int i=0;i<group.getChildCount();i++){Button found=accessButton(group.getChildAt(i));if(found!=null)return found;}}return null;}
  // Every fact the Accessibility disclosure must give, in short paragraphs, with room above its answers.
- static final String[] DISCLOSURE_FACTS={"Mnet uses Android Accessibility","a viewer you approve","tap, swipe, type and use Back, Home and Recents on this phone","while you share your screen",
+ static final String[] DISCLOSURE_FACTS={"Mnet uses Android Accessibility","a viewer you approve","tap, swipe, type and use Back, Home, Recents and the notification shade","your notifications if they open the shade","while you share your screen",
   "over your private network","does not read text or window contents","collect accessibility events","Typing needs Android 13 or later","only into the text field that is open",
   "Screen sharing is a separate permission","Do not share sensitive screens","turn off Mnet in Accessibility settings","If you decline, a viewer cannot control this phone",
   "VPN and viewing remain available","Agree to open Android Settings","You still choose there whether to turn on Mnet"};

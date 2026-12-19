@@ -422,8 +422,15 @@ func (r *sessionHostRun) connect(c *hostConn, m *session.Mux, name string, cb Ho
 		} else {
 			control = session.NewHostControl(onRequest)
 		}
-		// Which input the phone takes goes out with the first status.
-		inputs = func() { control.SetInputs(splitInputs(guarded.ControlInputs())) }
+		// Which input the phone takes goes out with the first status. One
+		// asking at a time, so that an answer read before the app changed is
+		// never set after a newer one.
+		var asking sync.Mutex
+		inputs = func() {
+			asking.Lock()
+			defer asking.Unlock()
+			control.SetInputs(splitInputs(guarded.ControlInputs()))
+		}
 		inputs()
 		guard.tick = func() {
 			st := control.Snapshot()

@@ -246,7 +246,15 @@ public class AccessibilityLifecycleCheck {
   check(off.path.points.get(0) != 100f || off.path.points.get(1) != 200f, "the release started where the finger is, which Android would lift as a tap");
   fingers.down(2, 10, 10, 10);
   check(s.sent.size() == 2, "a finger went down after control ended");
-  System.out.println("PASS a finger that is down lets go at once when control ends, and nothing goes down after it");
+  // What input maps through changed (the video turned): the finger lets go, and control goes on.
+  s = controlling(ON);
+  fingers = engine(s);
+  fingers.down(1, 100, 200, 0);
+  s.answers.get(0).onCompleted(s.sent.get(0));
+  MnetAccessibilityService.letGoOfEveryFinger();
+  check(s.sent.size() == 2 && !s.sent.get(1).strokes.get(0).willContinue && fingers.held() == 0, "a turn left the finger down");
+  check(hosting(), "a turn ended control");
+  System.out.println("PASS a finger that is down lets go at once when control ends or the screen turns, and nothing goes down after control ends");
 
   // Android stops the service for a moment while a finger is down: it lets go, and control goes on even if Android takes nothing then.
   s = controlling(ON);

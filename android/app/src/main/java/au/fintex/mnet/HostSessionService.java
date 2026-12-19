@@ -1061,6 +1061,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                     captureDisplayW = screen[0];
                     captureDisplayH = screen[1];
                     captureRotation = screen[2];
+                    inputMapChanged();
                 } else {
                     back = ++videoTurn; // a switch still on its way does nothing now
                 }
@@ -1231,6 +1232,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                     captureDisplayW = screen[0];
                     captureDisplayH = screen[1];
                     captureRotation = screen[2];
+                    inputMapChanged();
                 }
             }
             return;
@@ -1278,6 +1280,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                     captureDisplayW = screen[0];
                     captureDisplayH = screen[1];
                     captureRotation = screen[2];
+                    inputMapChanged();
                     live = true;
                 }
             }
@@ -1372,6 +1375,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                     captureDisplayW = jpegDisplayW;
                     captureDisplayH = jpegDisplayH;
                     captureRotation = jpegRotation;
+                    inputMapChanged();
                     latestJpeg = null;
                     servedSeq = latestSeq;
                     pictures = reader;
@@ -1543,6 +1547,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             captureDisplayW = jpegDisplayW;
             captureDisplayH = jpegDisplayH;
             captureRotation = jpegRotation;
+            inputMapChanged();
             latestJpeg = null;
             servedSeq = latestSeq;
             shown = running ? mirror : null;
@@ -1650,6 +1655,14 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             else if ("nav".equals(kind)) navigate(event);
             else if ("key".equals(kind)) type(event);
         }
+    }
+
+    // What input maps through (the picture's size, the screen's size and
+    // rotation) changed: a finger the viewer holds must not go on in a screen
+    // that turned or moved under it, so every finger lets go. Called with
+    // hostLifecycle held, wherever they change.
+    private static void inputMapChanged() {
+        MnetAccessibilityService.letGoOfEveryFinger();
     }
 
     // A whole number in the event, 0 when it is not there, NaN when it is there and is not one.
@@ -1841,11 +1854,15 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             if(!running||control.current()==null)return;
             try{
                 org.json.JSONObject state=new org.json.JSONObject(stateJson);
-                String session=state.optString("session"),request=state.optString("request"),mode=state.optString("state");
-                long revision=state.optLong("revision");
+                String session=state.optString("session"),request=state.optString("request");
                 if(session.isEmpty()||request.isEmpty())return;
                 org.json.JSONObject current=currentWireControl();
-                if(!session.equals(current.optString("session"))||!request.equals(current.optString("request"))||revision!=current.optLong("revision"))return;
+                // Only about the request the engine holds now, and as the engine says it now: its
+                // revision may have moved on since it told this (what the phone takes changed,
+                // RefreshControlInputs, or the request was answered or taken back).
+                if(!session.equals(current.optString("session"))||!request.equals(current.optString("request")))return;
+                String mode=current.optString("state");
+                long revision=current.optLong("revision");
                 if(session.equals(wireSession)&&revision<=wireRevision)return;
                 if("allowed".equals(mode)){
                     // Control the engine gave by itself: the person here allowed it earlier in
@@ -1912,7 +1929,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
 
     // What allowing control lets a viewer do, as the question and its notification say it.
     static String controlWords(String who){
-        return who+" will be able to tap, swipe, type and use Back, Home and Recents on this phone for this session. You can stop at any time. Viewing continues if you decline.";
+        return who+" will be able to tap, swipe, type and use Back, Home, Recents and the notification shade on this phone for this session. You can stop at any time. Viewing continues if you decline.";
     }
 
     private static final int CONTROL_NOTIF_ID = 4;
@@ -1956,7 +1973,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     }
 
     // What this phone takes from a viewer with control, for the viewer to offer
-    // (HostCallbacks.ControlInputs): touch, and Back, Home and Recents, while
+    // (HostCallbacks.ControlInputs): touch, and Back, Home, Recents and the notification shade, while
     // Mnet's Accessibility service is connected; typing too from Android 13, once
     // Android has given the service its input method. On the engine's threads.
     @Override

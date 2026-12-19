@@ -1166,6 +1166,34 @@ public class VideoEncoderTest {
         assertFalse((Boolean) get(s, "inputGeometryInvalid"));
     }
 
+    // A finger the viewer holds lets go whenever what input maps through changes: video starting,
+    // a turn (a half turn too, which keeps the size), and video stopping. A stroke never goes on
+    // in a screen that turned under it.
+    @Test public void everyChangeOfWhatInputMapsThroughLetsGoOfTheFingers() throws Exception {
+        HostSessionService s = hosting();
+        FakeMirror mirror = new FakeMirror();
+        List<FakeCodec> made = new java.util.concurrent.CopyOnWriteArrayList<>();
+        captured(s, mirror, made);
+        controlled(s);
+        int before = MnetAccessibilityService.letGo;
+        assertEquals("720x1600", s.startVideo("h264", 2_000_000));
+        settleTurn(s);
+        assertTrue("video started with a finger down", MnetAccessibilityService.letGo > before);
+        before = MnetAccessibilityService.letGo;
+        turn(s, 720, 1600, Surface.ROTATION_180);
+        settleTurn(s);
+        assertEquals(1, made.size());
+        assertTrue("a half turn kept a finger down", MnetAccessibilityService.letGo > before);
+        before = MnetAccessibilityService.letGo;
+        turn(s, 1600, 720, Surface.ROTATION_90);
+        settleTurn(s);
+        assertEquals(2, made.size());
+        assertTrue("a quarter turn kept a finger down", MnetAccessibilityService.letGo > before);
+        before = MnetAccessibilityService.letGo;
+        s.stopVideo();
+        assertTrue("video stopped with a finger down", MnetAccessibilityService.letGo > before);
+    }
+
     // The virtual display video draws into is a display too, as is any other: only the phone's own screen turns video.
     @Test public void aChangeOfAnotherDisplayTurnsNothing() throws Exception {
         HostSessionService s = hosting();
