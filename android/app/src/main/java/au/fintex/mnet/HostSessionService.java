@@ -1860,6 +1860,10 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         log("received file: " + name + " (" + size + " bytes)");
     }
 
+    // Task 3 replaces this with the inputs this phone can take.
+    @Override
+    public String controlInputs() { return ""; }
+
     @Override
     public void onSessionEnd() {
         synchronized(hostLifecycle){control.end();clearWireControl();MnetAccessibilityService.setHosting(false);controlAsked=false;unattended=false;unattendedLevel="none";awayUntil=0;screen.letGo();}

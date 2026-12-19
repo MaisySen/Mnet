@@ -1,0 +1,155 @@
+package mobile
+
+import (
+	"encoding/json"
+	"net"
+	"sync"
+	"testing"
+	"time"
+
+	"fintex.au/mnet/internal/daemon"
+	"fintex.au/mnet/internal/session"
+)
+
+// inputApp records what the phone is told to inject and says which inputs it takes.
+type inputApp struct {
+	ownerCallbacks
+	mu     sync.Mutex
+	inputs string
+	got    []string
+}
+
+func (a *inputApp) AcceptSession(string) bool { return true }
+func (a *inputApp) Inject(ev string)          { a.mu.Lock(); a.got = append(a.got, ev); a.mu.Unlock() }
+func (a *inputApp) ControlInputs() string     { a.mu.Lock(); defer a.mu.Unlock(); return a.inputs }
+
+func (a *inputApp) events() []session.InputEvent {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []session.InputEvent
+	for _, raw := range a.got {
+		var ev session.InputEvent
+		_ = json.Unmarshal([]byte(raw), &ev)
+		out = append(out, ev)
+	}
+	return out
+}
+
+// controlPair connects a viewer to a host whose app is cb and has the viewer allowed.
+func controlPair(t *testing.T, cb HostCallbacks) (*Node, *SessionViewer, session.ControlStatus) {
+	t.Helper()
+	owner, viewerNode := &Node{}, &Node{}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostEvents := &controlEvents{events: make(chan session.ControlStatus, 16)}
+	if err := owner.startSessionHostWithControlLookup(ln, "host", cb, time.Second, func() []daemon.SessionPeer {
+		return []daemon.SessionPeer{{Name: "viewer", IPv4: "127.0.0.1", PublicKey: fixturePeerKey}}
+	}, hostEvents); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(owner.StopSessionHost)
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := viewerNode.connectAuthorizedSessionControl(conn, "viewer", &viewerChecks{}, time.Second, func() []daemon.SessionPeer {
+		return []daemon.SessionPeer{{Name: "host", IPv4: "127.0.0.1", PublicKey: fixturePeerKey}}
+	}, &controlEvents{events: make(chan session.ControlStatus, 16)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(v.Close)
+	waitMobileControl(t, v, "available")
+	if v.RequestControl() != nil {
+		t.Fatal("request failed")
+	}
+	var request session.ControlStatus
+	select {
+	case request = <-hostEvents.events:
+	case <-time.After(time.Second):
+		t.Fatal("host heard no request")
+	}
+	if err := owner.DecideSessionControl(request.Session, request.Request, true); err != nil {
+		t.Fatal(err)
+	}
+	waitMobileControl(t, v, "allowed")
+	return owner, v, request
+}
+
+func waitEvents(t *testing.T, app *inputApp, n int) []session.InputEvent {
+	t.Helper()
+	until := time.Now().Add(2 * time.Second)
+	for time.Now().Before(until) {
+		if ev := app.events(); len(ev) >= n {
+			return ev
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("wanted %d events, got %v", n, app.events())
+	return nil
+}
+
+func TestReleaseCancelsHeldPointersByID(t *testing.T) {
+	app := &inputApp{}
+	owner, v, request := controlPair(t, app)
+	for _, id := range []int{3, 7} {
+		if err := v.SendInputJSON(`{"kind":"pointer","action":"down","id":` + string(rune('0'+id)) + `,"x":10,"y":10,"fw":100,"fh":200}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitEvents(t, app, 2)
+	if owner.RevokeSessionControl(request.Session, request.Request) != nil {
+		t.Fatal("revoke failed")
+	}
+	ev := waitEvents(t, app, 4)
+	cancels := map[int]bool{}
+	for _, e := range ev[2:] {
+		if e.Kind != "pointer" || e.Action != "cancel" {
+			t.Fatalf("wanted a cancel, got %+v", e)
+		}
+		cancels[e.ID] = true
+	}
+	if !cancels[3] || !cancels[7] || len(ev) != 4 {
+		t.Fatalf("wanted cancels for ids 3 and 7, got %+v", ev)
+	}
+}
+
+func TestUpAndCancelRetireAHeldPointer(t *testing.T) {
+	app := &inputApp{}
+	owner, v, request := controlPair(t, app)
+	for _, a := range []string{`{"kind":"pointer","action":"down","id":1,"x":1,"y":1}`, `{"kind":"pointer","action":"up","id":1,"x":1,"y":1}`,
+		`{"kind":"pointer","action":"down","id":2,"x":1,"y":1}`, `{"kind":"pointer","action":"cancel","id":2}`} {
+		if err := v.SendInputJSON(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitEvents(t, app, 4)
+	if owner.RevokeSessionControl(request.Session, request.Request) != nil {
+		t.Fatal("revoke failed")
+	}
+	time.Sleep(200 * time.Millisecond)
+	if n := len(app.events()); n != 4 {
+		t.Fatalf("nothing should be released, got %d events", n)
+	}
+}
+
+func TestHostInputsFromApp(t *testing.T) {
+	app := &inputApp{inputs: "touch,nav,text"}
+	_, v, _ := controlPair(t, app)
+	if got := v.ControlInputs(); got != "touch,nav,text" {
+		t.Fatalf("viewer heard %q", got)
+	}
+}
+
+func TestViewerWithoutInputsHearsNone(t *testing.T) {
+	app := &inputApp{}
+	_, v, _ := controlPair(t, app)
+	if got := v.ControlInputs(); got != "" {
+		t.Fatalf("viewer heard %q", got)
+	}
+	if (&SessionViewer{}).ControlInputs() != "" {
+		t.Fatal("no control should say none")
+	}
+}
