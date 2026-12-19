@@ -276,6 +276,50 @@ func TestBoxScaleAverages(t *testing.T) {
 	}
 }
 
+// Monitors above 1920 pixels are scaled at ratios that are not whole
+// numbers. A flat colour stays flat, and a left half and a right half
+// stay on their sides of the picture's middle.
+func TestBoxScaleMonitorSizes(t *testing.T) {
+	for _, m := range [][2]int{{2560, 1440}, {3440, 1440}, {1365, 767}, {3840, 2160}, {2736, 1824}, {1080, 2400}} {
+		sw, sh := m[0], m[1]
+		dw, dh := frameSize(sw, sh)
+		src := make([]byte, sw*sh*4)
+		for i := 0; i < len(src); i += 4 {
+			src[i], src[i+1], src[i+2] = 30, 20, 10 // B, G, R
+		}
+		dst := make([]byte, dw*dh*4)
+		scaleBGRA(dst, dw, dh, src, sw, sh)
+		for i := 0; i < len(dst); i += 4 {
+			if dst[i] != 10 || dst[i+1] != 20 || dst[i+2] != 30 || dst[i+3] != 255 {
+				t.Fatalf("%dx%d to %dx%d: flat colour became %v at pixel %d", sw, sh, dw, dh, dst[i:i+4], i/4)
+			}
+		}
+		for y := 0; y < sh; y++ {
+			for x := 0; x < sw; x++ {
+				o := (y*sw + x) * 4
+				if x < sw/2 {
+					src[o], src[o+1], src[o+2] = 0, 0, 255 // red
+				} else {
+					src[o], src[o+1], src[o+2] = 255, 0, 0 // blue
+				}
+			}
+		}
+		scaleBGRA(dst, dw, dh, src, sw, sh)
+		for y := 0; y < dh; y++ {
+			for x := 0; x < dw; x++ {
+				o := (y*dw + x) * 4
+				r, b := dst[o], dst[o+2]
+				switch {
+				case x < dw/2-1 && (r != 255 || b != 0):
+					t.Fatalf("%dx%d to %dx%d: (%d,%d) left of the middle is r%d b%d", sw, sh, dw, dh, x, y, r, b)
+				case x > dw/2 && (r != 0 || b != 255):
+					t.Fatalf("%dx%d to %dx%d: (%d,%d) right of the middle is r%d b%d", sw, sh, dw, dh, x, y, r, b)
+				}
+			}
+		}
+	}
+}
+
 // Awareness is set once per process; asking again, or after a manifest
 // set it, is not an error.
 func TestSetDPIAwareTwice(t *testing.T) {
