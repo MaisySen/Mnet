@@ -119,7 +119,7 @@ func TestPinnedViewerTokenNeverHoldsUpTheFullCapability(t *testing.T) {
 	}
 	err = c.RefreshViewer()
 	t.Logf("pinned with no sharing: %v", err)
-	if err == nil || c.Viewer() != "" {
+	if err == nil || c.Viewer() != "" || viewerFailure(err) != viewerUnread {
 		t.Fatal("a viewer value that could not be read was accepted")
 	}
 	if answer(c, c.Full()) != http.StatusOK || answer(c, first.Viewer()) != http.StatusUnauthorized {
@@ -149,9 +149,9 @@ func TestPinnedViewerTokenNeverHoldsUpTheFullCapability(t *testing.T) {
 	if full, err := ReadToken(dir); err != nil || full != rotated.Full() {
 		t.Fatal("rotated full capability not published", err)
 	}
-	err = rotated.RefreshViewer()
-	t.Logf("held by a plain open across a rotation: %v", err)
-	if err == nil || rotated.Viewer() != "" {
+	rotatedErr := rotated.RefreshViewer()
+	t.Logf("held by a plain open across a rotation: %v", rotatedErr)
+	if rotatedErr == nil || rotated.Viewer() != "" {
 		t.Fatal("the old viewer value survived a rotation")
 	}
 	if answer(rotated, rotated.Full()) != http.StatusOK || answer(rotated, first.Viewer()) != http.StatusUnauthorized {
@@ -163,8 +163,14 @@ func TestPinnedViewerTokenNeverHoldsUpTheFullCapability(t *testing.T) {
 	if err != nil || again.Full() != rotated.Full() {
 		t.Fatal(err)
 	}
-	if err := again.RefreshViewer(); err == nil || again.Viewer() != "" {
+	againErr := again.RefreshViewer()
+	if againErr == nil || again.Viewer() != "" {
 		t.Fatal("the old viewer value came back at the next start")
+	}
+	// Each try names its own temporary file; the category stays the same, so
+	// the retry logs it once.
+	if viewerFailure(rotatedErr) != viewerUnreplaced || viewerFailure(againErr) != viewerUnreplaced || rotatedErr.Error() == againErr.Error() {
+		t.Fatalf("blocked replacement categories %q and %q for %q and %q", viewerFailure(rotatedErr), viewerFailure(againErr), rotatedErr, againErr)
 	}
 	if _, readable := grants(t, viewerTokenPath(dir))["S-1-5-4"]; readable {
 		t.Fatal("a viewer value of an earlier full capability is readable to the session")

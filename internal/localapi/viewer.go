@@ -86,6 +86,46 @@ func (c *Capabilities) RefreshViewer() error {
 	return nil
 }
 
+// What kept the read-only capability away, as a fixed category: the details
+// of a failure, such as the random name of a temporary file, change from try
+// to try while the cause does not.
+const (
+	viewerUnchecked   = "could not be checked"
+	viewerCreate      = "could not be created"
+	viewerNotRegular  = "not a regular file and not changed; remove it, and mnetd makes a new one"
+	viewerUnprotected = "could not set its permissions"
+	viewerUnread      = "could not be read, left as it is"
+	viewerUnreplaced  = "could not replace a value that is not this daemon's"
+)
+
+type viewerError struct {
+	kind string
+	err  error
+}
+
+func (e *viewerError) Error() string {
+	if e.err == nil {
+		return e.kind
+	}
+	return e.kind + ": " + e.err.Error()
+}
+
+func (e *viewerError) Unwrap() error { return e.err }
+
+func viewerFail(kind string, err error) error { return &viewerError{kind: kind, err: err} }
+
+// viewerFailure is the category of a RefreshViewer error.
+func viewerFailure(err error) string {
+	if err == nil {
+		return ""
+	}
+	var v *viewerError
+	if errors.As(err, &v) {
+		return v.kind
+	}
+	return err.Error()
+}
+
 func (c *Capabilities) refreshViewer() (string, error) {
 	path := viewerTokenPath(c.dir)
 	info, err := os.Lstat(path)
@@ -93,32 +133,32 @@ func (c *Capabilities) refreshViewer() (string, error) {
 		// None yet, as after a first start or an upgrade.
 		value, err := newViewer(c.full)
 		if err != nil {
-			return "", err
+			return "", viewerFail(viewerCreate, err)
 		}
 		err = privatefs.WriteNewInteractiveReadable(path, []byte(value))
 		if err == nil {
 			return value, nil
 		}
 		if !errors.Is(err, os.ErrExist) {
-			return "", err
+			return "", viewerFail(viewerCreate, err)
 		}
 		// Another creator was first: check what it wrote.
 		info, err = os.Lstat(path)
 	}
 	if err != nil {
-		return "", err
+		return "", viewerFail(viewerUnchecked, err)
 	}
 	if !info.Mode().IsRegular() {
-		return "", errors.New("not a regular file and not changed; remove it, and mnetd makes a new one")
+		return "", viewerFail(viewerNotRegular, nil)
 	}
 	if err := privatefs.ProtectFile(path); err != nil {
-		return "", err
+		return "", viewerFail(viewerUnprotected, err)
 	}
 	data, err := readTokenFile(path, viewerSize)
 	switch {
 	case err == nil && viewerMatches(c.full, string(data)):
 		if err := privatefs.ProtectInteractiveReadable(path); err != nil {
-			return "", err
+			return "", viewerFail(viewerUnprotected, err)
 		}
 		return string(data), nil
 	case err == nil || errors.Is(err, errDamaged):
@@ -126,48 +166,53 @@ func (c *Capabilities) refreshViewer() (string, error) {
 		// full capability, or a copy of the full one. It stays private.
 		value, err := newViewer(c.full)
 		if err != nil {
-			return "", err
+			return "", viewerFail(viewerUnreplaced, err)
 		}
 		if err := privatefs.WriteInteractiveReadable(path, []byte(value)); err != nil {
-			return "", fmt.Errorf("could not replace a value that is not this daemon's: %w", err)
+			return "", viewerFail(viewerUnreplaced, err)
 		}
 		return value, nil
 	default:
-		return "", fmt.Errorf("could not be read, left as it is: %w", err)
+		return "", viewerFail(viewerUnread, err)
 	}
 }
 
-// KeepViewer tries RefreshViewer once now and then, in the background,
-// every interval while no read-only capability is available, until ctx
-// ends. It logs a new failure and a recovery, not each repeat of a failure.
+// KeepViewer tries RefreshViewer at once and then every interval while no
+// read-only capability is available, until ctx ends. It runs in the
+// caller's goroutine, so start it with go: a file operation may block, for
+// example on a handle a program in the session holds, and nothing may wait
+// for it. It logs each new category of failure and a recovery, not each
+// repeat of a failure.
 func (c *Capabilities) KeepViewer(ctx context.Context, interval time.Duration, logf func(format string, args ...any)) {
+	refresh := c.refresh
+	if refresh == nil {
+		refresh = c.RefreshViewer
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
 	last := ""
-	try := func() {
-		if err := c.RefreshViewer(); err != nil {
-			if err.Error() != last {
-				logf("mnetd: read-only local API capability unavailable, trying again every %s: %v", interval, err)
-				last = err.Error()
-			}
+	for {
+		if ctx.Err() != nil {
 			return
 		}
-		if last != "" {
-			logf("mnetd: read-only local API capability available again")
-			last = ""
+		if c.Viewer() == "" {
+			err := refresh()
+			if ctx.Err() != nil {
+				return
+			}
+			switch {
+			case err != nil && viewerFailure(err) != last:
+				logf("mnetd: read-only local API capability unavailable, trying again every %s: %v", interval, err)
+				last = viewerFailure(err)
+			case err == nil && last != "":
+				logf("mnetd: read-only local API capability available again")
+				last = ""
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
 		}
 	}
-	try()
-	go func() {
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
-			if c.Viewer() == "" {
-				try()
-			}
-		}
-	}()
 }

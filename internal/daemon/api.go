@@ -233,8 +233,16 @@ func (d *Daemon) ServeLocalAPIContext(ctx context.Context, ready chan<- error) e
 	}
 	// A read-only capability that cannot be made available now, for example
 	// because a program in the session holds its file open, never holds up
-	// the local API: there is none until a later try succeeds.
-	caps.KeepViewer(viewerCtx, retry, log.Printf)
+	// the local API, nor does a viewer file operation that blocks: the
+	// tries run beside the server, which accepts no viewer capability until
+	// one succeeds.
+	keep := caps.KeepViewer
+	if d.testKeepViewer != nil {
+		keep = func(ctx context.Context, interval time.Duration, logf func(string, ...any)) {
+			d.testKeepViewer(ctx, caps, interval, logf)
+		}
+	}
+	go keep(viewerCtx, retry, log.Printf)
 	go func() {
 		select {
 		case <-ctx.Done():

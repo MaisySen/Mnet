@@ -1,8 +1,10 @@
 package localapi
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,7 +12,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func validCapability(value string) bool {
@@ -372,5 +376,109 @@ func TestTransportFallsBackToViewerTokenForReadsOnly(t *testing.T) {
 	}
 	if err := do("GET", "http://mnetd/localapi/status"); !errors.Is(err, ErrCredential) || len(sent) != 0 {
 		t.Fatal("no capability:", err)
+	}
+}
+
+// The retry logs what kind of failure keeps the viewer capability away, once
+// per kind, and the recovery: a failure whose details change from try to try,
+// such as a temporary file name, is still the same failure.
+func TestKeepViewerLogsEachKindOfFailureOnce(t *testing.T) {
+	c := prepared(t, t.TempDir())
+	good := c.Viewer()
+	c.viewer.Store(nil)
+	tries := []error{
+		viewerFail(viewerUnreplaced, errors.New("rename .mnet-private-1 local-api-viewer-token: Access is denied.")),
+		viewerFail(viewerUnreplaced, errors.New("rename .mnet-private-2 local-api-viewer-token: Access is denied.")),
+		viewerFail(viewerUnreplaced, errors.New("rename .mnet-private-3 local-api-viewer-token: Access is denied.")),
+		viewerFail(viewerUnread, errors.New("local API token unavailable")),
+		viewerFail(viewerUnread, errors.New("local API token unavailable")),
+		nil,
+	}
+	done := make(chan struct{})
+	c.refresh = func() error {
+		err := tries[0]
+		tries = tries[1:]
+		if err == nil {
+			c.viewer.Store(&good)
+			close(done)
+		}
+		return err
+	}
+	var logged []string
+	var mu sync.Mutex
+	ctx, cancel := context.WithCancel(context.Background())
+	kept := make(chan struct{})
+	go func() {
+		defer close(kept)
+		c.KeepViewer(ctx, time.Millisecond, func(format string, args ...any) {
+			mu.Lock()
+			logged = append(logged, fmt.Sprintf(format, args...))
+			mu.Unlock()
+		})
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("retries did not run")
+	}
+	time.Sleep(20 * time.Millisecond) // a few ticks with a value: no more tries
+	cancel()
+	<-kept
+	mu.Lock()
+	defer mu.Unlock()
+	if len(logged) != 3 || !strings.Contains(logged[0], viewerUnreplaced) || !strings.Contains(logged[1], viewerUnread) || !strings.Contains(logged[2], "available again") {
+		t.Fatalf("logged %q", logged)
+	}
+	if len(tries) != 0 {
+		t.Fatal("tries left over")
+	}
+}
+
+// KeepViewer stops with its context, between tries and after one that
+// blocked, without another try.
+func TestKeepViewerStopsWithItsContext(t *testing.T) {
+	c := prepared(t, t.TempDir())
+	c.viewer.Store(nil)
+	entered, release := make(chan struct{}), make(chan struct{})
+	calls := 0
+	c.refresh = func() error {
+		calls++
+		if calls == 1 {
+			close(entered)
+			<-release
+		}
+		return viewerFail(viewerUnread, errors.New("held"))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	kept := make(chan struct{})
+	logged := 0
+	go func() {
+		defer close(kept)
+		c.KeepViewer(ctx, time.Hour, func(string, ...any) { logged++ })
+	}()
+	<-entered
+	cancel()
+	close(release)
+	select {
+	case <-kept:
+	case <-time.After(10 * time.Second):
+		t.Fatal("KeepViewer did not stop with its context")
+	}
+	if calls != 1 || logged != 0 {
+		t.Fatalf("after cancel: %d tries, %d log lines", calls, logged)
+	}
+	// Waiting between tries, it stops at once too.
+	ctx, cancel = context.WithCancel(context.Background())
+	kept = make(chan struct{})
+	go func() {
+		defer close(kept)
+		c.KeepViewer(ctx, time.Hour, func(string, ...any) {})
+	}()
+	time.Sleep(10 * time.Millisecond)
+	cancel()
+	select {
+	case <-kept:
+	case <-time.After(10 * time.Second):
+		t.Fatal("KeepViewer did not stop while waiting")
 	}
 }

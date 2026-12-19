@@ -89,6 +89,8 @@ type Capabilities struct {
 	dir    string
 	full   string
 	viewer atomic.Pointer[string]
+	// refresh replaces RefreshViewer in KeepViewer's tests; nil otherwise.
+	refresh func() error
 }
 
 // Full is the full capability.

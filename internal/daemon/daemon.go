@@ -28,6 +28,7 @@ import (
 	"fintex.au/mnet/internal/controlclient"
 	"fintex.au/mnet/internal/dns"
 	"fintex.au/mnet/internal/ifacectl"
+	"fintex.au/mnet/internal/localapi"
 	"fintex.au/mnet/internal/meshfilter"
 	"fintex.au/mnet/internal/netmap"
 	"fintex.au/mnet/internal/sharing"
@@ -77,6 +78,9 @@ type Daemon struct {
 	// viewerRetry is how often the local API tries again to make the
 	// read-only capability available while it is not; zero means a minute.
 	viewerRetry time.Duration
+	// testKeepViewer replaces the local API's read-only capability keeper
+	// in tests; nil otherwise.
+	testKeepViewer func(ctx context.Context, caps *localapi.Capabilities, interval time.Duration, logf func(string, ...any))
 	// joinMu serializes join and rejoin: the control-plane identity
 	// (node id, token, auth key, control client) swaps as one step,
 	// never concurrently from two loops.

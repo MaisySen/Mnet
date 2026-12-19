@@ -57,8 +57,12 @@ func TestPinnedViewerTokenDoesNotStopTheLocalAPI(t *testing.T) {
 		t.Fatal("a pinned viewer file stopped the local API:", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	caps.KeepViewer(ctx, 10*time.Millisecond, func(string, ...any) {})
+	kept := make(chan struct{})
+	go func() {
+		defer close(kept)
+		caps.KeepViewer(ctx, 10*time.Millisecond, func(string, ...any) {})
+	}()
+	defer func() { cancel(); <-kept }()
 	if full, err := localapi.ReadToken(dir); err != nil || full != caps.Full() || full == earlier.Full() {
 		t.Fatal("rotated full capability not published", err)
 	}
