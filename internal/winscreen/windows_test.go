@@ -4,6 +4,7 @@ package winscreen
 
 import (
 	"bytes"
+	"errors"
 	"image/jpeg"
 	"os"
 	"reflect"
@@ -321,10 +322,39 @@ func TestBoxScaleMonitorSizes(t *testing.T) {
 }
 
 // Awareness is set once per process; asking again, or after a manifest
-// set it, is not an error.
+// set it, is not an error. After it this process is per-monitor aware.
 func TestSetDPIAwareTwice(t *testing.T) {
 	SetDPIAware()
 	SetDPIAware()
+	if a := dpiAwareness(); a != dpiAwarePerMonitor {
+		t.Errorf("DPI awareness %d after SetDPIAware, want per monitor (%d)", a, dpiAwarePerMonitor)
+	}
+	if err := checkDPIAware(); err != nil {
+		t.Error(err)
+	}
+}
+
+// A process left unaware of DPI (by a manifest, or by a window made before
+// SetDPIAware) would capture part of a scaled screen and spread clicks over
+// all of it. Both constructors refuse it.
+func TestDPIUnawareRefused(t *testing.T) {
+	dpiAwareness = func() int { return dpiUnaware }
+	defer func() { dpiAwareness = threadDPIAwareness }()
+	if _, err := NewInjector(1920, 1080); !errors.Is(err, ErrDPIUnaware) {
+		t.Errorf("injector in an unaware process: %v", err)
+	}
+	if c, err := NewCapturer(); !errors.Is(err, ErrDPIUnaware) {
+		if c != nil {
+			c.Close()
+		}
+		t.Errorf("capturer in an unaware process: %v", err)
+	}
+	// System awareness, the fallback before Windows 10 version 1703, is
+	// physical pixels on the primary monitor and is accepted.
+	dpiAwareness = func() int { return dpiAwareSystem }
+	if err := checkDPIAware(); err != nil {
+		t.Errorf("system aware: %v", err)
+	}
 }
 
 var procLoadCursorW = user32.NewProc("LoadCursorW")

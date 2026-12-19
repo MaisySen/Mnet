@@ -2,6 +2,18 @@
 // pictures and applies a viewer's mouse and keyboard with SendInput, from a
 // program running in the signed-in user's session.
 //
+// Input events are session.InputEvent:
+//   - Pointer coordinates are pixels of the picture the viewer sees. A
+//     press outside it is refused; a move or release is held at its edge.
+//   - Buttons are the viewer's: "left" is the host's primary button even
+//     when its user swapped them.
+//   - A key event with an empty Action (or "click") types its Text: line
+//     breaks are Enter, tab is Tab, backspace is Backspace, other control
+//     characters are dropped, and the rest is typed as Unicode, at most
+//     1000 characters an event.
+//   - A key event with Action "down" holds the keys of its Text down, and
+//     "up" releases them. A held key does not repeat.
+//
 // This file is the part that needs no Windows: the picture's size, the
 // mapping from a picture pixel to the numbers SendInput takes, and what the
 // injector holds down. The Windows files turn its entries into INPUT
@@ -78,8 +90,9 @@ func frameSize(w, h int) (int, int) {
 // physical pixels. The primary monitor's top-left corner is the desktop's
 // (0, 0); the virtual desktop's origin is at or left of and above it.
 type screen struct {
-	w, h           int // the primary monitor
-	vx, vy, vw, vh int // the virtual desktop
+	w, h           int  // the primary monitor
+	vx, vy, vw, vh int  // the virtual desktop
+	swap           bool // the user swapped the left and right buttons
 }
 
 func (s screen) check() error {
@@ -155,7 +168,8 @@ func (k key) press(up bool) action {
 	return action{vk: k.code, flags: f}
 }
 
-// The mouse buttons, in the order they are released.
+// The mouse buttons, physical ones as SendInput sends them, in the order
+// they are released.
 var buttons = [...]struct {
 	name     string
 	down, up uint32
@@ -165,9 +179,20 @@ var buttons = [...]struct {
 	{"middle", mouseMiddleDown, mouseMiddleUp},
 }
 
-func button(name string) (int, error) {
+// button is the physical button for the viewer's button name: "left" is the
+// primary button, which is the physical right one when the user swapped
+// them. An empty name is left.
+func button(name string, swap bool) (int, error) {
 	if name == "" {
-		return 0, nil
+		name = "left"
+	}
+	if swap {
+		switch name {
+		case "left":
+			name = "right"
+		case "right":
+			name = "left"
+		}
 	}
 	for i, b := range buttons {
 		if b.name == name {
@@ -178,7 +203,8 @@ func button(name string) (int, error) {
 }
 
 // held is what the injector holds down: what Windows took, not what was
-// asked for.
+// asked for, and physical buttons, so a release is right even after the
+// user swaps the buttons.
 type held struct {
 	buttons [len(buttons)]bool
 	keys    map[key]bool
@@ -299,16 +325,15 @@ func planPointer(ev session.InputEvent, frameW, frameH int, desk func() (screen,
 	default:
 		return nil, fmt.Errorf("winscreen: unknown pointer action %q", ev.Action)
 	}
-	b := 0
-	if ev.Action != "move" {
-		var err error
-		if b, err = button(ev.Button); err != nil {
-			return nil, err
-		}
-	}
 	s, err := desk()
 	if err != nil {
 		return nil, err
+	}
+	b := 0
+	if ev.Action != "move" {
+		if b, err = button(ev.Button, s.swap); err != nil {
+			return nil, err
+		}
 	}
 	x, y, err := pointerTarget(ev, frameW, frameH, s)
 	if err != nil {
@@ -423,14 +448,13 @@ func (c *controller) releaseAll() error {
 	return c.sendLocked(c.held.releases())
 }
 
-// close lets go of everything held and refuses input from then on. A
-// second close does nothing.
+// close refuses input from then on and lets go of everything held. What
+// Windows does not take (the secure desktop in front) stays held, for a
+// later releaseAll or close to send again; with nothing held they send
+// nothing.
 func (c *controller) close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed {
-		return nil
-	}
 	c.closed = true
 	return c.sendLocked(c.held.releases())
 }

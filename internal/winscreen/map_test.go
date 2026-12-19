@@ -251,6 +251,92 @@ func TestHeldButtonsReleasedOnClose(t *testing.T) {
 	if got := r.all(); len(got) != 0 {
 		t.Errorf("close released a button already let go: %+v", got)
 	}
+
+	// A close whose releases Windows refused (the secure desktop in front)
+	// keeps them held, and a later release or close sends them again.
+	r = &recorder{}
+	c = mustController(t, 1920, 1080, s, r)
+	mustInject(t, c, session.InputEvent{Kind: "pointer", Action: "down", X: 1, Y: 1})
+	mustInject(t, c, session.InputEvent{Kind: "key", Action: "down", Text: "q"})
+	r.reset()
+	r.limit = -1
+	if err := c.close(); err == nil {
+		t.Error("a refused release reported success")
+	}
+	if err := c.inject(session.InputEvent{Kind: "pointer", Action: "move", X: 1, Y: 1}); !errors.Is(err, errClosed) {
+		t.Errorf("input after a failed close: %v", err)
+	}
+	r.limit = 0
+	r.reset()
+	if err := c.releaseAll(); err != nil {
+		t.Fatal(err)
+	}
+	releases := []action{{char: 'q', flags: keyUnicode | keyUp}, {mouse: true, flags: mouseLeftUp}}
+	if !reflect.DeepEqual(r.all(), releases) {
+		t.Errorf("release after a failed close sent %+v, want %+v", r.all(), releases)
+	}
+	r.reset()
+	if err := c.releaseAll(); err != nil || len(r.all()) != 0 {
+		t.Errorf("second release: %v, %+v", err, r.all())
+	}
+	// The same through a second close.
+	c = mustController(t, 1920, 1080, s, r)
+	mustInject(t, c, session.InputEvent{Kind: "pointer", Action: "down", Button: "middle", X: 1, Y: 1})
+	r.limit = 1
+	r.reset()
+	mustInject(t, c, session.InputEvent{Kind: "key", Action: "down", Text: "q"})
+	r.limit = -1
+	_ = c.close()
+	r.limit = 0
+	r.reset()
+	if err := c.close(); err != nil {
+		t.Fatal(err)
+	}
+	releases = []action{{char: 'q', flags: keyUnicode | keyUp}, {mouse: true, flags: mouseMiddleUp}}
+	if !reflect.DeepEqual(r.all(), releases) {
+		t.Errorf("second close sent %+v, want %+v", r.all(), releases)
+	}
+}
+
+// A host whose user swapped the mouse buttons has the viewer's left button
+// as its primary one: SendInput sends physical buttons, so left and right
+// are swapped before sending. What is held is the physical button, so the
+// release is right however the setting changes.
+func TestSwappedButtons(t *testing.T) {
+	desk := screen{w: 1920, h: 1080, vw: 1920, vh: 1080, swap: true}
+	r := &recorder{}
+	c, err := newController(1920, 1080, func() (screen, error) { return desk, nil }, r.send)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(flags uint32) action {
+		return action{mouse: true, x: normalize(1, 0, 1920), y: normalize(1, 0, 1080), flags: mouseMove | mouseAbsolute | mouseVirtualDesk | flags}
+	}
+	for _, step := range []struct {
+		ev   session.InputEvent
+		want []action
+	}{
+		{session.InputEvent{Kind: "pointer", Action: "click", X: 1, Y: 1}, []action{at(mouseRightDown), {mouse: true, flags: mouseRightUp}}},
+		{session.InputEvent{Kind: "pointer", Action: "click", Button: "left", X: 1, Y: 1}, []action{at(mouseRightDown), {mouse: true, flags: mouseRightUp}}},
+		{session.InputEvent{Kind: "pointer", Action: "click", Button: "right", X: 1, Y: 1}, []action{at(mouseLeftDown), {mouse: true, flags: mouseLeftUp}}},
+		{session.InputEvent{Kind: "pointer", Action: "click", Button: "middle", X: 1, Y: 1}, []action{at(mouseMiddleDown), {mouse: true, flags: mouseMiddleUp}}},
+		{session.InputEvent{Kind: "pointer", Action: "down", Button: "left", X: 1, Y: 1}, []action{at(mouseRightDown)}},
+		{session.InputEvent{Kind: "pointer", Action: "move", X: 1, Y: 1}, []action{at(0)}},
+	} {
+		r.reset()
+		mustInject(t, c, step.ev)
+		if !reflect.DeepEqual(r.all(), step.want) {
+			t.Errorf("%+v sent %+v\nwant %+v", step.ev, r.all(), step.want)
+		}
+	}
+	// The user unswaps the buttons while the viewer holds its left one,
+	// which is the physical right: the release is still the right.
+	desk.swap = false
+	r.reset()
+	_ = c.close()
+	if want := []action{{mouse: true, flags: mouseRightUp}}; !reflect.DeepEqual(r.all(), want) {
+		t.Errorf("close sent %+v, want %+v", r.all(), want)
+	}
 }
 
 func TestUnicodeTextEvents(t *testing.T) {

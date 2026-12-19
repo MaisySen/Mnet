@@ -19,9 +19,15 @@ import (
 )
 
 // ErrSecureDesktop is returned when the desktop in front is not this
-// session's own: the secure desktop of a UAC prompt or the lock screen,
-// which a program in the user's session can neither see nor control.
-var ErrSecureDesktop = errors.New("winscreen: the secure desktop (a UAC prompt or the lock screen) is in front")
+// session's own, which a program in the user's session can neither see nor
+// control.
+var ErrSecureDesktop = errors.New("winscreen: the secure desktop (a UAC prompt, the lock screen, a disconnected session or another user's console) is in front")
+
+// ErrDPIUnaware is returned by NewCapturer and NewInjector in a process
+// that is not DPI aware: on a scaled display GDI would capture only part of
+// the screen while clicks spread over all of it. A manifest, or a window
+// made before SetDPIAware, can leave a process so.
+var ErrDPIUnaware = errors.New("winscreen: the process is not DPI aware; call SetDPIAware before making any window")
 
 // ErrScreenChanged is returned by Capture once the primary monitor's size
 // is no longer the one the capturer was made for: the session announced
@@ -34,6 +40,9 @@ var (
 
 	procSetProcessDpiAwarenessContext = user32.NewProc("SetProcessDpiAwarenessContext")
 	procSetProcessDPIAware            = user32.NewProc("SetProcessDPIAware")
+	procIsProcessDPIAware             = user32.NewProc("IsProcessDPIAware")
+	procGetThreadDpiAwarenessContext  = user32.NewProc("GetThreadDpiAwarenessContext")
+	procGetAwarenessFromDpiAwareness  = user32.NewProc("GetAwarenessFromDpiAwarenessContext")
 	procGetSystemMetrics              = user32.NewProc("GetSystemMetrics")
 	procGetDC                         = user32.NewProc("GetDC")
 	procReleaseDC                     = user32.NewProc("ReleaseDC")
@@ -62,6 +71,7 @@ const (
 	smYVirtualScreen  = 77
 	smCXVirtualScreen = 78
 	smCYVirtualScreen = 79
+	smSwapButton      = 23
 
 	srcCopy     = 0x00cc0020
 	captureBlt  = 0x40000000
@@ -76,6 +86,11 @@ const (
 
 	// DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, (HANDLE)-4.
 	dpiPerMonitorAwareV2 = ^uintptr(3)
+
+	// DPI_AWARENESS values.
+	dpiUnaware         = 0
+	dpiAwareSystem     = 1
+	dpiAwarePerMonitor = 2
 
 	defaultQuality = 70
 )
@@ -135,6 +150,37 @@ func SetDPIAware() {
 	})
 }
 
+// dpiAwareness is this thread's DPI_AWARENESS, which Go's threads take
+// from the process. The tests replace it.
+var dpiAwareness = threadDPIAwareness
+
+func threadDPIAwareness() int {
+	if procGetThreadDpiAwarenessContext.Find() == nil && procGetAwarenessFromDpiAwareness.Find() == nil {
+		ctx, _, _ := procGetThreadDpiAwarenessContext.Call()
+		a, _, _ := procGetAwarenessFromDpiAwareness.Call(ctx)
+		return int(int32(a)) // DPI_AWARENESS_INVALID is -1
+	}
+	// Before Windows 10 version 1607.
+	if procIsProcessDPIAware.Find() == nil {
+		if r, _, _ := procIsProcessDPIAware.Call(); r != 0 {
+			return dpiAwareSystem
+		}
+	}
+	return dpiUnaware
+}
+
+// checkDPIAware makes the process DPI aware if nothing has decided yet,
+// and fails if it is not: physical pixels are needed for capture and input
+// to agree. System awareness, all there is before Windows 10 version 1703,
+// is accepted.
+func checkDPIAware() error {
+	SetDPIAware()
+	if dpiAwareness() < dpiAwareSystem {
+		return ErrDPIUnaware
+	}
+	return nil
+}
+
 func metric(index uintptr) int {
 	r, _, _ := procGetSystemMetrics.Call(index)
 	return int(int32(r))
@@ -149,6 +195,7 @@ func primaryScreen() (screen, error) {
 		w: metric(smCXScreen), h: metric(smCYScreen),
 		vx: metric(smXVirtualScreen), vy: metric(smYVirtualScreen),
 		vw: metric(smCXVirtualScreen), vh: metric(smCYVirtualScreen),
+		swap: metric(smSwapButton) != 0,
 	}
 	return s, s.check()
 }
@@ -210,9 +257,11 @@ var _ interface {
 
 // NewCapturer makes a capturer for the primary monitor and takes one
 // picture, so that a process with no desktop to see fails here. It makes
-// the process DPI aware.
+// the process DPI aware, and returns ErrDPIUnaware if it cannot be.
 func NewCapturer() (*Capturer, error) {
-	SetDPIAware()
+	if err := checkDPIAware(); err != nil {
+		return nil, err
+	}
 	s, err := primaryScreen()
 	if err != nil {
 		return nil, err

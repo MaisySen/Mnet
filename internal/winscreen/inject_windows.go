@@ -105,8 +105,10 @@ func scanCode(vk uint16) uint16 {
 
 // Injector applies a viewer's mouse and keyboard to this session's desktop
 // with SendInput. Pointer coordinates are pixels of the picture the viewer
-// sees, mapped onto the primary monitor. It remembers the buttons and keys
-// it holds down; ReleaseAll and Close let go of them.
+// sees, mapped onto the primary monitor; "left" is the primary button even
+// when the user swapped them. It remembers the buttons and keys it holds
+// down; ReleaseAll and Close let go of them, and what Windows refuses to
+// let go stays held for the next ReleaseAll or Close.
 //
 // Windows refuses input to the secure desktop (UAC prompts, the lock screen)
 // and to windows of a higher integrity level than this program's; Inject
@@ -118,9 +120,12 @@ type Injector struct {
 var _ session.Injector = (*Injector)(nil)
 
 // NewInjector makes an injector for pictures of frameW by frameH pixels,
-// the capturer's Geometry. It makes the process DPI aware.
+// the capturer's Geometry. It makes the process DPI aware, and returns
+// ErrDPIUnaware if it cannot be.
 func NewInjector(frameW, frameH int) (*Injector, error) {
-	SetDPIAware()
+	if err := checkDPIAware(); err != nil {
+		return nil, err
+	}
 	c, err := newController(frameW, frameH,
 		func() (screen, error) { return currentScreen() },
 		func(as []action) (int, error) { return sendInput(toInputs(as)) })
