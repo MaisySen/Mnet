@@ -1,0 +1,142 @@
+//go:build windows
+
+package winscreen
+
+import (
+	"fmt"
+	"unsafe"
+
+	"fintex.au/mnet/internal/session"
+)
+
+// INPUT (winuser.h). The union's largest member is MOUSEINPUT, and its
+// ULONG_PTR sets the union's alignment: 40 bytes with the union at 8 on
+// 64-bit Windows, 28 with it at 4 on 32-bit. A keyboard entry is written
+// over the mouse one.
+type input struct {
+	typ uint32
+	mi  mouseInput
+}
+
+type mouseInput struct {
+	dx, dy    int32
+	mouseData uint32
+	flags     uint32
+	time      uint32
+	extraInfo uintptr
+}
+
+type keybdInput struct {
+	vk, scan  uint16
+	flags     uint32
+	time      uint32
+	extraInfo uintptr
+}
+
+const (
+	inputMouse    = 0
+	inputKeyboard = 1
+
+	mapVKToVSC = 0 // MAPVK_VK_TO_VSC
+)
+
+var (
+	procSendInput      = user32.NewProc("SendInput")
+	procMapVirtualKeyW = user32.NewProc("MapVirtualKeyW")
+)
+
+// sendInput is the only way input leaves this package. The tests replace it
+// for their whole binary, so that no test types on the computer it runs on.
+var sendInput = func(in []input) (int, error) {
+	if len(in) == 0 {
+		return 0, nil
+	}
+	if err := procSendInput.Find(); err != nil {
+		return 0, err
+	}
+	r, _, err := procSendInput.Call(uintptr(len(in)), uintptr(unsafe.Pointer(&in[0])), unsafe.Sizeof(in[0]))
+	n := int(uint32(r))
+	switch {
+	case n == len(in):
+		return n, nil
+	case !onInputDesktop():
+		return n, ErrSecureDesktop
+	case n == 0:
+		// Windows says no more when a window of higher integrity is in
+		// front: the error is often "success".
+		return 0, fmt.Errorf("winscreen: Windows refused input (%v); an elevated window may be in front", err)
+	}
+	return n, nil // the controller reports the entries not taken
+}
+
+// currentScreen reports the desktop where input lands. The tests replace it
+// so as not to depend on this computer's monitors.
+var currentScreen = primaryScreen
+
+// toInputs is the INPUT structures for entries.
+func toInputs(as []action) []input {
+	out := make([]input, len(as))
+	for i, a := range as {
+		if a.mouse {
+			out[i] = input{typ: inputMouse, mi: mouseInput{dx: a.x, dy: a.y, mouseData: uint32(a.data), flags: a.flags}}
+			continue
+		}
+		out[i].typ = inputKeyboard
+		ki := (*keybdInput)(unsafe.Pointer(&out[i].mi))
+		ki.flags = a.flags
+		if a.flags&keyUnicode != 0 {
+			ki.scan = a.char
+			continue
+		}
+		// Some programs read the scan code rather than the virtual key.
+		ki.vk = a.vk
+		ki.scan = scanCode(a.vk)
+	}
+	return out
+}
+
+func scanCode(vk uint16) uint16 {
+	if procMapVirtualKeyW.Find() != nil {
+		return 0
+	}
+	r, _, _ := procMapVirtualKeyW.Call(uintptr(vk), mapVKToVSC)
+	return uint16(r)
+}
+
+// Injector applies a viewer's mouse and keyboard to this session's desktop
+// with SendInput. Pointer coordinates are pixels of the picture the viewer
+// sees, mapped onto the primary monitor. It remembers the buttons and keys
+// it holds down; ReleaseAll and Close let go of them.
+//
+// Windows refuses input to the secure desktop (UAC prompts, the lock screen)
+// and to windows of a higher integrity level than this program's; Inject
+// then returns an error and holds nothing it was refused.
+type Injector struct {
+	c *controller
+}
+
+var _ session.Injector = (*Injector)(nil)
+
+// NewInjector makes an injector for pictures of frameW by frameH pixels,
+// the capturer's Geometry. It makes the process DPI aware.
+func NewInjector(frameW, frameH int) (*Injector, error) {
+	SetDPIAware()
+	c, err := newController(frameW, frameH,
+		func() (screen, error) { return currentScreen() },
+		func(as []action) (int, error) { return sendInput(toInputs(as)) })
+	if err != nil {
+		return nil, err
+	}
+	return &Injector{c: c}, nil
+}
+
+// Inject applies one viewer input event.
+func (i *Injector) Inject(ev session.InputEvent) error { return i.c.inject(ev) }
+
+// ReleaseAll lets go of every key and button the viewer holds, and goes on
+// accepting input: for control taken away from a viewer who stays.
+func (i *Injector) ReleaseAll() error { return i.c.releaseAll() }
+
+// Close lets go of everything held and refuses input from then on. It is
+// safe to call more than once, and while Inject runs.
+func (i *Injector) Close() error { return i.c.close() }

@@ -1,0 +1,309 @@
+//go:build windows
+
+package winscreen
+
+import (
+	"bytes"
+	"image/jpeg"
+	"os"
+	"reflect"
+	"testing"
+	"unsafe"
+
+	"fintex.au/mnet/internal/session"
+	"golang.org/x/sys/windows"
+)
+
+// These tests run on a computer someone may be using. No test may move its
+// pointer or type on it: input is swapped out for the whole test binary
+// before any test runs, and a test that wants to see input installs its own
+// recorder in its place.
+func TestMain(m *testing.M) {
+	sendInput = refuseInput
+	os.Exit(m.Run())
+}
+
+func refuseInput([]input) (int, error) {
+	panic("a test reached SendInput")
+}
+
+// The Windows ABI: INPUT is a DWORD and a union whose largest member is
+// MOUSEINPUT, aligned for its ULONG_PTR.
+func TestInputLayout(t *testing.T) {
+	var in input
+	var ki keybdInput
+	var bi bitmapInfoHeader
+	var ci cursorInfo
+	var ii iconInfo
+	ptr := unsafe.Sizeof(uintptr(0))
+	want := map[string][2]uintptr{
+		"INPUT":                  {unsafe.Sizeof(in), 28},
+		"INPUT union":            {unsafe.Offsetof(in.mi), 4},
+		"MOUSEINPUT":             {unsafe.Sizeof(in.mi), 24},
+		"MOUSEINPUT dwExtraInfo": {unsafe.Offsetof(in.mi.extraInfo), 20},
+		"KEYBDINPUT":             {unsafe.Sizeof(ki), 16},
+		"KEYBDINPUT dwExtraInfo": {unsafe.Offsetof(ki.extraInfo), 12},
+		"KEYBDINPUT dwFlags":     {unsafe.Offsetof(ki.flags), 4},
+		"BITMAPINFOHEADER":       {unsafe.Sizeof(bi), 40},
+		"CURSORINFO":             {unsafe.Sizeof(ci), 20},
+		"CURSORINFO ptScreenPos": {unsafe.Offsetof(ci.x), 12},
+		"ICONINFO":               {unsafe.Sizeof(ii), 20},
+		"ICONINFO hbmMask":       {unsafe.Offsetof(ii.mask), 12},
+	}
+	if ptr == 8 {
+		want["INPUT"] = [2]uintptr{unsafe.Sizeof(in), 40}
+		want["INPUT union"] = [2]uintptr{unsafe.Offsetof(in.mi), 8}
+		want["MOUSEINPUT"] = [2]uintptr{unsafe.Sizeof(in.mi), 32}
+		want["MOUSEINPUT dwExtraInfo"] = [2]uintptr{unsafe.Offsetof(in.mi.extraInfo), 24}
+		want["KEYBDINPUT"] = [2]uintptr{unsafe.Sizeof(ki), 24}
+		want["KEYBDINPUT dwExtraInfo"] = [2]uintptr{unsafe.Offsetof(ki.extraInfo), 16}
+		want["CURSORINFO"] = [2]uintptr{unsafe.Sizeof(ci), 24}
+		want["CURSORINFO ptScreenPos"] = [2]uintptr{unsafe.Offsetof(ci.x), 16}
+		want["ICONINFO"] = [2]uintptr{unsafe.Sizeof(ii), 32}
+		want["ICONINFO hbmMask"] = [2]uintptr{unsafe.Offsetof(ii.mask), 16}
+	}
+	for name, v := range want {
+		if v[0] != v[1] {
+			t.Errorf("%s is %d, the Windows ABI has %d", name, v[0], v[1])
+		}
+	}
+	if unsafe.Sizeof(ki) > unsafe.Sizeof(in.mi) {
+		t.Error("KEYBDINPUT does not fit the INPUT union")
+	}
+}
+
+// What the injector hands SendInput, read back the way Windows reads it.
+func TestInjectorSendsInputStructs(t *testing.T) {
+	var got []input
+	sendInput = func(in []input) (int, error) {
+		got = append(got, in...)
+		return len(in), nil
+	}
+	defer func() { sendInput = refuseInput }()
+	desk := screen{w: 2560, h: 1440, vx: -1920, vy: 0, vw: 4480, vh: 1440}
+	currentScreen = func() (screen, error) { return desk, nil }
+	defer func() { currentScreen = primaryScreen }()
+
+	inj, err := NewInjector(1920, 1080)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var _ session.Injector = inj
+	for _, ev := range []session.InputEvent{
+		{Kind: "pointer", Action: "down", Button: "left", X: 960, Y: 540},
+		{Kind: "pointer", Action: "scroll", DY: 1},
+		{Kind: "key", Text: "é\n"},
+	} {
+		if err := inj.Inject(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(got) != 6 {
+		t.Fatalf("%d entries sent, want 6", len(got))
+	}
+	down := got[0]
+	if down.typ != inputMouse || down.mi.dx != normalize(1280, -1920, 4480) || down.mi.dy != normalize(720, 0, 1440) ||
+		down.mi.flags != mouseMove|mouseAbsolute|mouseVirtualDesk|mouseLeftDown || down.mi.mouseData != 0 {
+		t.Errorf("press %+v", down)
+	}
+	if wheel := got[1]; wheel.typ != inputMouse || wheel.mi.flags != mouseWheel || int32(wheel.mi.mouseData) != -120 || wheel.mi.dx != 0 {
+		t.Errorf("wheel %+v", wheel)
+	}
+	keys := make([]keybdInput, 0, 4)
+	for _, in := range got[2:6] {
+		if in.typ != inputKeyboard {
+			t.Fatalf("text entry of type %d", in.typ)
+		}
+		keys = append(keys, *(*keybdInput)(unsafe.Pointer(&in.mi)))
+	}
+	want := []keybdInput{
+		{scan: 0xe9, flags: keyUnicode}, {scan: 0xe9, flags: keyUnicode | keyUp},
+		{vk: vkReturn, scan: keys[2].scan}, {vk: vkReturn, scan: keys[2].scan, flags: keyUp},
+	}
+	if !reflect.DeepEqual(keys, want) {
+		t.Errorf("keys %+v\nwant %+v", keys, want)
+	}
+	if keys[2].scan == 0 {
+		t.Error("Enter went without its scan code")
+	}
+
+	// Close lets go of the button, then nothing more is sent.
+	got = nil
+	if err := inj.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].typ != inputMouse || got[0].mi.flags != mouseLeftUp {
+		t.Errorf("close sent %+v", got)
+	}
+	got = nil
+	if err := inj.Inject(session.InputEvent{Kind: "pointer", Action: "move"}); err == nil || len(got) != 0 {
+		t.Errorf("input after close: %v, %+v", err, got)
+	}
+	if _, err := NewInjector(0, 0); err == nil {
+		t.Error("an injector for no picture")
+	}
+}
+
+func TestCaptureProducesJPEG(t *testing.T) {
+	c, err := NewCapturer()
+	if err != nil {
+		t.Skipf("no desktop to capture: %v", err)
+	}
+	defer c.Close()
+	var _ session.Capturer = c
+	var _ session.TuneableCapturer = c
+	w, h := c.Geometry()
+	if w < 2 || h < 2 || max(w, h) > maxLongSide || w%2 != 0 || h%2 != 0 {
+		t.Fatalf("geometry %dx%d", w, h)
+	}
+	img, changed, err := c.Capture()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed {
+		t.Error("the first picture is not a change")
+	}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(img))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Width != w || cfg.Height != h {
+		t.Errorf("picture %dx%d, geometry %dx%d", cfg.Width, cfg.Height, w, h)
+	}
+	decoded, err := jpeg.Decode(bytes.NewReader(img))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Bounds().Dx() != w {
+		t.Errorf("decoded width %d", decoded.Bounds().Dx())
+	}
+	// Unchanged or not, a capture is always a picture.
+	again, _, err := c.Capture()
+	if err != nil || len(again) == 0 {
+		t.Fatalf("second capture: %d bytes, %v", len(again), err)
+	}
+	c.SetQuality(5)
+	c.SetQuality(500)
+	if q := c.quality.Load(); q != 90 {
+		t.Errorf("quality %d after asking for 500", q)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Close(); err != nil {
+		t.Errorf("second close: %v", err)
+	}
+	if _, _, err := c.Capture(); err == nil {
+		t.Error("capture after close")
+	}
+}
+
+// Every capture and every capturer gives back the GDI objects it made.
+func TestCaptureLeavesNoGDIObjects(t *testing.T) {
+	probe, err := NewCapturer()
+	if err != nil {
+		t.Skipf("no desktop to capture: %v", err)
+	}
+	probe.Close()
+	before := gdiObjects()
+	for range 5 {
+		c, err := NewCapturer()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The count is live: an open capturer holds its DC and bitmap.
+		if open := gdiObjects(); open < before+2 {
+			t.Fatalf("GDI objects %d with a capturer open, %d before", open, before)
+		}
+		for range 10 {
+			if _, _, err := c.Capture(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		c.Close()
+	}
+	if after := gdiObjects(); after != before {
+		t.Errorf("GDI objects went from %d to %d", before, after)
+	}
+}
+
+// The pointer may be hidden while the tests run, so its drawing is tested
+// with the stock arrow: GetIconInfo's bitmaps are deleted every time.
+func TestDrawCursorLeavesNoGDIObjects(t *testing.T) {
+	arrow, _, err := procLoadCursorW.Call(0, idcArrow)
+	if arrow == 0 {
+		t.Skipf("no arrow cursor: %v", err)
+	}
+	dc, _, _ := procCreateCompatibleDC.Call(0)
+	if dc == 0 {
+		t.Skip("no memory DC")
+	}
+	defer procDeleteDC.Call(dc)
+	bitmap, _, _ := procCreateCompatibleBitmap.Call(dc, 64, 64)
+	if bitmap == 0 {
+		t.Skip("no bitmap")
+	}
+	defer procDeleteObject.Call(bitmap)
+	old, _, _ := procSelectObject.Call(dc, bitmap)
+	defer procSelectObject.Call(dc, old)
+	before := gdiObjects()
+	for range 50 {
+		if !drawCursor(dc, arrow, 10, 10) {
+			t.Fatal("DrawIconEx failed")
+		}
+	}
+	if after := gdiObjects(); after != before {
+		t.Errorf("GDI objects went from %d to %d drawing the pointer", before, after)
+	}
+}
+
+func TestBoxScaleAverages(t *testing.T) {
+	// Four BGRA pixels in a 2x2 block become one RGBA pixel, their mean.
+	src := []byte{
+		0, 0, 200, 0, 0, 0, 100, 0,
+		40, 0, 0, 0, 0, 80, 0, 0,
+	}
+	dst := make([]byte, 4)
+	scaleBGRA(dst, 1, 1, src, 2, 2)
+	if want := []byte{75, 20, 10, 255}; !bytes.Equal(dst, want) {
+		t.Errorf("got %v, want %v", dst, want)
+	}
+	// The same size is a straight swizzle.
+	dst = make([]byte, 16)
+	scaleBGRA(dst, 2, 2, src, 2, 2)
+	if want := []byte{200, 0, 0, 255, 100, 0, 0, 255, 0, 0, 40, 255, 0, 80, 0, 255}; !bytes.Equal(dst, want) {
+		t.Errorf("got %v, want %v", dst, want)
+	}
+}
+
+// Awareness is set once per process; asking again, or after a manifest
+// set it, is not an error.
+func TestSetDPIAwareTwice(t *testing.T) {
+	SetDPIAware()
+	SetDPIAware()
+}
+
+var procLoadCursorW = user32.NewProc("LoadCursorW")
+
+const idcArrow = 32512 // IDC_ARROW
+
+func gdiObjects() uint32 {
+	r, _, _ := procGetGuiResources.Call(uintptr(windows.CurrentProcess()), 0)
+	return uint32(r)
+}
+
+func BenchmarkCapture(b *testing.B) {
+	c, err := NewCapturer()
+	if err != nil {
+		b.Skipf("no desktop to capture: %v", err)
+	}
+	defer c.Close()
+	s, _ := primaryScreen()
+	w, h := c.Geometry()
+	b.Logf("monitor %dx%d in %dx%d at (%d,%d), pictures %dx%d", s.w, s.h, s.vw, s.vh, s.vx, s.vy, w, h)
+	for b.Loop() {
+		if _, _, err := c.Capture(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
