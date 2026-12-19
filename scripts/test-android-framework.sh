@@ -16,7 +16,7 @@ if [ "${1:-}" = vpn ]; then
 else
     cp -R "$ROOT/android/framework-tests/tests/." "$OUT/src/test/java/"
 fi
-for source in DocumentSaveActivity DocumentExport AppUi ContentInsets DeviceName Invite LeaveNetwork MainActivity SettingsActivity MultiesClient MultiesLink PendingJoin TeamList PullScroll Connection People UpdateReceiver HostingActivity HostSessionService ScreenKeeper SessionControl SessionConsent ProjectionGuard VpnPlatform CaptureEncoder VideoEncoder VideoDecoder ViewerActivity ViewerGate ViewerTap AlwaysUntil Verified SharingView SharingStore UserCheck HomeCards DeviceActivity AlwaysActivity HistoryActivity VpnStartupConfig; do
+for source in DocumentSaveActivity DocumentExport AppUi ContentInsets DeviceName Invite LeaveNetwork MainActivity SettingsActivity MultiesClient MultiesLink PendingJoin TeamList PullScroll Connection People UpdateReceiver HostingActivity HostSessionService StrokeEngine RemoteKeys ScreenKeeper SessionControl SessionConsent ProjectionGuard VpnPlatform CaptureEncoder VideoEncoder VideoDecoder ViewerActivity ViewerGate ViewerTap AlwaysUntil Verified SharingView SharingStore UserCheck HomeCards DeviceActivity AlwaysActivity HistoryActivity VpnStartupConfig; do
     cp "$ROOT/android/app/src/main/java/au/fintex/mnet/$source.java" "$OUT/src/main/java/au/fintex/mnet/"
 done
 if [ "${1:-}" = vpn ]; then

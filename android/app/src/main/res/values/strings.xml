@@ -11,7 +11,7 @@
     <string name="invite_hint">Paste it here</string>
     <string name="notification_title">Mnet is connected</string>
     <string name="notification_channel">Connection status</string>
-    <string name="accessibility_desc">Mnet session control: while you host a session, a viewer you approved can tap and scroll on this phone. Only active during a hosted session.</string>
+    <string name="accessibility_desc">Mnet session control: while you share your screen, a viewer you approved can tap, swipe, type and use Back, Home and Recents on this phone. Typing needs Android 13 or later and goes only into the text field that is open. Mnet does not read what is on the screen through this service. Only active while you share.</string>
     <string name="private_status_permission_label">Mnet private status</string>
     <string name="private_status_permission_description">Send private Mnet status updates. Restricted to apps signed with the Mnet signing certificate.</string>
 </resources>

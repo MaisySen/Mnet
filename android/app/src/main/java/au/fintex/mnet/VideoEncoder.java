@@ -188,6 +188,19 @@ final class VideoEncoder {
      * plain scaling would get wrong by up to their width.
      */
     static float[] onScreen(double x, double y, int w, int h, int screenW, int screenH) {
+        return onScreen(x, y, w, h, screenW, screenH, false);
+    }
+
+    /**
+     * Like onScreen, but a point on a bar is taken to the nearest edge of the
+     * screen: a finger dragged from the edge of the picture starts at the edge
+     * of the screen. Null only for sizes that are not sizes.
+     */
+    static float[] nearestOnScreen(double x, double y, int w, int h, int screenW, int screenH) {
+        return onScreen(x, y, w, h, screenW, screenH, true);
+    }
+
+    private static float[] onScreen(double x, double y, int w, int h, int screenW, int screenH, boolean nearest) {
         if (w <= 0 || h <= 0 || screenW <= 0 || screenH <= 0) return null;
         int shownW, shownH;
         if ((long) w * screenH < (long) h * screenW) {
@@ -200,6 +213,10 @@ final class VideoEncoder {
         if (shownW <= 0 || shownH <= 0) return null;
         int left = (w - shownW) / 2, top = (h - shownH) / 2;
         double sx = (x - left) * screenW / shownW, sy = (y - top) * screenH / shownH;
+        if (nearest && !Double.isNaN(sx) && !Double.isNaN(sy)) {
+            sx = Math.max(0, Math.min(screenW - 1, sx));
+            sy = Math.max(0, Math.min(screenH - 1, sy));
+        }
         if (!(sx >= 0 && sy >= 0 && sx < screenW && sy < screenH)) return null;
         return new float[]{(float) sx, (float) sy};
     }

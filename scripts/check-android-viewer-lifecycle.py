@@ -71,12 +71,22 @@ assert 'dm.widthPixels != captureDisplayW || dm.heightPixels != captureDisplayH'
 assert 'wm.getDefaultDisplay().getRotation() != captureRotation' in host
 print('PASS host capture/display mismatch refusal/reset source wiring; no physical rotation/input proof')
 
-assert 'if (!supportedPointer(evJson)) return;' in host
-assert 'value >= limit || value != Math.floor(value)' in host
+# Live touch: letting go comes before every gate (Go lets go of each finger after
+# control ended), anything else waits for control, coordinates are whole pixels
+# in the picture the viewer saw, a turned picture is dropped, and a finger whose
+# move or up cannot be used lets go. StrokeEngineTest and ServiceTest run these.
+inject = host[host.index('    public void inject(String evJson) {'):host.index('    // A whole number in the event')]
+assert inject.index('"cancel".equals(action)') < inject.index('if (!running || !control.allowed() || inputGeometryInvalid || frameW <= 0 || frameH <= 0) return;')
+assert 'value != Math.floor(value)' in host
+assert 'if ((w > h) != (frameW > frameH)) {' in host and 'if (held) letGo(finger);' in host
+assert 'if (Build.VERSION.SDK_INT < 33) return;' in host and 'RemoteKeys.valid(typed, named)' in host
 accessibility = (Path(__file__).resolve().parents[1] / 'android/app/src/main/java/au/fintex/mnet/MnetAccessibilityService.java').read_text()
-assert 'case "down":' not in accessibility and 'case "up":' not in accessibility
+assert accessibility.index('if ("cancel".equals(action)) {') < accessibility.index('if (!hosting || !(scale > 0) || Float.isInfinite(scale)) return;')
 assert 'Float.isNaN(x)' in accessibility and 'Float.isInfinite(scale)' in accessibility
-print('PASS host pointer boundary/endpoint source checks; real accessibility dispatch not executed')
+# Control ending lets every finger go; a refused gesture ends control off the engine's lock.
+assert 'if (fingers != null) fingers.setEnabled(v);' in accessibility
+assert 'MAIN.post(HostSessionService::controlUnavailable);' in accessibility
+print('PASS host input boundary and finger release source checks; real accessibility dispatch not executed')
 
 assert 'node.newSessionConnect()' in text
 # A dial says "user verified" only as Verified decides, at each dial (60 seconds after a real confirmation).

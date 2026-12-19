@@ -18,9 +18,9 @@ public class HostingActivityTest {
  @After public void destroy(){controller.pause().stop().destroy();MnetAccessibilityService.on=true;}
  private Button accessButton(android.view.View view){if(view instanceof Button && ((Button)view).getText().toString().equals("Open accessibility settings"))return (Button)view;if(view instanceof android.view.ViewGroup){android.view.ViewGroup group=(android.view.ViewGroup)view;for(int i=0;i<group.getChildCount();i++){Button found=accessButton(group.getChildAt(i));if(found!=null)return found;}}return null;}
  // Every fact the Accessibility disclosure must give, in short paragraphs, with room above its answers.
- static final String[] DISCLOSURE_FACTS={"Mnet uses Android Accessibility","a viewer you approve","tap and scroll on this phone","while you share your screen",
-  "over your private network","does not read text or window contents","collect accessibility events","or type text","Screen sharing is a separate permission",
-  "Do not share sensitive screens","turn off Mnet in Accessibility settings","If you decline, a viewer cannot tap and scroll on this phone",
+ static final String[] DISCLOSURE_FACTS={"Mnet uses Android Accessibility","a viewer you approve","tap, swipe, type and use Back, Home and Recents on this phone","while you share your screen",
+  "over your private network","does not read text or window contents","collect accessibility events","Typing needs Android 13 or later","only into the text field that is open",
+  "Screen sharing is a separate permission","Do not share sensitive screens","turn off Mnet in Accessibility settings","If you decline, a viewer cannot control this phone",
   "VPN and viewing remain available","Agree to open Android Settings","You still choose there whether to turn on Mnet"};
  @Test public void theAccessibilityDisclosureIsShortParagraphsWithEveryFactAndRoomAboveItsAnswers()throws Exception{
   AlertDialog dialog=disclosure();String text=Shadows.shadowOf(dialog).getMessage().toString();
@@ -34,7 +34,7 @@ public class HostingActivityTest {
   Button agree=dialog.getButton(AlertDialog.BUTTON_POSITIVE);android.view.View panel=(android.view.View)agree.getParent().getParent();
   assertTrue("the answers can be cut off",panel.getMinimumHeight()>=AppUi.dp(activity,52+8+8+12));
  }
- private AlertDialog disclosure(){Button access=accessButton(activity.findViewById(android.R.id.content));assertNotNull(access);access.performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();assertNotNull(dialog);assertTrue(dialog.isShowing());assertNull(Shadows.shadowOf(activity).getNextStartedActivity());String text=Shadows.shadowOf(dialog).getMessage().toString();assertTrue(text.contains("tap and scroll"));assertTrue(text.contains("does not read text or window contents"));assertTrue(text.contains("VPN and viewing remain available"));return dialog;}
+ private AlertDialog disclosure(){Button access=accessButton(activity.findViewById(android.R.id.content));assertNotNull(access);access.performClick();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();assertNotNull(dialog);assertTrue(dialog.isShowing());assertNull(Shadows.shadowOf(activity).getNextStartedActivity());String text=Shadows.shadowOf(dialog).getMessage().toString();assertTrue(text.contains("tap, swipe, type"));assertTrue(text.contains("does not read text or window contents"));assertTrue(text.contains("VPN and viewing remain available"));return dialog;}
  // While sharing (prototype share-live): who is viewing, one sentence with their name, and Stop.
  @Test public void whileSharingThePageIsWhoIsViewingOneSentenceAndStop()throws Exception{
   org.robolectric.android.controller.ServiceController<HostSessionService> service=Robolectric.buildService(HostSessionService.class).create();
