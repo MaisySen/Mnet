@@ -318,7 +318,7 @@ public class HostingActivity extends Activity {
                 : active ? "Sharing is on" : capturePending ? "Waiting for screen permission" : starting ? "Starting to share\u2026" : "Not sharing");
         boolean onHold = MultiesClient.enrolled(this) && SharingStore.view().onHold();
         sharingHint.setText(active && viewer != null && away > 0 ? "They can come back until " + until + ". Stop ends it now."
-                : active && viewer != null ? (unattended ? SharingView.OPENED_WITHOUT_ASKING + ". " : "") + (control ? viewer + " can see your screen and tap and scroll on it. Stop when you are done."
+                : active && viewer != null ? (unattended ? SharingView.OPENED_WITHOUT_ASKING + ". " : "") + (control ? viewer + " can see your screen and control it. Stop when you are done."
                         : viewer + " can see your screen but can't control it.")
                 : active && HostSessionService.keptForAlways() && onHold ? "Always allow is on hold until Mnet is reachable again. Until then everyone is asked, and someone here has to tap Allow."
                 : active && HostSessionService.keptForAlways() ? "Screen sharing stays on for Always allow. Don't open anything private while it is on."
@@ -388,7 +388,7 @@ public class HostingActivity extends Activity {
         // or operate the dialog that manages their own authority.
         AlertDialog dialog=new AlertDialog.Builder(this)
             .setTitle(allowed?"Revoke remote control?":who+" wants to control your screen")
-            .setMessage(allowed?"Remote control is paused while this dialog is open. Revoke it or choose Keep control to resume. Screen viewing continues.":who+" will be able to tap and scroll on this phone for this session. You can stop at any time. Viewing continues if you decline.")
+            .setMessage(allowed?"Remote control is paused while this dialog is open. Revoke it or choose Keep control to resume. Screen viewing continues.":HostSessionService.controlWords(who))
             .setPositiveButton(allowed?"Revoke control":"Allow control",(d,w)->{
                 boolean on=HostSessionService.answerControl(session,!allowed);
                 // Android's Accessibility setting is asked about only now, when control is allowed and it is off.
@@ -416,8 +416,8 @@ public class HostingActivity extends Activity {
     private void showAccessibility() {
         boolean on = MnetAccessibilityService.switchedOn(this);
         accessibilityText.setText(on
-                ? "Mnet Accessibility is on, so a viewer you give control can tap and scroll on this phone."
-                : "To let a viewer tap and scroll on this phone, Android also needs Mnet Accessibility turned on. Opening settings is a separate choice.");
+                ? "Mnet Accessibility is on, so a viewer you give control can tap, swipe, type and use Back, Home and Recents on this phone."
+                : "To let a viewer control this phone, Android also needs Mnet Accessibility turned on. Opening settings is a separate choice.");
         accessibilityButton.setText(on ? "Accessibility settings" : "Open accessibility settings");
     }
 
@@ -437,12 +437,13 @@ public class HostingActivity extends Activity {
         AlertDialog disclosure = new AlertDialog.Builder(this)
                 .setTitle("Remote-control accessibility access")
                 // Short paragraphs, every fact kept (HostingActivityTest.DISCLOSURE_FACTS).
-                .setMessage("Mnet uses Android Accessibility to let a viewer you approve tap and scroll on this phone while you share your screen.\n\n"
-                        + "The viewer's taps and scrolls reach this phone over your private network. "
-                        + "This service does not read text or window contents, collect accessibility events, or type text.\n\n"
+                .setMessage("Mnet uses Android Accessibility to let a viewer you approve tap, swipe, type and use Back, Home and Recents on this phone while you share your screen.\n\n"
+                        + "The viewer's touches and typing reach this phone over your private network. "
+                        + "This service does not read text or window contents or collect accessibility events.\n\n"
+                        + "Typing needs Android 13 or later and goes only into the text field that is open.\n\n"
                         + "Screen sharing is a separate permission and shows your screen to the viewer. Do not share sensitive screens.\n\n"
                         + "You can stop sharing at any time and turn off Mnet in Accessibility settings.\n\n"
-                        + "If you decline, a viewer cannot tap and scroll on this phone. The VPN and viewing remain available.\n\n"
+                        + "If you decline, a viewer cannot control this phone. The VPN and viewing remain available.\n\n"
                         + "Agree to open Android Settings? You still choose there whether to turn on Mnet.")
                 .setPositiveButton("Agree", (d, w) -> openAccessibilitySettings())
                 .setNegativeButton("Not now", (d, w) -> { })

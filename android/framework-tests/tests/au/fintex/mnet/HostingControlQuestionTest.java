@@ -35,8 +35,8 @@ public class HostingControlQuestionTest {
   assertEquals("viewer wants to control your screen",title(asked));
   String said=Shadows.shadowOf(asked).getMessage().toString();
   assertTrue(said.contains("Viewing continues if you decline"));
-  // What control allows, in the words of what the Accessibility service does: taps and scrolls, never typing.
-  assertTrue(said,said.contains("viewer will be able to tap and scroll on this phone"));assertFalse(said,said.contains("type"));
+  // What control allows, in the words of what the Accessibility service does (the full-control plan's consent words, verbatim).
+  assertEquals("viewer will be able to tap, swipe, type and use Back, Home and Recents on this phone for this session. You can stop at any time. Viewing continues if you decline.",said);
   assertEquals("Allow control",asked.getButton(AlertDialog.BUTTON_POSITIVE).getText().toString());
   assertEquals("View only",asked.getButton(AlertDialog.BUTTON_NEGATIVE).getText().toString());
   // Nothing is decided for the person.
@@ -45,7 +45,7 @@ public class HostingControlQuestionTest {
   assertTrue("the person's tap did not allow control",HostSessionService.controlAllowed());
   java.lang.reflect.Method refresh=HostingActivity.class.getDeclaredMethod("refreshHostingState");refresh.setAccessible(true);refresh.invoke(page.get());
   assertEquals("viewer has control",((android.widget.TextView)Pages.field(page.get(),"hostStatus")).getText().toString());
-  assertEquals("viewer can see your screen and tap and scroll on it. Stop when you are done.",((android.widget.TextView)Pages.field(page.get(),"sharingHint")).getText().toString());
+  assertEquals("viewer can see your screen and control it. Stop when you are done.",((android.widget.TextView)Pages.field(page.get(),"sharingHint")).getText().toString());
  }
 
  @Test public void theQuestionCannotBeTappedThrough()throws Exception{
@@ -81,6 +81,9 @@ public class HostingControlQuestionTest {
   assertNotNull("no notification for the request",notice);
   assertEquals("Control request",notice.extras.getString(android.app.Notification.EXTRA_TITLE));
   assertTrue(String.valueOf(notice.extras.getCharSequence(android.app.Notification.EXTRA_TEXT)).contains("wants to control your screen"));
+  // Opened, it says what control lets the viewer do, in the question's own words.
+  String full=String.valueOf(notice.extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT));
+  assertTrue(full,full.contains("viewer will be able to tap, swipe, type and use Back, Home and Recents on this phone for this session. You can stop at any time. Viewing continues if you decline."));assertTrue(full,full.contains("Open Mnet to allow or decline."));
   assertFalse(HostSessionService.controlAllowed());
   page.resume();ServiceTest.settle();
   AlertDialog asked=question();assertTrue(asked.isShowing());assertEquals("viewer wants to control your screen",title(asked));

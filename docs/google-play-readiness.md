@@ -2,6 +2,16 @@
 
 Updated 2026-12-16 (version 17 section); the rest as of 2026-11-17. This is an engineering and submission-preparation checklist, not a compliance certification or permission to publish. Keep account identifiers, tester addresses, credentials and private artifacts out of this document.
 
+## Full remote control: what changes in the Play answers
+
+Added 19 December 2026 for the release that brings full remote control of a shared phone. Enter these with that release, not before: earlier builds only tap and scroll.
+
+- **Accessibility declaration:** the description to enter changes (see [Accessibility API declaration](#accessibility-api-declaration) below). A viewer with control can now tap, swipe, long-press and pinch with two fingers, use Back, Home, Recents and Notifications, and on Android 13 and later type into the text field that is open. The service gains `flagInputMethodEditor` (Android's input method for accessibility services, used only to type) and keeps `canRetrieveWindowContent="false"`: it does not read window content, receive accessibility events or read what a field holds.
+- **Prominent disclosure and consent:** the in-app disclosure, the control question and its notification say what control now includes, in one sentence: "NAME will be able to tap, swipe, type and use Back, Home and Recents on this phone for this session. You can stop at any time. Viewing continues if you decline."
+- **Privacy policy:** the remote-control sentence of the published policy (source `docs/index.html`) still says the service does not type text. Update it, as the [archived review draft](android-privacy-notice-draft.md) now says, before this release reaches testers.
+- **Data safety:** no new data type. What a viewer types goes from their device to the shared phone over the team's network and into the open field; Mnet does not keep it.
+- **Demonstration video:** add a drag, a long-press, Back and Home, and typing into a field, after Allow control.
+
 ## Version 20 (0.11.0): what changes in the Play answers
 
 Added 18 December 2026. Version 20 brings device permissions (who may see, view or control each device, Always allow) and returning to a session after leaving the app.
@@ -70,11 +80,12 @@ Changed only in the description; the answers are the same.
 
 ### Accessibility API declaration
 
-Changed in when the app asks and in the demonstration.
+Changed in when the app asks and in the demonstration, and for full remote control (19 December 2026) in what the service does.
 
 - Is the app an accessibility tool? **No.**
-- Description to enter: "Mnet's accessibility service lets a person who shares their screen allow a teammate to tap and scroll on it. It is used only while the phone is sharing its screen and the person has allowed control for that session. When a viewer asks for control, a question opens on the shared phone: 'NAME wants to control your screen', with View only and Allow control. Only when the person taps Allow control and the service is off does Mnet explain the service and offer to open Android's Accessibility settings. The service dispatches tap and scroll gestures only. It does not read window content, receive accessibility events or type text. Screen images come from Android's separate screen capture permission. Declining keeps the VPN, viewing and screen sharing working without remote gestures. The person can take control back or stop sharing at any time."
-- Demonstration video: record version 17 showing sharing started, a viewer asking for control, the question, Allow control, the explanation, Android's Accessibility settings, a remote tap, taking control back and Stop. Use a review network with no real names or keys.
+- Description to enter, from the full remote control release: "Mnet's accessibility service lets a person who shares their screen allow a teammate to control it. It is used only while the phone is sharing its screen and the person has allowed control for that session. When a viewer asks for control, a question opens on the shared phone: 'NAME wants to control your screen', saying 'NAME will be able to tap, swipe, type and use Back, Home and Recents on this phone for this session', with View only and Allow control. Only when the person taps Allow control and the service is off does Mnet explain the service and offer to open Android's Accessibility settings. The service dispatches the teammate's touches as gestures (tap, swipe, long-press, two-finger pinch), performs Back, Home, Recents and Notifications, and on Android 13 and later types the teammate's text into the field that is open, through the input method Android gives accessibility services. It does not read window content, receive accessibility events or read what a field holds. Screen images come from Android's separate screen capture permission. Declining keeps the VPN, viewing and screen sharing working without remote control. The person can take control back or stop sharing at any time; any finger the teammate holds down is let go at once."
+- Description for builds before that release (tap and scroll only): "Mnet's accessibility service lets a person who shares their screen allow a teammate to tap and scroll on it. It is used only while the phone is sharing its screen and the person has allowed control for that session. When a viewer asks for control, a question opens on the shared phone: 'NAME wants to control your screen', with View only and Allow control. Only when the person taps Allow control and the service is off does Mnet explain the service and offer to open Android's Accessibility settings. The service dispatches tap and scroll gestures only. It does not read window content, receive accessibility events or type text. Screen images come from Android's separate screen capture permission. Declining keeps the VPN, viewing and screen sharing working without remote gestures. The person can take control back or stop sharing at any time."
+- Demonstration video: record the release showing sharing started, a viewer asking for control, the question, Allow control, the explanation, Android's Accessibility settings, a remote tap, a drag and a long-press, Back and Home, typing into a field (Android 13 or later), taking control back and Stop. Use a review network with no real names or keys.
 
 ### Foreground service permissions
 
@@ -119,7 +130,7 @@ This inventory guides review; it is not a completed Data safety form. Internal-o
 - NAT traversal sends STUN binding requests to configured public Google/Cloudflare STUN servers. Those providers can observe source IP/port and discovery metadata; they are additional data recipients, not hidden by mesh payload encryption.
 - WireGuard encrypts payloads between endpoints, including when relayed. The operator/relay can still observe traffic and connection metadata. Do not claim that encryption hides all metadata or protects a compromised endpoint.
 - Hosted sessions transmit screen frames and accept remote gestures after the applicable permissions/consent. Viewer endpoints can see shared content. Session chat/files and optional recording/storage differ by platform; verify enabled Android code paths before making any universal retention claim.
-- The AccessibilityService is not a disability-support tool. It ignores accessibility events/window contents and dispatches gestures. Screen frames come through separate MediaProjection consent, not accessibility text extraction. These distinctions must remain clear in listing, disclosure, video and declarations.
+- The AccessibilityService is not a disability-support tool. It ignores accessibility events/window contents, dispatches gestures and global actions (Back, Home, Recents, Notifications), and from the full remote control release types into the open field through its input method on Android 13 and later, without reading what the field holds. Screen frames come through separate MediaProjection consent, not accessibility text extraction. These distinctions must remain clear in listing, disclosure, video and declarations.
 
 The detailed [Android privacy evidence](android-privacy-evidence.md) separates current platform data paths, new backup exclusions, operator retention/deletion gaps and unverified features.
 
