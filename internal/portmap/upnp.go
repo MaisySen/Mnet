@@ -353,6 +353,9 @@ func (c *Client) mapOn(ctx context.Context, svc upnpService, internal uint16, li
 	}
 	return &Mapping{
 		External: netip.AddrPortFrom(external.Unmap(), internal), Internal: internal, Method: "upnp", Lifetime: granted,
+		renew: func(ctx context.Context, lifetime time.Duration) (*Mapping, error) {
+			return c.mapOn(ctx, svc, internal, lifetime)
+		},
 		release: func(ctx context.Context) error {
 			_, err := c.soap(ctx, svc, "DeletePortMapping", "NewRemoteHost", "", "NewExternalPort", ext, "NewProtocol", "UDP")
 			return err

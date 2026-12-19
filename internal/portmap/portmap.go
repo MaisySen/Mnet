@@ -29,8 +29,19 @@ type Mapping struct {
 	Method string
 	// Lifetime is how long the router keeps the mapping without a renewal.
 	Lifetime time.Duration
-	// release deletes the mapping at the router.
+	// release deletes the mapping at the router, and renew makes the same
+	// request again for another lifetime.
 	release func(ctx context.Context) error
+	renew   func(ctx context.Context, lifetime time.Duration) (*Mapping, error)
+}
+
+// Renew asks the router to keep the mapping for lifetime from now, with
+// the request that made it: PCP refuses a mapping to any other.
+func (m *Mapping) Renew(ctx context.Context, lifetime time.Duration) (*Mapping, error) {
+	if m == nil || m.renew == nil {
+		return nil, errors.New("nothing to renew")
+	}
+	return m.renew(ctx, lifetime)
 }
 
 // Release asks the router to delete the mapping.

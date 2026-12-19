@@ -30,7 +30,9 @@ const (
 var errUseNATPMP = errors.New("gateway speaks NAT-PMP only")
 
 func (c *Client) mapPMP(ctx context.Context, gw netip.Addr, internal uint16, lifetime time.Duration) (*Mapping, error) {
-	m, err := c.mapPCP(ctx, gw, internal, lifetime)
+	var nonce [12]byte
+	rand.Read(nonce[:])
+	m, err := c.mapPCP(ctx, gw, internal, lifetime, nonce)
 	if errors.Is(err, errUseNATPMP) {
 		return c.mapNATPMP(ctx, gw, internal, lifetime)
 	}
@@ -84,9 +86,7 @@ func parsePCPMap(b []byte, nonce [12]byte, internal uint16) (r pcpResult, natpmp
 	return r, false, true
 }
 
-func (c *Client) mapPCP(ctx context.Context, gw netip.Addr, internal uint16, lifetime time.Duration) (*Mapping, error) {
-	var nonce [12]byte
-	rand.Read(nonce[:])
+func (c *Client) mapPCP(ctx context.Context, gw netip.Addr, internal uint16, lifetime time.Duration, nonce [12]byte) (*Mapping, error) {
 	to := c.pmpAddr(gw)
 	// The client address must be the one the request leaves from: the
 	// gateway refuses any other (ADDRESS_MISMATCH).
@@ -116,6 +116,9 @@ func (c *Client) mapPCP(ctx context.Context, gw netip.Addr, internal uint16, lif
 	external := result.external
 	return &Mapping{
 		External: external, Internal: internal, Method: "pcp", Lifetime: result.lifetime,
+		renew: func(ctx context.Context, lifetime time.Duration) (*Mapping, error) {
+			return c.mapPCP(ctx, gw, internal, lifetime, nonce)
+		},
 		release: func(ctx context.Context) error {
 			_, _, err := exchange(ctx, to, pcpMapRequest(local, nonce, internal, external.Port(), 0, external.Addr()), func(b []byte) bool {
 				_, _, ok := parsePCPMap(b, nonce, internal)
@@ -183,6 +186,9 @@ func (c *Client) mapNATPMP(ctx context.Context, gw netip.Addr, internal uint16, 
 	}
 	return &Mapping{
 		External: netip.AddrPortFrom(external, port), Internal: internal, Method: "nat-pmp", Lifetime: granted,
+		renew: func(ctx context.Context, lifetime time.Duration) (*Mapping, error) {
+			return c.mapNATPMP(ctx, gw, internal, lifetime)
+		},
 		release: func(ctx context.Context) error {
 			// A lifetime and external port of 0 delete the mapping (3.4).
 			_, _, err := exchange(ctx, to, natPMPMapRequest(internal, 0, 0), func(b []byte) bool {
