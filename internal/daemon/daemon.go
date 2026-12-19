@@ -30,6 +30,7 @@ import (
 	"fintex.au/mnet/internal/ifacectl"
 	"fintex.au/mnet/internal/meshfilter"
 	"fintex.au/mnet/internal/netmap"
+	"fintex.au/mnet/internal/portmap"
 	"fintex.au/mnet/internal/sharing"
 	"fintex.au/mnet/internal/stun"
 )
@@ -167,6 +168,13 @@ type Daemon struct {
 	// listen replaces how the WireGuard bind opens its sockets; tests put
 	// NAT stand-ins there. Nil outside tests.
 	listen bind.ListenFunc
+	// portmap asks the router to forward the WireGuard port (portmap.go):
+	// nil for the system's gateways, which tests never ask. mapped is the
+	// router's forwarded address while a mapping is held; rediscover makes
+	// the endpoint loop report at once.
+	portmap    *portmap.Client
+	mapped     atomic.Pointer[netip.AddrPort]
+	rediscover chan struct{}
 	// lan holds the /64 of each of this device's unique local IPv6
 	// addresses, as the last discovery round found them: a peer's unique
 	// local address is tried only inside one of them.
@@ -205,6 +213,7 @@ func New(cfg Config) (*Daemon, error) {
 		peers:      map[string]*peerTrack{},
 		sharing:    OpenSharing(cfg.StateDir),
 		ask:        make(chan struct{}, 1),
+		rediscover: make(chan struct{}, 1),
 	}
 	d.stopSharing = d.sharing.OnChange(d.reguard)
 	return d, nil
@@ -490,7 +499,7 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 	}
 	d.mu.Unlock()
 
-	for _, loop := range append(d.watchNetworkChanges(), d.mapLoop, d.endpointLoop, d.pathLoop, d.relayLoop, d.expiryLoop, d.trustLoop) {
+	for _, loop := range append(d.watchNetworkChanges(), d.mapLoop, d.endpointLoop, d.pathLoop, d.relayLoop, d.expiryLoop, d.trustLoop, d.portmapLoop) {
 		d.loops.Add(1)
 		go func(f func(context.Context)) { defer d.loops.Done(); f(ctx) }(loop)
 	}

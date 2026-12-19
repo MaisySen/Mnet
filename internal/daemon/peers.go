@@ -499,6 +499,9 @@ func (d *Daemon) endpointLoop(ctx context.Context) {
 			// get the new endpoint within seconds, not on the next
 			// 45 second tick.
 			continue
+		case <-d.rediscover:
+			// The router made or dropped a port mapping.
+			continue
 		case <-time.After(45 * time.Second):
 		}
 	}
@@ -529,6 +532,9 @@ func (d *Daemon) discoverEndpoints(ctx context.Context) {
 	d.stunMu.Lock()
 	public := []string{d.stunResult, d.stunResult6}
 	d.stunMu.Unlock()
+	if ap := d.mapped.Load(); ap != nil {
+		public = append(public, publicMapping(*ap, public[0]))
+	}
 
 	// Local LAN addresses help peers on the same network.
 	meshIP := ""
