@@ -6,7 +6,9 @@ import (
 	"math"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"fintex.au/mnet/internal/ffvideo"
 	"fintex.au/mnet/internal/session"
@@ -376,6 +378,58 @@ func TestEnterBackspaceKeys(t *testing.T) {
 	_ = ctl.close()
 	if want := []action{{vk: vkReturn, flags: keyUp}}; !reflect.DeepEqual(r.all(), want) {
 		t.Errorf("close sent %+v, want %+v", r.all(), want)
+	}
+}
+
+// Host.Stop closes the injector while its input loop may be injecting:
+// nothing is sent after close returns, and nothing is left held.
+func TestCloseWhileInjecting(t *testing.T) {
+	var mu sync.Mutex
+	closed := false
+	var late []action
+	var taken held
+	send := func(as []action) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if closed {
+			late = append(late, as...)
+		}
+		taken.record(as)
+		return len(as), nil
+	}
+	c, err := newController(1920, 1080, fixedScreen(screen{w: 1920, h: 1080, vw: 1920, vh: 1080}), send)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for g := range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; ; i++ {
+				ev := session.InputEvent{Kind: "pointer", Action: "down", Button: buttons[(g+i)%len(buttons)].name, X: i % 1920, Y: g}
+				if i%3 == 1 {
+					ev = session.InputEvent{Kind: "key", Action: "down", Text: string(rune('a' + (g+i)%26))}
+				}
+				if err := c.inject(ev); errors.Is(err, errClosed) {
+					return
+				}
+			}
+		}()
+	}
+	time.Sleep(20 * time.Millisecond)
+	if err := c.close(); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	closed = true
+	mu.Unlock()
+	wg.Wait()
+	if len(late) != 0 {
+		t.Errorf("sent after close: %+v", late)
+	}
+	if rest := taken.releases(); len(rest) != 0 {
+		t.Errorf("still held after close: %+v", rest)
 	}
 }
 
