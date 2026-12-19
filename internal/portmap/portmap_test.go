@@ -23,8 +23,9 @@ type pmpRouter struct {
 	external   netip.Addr
 	natpmpOnly bool
 	mu         sync.Mutex
-	mapped     map[uint16]uint16 // internal port -> external port
-	clients    []netip.Addr      // PCP client addresses the requests gave
+	mapped     map[uint16]uint16   // internal port -> external port
+	nonces     map[uint16][12]byte // internal port -> the PCP nonce that holds it
+	clients    []netip.Addr        // PCP client addresses the requests gave
 }
 
 func newPMPRouter(t *testing.T, external string, natpmpOnly bool) *pmpRouter {
@@ -33,7 +34,7 @@ func newPMPRouter(t *testing.T, external string, natpmpOnly bool) *pmpRouter {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &pmpRouter{t: t, conn: c, external: netip.MustParseAddr(external), natpmpOnly: natpmpOnly, mapped: map[uint16]uint16{}}
+	r := &pmpRouter{t: t, conn: c, external: netip.MustParseAddr(external), natpmpOnly: natpmpOnly, mapped: map[uint16]uint16{}, nonces: map[uint16][12]byte{}}
 	t.Cleanup(func() { c.Close() })
 	go r.serve()
 	return r
@@ -107,6 +108,20 @@ func (r *pmpRouter) pcp(req []byte, from netip.AddrPort) []byte {
 		return reply
 	}
 	internal, lifetime := binary.BigEndian.Uint16(req[40:]), binary.BigEndian.Uint32(req[4:])
+	nonce := [12]byte(req[24:36])
+	r.mu.Lock()
+	held, taken := r.nonces[internal]
+	if taken && held != nonce {
+		r.mu.Unlock()
+		reply[3] = 2 // NOT_AUTHORIZED: another request holds this mapping (RFC 6887 11.3)
+		return reply
+	}
+	if lifetime == 0 {
+		delete(r.nonces, internal)
+	} else {
+		r.nonces[internal] = nonce
+	}
+	r.mu.Unlock()
 	external := r.mapPort(internal, binary.BigEndian.Uint16(req[42:]), lifetime)
 	binary.BigEndian.PutUint16(reply[42:], external)
 	ext := r.external.As16()
@@ -144,6 +159,32 @@ func TestPCPMapsAndReleasesAPort(t *testing.T) {
 	}
 	if _, ok := r.mappedPort(41641); ok {
 		t.Fatal("the release left the mapping at the router")
+	}
+}
+
+// A mapping is renewed before its lifetime runs out. PCP knows a mapping by
+// the nonce of the request that made it and refuses any other for it, so a
+// renewal is the same request again.
+func TestAMappingIsRenewedByTheRequestThatMadeIt(t *testing.T) {
+	for _, natpmpOnly := range []bool{false, true} {
+		r := newPMPRouter(t, "203.0.113.7", natpmpOnly)
+		m, err := r.client().Map(context.Background(), 41641, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		renewed, err := m.Renew(context.Background(), time.Hour)
+		if err != nil {
+			t.Fatalf("%s: renewal refused: %v", m.Method, err)
+		}
+		if renewed.External != m.External {
+			t.Fatalf("%s: the renewal moved the mapping to %v", m.Method, renewed.External)
+		}
+		if err := renewed.Release(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := r.mappedPort(41641); ok {
+			t.Fatalf("%s: the release left the mapping", m.Method)
+		}
 	}
 }
 
@@ -290,6 +331,9 @@ func TestUPnPMapsAndReleasesAPort(t *testing.T) {
 	}
 	if m.Method != "upnp" || m.External != netip.MustParseAddrPort("192.0.2.44:41641") {
 		t.Fatalf("mapping %+v", m)
+	}
+	if m, err = m.Renew(context.Background(), 2*time.Hour); err != nil {
+		t.Fatalf("renewal: %v", err)
 	}
 	r.mu.Lock()
 	added := r.added
