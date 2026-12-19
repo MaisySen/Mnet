@@ -3,6 +3,7 @@ package mobile
 import (
 	"encoding/json"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,11 +18,24 @@ type inputApp struct {
 	mu     sync.Mutex
 	inputs string
 	got    []string
+	// When set, the next ControlInputs reads its answer, says so on entered,
+	// and waits for gate before it returns it: a slow read of an old value.
+	gate, entered chan struct{}
 }
 
 func (a *inputApp) AcceptSession(string) bool { return true }
 func (a *inputApp) Inject(ev string)          { a.mu.Lock(); a.got = append(a.got, ev); a.mu.Unlock() }
-func (a *inputApp) ControlInputs() string     { a.mu.Lock(); defer a.mu.Unlock(); return a.inputs }
+func (a *inputApp) ControlInputs() string {
+	a.mu.Lock()
+	inputs, gate, entered := a.inputs, a.gate, a.entered
+	a.gate = nil
+	a.mu.Unlock()
+	if gate != nil {
+		close(entered)
+		<-gate
+	}
+	return inputs
+}
 
 func (a *inputApp) events() []session.InputEvent {
 	a.mu.Lock()
@@ -252,4 +266,35 @@ func TestARequestAfterTheInputsChangedIsTheCurrentOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitMobileControl(t, v, "allowed")
+}
+
+// Two refreshes at once: one reads the app's old answer slowly while the app
+// changes and the other reads the new one. The old answer is never set last.
+func TestInputsAreNeverSetStale(t *testing.T) {
+	app := &inputApp{inputs: "touch"}
+	owner, v, _ := controlPair(t, app)
+	waitInputs(t, v, "touch")
+	gate, entered := make(chan struct{}), make(chan struct{})
+	app.mu.Lock()
+	app.gate, app.entered = gate, entered
+	app.mu.Unlock()
+	first, second := make(chan struct{}), make(chan struct{})
+	go func() { owner.RefreshControlInputs(); close(first) }()
+	<-entered
+	app.mu.Lock()
+	app.inputs = "touch,nav"
+	app.mu.Unlock()
+	go func() { owner.RefreshControlInputs(); close(second) }()
+	time.Sleep(50 * time.Millisecond)
+	close(gate)
+	<-first
+	<-second
+	var st session.ControlStatus
+	if err := json.Unmarshal([]byte(owner.SessionControlStatus()), &st); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(st.Inputs, ","); got != "touch,nav" {
+		t.Fatalf("the phone says it takes %q, but the app said touch,nav last", got)
+	}
+	waitInputs(t, v, "touch,nav")
 }

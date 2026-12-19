@@ -17,4 +17,7 @@ public class MnetAccessibilityService {
  // Whether Android gave the service its input method (Android 13 and later, flagInputMethodEditor).
  public static boolean typing=true;
  public boolean typingReady(){return typing;}
+ // Every finger a viewer holds let go at once (MnetAccessibilityService.letGoOfEveryFinger), counted.
+ public static int letGo;
+ static void letGoOfEveryFinger(){letGo++;}
 }

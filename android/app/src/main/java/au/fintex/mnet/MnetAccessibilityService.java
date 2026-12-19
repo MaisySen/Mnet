@@ -43,6 +43,14 @@ public class MnetAccessibilityService extends AccessibilityService {
         if (fingers != null) fingers.setEnabled(v);
     }
 
+    // What input maps through changed (the video turned, started or stopped): a
+    // stroke must not go on in a screen that turned under it. Every finger lets go.
+    static void letGoOfEveryFinger() {
+        MnetAccessibilityService service = instance;
+        StrokeEngine fingers = service == null ? null : service.engine;
+        if (fingers != null) fingers.cancelAll();
+    }
+
     public static boolean available() {
         return instance != null;
     }

@@ -416,7 +416,7 @@ public class HostingActivity extends Activity {
     private void showAccessibility() {
         boolean on = MnetAccessibilityService.switchedOn(this);
         accessibilityText.setText(on
-                ? "Mnet Accessibility is on, so a viewer you give control can tap, swipe, type and use Back, Home and Recents on this phone."
+                ? "Mnet Accessibility is on, so a viewer you give control can tap, swipe, type and use Back, Home, Recents and the notification shade on this phone."
                 : "To let a viewer control this phone, Android also needs Mnet Accessibility turned on. Opening settings is a separate choice.");
         accessibilityButton.setText(on ? "Accessibility settings" : "Open accessibility settings");
     }
@@ -437,11 +437,11 @@ public class HostingActivity extends Activity {
         AlertDialog disclosure = new AlertDialog.Builder(this)
                 .setTitle("Remote-control accessibility access")
                 // Short paragraphs, every fact kept (HostingActivityTest.DISCLOSURE_FACTS).
-                .setMessage("Mnet uses Android Accessibility to let a viewer you approve tap, swipe, type and use Back, Home and Recents on this phone while you share your screen.\n\n"
+                .setMessage("Mnet uses Android Accessibility to let a viewer you approve tap, swipe, type and use Back, Home, Recents and the notification shade while you share your screen.\n\n"
                         + "The viewer's touches and typing reach this phone over your private network. "
                         + "This service does not read text or window contents or collect accessibility events.\n\n"
                         + "Typing needs Android 13 or later and goes only into the text field that is open.\n\n"
-                        + "Screen sharing is a separate permission and shows your screen to the viewer. Do not share sensitive screens.\n\n"
+                        + "Screen sharing is a separate permission and shows your screen to the viewer, and your notifications if they open the shade. Do not share sensitive screens.\n\n"
                         + "You can stop sharing at any time and turn off Mnet in Accessibility settings.\n\n"
                         + "If you decline, a viewer cannot control this phone. The VPN and viewing remain available.\n\n"
                         + "Agree to open Android Settings? You still choose there whether to turn on Mnet.")

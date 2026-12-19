@@ -17,22 +17,71 @@ import java.util.List;
 import static org.junit.Assert.*;
 
 // A viewer's fingers on this phone (StrokeEngine), its Back, Home and Recents,
-// and its typing (RemoteKeys). The phone is a fake that keeps every gesture it is
-// sent and says it was played or cancelled only when a test says so.
+// and its typing (RemoteKeys). The phone is a fake of Android's injector that
+// says a gesture was played or cancelled only when a test says so, unless it
+// refuses or cancels the gesture itself, as Android does.
 @RunWith(RobolectricTestRunner.class) @Config(manifest = Config.NONE, sdk = {26, 33})
 public class StrokeEngineTest {
 
+    // Android's injector (MotionEventInjector) as AOSP has it. A gesture that goes on from
+    // strokes Android holds down must have at its start a point for exactly every stroke still
+    // down, each starting where that stroke ended, and nothing else; a stroke it does not know
+    // is refused. A refusal cancels everything (ACTION_CANCEL for what was down, and every
+    // gesture still to play is cancelled). A gesture that goes on from nothing cancels whatever
+    // was down or still to play, then plays. Android takes in a gesture's points when it is
+    // given it, before it has played it.
     static final class Phone implements StrokeEngine.Dispatcher {
         final List<List<StrokeEngine.Segment>> gestures = new ArrayList<>();
         final List<StrokeEngine.Done> playing = new ArrayList<>();
+        // How Android will answer about each gesture still to play: null as the test says, false cancelled.
+        final List<Boolean> answers = new ArrayList<>();
+        // The strokes Android holds down, by part number, and where each ended.
+        final java.util.Map<Integer, int[]> down = new java.util.LinkedHashMap<>();
         final List<Integer> actions = new ArrayList<>();
+        int refused, cancels;
         boolean refuse;
 
         @Override public boolean dispatch(List<StrokeEngine.Segment> gesture, StrokeEngine.Done done) {
             if (refuse) return false;
             gestures.add(new ArrayList<>(gesture));
             playing.add(done);
+            answers.add(null);
+            boolean continuing = false;
+            for (StrokeEngine.Segment s : gesture) continuing |= s.continues != 0;
+            if (!continuing) {
+                cancelAll(playing.size() - 1);
+            } else if (!fits(gesture)) {
+                refused++;
+                cancelAll(playing.size());
+                return true;
+            }
+            for (StrokeEngine.Segment s : gesture) {
+                if (s.continues != 0) down.remove(s.continues);
+                if (s.willContinue) down.put(s.number, new int[]{Math.round(s.toX()), Math.round(s.toY())});
+            }
             return true;
+        }
+
+        private boolean fits(List<StrokeEngine.Segment> gesture) {
+            int first = 0;
+            for (StrokeEngine.Segment s : gesture) {
+                if (s.start != 0) {
+                    if (s.continues != 0) return false;
+                    continue;
+                }
+                first++;
+                if (s.continues == 0) continue;
+                int[] end = down.get(s.continues);
+                if (end == null || Math.round(s.fromX()) != end[0] || Math.round(s.fromY()) != end[1]) return false;
+            }
+            return first == down.size();
+        }
+
+        // Android cancels what is down and every gesture before this many still to play.
+        private void cancelAll(int before) {
+            if (!down.isEmpty()) cancels++;
+            down.clear();
+            for (int i = 0; i < before; i++) if (answers.get(i) == null) answers.set(i, false);
         }
 
         @Override public boolean globalAction(int action) {
@@ -40,8 +89,14 @@ public class StrokeEngineTest {
             return true;
         }
 
-        // Android says how the oldest gesture it still plays went.
-        void played(boolean completed) { playing.remove(0).done(completed); }
+        // Android says how the oldest gesture it still plays went. Cancelled (someone touched
+        // the screen), it cancels everything with it.
+        void played(boolean completed) {
+            Boolean answer = answers.get(0);
+            if (answer == null && !completed) cancelAll(playing.size());
+            answers.remove(0);
+            playing.remove(0).done(answer != null ? answer : completed);
+        }
         List<StrokeEngine.Segment> last() { return gestures.get(gestures.size() - 1); }
         StrokeEngine.Segment only() { assertEquals(1, last().size()); return last().get(0); }
         StrokeEngine.Segment finger(int id) {
@@ -220,7 +275,11 @@ public class StrokeEngineTest {
         assertEquals("a second finger is a stroke of its own", 0, two.continues);
         at(two, 300, 300, 300, 300);
         assertTrue(two.willContinue);
+        assertTrue("a finger that joins must start after the held finger's first point, or Android refuses the gesture", two.start >= 1);
+        assertEquals(0, held.start);
         assertEquals("both parts of one gesture last as long", held.duration, two.duration);
+        assertEquals("Android refused the second finger", 0, phone.refused);
+        assertEquals("both fingers must be down on the phone", 2, phone.down.size());
 
         engine.move(1, 90, 90, 20);
         engine.move(2, 310, 310, 21);
@@ -242,6 +301,8 @@ public class StrokeEngineTest {
         engine.up(2, 320, 320, 60);
         assertEquals(1, phone.last().size());
         assertFalse(phone.finger(2).willContinue);
+        assertEquals(0, phone.refused);
+        assertTrue("a finger stayed down on the phone", phone.down.isEmpty());
 
         StrokeEngine seven = whole();
         phone.played(true);
@@ -273,8 +334,12 @@ public class StrokeEngineTest {
         StrokeEngine.Segment moving = phone.finger(1), second = phone.finger(2);
         assertEquals("the move should still be with Android", 1, phone.playing.size());
 
+        assertEquals("Android refused a gesture before the release", 0, phone.refused);
+        assertEquals(2, phone.down.size());
         engine.setEnabled(false);
         assertEquals("the release waited for Android", 2, phone.playing.size());
+        assertEquals("Android must refuse the release and cancel the gesture", 1, phone.refused);
+        assertTrue("a finger stayed down on the phone", phone.down.isEmpty());
         assertEquals(2, phone.last().size());
         StrokeEngine.Segment off = phone.finger(1);
         assertEquals(moving.number, off.continues);
@@ -307,10 +372,13 @@ public class StrokeEngineTest {
         phone.played(true);
         engine.down(2, 20, 20, 6_010);
         phone.played(true);
+        assertEquals("Android refused a gesture after the release", 1, phone.refused);
+        assertEquals(2, phone.down.size());
         engine.cancel(2);
         assertFalse(phone.finger(1).willContinue);
         assertFalse(phone.finger(2).willContinue);
         assertEquals(0, engine.held());
+        assertTrue("a finger stayed down on the phone", phone.down.isEmpty());
         sent = phone.gestures.size();
         engine.cancel(1);
         engine.cancel(9);
@@ -432,6 +500,51 @@ public class StrokeEngineTest {
         engine.down(2, 10, 10, clock.now);
         assertEquals("a gesture Android never answered about held up the next", 0, phone.only().continues);
         assertEquals(2, phone.only().id);
+    }
+
+    // Android never says how a gesture went: the fingers it was given are let go on the
+    // phone, never only forgotten here while Android still holds them down.
+    @Test public void aGestureAndroidNeverAnsweredAboutLetsItsFingersGo() {
+        StrokeEngine engine = live();
+        engine.down(1, 10, 10, 0);
+        phone.played(true);
+        engine.move(1, 30, 30, 16);
+        StrokeEngine.Segment unanswered = phone.only();
+        assertEquals(1, phone.down.size());
+        clock.pass(StrokeEngine.LONGEST_MS + StrokeEngine.ANSWER_MS + StrokeEngine.CHECK_MS);
+        assertEquals(0, engine.held());
+        StrokeEngine.Segment off = phone.only();
+        assertEquals(unanswered.number, off.continues);
+        assertFalse(off.willContinue);
+        assertTrue("the finger stayed down on the phone", phone.down.isEmpty());
+        assertEquals(1, phone.refused);
+    }
+
+    // On Android 7 a whole gesture plays after the last up: it lasts at most two seconds, so
+    // one that is playing when control ends is over soon after. A longer one is played faster,
+    // its fingers keeping their order.
+    @Test public void androidSevenGesturesLastAtMostTwoSeconds() {
+        StrokeEngine seven = whole();
+        seven.down(1, 50, 60, 0);
+        seven.up(1, 50, 60, 5_000);
+        StrokeEngine.Segment press = phone.only();
+        assertEquals(0, press.start);
+        assertEquals("a long press is sent as at most two seconds", StrokeEngine.WHOLE_MS, press.duration);
+        assertEquals(2_000, StrokeEngine.WHOLE_MS);
+        phone.played(true);
+
+        seven.down(1, 10, 10, 10_000);
+        seven.down(2, 20, 20, 11_000);
+        seven.up(1, 15, 15, 14_000);
+        seven.up(2, 25, 25, 16_000);
+        StrokeEngine.Segment one = phone.finger(1), two = phone.finger(2);
+        assertEquals(0, one.start);
+        assertTrue("the second finger went down after the first", two.start > 0);
+        assertTrue(two.start + two.duration <= StrokeEngine.WHOLE_MS);
+        assertTrue(one.start + one.duration <= StrokeEngine.WHOLE_MS);
+        assertTrue("the first finger lifted before the second", one.start + one.duration < two.start + two.duration);
+        assertEquals(2_000 * 4_000 / 6_000, one.duration, 1);
+        assertEquals(2_000 * 1_000 / 6_000, two.start, 1);
     }
 
     @Test public void navMapsToGlobalActions() {

@@ -34,8 +34,16 @@ assert access.get(A + 'isAccessibilityTool') != 'true', 'not a disability-suppor
 assert access.get(A + 'accessibilityFlags') == 'flagInputMethodEditor', 'typing needs the input method flag, and nothing more'
 service = (JAVA / 'MnetAccessibilityService.java').read_text()
 assert 'getRootInActiveWindow' not in service and 'getWindows(' not in service
-for reads in ('getSurroundingText', 'getTextBeforeCursor', 'getTextAfterCursor', 'getSelectedText', 'getExtractedText', 'getSource('):
-    assert reads not in service, 'the service reads what a field or window holds: ' + reads
+# Nothing that turns a viewer's input into this phone's reads what a field or
+# window holds: not the field's text around the cursor or its selection (also
+# not EditorInfo's copy of them), and no input method callback that hears them.
+READS = ('getRootInActiveWindow', 'getWindows(', 'getSurroundingText', 'getTextBeforeCursor', 'getTextAfterCursor',
+         'getSelectedText', 'getExtractedText', 'getSource(', 'getInitialTextBeforeCursor', 'getInitialSelectedText',
+         'getInitialTextAfterCursor', 'getInitialSurroundingText', 'onStartInput', 'onUpdateSelection', 'onFinishInput')
+for name in ('MnetAccessibilityService.java', 'StrokeEngine.java', 'RemoteKeys.java'):
+    text = (JAVA / name).read_text()
+    for reads in READS:
+        assert reads not in text, name + ' reads what a field or window holds: ' + reads
 
 # Wording. What a person reads must not use the engine's vocabulary. A literal
 # with a space in it is a sentence or a label. Keys, tags and thread names have

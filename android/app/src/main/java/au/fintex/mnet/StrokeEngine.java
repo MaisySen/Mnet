@@ -26,12 +26,17 @@ import java.util.function.LongSupplier;
  * it says the last one is done, each finger keeps only its newest point, so a
  * flood of moves costs one waiting point per finger and never a queue. Every
  * gesture carries every finger that is down, a still one held where it is, so
- * two fingers pinch together. A finger held still sends nothing and stays down
- * (a long press). At most ten fingers; more are ignored.
+ * two fingers pinch together. Android takes a gesture that goes on from what it
+ * holds only if its first moment has a point for exactly the fingers still
+ * down (MotionEventInjector.prepareToContinueOldGesture): a finger that joins
+ * them starts a millisecond later, as a finger put down beside them. A finger
+ * held still sends nothing and stays down (a long press). At most ten fingers;
+ * more are ignored.
  *
  * <p>Android 7 (API 24 and 25) cannot go on with a stroke. There each finger's
  * path is kept, and the whole gesture goes when the last finger lifts, as long
- * as it took (at most a minute).
+ * as it took up to two seconds; a longer one is played faster. One that is
+ * playing when control ends is over within two seconds.
  *
  * <p>Android cancels the gesture it plays when someone touches this phone or
  * another gesture comes. The fingers it carried are then forgotten, and what the
@@ -53,8 +58,10 @@ final class StrokeEngine {
     static final int MAX_POINTERS = 10;
     static final long SHORTEST_MS = 16, LONGEST_MS = 50;
     static final long IDLE_MS = 2_000;
-    // Android's longest gesture (GestureDescription.getMaxGestureDuration).
-    static final long WHOLE_MS = 60_000;
+    // A finger joining fingers Android holds starts this long into the gesture.
+    static final long JOIN_MS = 1;
+    // The longest whole gesture on Android 7: one already playing when control ends is soon over.
+    static final long WHOLE_MS = 2_000;
     static final long CHECK_MS = 500;
     // Android says how a gesture went once it has played it; this long after that it is not waited for.
     static final long ANSWER_MS = 1_000;
@@ -303,12 +310,17 @@ final class StrokeEngine {
     // Android 7: once no finger is down, the whole gesture waits its turn.
     private void wholeIfLifted() {
         for (Finger f : fingers.values()) if (!f.lifting) return;
-        long first = Long.MAX_VALUE;
-        for (Finger f : fingers.values()) first = Math.min(first, f.downAt);
+        long first = Long.MAX_VALUE, last = Long.MIN_VALUE;
+        for (Finger f : fingers.values()) {
+            first = Math.min(first, f.downAt);
+            last = Math.max(last, f.upAt);
+        }
+        // Longer than WHOLE_MS, it is played faster, every finger in the same proportion.
+        double pace = last - first > WHOLE_MS ? (double) WHOLE_MS / (last - first) : 1;
         List<Segment> whole = new ArrayList<>(fingers.size());
         for (Finger f : fingers.values()) {
-            long start = Math.max(0, Math.min(f.downAt - first, WHOLE_MS - 1));
-            long length = Math.max(1, Math.min(f.upAt - f.downAt, WHOLE_MS - start));
+            long start = Math.max(0, Math.min((long) Math.floor((f.downAt - first) * pace), WHOLE_MS - 1));
+            long length = Math.max(1, Math.min((long) Math.floor((f.upAt - f.downAt) * pace), WHOLE_MS - start));
             whole.add(new Segment(f.id, part(), 0, Arrays.copyOf(f.path, f.points * 2), start, length, false));
         }
         fingers.clear();
@@ -340,12 +352,16 @@ final class StrokeEngine {
         }
         if (!news) return;
         long duration = Math.max(SHORTEST_MS, Math.min(LONGEST_MS, took));
+        // Fingers Android holds go on from the gesture's first moment; one that joins them comes after it.
+        boolean holding = false;
+        for (Finger f : fingers.values()) holding |= f.last != null;
+        long join = holding ? JOIN_MS : 0;
         List<Segment> gesture = new ArrayList<>(fingers.size());
         List<Finger> again = new ArrayList<>();
         for (Iterator<Finger> it = fingers.values().iterator(); it.hasNext(); ) {
             Finger f = it.next();
             float[] points = f.toX == f.x && f.toY == f.y ? new float[]{f.x, f.y} : new float[]{f.x, f.y, f.toX, f.toY};
-            Segment s = new Segment(f.id, part(), f.last == null ? 0 : f.last.number, points, 0, duration, !f.lifting);
+            Segment s = new Segment(f.id, part(), f.last == null ? 0 : f.last.number, points, f.last == null ? join : 0, duration, !f.lifting);
             gesture.add(s);
             f.last = s;
             f.x = f.toX;
@@ -357,7 +373,7 @@ final class StrokeEngine {
             }
         }
         for (Finger f : again) fingers.put(f.id, f);
-        dispatch(gesture, duration);
+        dispatch(gesture, join + duration);
     }
 
     // Sent at once: Android cancels whatever it was playing, and the fingers it held are forgotten.
@@ -420,9 +436,10 @@ final class StrokeEngine {
         checking = false;
         long now = clock.getAsLong();
         if (playing && now > answerBy) {
-            // Android never said how it went: taken as cancelled.
+            // Android never said how it went. What it was given may still be down
+            // there: every finger is let go, as when control ends.
             playing = false;
-            gone();
+            if (live) cancelAll();
             send();
         }
         if (!fingers.isEmpty() && now - heard > IDLE_MS) cancelAll();

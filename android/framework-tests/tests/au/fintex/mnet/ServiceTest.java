@@ -168,6 +168,27 @@ public class ServiceTest{
    assertEquals("typing or Back reached the screen as a gesture",0,sink.injections);
   } finally {controller.destroy();MnetAccessibilityService.current=null;}
  }
+ // What the phone takes can change between the engine's word of a request and this phone reading
+ // the request back (RefreshControlInputs moves the revision on). The request is still the one to
+ // ask about: it is matched by its session and request, and what the engine says of it now is used.
+ @Test public void aRequestStillOpensItsQuestionWhenTheRevisionMovedOn()throws Exception{
+  ServiceController<HostSessionService> controller=Robolectric.buildService(HostSessionService.class).create();
+  try{
+   HostSessionService service=controller.get();Engine engine=new Engine();
+   setField(service,"running",true);setField(service,"autoAccept",true);setField(service,"hostStarted",true);
+   assertTrue(service.acceptSession("viewer"));setField(service,"node",engine);
+   engine.wireRequest=java.util.UUID.randomUUID().toString();engine.wireState="pending";engine.wireRevision++;
+   String told=engine.sessionControlStatus();
+   engine.wireRevision++;
+   Thread report=new Thread(()->service.onControl(told),"fake-engine");report.start();report.join(5000);settle();
+   assertTrue("the request was dropped for a revision that moved on",HostSessionService.controlAsked());
+   // A status about a request that is no longer the one held is still dropped.
+   String old=engine.sessionControlStatus();
+   engine.wireRequest=java.util.UUID.randomUUID().toString();engine.wireState="declined";engine.wireRevision++;
+   Thread late=new Thread(()->service.onControl(old),"fake-engine");late.start();late.join(5000);settle();
+   assertTrue(HostSessionService.controlAsked());
+  }finally{controller.destroy();}
+ }
  // What this phone tells a viewer it takes (Task 4): touch and Back, Home and Recents while Mnet's
  // Accessibility service is connected; typing too from Android 13, with its input method there.
  @Test public void nothingAdvertisedWithoutService(){

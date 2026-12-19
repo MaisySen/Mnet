@@ -36,7 +36,7 @@ public class HostingControlQuestionTest {
   String said=Shadows.shadowOf(asked).getMessage().toString();
   assertTrue(said.contains("Viewing continues if you decline"));
   // What control allows, in the words of what the Accessibility service does (the full-control plan's consent words, verbatim).
-  assertEquals("viewer will be able to tap, swipe, type and use Back, Home and Recents on this phone for this session. You can stop at any time. Viewing continues if you decline.",said);
+  assertEquals("viewer will be able to tap, swipe, type and use Back, Home, Recents and the notification shade on this phone for this session. You can stop at any time. Viewing continues if you decline.",said);
   assertEquals("Allow control",asked.getButton(AlertDialog.BUTTON_POSITIVE).getText().toString());
   assertEquals("View only",asked.getButton(AlertDialog.BUTTON_NEGATIVE).getText().toString());
   // Nothing is decided for the person.
@@ -83,7 +83,7 @@ public class HostingControlQuestionTest {
   assertTrue(String.valueOf(notice.extras.getCharSequence(android.app.Notification.EXTRA_TEXT)).contains("wants to control your screen"));
   // Opened, it says what control lets the viewer do, in the question's own words.
   String full=String.valueOf(notice.extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT));
-  assertTrue(full,full.contains("viewer will be able to tap, swipe, type and use Back, Home and Recents on this phone for this session. You can stop at any time. Viewing continues if you decline."));assertTrue(full,full.contains("Open Mnet to allow or decline."));
+  assertTrue(full,full.contains("viewer will be able to tap, swipe, type and use Back, Home, Recents and the notification shade on this phone for this session. You can stop at any time. Viewing continues if you decline."));assertTrue(full,full.contains("Open Mnet to allow or decline."));
   assertFalse(HostSessionService.controlAllowed());
   page.resume();ServiceTest.settle();
   AlertDialog asked=question();assertTrue(asked.isShowing());assertEquals("viewer wants to control your screen",title(asked));
