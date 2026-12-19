@@ -11,7 +11,7 @@ func (v *xDesktopView) PointerStatus(status session.ControlStatus) error {
 	if !v.pointer {
 		return errors.New("view-only window cannot enable pointer")
 	}
-	if status == v.pointerGrant {
+	if status.Same(v.pointerGrant) {
 		return nil
 	}
 	if v.toolKeyTarget != "end" {
@@ -63,7 +63,7 @@ func (v *xDesktopView) queuePointer(action desktopPointerAction) error {
 	}
 	if action.Kind == "input" && action.Input.Action == "move" && len(v.pointerActions) > 0 {
 		last := &v.pointerActions[len(v.pointerActions)-1]
-		if last.Kind == "input" && last.Input.Action == "move" && last.Grant == action.Grant {
+		if last.Kind == "input" && last.Input.Action == "move" && last.Grant.Same(action.Grant) {
 			*last = action
 			return nil
 		}
@@ -125,7 +125,7 @@ func (v *xDesktopView) pointerButton(button byte, down bool, x, y int) error {
 	}
 	pressed, grant := v.pointerPressed, v.pointerPressGrant
 	v.pointerPressed = 0
-	if !ok || pressed != button || grant != v.pointerGrant || abs(x-v.pointerPressX) > 4 || abs(y-v.pointerPressY) > 4 {
+	if !ok || pressed != button || !grant.Same(v.pointerGrant) || abs(x-v.pointerPressX) > 4 || abs(y-v.pointerPressY) > 4 {
 		return nil
 	}
 	name := map[byte]string{1: "left", 2: "middle", 3: "right"}[button]
