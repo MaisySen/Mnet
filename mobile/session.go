@@ -309,6 +309,24 @@ func (n *Node) DecideSessionControl(sessionID, request string, allow bool) error
 	hosted.controls()
 	return nil
 }
+
+// RefreshControlInputs asks the app again which input it takes
+// (HostCallbacks.ControlInputs) and tells the connected viewer, for when that
+// changes by itself: Mnet's Accessibility service connects or goes, or Android
+// gives it its input method. Nothing happens while no viewer is connected; the
+// next one is asked when it is served.
+func (n *Node) RefreshControlInputs() {
+	sessMu.Lock()
+	r := hosting
+	var inputs func()
+	if r != nil && r.owner == n && !r.stopped {
+		inputs = r.controlInputs
+	}
+	sessMu.Unlock()
+	if inputs != nil {
+		inputs()
+	}
+}
 func (n *Node) PauseSessionControl(sessionID, request string) error {
 	c, err := n.hostControlFor(sessionID, request)
 	if err != nil {

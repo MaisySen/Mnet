@@ -33,6 +33,9 @@ public class Node {
  public void setLocalAddresses(String list){localAddresses=list;}
  public volatile int hostStops;
  public void stopSessionHost(){hostStops++;}
+ // mobile/session.go RefreshControlInputs: asks the app again which input it takes and tells the viewer.
+ public volatile int inputRefreshes;
+ public void refreshControlInputs(){inputRefreshes++;}
  public SessionViewer connectSession(String peer,ViewerCallbacks callback){return new SessionViewer();}
  public SessionViewer connectSessionWithControl(String peer,ViewerCallbacks callback,ControlCallbacks control){return connectSession(peer,callback);}
  // mobile/hosted.go and mobile/session.go: the permission calls, recorded. startSharing goes through
