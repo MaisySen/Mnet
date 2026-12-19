@@ -153,3 +153,103 @@ func TestViewerWithoutInputsHearsNone(t *testing.T) {
 		t.Fatal("no control should say none")
 	}
 }
+
+func waitInputs(t *testing.T, v *SessionViewer, want string) {
+	t.Helper()
+	until := time.Now().Add(2 * time.Second)
+	for time.Now().Before(until) {
+		if v.ControlInputs() == want {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("viewer heard %q, wanted %q", v.ControlInputs(), want)
+}
+
+// Mnet's Accessibility service connecting or going changes what the phone
+// takes while a viewer has control: the app says so, the viewer hears it, and
+// its input still arrives.
+func TestRefreshControlInputsReachesTheViewer(t *testing.T) {
+	app := &inputApp{}
+	owner, v, _ := controlPair(t, app)
+	if got := v.ControlInputs(); got != "" {
+		t.Fatalf("viewer heard %q before the service connected", got)
+	}
+	app.mu.Lock()
+	app.inputs = "touch,nav,text"
+	app.mu.Unlock()
+	owner.RefreshControlInputs()
+	waitInputs(t, v, "touch,nav,text")
+	waitMobileControl(t, v, "allowed")
+	if err := v.SendInputJSON(`{"kind":"pointer","action":"down","id":1,"x":1,"y":1}`); err != nil {
+		t.Fatal(err)
+	}
+	if ev := waitEvents(t, app, 1); ev[0].Action != "down" || ev[0].ID != 1 {
+		t.Fatalf("got %+v", ev)
+	}
+	app.mu.Lock()
+	app.inputs = ""
+	app.mu.Unlock()
+	owner.RefreshControlInputs()
+	waitInputs(t, v, "")
+	// Another node, and a node that hosts nothing, change nothing.
+	(&Node{}).RefreshControlInputs()
+	owner.StopSessionHost()
+	owner.RefreshControlInputs()
+}
+
+// What the phone takes can change before a request comes (the service
+// connected while nobody asked). The request the app is told about must still
+// be the one it reads back: the app drops a status whose revision is not the
+// current one, and the person would never be asked.
+func TestARequestAfterTheInputsChangedIsTheCurrentOne(t *testing.T) {
+	app := &inputApp{}
+	owner, viewerNode := &Node{}, &Node{}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostEvents := &controlEvents{events: make(chan session.ControlStatus, 16)}
+	if err := owner.startSessionHostWithControlLookup(ln, "host", app, time.Second, func() []daemon.SessionPeer {
+		return []daemon.SessionPeer{{Name: "viewer", IPv4: "127.0.0.1", PublicKey: fixturePeerKey}}
+	}, hostEvents); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(owner.StopSessionHost)
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := viewerNode.connectAuthorizedSessionControl(conn, "viewer", &viewerChecks{}, time.Second, func() []daemon.SessionPeer {
+		return []daemon.SessionPeer{{Name: "host", IPv4: "127.0.0.1", PublicKey: fixturePeerKey}}
+	}, &controlEvents{events: make(chan session.ControlStatus, 16)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(v.Close)
+	waitMobileControl(t, v, "available")
+	app.mu.Lock()
+	app.inputs = "touch,nav"
+	app.mu.Unlock()
+	if v.RequestControl() != nil {
+		t.Fatal("request failed")
+	}
+	var told session.ControlStatus
+	select {
+	case told = <-hostEvents.events:
+	case <-time.After(time.Second):
+		t.Fatal("host heard no request")
+	}
+	var now session.ControlStatus
+	if err := json.Unmarshal([]byte(owner.SessionControlStatus()), &now); err != nil {
+		t.Fatal(err)
+	}
+	if told.State != "pending" || told.Revision != now.Revision {
+		t.Fatalf("the app was told %+v, and reads %+v", told, now)
+	}
+	waitInputs(t, v, "touch,nav")
+	if err := owner.DecideSessionControl(told.Session, told.Request, true); err != nil {
+		t.Fatal(err)
+	}
+	waitMobileControl(t, v, "allowed")
+}

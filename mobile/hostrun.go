@@ -409,6 +409,12 @@ func (r *sessionHostRun) connect(c *hostConn, m *session.Mux, name string, cb Ho
 				s.controls()
 			}
 			inputs()
+			// What the phone takes may have just changed, and the revision with
+			// it. The app keeps only a status it reads back as the current one,
+			// so it is told the request as it now is.
+			if now := control.Snapshot(); now.Session == status.Session && now.Request == status.Request && now.State == status.State {
+				status = now
+			}
 			tell(status)
 		}
 		if c.mayControl {
