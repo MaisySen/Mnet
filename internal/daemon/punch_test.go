@@ -175,9 +175,10 @@ func TestAPunchOpensAnIPv6PathThroughACarrierFirewall(t *testing.T) {
 
 // A path can work one way only: a's handshake reaches b directly, and b's
 // answer, sent back the same way, is lost. WireGuard moves b to the address
-// a's handshake came from at once, so for a moment b sends into nothing.
-// a's next packet over the relay moves b back, so during a live session the
-// punch costs at most a moment, never the session.
+// a's handshake came from at once, so b sends into nothing until a's next
+// packet comes over the relay and moves it back. In a live session a sends
+// all the time, so each round of the punch costs b a moment, never the
+// session.
 func TestAOneWayPathDoesNotCutALiveSession(t *testing.T) {
 	a := newRelayNode(t, "100.64.0.1")
 	aDirect := listenAddress(a)
@@ -194,20 +195,29 @@ func TestAOneWayPathDoesNotCutALiveSession(t *testing.T) {
 		t.Fatal("relay setup failed")
 	}
 	afterTheHandshake()
+	// The live session: a sends every 50 milliseconds, as a viewer's
+	// acknowledgements do, and b's side reads it.
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		tick := time.NewTicker(50 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+				a.tun.Outbound <- tuntest.Ping(netip.MustParseAddr(b.ip), netip.MustParseAddr(a.ip))
+			case <-b.tun.Inbound:
+			}
+		}
+	}()
 	punchBoth(a, b)
-	// The live session: both send all the time.
 	deadline := time.Now().Add(6 * time.Second)
-	lost := 0
 	for time.Now().Before(deadline) {
-		if !delivered(a, b, time.Second) {
-			t.Fatal("a's traffic stopped reaching b")
-		}
 		if !delivered(b, a, time.Second) {
-			lost++
+			t.Fatal("b's traffic did not reach a for a second: the one-way path cut the session")
 		}
-	}
-	if lost > 1 {
-		t.Fatalf("b's traffic did not reach a %d times in a row: the one-way path cut the session", lost)
 	}
 	if got := endpointOf(t, a, b.pub); got != bind.RelayPrefix+b.pub {
 		t.Fatalf("a moved to %q, a path b cannot answer on", got)

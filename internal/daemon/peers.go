@@ -63,6 +63,7 @@ type peerTrack struct {
 	lastDirectTry time.Time
 	probe         bool      // one authenticated direct handshake after endpoint application
 	seen          time.Time // when this device first had the peer in a map
+	punching      bool      // a punch is running (punch.go)
 }
 
 // applyMap writes the map into the WireGuard device.
@@ -425,12 +426,12 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 			moved = untilChange(ctx, changes, func(ctx context.Context) {
 				quick, cancel := context.WithTimeout(ctx, askedPoll)
 				defer cancel()
-				m, err = cc.Map(quick)
+				m, err = cc.MapPunching(quick)
 			})
 			now = false
 			d.forcedDone()
 		} else {
-			moved, asked = d.untilAsked(ctx, changes, func(ctx context.Context) { m, err = cc.WaitMap(ctx, since) })
+			moved, asked = d.untilAsked(ctx, changes, func(ctx context.Context) { m, err = cc.WaitMapPunching(ctx, since) })
 		}
 		if err != nil {
 			if ctx.Err() != nil {
@@ -470,6 +471,7 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 			d.observe(m)
 			d.clearErr(rejoinError) // authorized again, with or without a re-join
 			d.applyMap(m)
+			d.startPunches(ctx, m.Punch)
 		} else {
 			d.denyMap(m)
 		}

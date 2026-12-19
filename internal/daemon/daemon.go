@@ -164,6 +164,9 @@ type Daemon struct {
 	// replaces that list in tests.
 	localAddrs     atomic.Pointer[[]string]
 	interfaceAddrs func() ([]string, error)
+	// listen replaces how the WireGuard bind opens its sockets; tests put
+	// NAT stand-ins there. Nil outside tests.
+	listen bind.ListenFunc
 	// lan holds the /64 of each of this device's unique local IPv6
 	// addresses, as the last discovery round found them: a peer's unique
 	// local address is tried only inside one of them.
@@ -866,6 +869,9 @@ func (d *Daemon) startDevice() error {
 	filter := meshfilter.New(t)
 	t = filter
 	b := bind.New()
+	if d.listen != nil {
+		b.SetListen(d.listen)
+	}
 	level := device.LogLevelError
 	if d.cfg.Verbose {
 		level = device.LogLevelVerbose
