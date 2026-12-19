@@ -906,6 +906,61 @@ func (s *Store) pruneRouteApprovalsLocked() {
 	}
 }
 
+// endpointsPerFamily is how many endpoints of one family a device keeps
+// for certain when it reports more than maxNodeEndpoints: a phone on mobile
+// data often has a direct path only over IPv6, and a list of IPv6
+// addresses must not push out the one IPv4 address STUN found either.
+const endpointsPerFamily = 4
+
+// cleanEndpoints keeps what a peer could send to: a literal address and a
+// port, written the one way netip writes it (IPv4 written as IPv6 becomes
+// IPv4), with no name, interface zone, port 0, unspecified or multicast
+// address, and no IPv6 link-local address, which needs a zone. Sorted, each
+// once, at most maxNodeEndpoints; over that, each family keeps its first
+// endpointsPerFamily before the rest is filled in sorted order.
+func cleanEndpoints(eps []string) []string {
+	clean := make([]string, 0, len(eps))
+	for _, endpoint := range eps {
+		if len(endpoint) > maxEndpointBytes {
+			continue
+		}
+		ap, err := netip.ParseAddrPort(endpoint)
+		if err != nil || ap.Port() == 0 || ap.Addr().Zone() != "" {
+			continue
+		}
+		a := ap.Addr().Unmap()
+		if a.IsUnspecified() || a.IsMulticast() || a.Is6() && a.IsLinkLocalUnicast() {
+			continue
+		}
+		clean = append(clean, netip.AddrPortFrom(a, ap.Port()).String())
+	}
+	sort.Strings(clean)
+	clean = slices.Compact(clean)
+	if len(clean) <= maxNodeEndpoints {
+		return clean
+	}
+	kept := make([]string, 0, maxNodeEndpoints)
+	taken := make(map[string]bool, maxNodeEndpoints)
+	perFamily := map[bool]int{}
+	for _, e := range clean {
+		six := strings.HasPrefix(e, "[")
+		if perFamily[six] < endpointsPerFamily {
+			perFamily[six]++
+			kept, taken[e] = append(kept, e), true
+		}
+	}
+	for _, e := range clean {
+		if len(kept) == maxNodeEndpoints {
+			break
+		}
+		if !taken[e] {
+			kept = append(kept, e)
+		}
+	}
+	sort.Strings(kept)
+	return kept
+}
+
 // ErrEndpointChurn refuses an endpoint change from a device that has changed
 // its endpoints too often.
 var ErrEndpointChurn = errors.New("endpoints changed too often")
@@ -933,24 +988,7 @@ func (s *Store) SetEndpointsAdmitted(nodeID string, eps []string, admit func() b
 		return ErrNotFound
 	}
 
-	// An endpoint is a literal address and a port, written the one way
-	// netip writes it: no names, no interface zones, no port 0.
-	clean := make([]string, 0, len(eps))
-	for _, endpoint := range eps {
-		if len(endpoint) > maxEndpointBytes {
-			continue
-		}
-		ap, err := netip.ParseAddrPort(endpoint)
-		if err != nil || ap.Port() == 0 || ap.Addr().Zone() != "" {
-			continue
-		}
-		clean = append(clean, ap.String())
-	}
-	sort.Strings(clean)
-	clean = slices.Compact(clean)
-	if len(clean) > maxNodeEndpoints {
-		clean = clean[:maxNodeEndpoints]
-	}
+	clean := cleanEndpoints(eps)
 	previous := append([]string(nil), n.Endpoints...)
 	sort.Strings(previous)
 	previous = slices.Compact(previous)

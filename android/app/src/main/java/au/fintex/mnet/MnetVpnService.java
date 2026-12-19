@@ -209,13 +209,18 @@ public class MnetVpnService extends VpnService {
             if (!WORKERS.active(run)) return;
             Log.i(TAG, "mesh preparation complete");
 
+            // The VPN carries IPv4 only. Android blocks a family a VPN neither
+            // carries nor lets pass, for every app under it and the engine's
+            // own socket, so IPv6 is let pass: phones on mobile data usually
+            // have a global IPv6 address, often the only direct path.
             Builder b = new Builder()
                     .setSession("Mnet")
                     .setMtu(1280)
                     .addAddress(ipv4, 32)
                     .addRoute("100.64.0.0", 10)
                     .addRoute("198.18.0.53", 32)
-                    .addDnsServer("198.18.0.53");
+                    .addDnsServer("198.18.0.53")
+                    .allowFamily(android.system.OsConstants.AF_INET6);
             ParcelFileDescriptor pfd = b.establish();
             if (pfd == null) {
                 throw new Refusal("vpn-refused", "Android did not let Mnet start the VPN. Open Mnet and tap Try again to allow it again. "
@@ -442,9 +447,10 @@ public class MnetVpnService extends VpnService {
 
     private NetworkWatch watch;
 
-    // The addresses on one connection that a peer could send to: IPv4, since
-    // the engine listens on IPv4 only, and not loopback, link-local, multicast
-    // or the wildcard. The engine checks them again.
+    // The addresses on one connection that a peer could send to: IPv4, and not
+    // loopback, link-local, multicast or the wildcard. The engine learns the
+    // phone's global IPv6 address itself, with STUN over IPv6, and checks
+    // these again.
     static java.util.List<String> localAddresses(LinkProperties properties) {
         java.util.List<String> out = new java.util.ArrayList<>();
         if (properties == null) return out;

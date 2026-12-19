@@ -431,12 +431,27 @@ it did not approve the device." The audit log records `network_sso_set` and
 
 ## STUN and restrictive networks
 
-Endpoint discovery sends STUN binding requests from the WireGuard socket
-itself, so the discovered mapping is the one WireGuard can use. On
-networks that filter outbound UDP (some sandboxes and corp networks),
-STUN simply finds nothing; the daemon falls back to relay-only operation
-and keeps retrying on a 45 s cycle. No configuration is needed either
-way.
+Endpoint discovery sends STUN binding requests from the WireGuard sockets
+themselves, over IPv4 and, where the device has it, IPv6, so the
+discovered mapping is the one WireGuard can use. On networks that filter
+outbound UDP (some sandboxes and corp networks), STUN simply finds
+nothing; the daemon falls back to relay-only operation and keeps retrying
+on a 45 s cycle. No configuration is needed either way.
+
+**Direct paths through NATs.** Two devices whose traffic goes through the
+relay are asked, at the same moment and over their map polls, to try each
+other's direct addresses (coordinated hole punching, see
+[architecture](architecture.md#node-mnetd-and-mnet)). The server keeps
+this in memory only: no save and no map version. A pair that stays on the
+relay is asked again after 30 seconds and then less often, up to every 10
+minutes, so a long relayed session wakes its two devices about ten times
+an hour at most. Devices from before this, such as 0.11.0, are never asked.
+
+**Router port mapping.** A device behind a home router that offers PCP,
+NAT-PMP or UPnP asks it to forward the device's WireGuard UDP port while
+Mnet runs, and releases it when Mnet stops. The mapping is named "Mnet"
+on the router. Where that is not wanted, turn UPnP and NAT-PMP off on the
+router; Mnet then uses STUN, hole punching and the relay as before.
 
 ## Exit nodes and subnet routes
 

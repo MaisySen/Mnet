@@ -7,8 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
-	"fmt"
-	"net"
+	"net/netip"
 )
 
 const (
@@ -78,23 +77,12 @@ func ParseResponse(msg []byte, txid TxID) (string, error) {
 		val := msg[off+4 : off+4+l]
 		switch typ {
 		case attrXorMapped:
-			if len(val) >= 8 && val[1] == 0x01 { // IPv4
-				port := binary.BigEndian.Uint16(val[2:]) ^ uint16(magicCookie>>16)
-				ip := make(net.IP, 4)
-				cookie := [4]byte{0x21, 0x12, 0xa4, 0x42}
-				for i := 0; i < 4; i++ {
-					ip[i] = val[4+i] ^ cookie[i]
-				}
-				if endpoint == "" {
-					endpoint = fmt.Sprintf("%s:%d", ip, port)
-				}
+			if ap, ok := mappedAddress(val, true, txid); ok && endpoint == "" {
+				endpoint = ap.String()
 			}
 		case attrMapped:
-			if len(val) >= 8 && val[1] == 0x01 {
-				port := binary.BigEndian.Uint16(val[2:])
-				if plain == "" {
-					plain = fmt.Sprintf("%s:%d", net.IP(val[4:8]), port)
-				}
+			if ap, ok := mappedAddress(val, false, txid); ok && plain == "" {
+				plain = ap.String()
 			}
 		}
 		off += 4 + padded
@@ -108,4 +96,41 @@ func ParseResponse(msg []byte, txid TxID) (string, error) {
 		return endpoint, nil
 	}
 	return "", errors.New("no mapped address in response")
+}
+
+// mappedAddress reads a MAPPED-ADDRESS or XOR-MAPPED-ADDRESS body: family 1
+// is IPv4 (4 address bytes), family 2 IPv6 (16). The XOR form hides the port
+// and the first 4 address bytes under the magic cookie, and the rest of an
+// IPv6 address under the transaction ID (RFC 5389 15.2). The endpoint is
+// written as netip writes it: a.b.c.d:port or [v6]:port.
+func mappedAddress(val []byte, xor bool, txid TxID) (netip.AddrPort, bool) {
+	if len(val) < 4 {
+		return netip.AddrPort{}, false
+	}
+	size := 0
+	switch val[1] {
+	case 0x01:
+		size = 4
+	case 0x02:
+		size = 16
+	default:
+		return netip.AddrPort{}, false
+	}
+	if len(val) < 4+size {
+		return netip.AddrPort{}, false
+	}
+	port := binary.BigEndian.Uint16(val[2:])
+	raw := make([]byte, size)
+	copy(raw, val[4:4+size])
+	if xor {
+		port ^= uint16(magicCookie >> 16)
+		var key [16]byte
+		binary.BigEndian.PutUint32(key[0:], magicCookie)
+		copy(key[4:], txid[:])
+		for i := range raw {
+			raw[i] ^= key[i]
+		}
+	}
+	addr, _ := netip.AddrFromSlice(raw)
+	return netip.AddrPortFrom(addr, port), true
 }
