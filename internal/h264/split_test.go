@@ -221,12 +221,204 @@ type errReader struct{ err error }
 
 func (e errReader) Read([]byte) (int, error) { return 0, e.err }
 
+// scripted hands out its chunks one per Read, then fails the test-visible way
+// instead of blocking.
+type scripted struct {
+	chunks  [][]byte
+	blocked bool
+}
+
+var errBlocked = errors.New("blocked")
+
+func (r *scripted) Read(p []byte) (int, error) {
+	if len(r.chunks) == 0 {
+		r.blocked = true
+		return 0, errBlocked
+	}
+	n := copy(p, r.chunks[0])
+	r.chunks = r.chunks[1:]
+	return n, nil
+}
+
+func TestEachKeyKeepsItsOwnParameterSets(t *testing.T) {
+	sps2 := nal(0x67, 0x64, 0x00, 0x28)
+	pps2 := nal(0x68, 0xee, 0x3c)
+	got := collect(t, bytes.NewReader(stream(sc4, sps, pps, idr, sps2, pps2, idr)))
+	if len(got) != 2 {
+		t.Fatalf("got %d units", len(got))
+	}
+	if !bytes.Equal(got[0].data, want(sps, pps, idr)) {
+		t.Fatalf("first key carries the newer sets: % x", got[0].data)
+	}
+	if !bytes.Equal(got[1].data, want(sps2, pps2, idr)) {
+		t.Fatalf("second key = % x", got[1].data)
+	}
+}
+
+func TestPictureComesOutBeforeNextOneEnds(t *testing.T) {
+	first := stream(sc4, sps, pps, idr)
+	// Picture N, then only a start code and 2 bytes of picture N+1, then block.
+	head := append(append([]byte(nil), first...), stream(sc4, []byte{0x41, 0x9a})...)
+	r := &scripted{chunks: [][]byte{head}}
+	u, key, err := NewSplitter(r).Next()
+	if err != nil || !key || !bytes.Equal(u, want(sps, pps, idr)) {
+		t.Fatalf("u=% x key=%v err=%v", u, key, err)
+	}
+	if r.blocked {
+		t.Fatal("read past what the first picture needed")
+	}
+}
+
+func TestPictureWithAUDComesOutAtNextAUD(t *testing.T) {
+	head := stream(sc4, aud, sps, pps, idr, aud)
+	r := &scripted{chunks: [][]byte{head}}
+	u, _, err := NewSplitter(r).Next()
+	if err != nil || !bytes.Equal(u, want(aud, sps, pps, idr)) || r.blocked {
+		t.Fatalf("u=% x err=%v blocked=%v", u, err, r.blocked)
+	}
+}
+
+func TestUnitTooLarge(t *testing.T) {
+	body := make([]byte, 3<<20)
+	for i := range body {
+		body[i] = 0x55
+	}
+	parts := [][]byte{sps, pps, idr}
+	for i := 0; i < 12; i++ {
+		parts = append(parts, append([]byte{0x65, 0x44}, body...))
+	}
+	s := NewSplitter(bytes.NewReader(stream(sc4, parts...)))
+	var err error
+	for err == nil {
+		_, _, err = s.Next()
+	}
+	if !errors.Is(err, ErrUnitTooLarge) {
+		t.Fatalf("err = %v", err)
+	}
+	if _, _, again := s.Next(); !errors.Is(again, ErrUnitTooLarge) {
+		t.Fatalf("not sticky: %v", again)
+	}
+}
+
+func TestNothingBeforeParameterSets(t *testing.T) {
+	// A key and a delta arrive before any SPS/PPS: dropped. Then sets, then a key.
+	in := stream(sc4, aud, idr, aud, pFirst, aud, sps, pps, idr, aud, pFirst)
+	got := collect(t, bytes.NewReader(in))
+	if len(got) != 2 {
+		t.Fatalf("got %d units: %v", len(got), got)
+	}
+	if !bytes.Equal(got[0].data, want(aud, sps, pps, idr)) || !got[0].key {
+		t.Fatalf("unit 0 = % x", got[0].data)
+	}
+	if !bytes.Equal(got[1].data, want(aud, pFirst)) {
+		t.Fatalf("unit 1 = % x", got[1].data)
+	}
+}
+
+func TestNeedsBothParameterSets(t *testing.T) {
+	got := collect(t, bytes.NewReader(stream(sc4, sps, idr, aud, pFirst)))
+	if len(got) != 0 {
+		t.Fatalf("emitted with only an SPS: %v", got)
+	}
+}
+
+type splitAt struct {
+	data []byte
+	at   int
+	pos  int
+}
+
+func (r *splitAt) Read(p []byte) (int, error) {
+	if r.pos >= len(r.data) {
+		return 0, io.EOF
+	}
+	end := len(r.data)
+	if r.pos < r.at {
+		end = r.at
+	}
+	n := copy(p, r.data[r.pos:end])
+	r.pos += n
+	return n, nil
+}
+
+func TestEveryChunkBoundary(t *testing.T) {
+	in := stream([]byte{0, 0, 1}, aud, sps, pps, idr, idr2, aud, pFirst, sei, pMore)
+	in = append(in, stream(sc4, aud, pFirst)...)
+	base := collect(t, bytes.NewReader(in))
+	for k := 1; k < len(in); k++ {
+		got := collect(t, &splitAt{data: in, at: k})
+		if !sameUnits(base, got) {
+			t.Fatalf("split at %d differs", k)
+		}
+	}
+}
+
+func TestStartCodeStraddlesReadChunk(t *testing.T) {
+	prefix := stream(sc4, sps, pps)
+	// IDR NAL padded so that the 3-byte start code of the next AUD begins at
+	// stream offset readChunk-1 (bytes readChunk-1, readChunk, readChunk+1).
+	idrBig := append([]byte{0x65, 0x88}, bytes.Repeat([]byte{0x55}, readChunk-1-len(prefix)-4-2)...)
+	in := append(append([]byte(nil), prefix...), stream(sc4, idrBig)...)
+	if len(in) != readChunk-1 {
+		t.Fatalf("setup: %d", len(in))
+	}
+	in = append(in, stream([]byte{0, 0, 1}, aud, pFirst)...)
+	got := collect(t, bytes.NewReader(in))
+	slow := collect(t, &oneByte{r: bytes.NewReader(in)})
+	if len(got) != 2 || !sameUnits(got, slow) {
+		t.Fatalf("got %d units", len(got))
+	}
+	if !bytes.Equal(got[0].data, want(sps, pps, idrBig)) || !bytes.Equal(got[1].data, want(aud, pFirst)) {
+		t.Fatal("units wrong at chunk boundary")
+	}
+}
+
+func sameUnits(a, b []unit) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].key != b[i].key || !bytes.Equal(a[i].data, b[i].data) {
+			return false
+		}
+	}
+	return true
+}
+
+type sevenByte struct{ r io.Reader }
+
+func (o *sevenByte) Read(p []byte) (int, error) {
+	if len(p) > 7 {
+		p = p[:7]
+	}
+	return o.r.Read(p)
+}
+
+func drain(r io.Reader) ([]unit, error) {
+	s := NewSplitter(r)
+	var out []unit
+	for i := 0; ; i++ {
+		u, k, err := s.Next()
+		if err != nil {
+			return out, err
+		}
+		out = append(out, unit{append([]byte(nil), u...), k})
+	}
+}
+
 func FuzzSplitter(f *testing.F) {
 	f.Add(stream(sc4, aud, sps, pps, idr, aud, pFirst))
 	f.Add(stream([]byte{0, 0, 1}, sps, pps, idr, idr2, pFirst, sei, pMore))
 	f.Add([]byte{0, 0, 0, 0, 0, 0, 1})
 	f.Add([]byte{})
 	f.Fuzz(func(t *testing.T, data []byte) {
+		whole, werr := drain(bytes.NewReader(data))
+		for _, r := range []io.Reader{&oneByte{r: bytes.NewReader(data)}, &sevenByte{r: bytes.NewReader(data)}} {
+			part, perr := drain(r)
+			if !sameUnits(whole, part) || (werr == nil) != (perr == nil) || (werr != nil && werr.Error() != perr.Error()) {
+				t.Fatalf("chunked reads differ from one-shot: %d vs %d units, %v vs %v", len(whole), len(part), werr, perr)
+			}
+		}
 		s := NewSplitter(bytes.NewReader(data))
 		for i := 0; i < len(data)+8; i++ {
 			u, _, err := s.Next()

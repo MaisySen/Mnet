@@ -17,11 +17,17 @@ const (
 	// without bound.
 	MaxNALSize = 4 << 20
 
+	// MaxUnitSize is the largest access unit the splitter will build.
+	MaxUnitSize = 32 << 20
+
 	readChunk = 64 << 10
 )
 
 // ErrNALTooLarge reports a NAL unit larger than MaxNALSize.
 var ErrNALTooLarge = errors.New("h264: NAL unit larger than 4 MiB")
+
+// ErrUnitTooLarge reports an access unit larger than MaxUnitSize.
+var ErrUnitTooLarge = errors.New("h264: access unit larger than 32 MiB")
 
 // NAL unit types the splitter cares about.
 const (
@@ -46,7 +52,12 @@ type Splitter struct {
 	eof      bool
 	err      error // sticky
 
-	sps, pps []byte // latest parameter sets, NAL bytes without start code
+	// Only the latest SPS and PPS are kept (one id each, as x264 and NVENC
+	// emit), as NAL bytes without start code.
+	sps, pps []byte
+
+	scratch [readChunk]byte // read buffer, reused by every fill
+	curSize int             // bytes in cur
 
 	cur      [][]byte // NAL units of the unit being built, without start codes
 	hasSlice bool
@@ -65,6 +76,14 @@ func (s *Splitter) Next() (unit []byte, key bool, err error) {
 		return nil, false, s.err
 	}
 	for {
+		// Do not wait for the next NAL to end if its first bytes already
+		// show that it begins a new picture.
+		if s.hasSlice && s.nextBeginsPicture() {
+			if u, k, ok := s.build(); ok {
+				return u, k, nil
+			}
+			continue
+		}
 		n, ok, err := s.nextNAL()
 		if err != nil {
 			s.err = err
@@ -79,10 +98,33 @@ func (s *Splitter) Next() (unit []byte, key bool, err error) {
 		if !ok {
 			continue
 		}
-		if u, k, ok := s.push(n); ok {
+		u, k, ok, err := s.push(n)
+		if err != nil {
+			s.err = err
+			return nil, false, err
+		}
+		if ok {
 			return u, k, nil
 		}
 	}
+}
+
+// nextBeginsPicture peeks at the buffered start of the next NAL and reports
+// whether it starts a new picture: an AUD, SPS, PPS or SEI, or a slice with
+// first_mb_in_slice 0. It is only called while the current unit has a slice.
+func (s *Splitter) nextBeginsPicture() bool {
+	i := bytes.Index(s.buf, startCode3)
+	if i < 0 || len(s.buf) < i+4 {
+		return false
+	}
+	h := s.buf[i+3:]
+	switch h[0] & 0x1f {
+	case nalAUD, nalSPS, nalPPS, nalSEI:
+		return true
+	case nalSlice, nalIDR:
+		return len(h) >= 2 && h[1]&0x80 != 0
+	}
+	return false
 }
 
 // nextNAL returns the next complete NAL unit (without start code or trailing
@@ -150,9 +192,8 @@ func (s *Splitter) fill() error {
 	if s.eof {
 		return nil
 	}
-	var chunk [readChunk]byte
-	n, err := s.r.Read(chunk[:])
-	s.buf = append(s.buf, chunk[:n]...)
+	n, err := s.r.Read(s.scratch[:])
+	s.buf = append(s.buf, s.scratch[:n]...)
 	if err == io.EOF {
 		s.eof = true
 		return nil
@@ -168,39 +209,54 @@ func firstMBIsZero(nal []byte) bool {
 
 // push adds a NAL to the unit being built, and returns the previous unit if
 // this NAL starts a new one.
-func (s *Splitter) push(nal []byte) (unit []byte, key bool, ok bool) {
+func (s *Splitter) push(nal []byte) (unit []byte, key bool, ok bool, err error) {
 	typ := nal[0] & 0x1f
 	switch typ {
-	case nalSPS:
-		s.sps = nal
-		return s.cutIfSlice()
-	case nalPPS:
-		s.pps = nal
-		return s.cutIfSlice()
+	case nalSPS, nalPPS:
+		// Cut first: the finished picture must keep the sets it was
+		// coded with, not the ones that follow it.
+		unit, key, ok = s.cutIfSlice()
+		if typ == nalSPS {
+			s.sps = nal
+		} else {
+			s.pps = nal
+		}
+		return
 	case nalAUD:
 		unit, key, ok = s.cutIfSlice()
 		if !ok {
 			s.reset()
 		}
-		s.cur = append(s.cur, nal)
+		err = s.add(nal)
 		return
 	case nalSEI:
 		unit, key, ok = s.cutIfSlice()
-		s.cur = append(s.cur, nal)
+		err = s.add(nal)
 		return
 	case nalSlice, nalIDR:
 		if s.hasSlice && firstMBIsZero(nal) {
 			unit, key, ok = s.build()
 		}
-		s.cur = append(s.cur, nal)
+		if err = s.add(nal); err != nil {
+			return
+		}
 		s.hasSlice = true
 		if typ == nalIDR {
 			s.key = true
 		}
 		return
 	}
-	s.cur = append(s.cur, nal)
+	err = s.add(nal)
 	return
+}
+
+func (s *Splitter) add(nal []byte) error {
+	if s.curSize+len(nal)+4 > MaxUnitSize {
+		return ErrUnitTooLarge
+	}
+	s.cur = append(s.cur, nal)
+	s.curSize += len(nal) + 4
+	return nil
 }
 
 // cutIfSlice ends the current unit if it holds a picture.
@@ -221,13 +277,20 @@ func (s *Splitter) flush() ([]byte, bool, bool) {
 
 func (s *Splitter) reset() {
 	s.cur = s.cur[:0]
+	s.curSize = 0
 	s.hasSlice = false
 	s.key = false
 }
 
 // build serializes the current unit and resets the state. A key unit gets
-// exactly one SPS and one PPS, after a leading AUD if there is one.
+// exactly one SPS and one PPS, after a leading AUD if there is one. While the
+// stream has not yet shown both an SPS and a PPS the unit is dropped (ok is
+// false), because a viewer could not start decoding there.
 func (s *Splitter) build() (unit []byte, key bool, ok bool) {
+	if s.sps == nil || s.pps == nil {
+		s.reset()
+		return nil, false, false
+	}
 	key = s.key
 	size := 0
 	for _, n := range s.cur {
