@@ -84,8 +84,8 @@ func (c *batchConn) flush() error {
 	}
 	c.writes.Add(1)
 	_, err := c.Conn.Write(c.buf)
-	if cap(c.buf) > 2*batchBytes {
-		c.buf = nil // a rare large batch does not pin its memory
+	if cap(c.buf) > keptBatch {
+		c.buf = nil // a burst's buffer is not kept by a connection gone quiet
 	} else {
 		c.buf = c.buf[:0]
 	}

@@ -235,3 +235,29 @@ func TestTheHubBoundsWhatAllItsQueuesHold(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// Two devices send to one viewer whose queue is full. When its writer makes
+// room, both get in: neither is left to wait out forwardQueueWait and drop
+// its packet while there is room.
+func TestEverySenderWaitingForRoomIsWoken(t *testing.T) {
+	r := newHeldRelay(t)
+	const size = 1312
+	frames := 0
+	for (frames+1)*(KeyLen+size) <= QueueBytes {
+		if !r.h.ForwardScoped("net", r.key, r.key, numbered(frames, size)) {
+			t.Fatalf("packet %d of a queue that has room was refused", frames)
+		}
+		frames++
+	}
+	results := make(chan bool, 2)
+	for i := 0; i < 2; i++ {
+		go func(i int) { results <- r.h.ForwardScoped("net", r.key, r.key, numbered(frames+i, size)) }(i)
+	}
+	time.Sleep(20 * time.Millisecond) // both are waiting for room
+	r.release()
+	for i := 0; i < 2; i++ {
+		if !<-results {
+			t.Fatal("a sender waiting for room was not woken when the writer made it")
+		}
+	}
+}
