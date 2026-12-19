@@ -14,15 +14,25 @@ import (
 	"fintex.au/mnet/internal/session"
 )
 
-// The relay carries screen video at about the rate a relayed session is
-// held to. What waits for one connection is about a tenth of a second of
-// that: more would be delay, and a sender over it is the sender's to pace.
-func TestTheQueueHoldsAboutATenthOfASecondOfTheScreenAllowance(t *testing.T) {
-	if QueueBytes != session.RelayedScreenBytesPerSecond/10 {
-		t.Fatalf("QueueBytes %d, a tenth of a second of %d bytes a second is %d", QueueBytes, session.RelayedScreenBytesPerSecond, session.RelayedScreenBytesPerSecond/10)
+// The screen pacer of a relayed session averages 125 KB/s but keeps up to
+// two seconds of that unused (paceBurst in internal/session/pace.go), and a
+// picture is sent whole: an H.264 keyframe of 40 to 80 KB leaves the phone
+// at link speed and reaches the relay as one burst. What waits for one
+// connection holds that burst, so a writer that is a moment behind drops
+// nothing of a keyframe; dropped, the viewer's TCP stream stalls on
+// retransmissions at every keyframe.
+func TestTheQueueHoldsTheScreenPacersBurst(t *testing.T) {
+	if burst := 2 * session.RelayedScreenBytesPerSecond; QueueBytes < burst {
+		t.Fatalf("QueueBytes %d is less than the pacer's burst of %d bytes", QueueBytes, burst)
 	}
-	if QueueBytes < 4*(KeyLen+MaxPacket) {
-		t.Fatalf("QueueBytes %d holds fewer than four of the largest packets", QueueBytes)
+	if QueueBytes > 256<<10 {
+		t.Fatalf("QueueBytes %d is more than 256 KB a connection", QueueBytes)
+	}
+	// The count bound must not cut a burst of full WireGuard packets short
+	// of the byte bound: a 1280-byte packet is 1312 bytes on the wire and
+	// the relay frame adds the key.
+	if full := QueueBytes / (KeyLen + 1312); queuePackets < full {
+		t.Fatalf("queuePackets %d is fewer than the %d full packets QueueBytes holds", queuePackets, full)
 	}
 }
 
@@ -38,8 +48,13 @@ type heldRelay struct {
 
 func newHeldRelay(t *testing.T) *heldRelay {
 	t.Helper()
-	h := NewHub()
-	key := EncodeKey(bytes.Repeat([]byte{4}, KeyLen))
+	return newHeldRelayOn(t, NewHub(), 4)
+}
+
+// newHeldRelayOn attaches a held connection for the key made of seed.
+func newHeldRelayOn(t *testing.T, h *Hub, seed byte) *heldRelay {
+	t.Helper()
+	key := EncodeKey(bytes.Repeat([]byte{seed}, KeyLen))
 	hold := make(chan struct{})
 	registered := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -47,7 +62,7 @@ func newHeldRelay(t *testing.T) *heldRelay {
 		if err != nil {
 			return
 		}
-		h.AttachScopedChecked("node", "net", key, ws, func() bool {
+		h.AttachScopedChecked("node-"+key, "net", key, ws, func() bool {
 			close(registered)
 			<-hold
 			return true
@@ -67,12 +82,14 @@ func newHeldRelay(t *testing.T) *heldRelay {
 		t.Fatal("Upgrade did not give the hub a socket it can batch")
 	}
 	var once bool
-	return &heldRelay{h: h, key: key, client: client, c: c, release: func() {
+	r := &heldRelay{h: h, key: key, client: client, c: c, release: func() {
 		if !once {
 			once = true
 			close(hold)
 		}
 	}}
+	t.Cleanup(r.release)
+	return r
 }
 
 func numbered(i, size int) []byte {
@@ -145,17 +162,76 @@ func TestAStalledDestinationHoldsAtMostItsQueue(t *testing.T) {
 	r.read(t, accepted, size)
 }
 
-// Small packets (acknowledgements, keepalives) are counted by their bytes
-// too, so a queue of them is not cut at a count meant for full ones.
-func TestSmallPacketsFillTheQueueByTheirSize(t *testing.T) {
+// Small packets (acknowledgements, keepalives) are bounded by their count:
+// a queue of them is held to queuePackets, far below QueueBytes.
+func TestSmallPacketsAreBoundedByTheirCount(t *testing.T) {
 	r := newHeldRelay(t)
 	const size = 60
-	want := QueueBytes / (KeyLen + size)
-	for i := 0; i < want; i++ {
+	for i := 0; i < queuePackets; i++ {
 		if !r.h.ForwardScoped("net", r.key, r.key, numbered(i, size)) {
-			t.Fatalf("small packet %d of %d was refused", i, want)
+			t.Fatalf("small packet %d of %d was refused", i, queuePackets)
+		}
+	}
+	if r.h.ForwardScoped("net", r.key, r.key, numbered(queuePackets, size)) {
+		t.Fatalf("more than %d packets were queued", queuePackets)
+	}
+	r.release()
+	r.read(t, queuePackets, size)
+}
+
+// A keyframe of 80 KB, in WireGuard packets of full size, arrives at the
+// relay in one burst while the writer of its destination is busy. All of
+// it is kept and arrives in order.
+func TestAKeyframeBurstIsKeptWhileTheWriterIsBusy(t *testing.T) {
+	r := newHeldRelay(t)
+	const size = 1312 // a WireGuard transport packet carrying 1280 bytes
+	n := (80<<10 + size - 1) / size
+	for i := 0; i < n; i++ {
+		start := time.Now()
+		if !r.h.ForwardScoped("net", r.key, r.key, numbered(i, size)) {
+			t.Fatalf("packet %d of an 80 KB keyframe (%d packets) was dropped", i, n)
+		}
+		if took := time.Since(start); took > forwardQueueWait/2 {
+			t.Fatalf("packet %d of the keyframe waited %v for room", i, took)
 		}
 	}
 	r.release()
-	r.read(t, want, size)
+	r.read(t, n, size)
+}
+
+// Many connections whose destinations cannot keep up hold at most
+// HubQueueBytes between them, so the free host's memory is not theirs to
+// fill: past it a packet waits a moment, as for a full queue, and is dropped.
+func TestTheHubBoundsWhatAllItsQueuesHold(t *testing.T) {
+	h := NewHub()
+	h.maxQueued = 400 << 10 // more than one connection's queue
+	const frame = KeyLen + 1312
+	var held []*heldRelay
+	total := 0
+	for seed := byte(10); seed < 20; seed++ {
+		r := newHeldRelayOn(t, h, seed)
+		held = append(held, r)
+		mine := 0
+		for h.ForwardScoped("net", r.key, r.key, numbered(mine/frame, frame-KeyLen)) {
+			mine += frame
+		}
+		total += mine
+		if mine+frame <= QueueBytes {
+			break // refused before its own queue was full: the hub's bound
+		}
+	}
+	if len(held) != 2 || total > int(h.maxQueued) || total+frame <= int(h.maxQueued) {
+		t.Fatalf("%d bytes queued across %d connections; one holds %d, the hub %d", total, len(held), QueueBytes, h.maxQueued)
+	}
+	for _, r := range held {
+		r.release()
+	}
+	// What leaves frees the hub's budget again.
+	deadline := time.Now().Add(2 * time.Second)
+	for h.queued.Load() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d bytes still counted after every writer ran", h.queued.Load())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
