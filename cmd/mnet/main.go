@@ -336,6 +336,10 @@ func mustReach(err error) {
 func daemonRequestError(err error) error {
 	var timeout net.Error
 	switch {
+	case errors.Is(err, localapi.ErrNeedsAdministrator):
+		// Only the read-only capability was readable, as for a person's own
+		// mnet beside a Windows service. Nothing was sent.
+		return localapi.ErrNeedsAdministrator
 	case errors.Is(err, localapi.ErrCredential):
 		return errors.New("cannot read the local daemon capability; start mnetd, then run mnet as the same user with the same --state DIR")
 	case errors.As(err, &timeout) && timeout.Timeout():

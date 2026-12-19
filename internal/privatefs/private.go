@@ -35,8 +35,37 @@ func ProtectFile(path string) error {
 	return protect(path, false)
 }
 
+// ProtectInteractiveReadable is ProtectFile for a file that programs in the
+// signed-in person's session may read but not change. On Windows the DACL
+// adds FILE_GENERIC_READ for INTERACTIVE (S-1-5-4) to the private grants; the
+// directory stays private, since opening a file by its full path needs only
+// traverse, which Windows grants everyone by default. Unix keeps it
+// owner-only like any private file.
+func ProtectInteractiveReadable(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("private state file must be regular")
+	}
+	return protectReadable(path)
+}
+
 // WriteFile publishes a synced private file atomically in the protected dir.
 func WriteFile(path string, data []byte) error {
+	return writeFile(path, data, protectPrivateFile)
+}
+
+// WriteInteractiveReadable is WriteFile with the DACL of
+// ProtectInteractiveReadable, applied before the name appears.
+func WriteInteractiveReadable(path string, data []byte) error {
+	return writeFile(path, data, protectReadable)
+}
+
+func protectPrivateFile(path string) error { return protect(path, false) }
+
+func writeFile(path string, data []byte, protectTemp func(string) error) error {
 	if info, err := os.Lstat(path); err == nil {
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("private state destination must be regular")
@@ -44,7 +73,7 @@ func WriteFile(path string, data []byte) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	tmp, err := writeTemp(path, data)
+	tmp, err := writeTemp(path, data, protectTemp)
 	if err != nil {
 		return err
 	}
@@ -57,7 +86,17 @@ func WriteFile(path string, data []byte) error {
 // creation cannot leave an empty or partial file behind. An existing name,
 // of any kind, is left alone and reported as os.ErrExist.
 func WriteNewFile(path string, data []byte) error {
-	tmp, err := writeTemp(path, data)
+	return writeNewFile(path, data, protectPrivateFile)
+}
+
+// WriteNewInteractiveReadable is WriteNewFile with the DACL of
+// ProtectInteractiveReadable, applied before the name appears.
+func WriteNewInteractiveReadable(path string, data []byte) error {
+	return writeNewFile(path, data, protectReadable)
+}
+
+func writeNewFile(path string, data []byte, protectTemp func(string) error) error {
+	tmp, err := writeTemp(path, data, protectTemp)
 	if err != nil {
 		return err
 	}
@@ -77,8 +116,9 @@ func WriteNewFile(path string, data []byte) error {
 	return os.Rename(tmp, path)
 }
 
-// writeTemp leaves the complete private content beside its destination.
-func writeTemp(path string, data []byte) (string, error) {
+// writeTemp leaves the complete content beside its destination, protected
+// by protectTemp before any byte is written.
+func writeTemp(path string, data []byte, protectTemp func(string) error) (string, error) {
 	if err := EnsureDir(filepath.Dir(path)); err != nil {
 		return "", err
 	}
@@ -94,7 +134,7 @@ func writeTemp(path string, data []byte) (string, error) {
 			os.Remove(tmp)
 		}
 	}()
-	if err = protect(tmp, false); err != nil {
+	if err = protectTemp(tmp); err != nil {
 		return "", err
 	}
 	if _, err = f.Write(data); err != nil {

@@ -43,6 +43,36 @@ func protect(path string, dir bool) error {
 	return nil
 }
 
+// protectReadable sets the private DACL plus read, and nothing more, for
+// INTERACTIVE (S-1-5-4): every program running in a signed-in person's
+// session, never a service or a network logon. The grant is explicit and
+// not inheritable, and the directory is left as it is.
+func protectReadable(path string) error {
+	current, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return fmt.Errorf("read private state owner: %w", err)
+	}
+	if current == nil {
+		return fmt.Errorf("private state has no security descriptor")
+	}
+	owner, _, err := current.Owner()
+	if err != nil || owner == nil {
+		return fmt.Errorf("private state has no owner")
+	}
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + owner.String() + ")(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;IU)")
+	if err != nil {
+		return err
+	}
+	acl, _, err := sd.DACL()
+	if err != nil || acl == nil {
+		return fmt.Errorf("build readable state DACL")
+	}
+	if err = windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil); err != nil {
+		return fmt.Errorf("protect readable state DACL: %w", err)
+	}
+	return nil
+}
+
 func privateDescriptor(user *windows.SID, dir bool) (*windows.SECURITY_DESCRIPTOR, error) {
 	inherit := ""
 	if dir {

@@ -197,7 +197,7 @@ func (d *Daemon) ServeLocalAPIContext(ctx context.Context, ready chan<- error) e
 			ready <- err
 		}
 	}
-	token, err := localapi.EnsureToken(d.cfg.StateDir)
+	tokens, err := localapi.EnsureTokens(d.cfg.StateDir)
 	if err != nil {
 		notify(err)
 		return err
@@ -219,7 +219,7 @@ func (d *Daemon) ServeLocalAPIContext(ctx context.Context, ready chan<- error) e
 	if network == "unix" {
 		os.Chmod(addr, 0o600)
 	}
-	server := &http.Server{Handler: d.localAPIHandler(token), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
+	server := &http.Server{Handler: d.localAPIHandlerFor(tokens.Full, tokens.Viewer), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
 	stopped := make(chan struct{})
 	defer close(stopped)
 	go func() {
@@ -237,12 +237,28 @@ func (d *Daemon) ServeLocalAPIContext(ctx context.Context, ready chan<- error) e
 	return err
 }
 
-// localAPIHandler is shared by the bound server and HTTP lifecycle regressions.
+// localAPIHandler is the local API with only the full capability, for HTTP
+// lifecycle regressions.
 func (d *Daemon) localAPIHandler(token string) http.Handler {
+	return d.localAPIHandlerFor(token, "")
+}
+
+// localAPIHandlerFor is the bound server's handler. The read-only viewer
+// capability is scoped in localapi.RequireTokens, in front of every route
+// here: a route added below is refused to it unless localapi allows it.
+func (d *Daemon) localAPIHandlerFor(token, viewer string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/localapi/status", func(w http.ResponseWriter, r *http.Request) {
+		st := d.Status()
+		if localapi.ReadOnly(r.Context()) {
+			// The approval link can carry the device's enrollment token, and
+			// whoever opens it may approve this device as themselves. On
+			// Windows every program in a signed-in session can read the
+			// read-only capability.
+			st.ApprovalURL = ""
+		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(d.Status())
+		json.NewEncoder(w).Encode(st)
 	})
 	mux.HandleFunc("/localapi/session-peers", d.serveSessionPeers)
 	mux.HandleFunc("/localapi/up", func(w http.ResponseWriter, r *http.Request) {
@@ -290,7 +306,7 @@ func (d *Daemon) localAPIHandler(token string) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(result)
 	})
-	return localapi.RequireToken(token, mux)
+	return localapi.RequireTokens(token, viewer, mux)
 }
 
 // startRetry is one start, from the service or from `mnet up`, and its

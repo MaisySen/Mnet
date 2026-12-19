@@ -144,3 +144,117 @@ func TestWindowsPrivateOutputsDoNotInheritBroadParent(t *testing.T) {
 		t.Fatal("output creation changed the parent DACL", err)
 	}
 }
+
+// The read-only local API capability must be readable by programs in the
+// signed-in person's session (INTERACTIVE, S-1-5-4) and by nobody else beyond
+// the private grants. The directory around it keeps its private DACL: a file
+// opened by its full path needs only traverse, which Windows grants to
+// everyone by default, and its own DACL.
+func TestInteractiveReadableFileAddsOnlyInteractiveRead(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := EnsureDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	before := daclString(t, dir)
+	path := filepath.Join(dir, "shared")
+	if err := WriteNewInteractiveReadable(path, []byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	assertInteractiveReadableDACL(t, path)
+	// Re-protecting the directory (every private write does) propagates its
+	// inheritable grants; it must not strip the file's explicit one.
+	if err := EnsureDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	assertInteractiveReadableDACL(t, path)
+	if err := WriteInteractiveReadable(path, []byte("replaced")); err != nil {
+		t.Fatal(err)
+	}
+	assertInteractiveReadableDACL(t, path)
+	if err := ProtectInteractiveReadable(path); err != nil {
+		t.Fatal(err)
+	}
+	assertInteractiveReadableDACL(t, path)
+	// A private file beside it stays private, and the directory is unchanged.
+	private := filepath.Join(dir, "private")
+	if err := WriteFile(private, []byte("private")); err != nil {
+		t.Fatal(err)
+	}
+	assertPrivateDACL(t, private, nil)
+	assertPrivateDACL(t, dir, nil)
+	if after := daclString(t, dir); after != before {
+		t.Fatalf("directory DACL changed from %s to %s", before, after)
+	}
+	// ProtectFile turns it back into a private file: callers must not mix them.
+	if err := ProtectFile(path); err != nil {
+		t.Fatal(err)
+	}
+	assertPrivateDACL(t, path, nil)
+}
+
+func daclString(t *testing.T, path string) string {
+	t.Helper()
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil || sd == nil {
+		t.Fatalf("descriptor: %v", err)
+	}
+	return sd.String()
+}
+
+// assertInteractiveReadableDACL checks the exact grants: full access for the
+// owner, SYSTEM and Administrators, FILE_GENERIC_READ for INTERACTIVE, each
+// once, none inheritable, and no inheritance from the directory.
+func assertInteractiveReadableDACL(t *testing.T, path string) {
+	t.Helper()
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.OWNER_SECURITY_INFORMATION)
+	if err != nil || sd == nil {
+		t.Fatalf("descriptor: %v", err)
+	}
+	control, _, err := sd.Control()
+	if err != nil || control&windows.SE_DACL_PROTECTED == 0 {
+		t.Fatal("DACL still inherits parent permissions")
+	}
+	owner, _, err := sd.Owner()
+	if err != nil || owner == nil {
+		t.Fatal("missing owner")
+	}
+	// FILE_ALL_ACCESS, the "FA" of the private grants.
+	const all = windows.STANDARD_RIGHTS_REQUIRED | windows.SYNCHRONIZE | 0x1ff
+	want := map[string]windows.ACCESS_MASK{
+		owner.String(): all,
+		"S-1-5-18":     all,
+		"S-1-5-32-544": all,
+		"S-1-5-4":      windows.FILE_GENERIC_READ,
+	}
+	found := make(map[string]int)
+	acl, _, err := sd.DACL()
+	if err != nil || acl == nil || acl.AceCount == 0 {
+		t.Fatal("empty/null DACL")
+	}
+	for i := uint32(0); i < uint32(acl.AceCount); i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(acl, i, &ace); err != nil {
+			t.Fatal(err)
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
+			t.Fatal("unexpected ACE type")
+		}
+		if ace.Header.AceFlags != 0 {
+			t.Fatalf("ACE flags %#x: a file grant must be explicit and not inheritable", ace.Header.AceFlags)
+		}
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)).String()
+		mask, ok := want[sid]
+		if !ok {
+			t.Fatalf("unexpected granted principal %s", sid)
+		}
+		if ace.Mask != mask {
+			t.Fatalf("%s granted %#x, want %#x", sid, ace.Mask, mask)
+		}
+		found[sid]++
+	}
+	for principal := range want {
+		if found[principal] != 1 {
+			t.Fatalf("%s granted %d times, want once", principal, found[principal])
+		}
+	}
+}

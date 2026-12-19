@@ -339,7 +339,7 @@ then install with `mnetd.exe -state C:\MnetState -service install` and start
 with `sc.exe start mnetd`. Never include an auth key in the install command.
 Removal: `mnetd.exe -service remove`. Keep the binary and its parent directory
 writable only by administrators; LocalSystem executes it at boot. Choose a
-dedicated state directory. Current code establishes a protected DACL for its owner, administrators and SYSTEM; do not use a directory owned by another account. Automatic restart recovery is requested at installation. The SCM
+dedicated state directory. Current code establishes a protected DACL for its owner, administrators and SYSTEM; do not use a directory owned by another account. One file in it, `local-api-viewer-token`, is also readable by interactive users; see Local daemon API authentication below. Automatic restart recovery is requested at installation. The SCM
 Running status means the local API is bound, not that the mesh has joined.
 
 ## Sizing
@@ -689,6 +689,12 @@ SYSTEM-only Windows ACL as described above; Unix mode bits do not set a
 Windows ACL. Native tests inspect the actual protected DACL; separate-user and physical-host checks remain open. Existing CLI
 and daemon binaries must be updated together for capability authentication.
 Do not put the token in browser pages, command arguments or logs. Capability authentication and Windows DACL protection are included in v0.8.2-test.1. Later local-expiry/direct-discovery fixes are source-only until a newer release.
+
+New source adds a second, read-only capability, `local-api-viewer-token`, beside the first. It is as strong as the full one, is kept while the full one is kept, and is made new whenever the full one is: removing `local-api-token` and restarting mnetd replaces both, and removing only the viewer file and restarting replaces only that one. A damaged viewer file is replaced at start; a link in its place stops the local API until an operator removes it. With the viewer capability only `GET /localapi/status` and `GET /localapi/session-peers` succeed, with the path spelled exactly (a query string is allowed). Every other route, method or spelling, such as HEAD, a trailing slash, a dot segment or an escaped character, is refused with 403 before any route handler runs, so a route added later is refused to it as well. Status read with it leaves out the private approval link. Browser requests are refused with either capability.
+
+On Windows the viewer file's DACL adds read (FILE_GENERIC_READ) for INTERACTIVE (S-1-5-4) to the private grants, so programs in a signed-in person's session, such as `mnet session host`, read the peer list without an elevated console. The state directory keeps its private DACL: opening a file by its full path needs only traverse, which Windows grants to everyone by default. A native test reads the file with this account's own SID and Administrators made deny-only, and finds the directory listing and the full capability closed to that token; a second real account and a SYSTEM-owned service directory have not been checked. On Unix the viewer file has the same owner and mode as the full one, so it gives nobody new access there.
+
+The CLI uses the full capability when it can read it and otherwise the viewer one. A command that needs more, such as `mnet up`, `down` or `leave`, then stops with "this needs an administrator: run the command elevated" without contacting the daemon. Everyone signed in to a Windows computer can therefore read the device's status and its peer list: names, mesh addresses, public keys, owners and access levels. Treat these as visible to every local user.
 
 ## Routing reset and retry status
 

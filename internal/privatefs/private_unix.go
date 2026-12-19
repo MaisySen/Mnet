@@ -11,6 +11,10 @@ func protect(path string, dir bool) error {
 	return os.Chmod(path, 0600)
 }
 
+// protectReadable keeps a file readable by the session owner-only on Unix,
+// exactly like a private file: mode bits have no INTERACTIVE group.
+func protectReadable(path string) error { return protect(path, false) }
+
 // CreateFile exclusively creates a private, writable file.
 func CreateFile(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
