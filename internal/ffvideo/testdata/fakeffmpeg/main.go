@@ -16,6 +16,8 @@
 //	FAKEFFMPEG_EXIT_AFTER  a capture fails after this many pictures (default 0: never)
 //	FAKEFFMPEG_DELAY_MS    how long a capture waits before its first picture
 //	FAKEFFMPEG_SILENT      when set, a capture writes nothing
+//	FAKEFFMPEG_SHIM        when set, a capture runs itself again as a child that inherits
+//	                       its output and does the capture, as a launcher in front of ffmpeg does
 //
 // Every run ends after a minute at the most, and when its output is closed.
 package main
@@ -24,6 +26,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -121,6 +124,15 @@ func failing(args []string) bool {
 }
 
 func capture() {
+	if os.Getenv("FAKEFFMPEG_SHIM") != "" {
+		child := exec.Command(os.Args[0], os.Args[1:]...)
+		child.Stdout, child.Stderr = os.Stdout, os.Stderr
+		child.Env = append(os.Environ(), "FAKEFFMPEG_SHIM=")
+		if err := child.Run(); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if os.Getenv("FAKEFFMPEG_SILENT") != "" {
 		select {}
 	}

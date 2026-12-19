@@ -825,7 +825,9 @@ func TestEncoderExitEndsVideoAndLeavesNoProcess(t *testing.T) {
 	f.noProcessLeft()
 
 	t.Run("during a restart", func(t *testing.T) {
-		g := newFixture(t, "linux", "EXIT_AFTER", "5", "DELAY_MS", "300")
+		// Each run waits 1 s, then fails half a second into its pictures: the
+		// first one dies while the restart's is still waiting.
+		g := newFixture(t, "linux", "EXIT_AFTER", "30", "DELAY_MS", "1000")
 		if _, _, err := g.src.StartVideo("h264", 2_000_000); err != nil {
 			t.Fatal(err)
 		}
@@ -911,6 +913,63 @@ func TestNextVideoReturnsWithinWait(t *testing.T) {
 	}
 }
 
+// A launcher that stands in for ffmpeg, as some package managers install,
+// runs the real ffmpeg as a child that keeps the output open after the
+// launcher is killed. Neither a restart's switch nor StopVideo may wait on it,
+// and the child must end too.
+func TestAChildHoldingTheOutputHoldsNothingUp(t *testing.T) {
+	const wait = 100 * time.Millisecond
+	const slack = 400 * time.Millisecond
+	f := newFixture(t, "linux", "SHIM", "1")
+	if _, _, err := f.src.StartVideo("h264", 2_000_000); err != nil {
+		t.Fatal(err)
+	}
+	child1, _ := mark(f.unit().Data)
+	if child1 == f.pid(0) {
+		t.Fatal("the launcher made the pictures itself")
+	}
+	f.clock.Add(3 * time.Second)
+	f.src.RequestKeyFrame()
+	f.wantStarted(2)
+	var child2 int
+	deadline := time.Now().Add(10 * time.Second)
+	for child2 == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the restart never switched")
+		}
+		start := time.Now()
+		u, err := f.src.NextVideo(wait)
+		if took := time.Since(start); took > wait+slack {
+			t.Fatalf("NextVideo took %v across the switch", took)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p, _ := mark(u.Data); len(u.Data) > 0 && p != child1 {
+			if !u.Key {
+				t.Fatal("the first unit after the switch is not a key")
+			}
+			child2 = p
+		}
+	}
+	start := time.Now()
+	f.src.StopVideo()
+	if took := time.Since(start); took > waitDelay+slack {
+		t.Errorf("StopVideo took %v", took)
+	}
+	f.noProcessLeft()
+	for _, pid := range []int{child1, child2} {
+		deadline := time.Now().Add(5 * time.Second)
+		for !processGone(pid) {
+			if time.Now().After(deadline) {
+				t.Errorf("the launcher's child %d still runs", pid)
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+}
+
 func TestFailedRestartKeepsVideo(t *testing.T) {
 	f := newFixture(t, "windows", "FAIL", "1100000")
 	if _, _, err := f.src.StartVideo("h264", 2_000_000); err != nil {
@@ -992,9 +1051,11 @@ func TestRealFFmpeg(t *testing.T) {
 		t.Logf("%s: %d units (%.0f a second), %d keys, the first after %v, %.0f kbit/s",
 			what, units, float64(units)/d.Seconds(), keys, firstKey, float64(bytes*8)/d.Seconds()/1000)
 	}
-	watch("start", 5*time.Second)
+	watch("start", 3*time.Second)
+	watch("steady at 2 Mbit/s", 5*time.Second)
 	src.SetBitrate(1_000_000)
 	watch("bitrate restart", 3*time.Second)
+	watch("steady at 1 Mbit/s", 5*time.Second)
 	src.RequestKeyFrame()
 	watch("key request", 3*time.Second)
 	src.StopVideo()

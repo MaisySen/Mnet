@@ -39,9 +39,9 @@ const (
 	// trialWait bounds a trial encode, and probeWait ffmpeg -encoders.
 	trialWait = 15 * time.Second
 	probeWait = 10 * time.Second
-	// stopWait is how long a killed ffmpeg's output has to close before it
-	// is closed from this side.
-	stopWait = 2 * time.Second
+	// waitDelay is how long a killed ffmpeg's error output may stay open, as
+	// when a launcher's child holds it, before it is closed from this side.
+	waitDelay = 500 * time.Millisecond
 	// stderrKeep is how much of ffmpeg's error output is kept for messages.
 	stderrKeep = 2048
 	// defaultBitrate is for a StartVideo without a bitrate.
@@ -90,6 +90,7 @@ type Source struct {
 	cur       *proc     // whose units NextVideo hands out
 	next      *proc     // a restart's, until its first key
 	held      *unit     // StartVideo's first key, for the first NextVideo
+	retired   []*proc   // killed by a switch or a dropped restart, being reaped
 	want      int       // the bitrate last asked for
 	startedAt time.Time // the last start or restart
 	keyAt     time.Time // the last key handed out, or the last start or restart
@@ -329,8 +330,8 @@ func (s *Source) RequestKeyFrame() {
 	}
 }
 
-// StopVideo stops ffmpeg and waits until it is gone. It does nothing when no
-// video runs.
+// StopVideo stops ffmpeg and waits until every process it started is gone.
+// It does nothing when no video runs.
 func (s *Source) StopVideo() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -339,11 +340,16 @@ func (s *Source) StopVideo() {
 
 func (s *Source) stopLocked() {
 	s.held = nil
-	s.dropNext()
-	if s.cur != nil {
-		s.cur.stop()
-		s.cur = nil
+	for _, p := range []*proc{s.next, s.cur} {
+		if p != nil {
+			p.stop()
+		}
 	}
+	s.next, s.cur = nil, nil
+	for _, p := range s.retired {
+		<-p.done
+	}
+	s.retired = nil
 }
 
 func (s *Source) bitrateLocked() {
@@ -382,15 +388,28 @@ func (s *Source) switchNext(first unit) session.VideoUnit {
 	old := s.cur
 	s.cur, s.next = s.next, nil
 	s.keyAt = s.now()
-	old.stop()
+	s.retire(old)
 	return session.VideoUnit{Data: first.data, Key: true}
 }
 
 func (s *Source) dropNext() {
 	if s.next != nil {
-		s.next.stop()
+		s.retire(s.next)
 		s.next = nil
 	}
+}
+
+// retire kills a process and leaves it to be reaped in the background, so
+// that NextVideo does not wait for it; StopVideo does.
+func (s *Source) retire(p *proc) {
+	p.halt()
+	kept := s.retired[:0]
+	for _, r := range s.retired {
+		if !r.ended() {
+			kept = append(kept, r)
+		}
+	}
+	s.retired = append(kept, p)
 }
 
 // farApart reports whether want is restartPercent or more away from have.
@@ -444,7 +463,7 @@ func (s *Source) spawn(capture string, bitrate int) (*proc, error) {
 		errOut:  &tail{},
 	}
 	cmd.Stderr = p.errOut
-	cmd.WaitDelay = time.Second
+	cmd.WaitDelay = waitDelay
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -507,16 +526,19 @@ func (p *proc) kill() {
 	p.killOnce.Do(func() { _ = p.cmd.Process.Kill() })
 }
 
-// stop kills ffmpeg and waits until it is reaped.
-func (p *proc) stop() {
+// halt kills ffmpeg and closes its output, which ends the reader even when
+// something else holds the output open, such as the child of a launcher that
+// stands in for ffmpeg. That child's next write then fails, and it ends too.
+func (p *proc) halt() {
 	p.kill()
-	select {
-	case <-p.done:
-	case <-time.After(stopWait):
-		// Something else holds the output open: closing it ends the reader.
-		_ = p.out.Close()
-		<-p.done
-	}
+	_ = p.out.Close()
+}
+
+// stop halts ffmpeg and waits until it is reaped: at most waitDelay after it
+// ended.
+func (p *proc) stop() {
+	p.halt()
+	<-p.done
 }
 
 func (p *proc) ended() bool {
