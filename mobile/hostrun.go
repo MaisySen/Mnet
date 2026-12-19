@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log"
 	"net"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -389,6 +391,7 @@ func (r *sessionHostRun) connect(c *hostConn, m *session.Mux, name string, cb Ho
 	}
 	guarded := &authorizedHostCallbacks{HostCallbacks: cb, access: guard, mayControl: mayControl, conn: c, video: &r.video}
 	var control *session.HostControl
+	inputs := func() {}
 	if r.controlCB != nil {
 		tell := func(status session.ControlStatus) {
 			if guard.allowed() {
@@ -405,6 +408,7 @@ func (r *sessionHostRun) connect(c *hostConn, m *session.Mux, name string, cb Ho
 			if status.State == "allowed" {
 				s.controls()
 			}
+			inputs()
 			tell(status)
 		}
 		if c.mayControl {
@@ -412,6 +416,9 @@ func (r *sessionHostRun) connect(c *hostConn, m *session.Mux, name string, cb Ho
 		} else {
 			control = session.NewHostControl(onRequest)
 		}
+		// Which input the phone takes goes out with the first status.
+		inputs = func() { control.SetInputs(splitInputs(guarded.ControlInputs())) }
+		inputs()
 		guard.tick = func() {
 			st := control.Snapshot()
 			// Control that is taken away ends at once and the viewer is told.
@@ -429,7 +436,7 @@ func (r *sessionHostRun) connect(c *hostConn, m *session.Mux, name string, cb Ho
 	c.guard, c.gate, c.input = guard, control, guarded
 	current := r.session == s && s.live == c && !s.over && !r.stopped
 	if current {
-		r.control, r.controlAccess = control, guard
+		r.control, r.controlAccess, r.controlInputs = control, guard, inputs
 	}
 	sessMu.Unlock()
 	if !current {
@@ -486,7 +493,7 @@ func (r *sessionHostRun) connect(c *hostConn, m *session.Mux, name string, cb Ho
 		r.active = nil
 	}
 	if r.controlAccess == guard {
-		r.control, r.controlAccess = nil, nil
+		r.control, r.controlAccess, r.controlInputs = nil, nil, nil
 	}
 	sessMu.Unlock()
 	r.connectionEnded(c, by, cb)
@@ -779,17 +786,38 @@ func (c *authorizedHostCallbacks) Inject(event string) {
 	if c.shut || c.conn.paused.Load() || c.access.revoked.Load() {
 		return
 	}
-	if known && (ev.Action == "down" || ev.Action == "up") {
-		if ev.Action == "up" {
-			delete(c.held, ev.Kind+ev.Button+ev.Text)
+	if known && (ev.Action == "down" || ev.Action == "up" || ev.Action == "cancel") {
+		key := heldKey(ev)
+		if ev.Action != "down" {
+			delete(c.held, key)
 		} else if len(c.held) < 32 {
 			if c.held == nil {
 				c.held = map[string]session.InputEvent{}
 			}
-			c.held[ev.Kind+ev.Button+ev.Text] = ev
+			c.held[key] = ev
 		}
 	}
 	c.HostCallbacks.Inject(event)
+}
+
+// heldKey names what an event holds down: a pointer by its id, anything
+// else by what is pressed.
+func heldKey(ev session.InputEvent) string {
+	if ev.Kind == "pointer" {
+		return ev.Kind + "#" + strconv.Itoa(ev.ID)
+	}
+	return ev.Kind + ev.Button + ev.Text
+}
+
+// splitInputs reads the app's comma separated list of inputs it takes.
+func splitInputs(list string) []string {
+	var out []string
+	for _, in := range strings.Split(list, ",") {
+		if in = strings.TrimSpace(in); in != "" {
+			out = append(out, in)
+		}
+	}
+	return out
 }
 
 // release lets go of what the viewer holds down.
@@ -804,6 +832,10 @@ func (c *authorizedHostCallbacks) release() {
 	for key, ev := range c.held {
 		delete(c.held, key)
 		ev.Action = "up"
+		if ev.Kind == "pointer" {
+			// A finger that is lifted would still tap; a cancelled one does not.
+			ev.Action = "cancel"
+		}
 		b, _ := json.Marshal(ev)
 		c.HostCallbacks.Inject(string(b))
 	}

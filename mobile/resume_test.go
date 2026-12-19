@@ -602,7 +602,7 @@ func TestAwayAndBackOnALivingConnection(t *testing.T) {
 	r.eventually("a button stays pressed", 2*time.Second, func() bool {
 		r.app.mu.Lock()
 		defer r.app.mu.Unlock()
-		return len(r.app.inputs) == 2 && strings.Contains(r.app.inputs[1], `"action":"up"`) && strings.Contains(r.app.inputs[1], `"button":"left"`)
+		return len(r.app.inputs) == 2 && strings.Contains(r.app.inputs[1], `"action":"cancel"`) && strings.Contains(r.app.inputs[1], `"button":"left"`)
 	})
 	time.Sleep(200 * time.Millisecond)
 	pictures, taps := app.pictures(), r.app.count(&r.app.taps)
@@ -657,7 +657,7 @@ func TestLostViewerLetsGo(t *testing.T) {
 	r.eventually("the button stays pressed", 2*time.Second, func() bool { return r.app.count(&r.app.taps) == 2 })
 	r.app.mu.Lock()
 	defer r.app.mu.Unlock()
-	if !strings.Contains(r.app.inputs[1], `"action":"up"`) {
+	if !strings.Contains(r.app.inputs[1], `"action":"cancel"`) {
 		t.Fatalf("inputs %v", r.app.inputs)
 	}
 }
