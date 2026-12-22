@@ -347,6 +347,7 @@ jobs:
           done
       # What the owner puts into C:\Mnet, and a control server.
       - name: programs and Wintun for the whole Windows host
+        id: whole-host-files
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         timeout-minutes: 5
         shell: bash
@@ -359,11 +360,15 @@ jobs:
           cd "$RUNNER_TEMP/mnet-wintun"
           curl --fail --silent --show-error --location --proto '=https' --retry 3 --max-time 60 -o wintun.zip https://www.wintun.net/builds/wintun-0.14.1.zip
           echo '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51 *wintun.zip' | sha256sum --check --strict
-          unzip -j -o wintun.zip wintun/bin/amd64/wintun.dll -d "$files"
+          # Windows' own tar, which also reads zip. Git Bash has no unzip.
+          "$SYSTEMROOT/System32/tar.exe" -xf wintun.zip -C "$files" --strip-components=3 wintun/bin/amd64/wintun.dll
+          for name in mnet.exe mnetd.exe mnet-control.exe wintun.dll; do
+            test -s "$files/$name" || { echo "$name is missing"; exit 1; }
+          done
       # Installs the service, the adapter and a firewall rule on this runner, as
       # docs/operations.md tells the owner to, and shares its screen.
       - name: whole session host of this Windows runner, viewed over Mnet
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        if: ${{ !cancelled() && steps.whole-host-files.outcome == 'success' }}
         timeout-minutes: 8
         shell: bash
         env:
