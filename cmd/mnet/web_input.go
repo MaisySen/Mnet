@@ -1,0 +1,169 @@
+package main
+
+import (
+	"unicode/utf16"
+	"unicode/utf8"
+
+	"fintex.au/mnet/internal/session"
+)
+
+// webAbilities is what the page may send under the present grant. The server
+// works it out from what the device declared, tells the page, and checks every
+// event against it.
+type webAbilities struct {
+	// Press is how a button goes: "live" as it goes down, moves and lifts;
+	// "click" as whole clicks, and live once it drags; "only" as clicks.
+	Press string `json:"press"`
+	// Cancel: the device can let go of a press without a click.
+	Cancel bool `json:"cancel,omitempty"`
+	Right  bool `json:"right,omitempty"` // the right and middle buttons too
+	Hover  bool `json:"hover,omitempty"` // moves with no button held
+	Size   bool `json:"size,omitempty"`  // events say the size of the picture
+	// Wheel is the scroll direction of a wheel turned towards the person: 1
+	// on a computer, where it scrolls down, and -1 on a phone, whose fixed
+	// swipe moves the content the other way. WheelAt: scrolls say where.
+	Wheel   int  `json:"wheel,omitempty"`
+	WheelAt bool `json:"wheelAt,omitempty"`
+	Steps   int  `json:"steps,omitempty"` // most notches in one scroll
+	Every   int  `json:"every,omitempty"` // least time between scrolls, ms
+	Text    bool `json:"text,omitempty"`  // typing
+	Keys    bool `json:"keys,omitempty"`  // Enter and Backspace by name, not as characters
+	Tab     bool `json:"tab,omitempty"`
+	Nav     bool `json:"nav,omitempty"` // Back, Home, Recents and Notifications
+}
+
+// webSwipe is a little longer than a phone takes over one scroll, which the
+// next one would cut short.
+const webSwipe = 320
+
+// webTextMost is the most text one event types, in UTF-16 units, as phones
+// count it.
+const webTextMost = 1000
+
+// webAbilitiesFor is nil unless control is allowed.
+func webAbilitiesFor(st session.ControlStatus) *webAbilities {
+	if st.State != "allowed" {
+		return nil
+	}
+	if st.Scope == session.ControlScopePointer {
+		return &webAbilities{Press: "only", Right: true, Hover: true, Wheel: 1, Steps: 1}
+	}
+	var touch, nav, text bool
+	for _, in := range st.Inputs {
+		touch = touch || in == session.ControlInputTouch
+		nav = nav || in == session.ControlInputNav
+		text = text || in == session.ControlInputText
+	}
+	can := &webAbilities{Press: "click", WheelAt: true, Text: text, Keys: text, Nav: nav}
+	if touch {
+		can.Press, can.Cancel, can.Size = "live", true, true
+	}
+	if nav || len(st.Inputs) == 0 {
+		// A phone. One that declares nothing is Mnet 0.11 or older, which takes
+		// whole clicks and scrolls; a press that is held or dragged goes as it
+		// is, for any other host that knows it.
+		can.Wheel, can.Steps, can.Every = -1, 1, webSwipe
+		return can
+	}
+	// Only a phone has those four buttons: this is a computer, with a mouse.
+	can.Right, can.Hover, can.Size, can.Wheel, can.Steps, can.Tab = true, true, true, 1, 10, text
+	return can
+}
+
+// webInput is one event as the page says it. Only these fields are read: the
+// page never names a grant.
+type webInput struct {
+	Kind   string `json:"kind"`
+	Action string `json:"action"`
+	X      int    `json:"x"`
+	Y      int    `json:"y"`
+	Button string `json:"button"`
+	DX     int    `json:"dx"`
+	DY     int    `json:"dy"`
+	Text   string `json:"text"`
+	Key    string `json:"key"`
+	FW     int    `json:"fw"`
+	FH     int    `json:"fh"`
+}
+
+// event is the input to send, if can allows it.
+func (in webInput) event(can *webAbilities) (session.InputEvent, bool) {
+	none := session.InputEvent{}
+	if can == nil {
+		return none, false
+	}
+	switch in.Kind {
+	case "nav":
+		switch in.Key {
+		case "back", "home", "recents", "notifications":
+			return session.InputEvent{Kind: "nav", Key: in.Key}, can.Nav
+		}
+	case "key":
+		if !can.Text || (in.Text == "") == (in.Key == "") {
+			return none, false
+		}
+		if in.Key != "" {
+			return session.InputEvent{Kind: "key", Key: in.Key}, can.Keys && (in.Key == "enter" || in.Key == "backspace")
+		}
+		return session.InputEvent{Kind: "key", Text: in.Text}, utf8.ValidString(in.Text) && len(utf16.Encode([]rune(in.Text))) <= webTextMost
+	case "pointer":
+		return in.pointer(can)
+	}
+	return none, false
+}
+
+func (in webInput) pointer(can *webAbilities) (session.InputEvent, bool) {
+	ev := session.InputEvent{Kind: "pointer", Action: in.Action, X: in.X, Y: in.Y, Button: in.Button}
+	if can.Size {
+		ev.FW, ev.FH = in.FW, in.FH
+		if in.FW < 1 || in.FH < 1 || in.X >= in.FW || in.Y >= in.FH {
+			return ev, false
+		}
+	}
+	if in.X < 0 || in.Y < 0 {
+		return ev, false
+	}
+	switch in.Button {
+	case "left":
+	case "right", "middle":
+		if !can.Right {
+			return ev, false
+		}
+	case "":
+		if in.Action != "move" && in.Action != "scroll" {
+			return ev, false
+		}
+	default:
+		return ev, false
+	}
+	switch in.Action {
+	case "click":
+		return ev, can.Press != "live"
+	case "down", "up":
+		return ev, can.Press != "only"
+	case "cancel":
+		return ev, can.Cancel
+	case "move":
+		if in.Button == "" {
+			return ev, can.Hover
+		}
+		return ev, can.Press != "only"
+	case "scroll":
+		ev.Button, ev.DX, ev.DY = "", in.DX, in.DY
+		if !can.WheelAt {
+			ev.X, ev.Y = 0, 0
+		}
+		steps := func(n int) bool { return n >= -can.Steps && n <= can.Steps }
+		return ev, can.Wheel != 0 && (in.DX != 0 || in.DY != 0) && steps(in.DX) && steps(in.DY) && (in.DX == 0 || can.Steps > 1)
+	}
+	return ev, false
+}
+
+// release is the event that lets go of what down pressed.
+func (can *webAbilities) release(down session.InputEvent) session.InputEvent {
+	down.Action = "up"
+	if can.Cancel && down.Button == "left" {
+		down.Action = "cancel"
+	}
+	return down
+}

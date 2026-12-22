@@ -1,0 +1,285 @@
+// What the person does, as events for the other device. Nothing here touches
+// the page or the network, so input.test.mjs can run it alone. What a device
+// takes is said by the server ("can", see webAbilities in web_input.go).
+
+// One move each 17 ms at most: 1/60 s, rounded up.
+export const MOVE_MS = 17;
+// A button held still says where it is again this often. Phones let go of a
+// finger they have heard nothing of for two seconds, and so does the server.
+export const HELD_MS = 1000;
+// How far, in the page's pixels, a press may wander and still be a click.
+const CLICK_PX = 5;
+// One wheel notch in the page's pixels.
+const NOTCH = 100;
+// The most text one event types, in UTF-16 units: what phones take.
+export const MOST_TEXT = 1000;
+
+// Where a picture of picW by picH pixels is shown in a space of boxW by boxH:
+// as large as fits, in the middle, on whole pixels of the screen (scale is
+// devicePixelRatio), so that a picture shown at its own size stays sharp.
+export function fit(boxW, boxH, picW, picH, scale = 1) {
+  if (!(boxW > 0 && boxH > 0 && picW > 0 && picH > 0 && scale > 0)) return null;
+  const by = Math.min(boxW / picW, boxH / picH);
+  const whole = v => Math.round(v * scale) / scale;
+  const w = Math.max(whole(picW * by), 1 / scale), h = Math.max(whole(picH * by), 1 / scale);
+  return {x: whole((boxW - w) / 2), y: whole((boxH - h) / 2), w, h, picW, picH};
+}
+
+// A point of the space in the picture's own pixels, kept on the picture.
+// inside says whether it was on it.
+export function toPicture(geo, px, py) {
+  const fx = (px - geo.x) / geo.w * geo.picW, fy = (py - geo.y) / geo.h * geo.picH;
+  if (!Number.isFinite(fx) || !Number.isFinite(fy)) return null;
+  return {
+    x: Math.min(Math.max(Math.floor(fx), 0), geo.picW - 1),
+    y: Math.min(Math.max(Math.floor(fy), 0), geo.picH - 1),
+    inside: fx >= 0 && fy >= 0 && fx < geo.picW && fy < geo.picH,
+  };
+}
+
+const sameGeo = (a, b) => a === b || !!a && !!b && ['x', 'y', 'w', 'h', 'picW', 'picH'].every(k => a[k] === b[k]);
+
+// The mouse, or one finger or pen, on the picture. The caller gives the time
+// in milliseconds and calls tick when nextAt says so. One button at a time:
+// what is pressed while another is held starts nothing.
+export class Pointer {
+  // send(event, move): a move may be dropped by a line that is behind.
+  constructor(send) {
+    this.send = send;
+    this.can = null;
+    this.geo = null;
+    this.forget();
+  }
+
+  // Nothing is held and nothing waits, without a word to the other device.
+  forget() {
+    this.held = null;
+    this.at = null; // the last point sent
+    this.next = null; // the newest point, held back until its turn
+    this.sentAt = -Infinity;
+    this.wheelX = this.wheelY = 0;
+    this.scrolls = 0;
+    this.scrolledAt = -Infinity;
+  }
+
+  // What the other device takes under a new grant, or null without one.
+  // Events made under the old grant are gone with it.
+  allow(can) {
+    this.forget();
+    this.can = can;
+  }
+
+  // Where the picture is now. A button held on the old one lets go.
+  place(geo) {
+    if (sameGeo(geo, this.geo)) return;
+    this.cancel();
+    this.forget();
+    this.geo = geo;
+  }
+
+  get ready() { return !!this.can && !!this.geo; }
+
+  event(action, at, button, move = false) {
+    const e = {kind: 'pointer', action, x: at.x, y: at.y};
+    if (button) e.button = button;
+    if (this.can.size) { e.fw = this.geo.picW; e.fh = this.geo.picH; }
+    this.send(e, move);
+  }
+
+  // False when it starts nothing.
+  down(button, px, py, t) {
+    if (!this.ready || this.held || !this.can.press || button !== 'left' && !this.can.right) return false;
+    const at = toPicture(this.geo, px, py);
+    if (!at?.inside) return false;
+    this.next = null;
+    this.held = {button, at, px, py, live: false, moved: false};
+    if (this.can.press === 'live') this.press(t);
+    return true;
+  }
+
+  press(t) {
+    this.held.live = true;
+    this.event('down', this.held.at, this.held.button);
+    this.at = this.held.at;
+    this.sentAt = t;
+  }
+
+  move(px, py, t) {
+    if (!this.ready) return;
+    const at = toPicture(this.geo, px, py), held = this.held;
+    if (!at) return;
+    if (held && !held.live) {
+      if (Math.hypot(px - held.px, py - held.py) <= CLICK_PX) return;
+      held.moved = true;
+      // A device that takes whole clicks hears of a button only once it drags.
+      if (this.can.press !== 'click') return;
+      this.press(t);
+    }
+    if (!held && (!this.can.hover || !at.inside)) {
+      this.next = null;
+      return;
+    }
+    if (this.at && at.x === this.at.x && at.y === this.at.y) {
+      this.next = null;
+      return;
+    }
+    this.next = at;
+    if (t - this.sentAt >= MOVE_MS) this.moveNow(t);
+  }
+
+  moveNow(t) {
+    this.at = this.next;
+    this.next = null;
+    this.sentAt = t;
+    this.event('move', this.at, this.held?.button, true);
+  }
+
+  // The button lifts at this point, or on the picture's edge if it is off it.
+  up(px, py, t) {
+    const held = this.held;
+    if (!held || !this.ready) return;
+    const at = toPicture(this.geo, px, py) || this.next || held.at;
+    this.held = this.next = null;
+    this.sentAt = t;
+    if (held.live) {
+      this.event('up', at, held.button);
+      this.at = at;
+    } else if (!held.moved) {
+      this.event('click', held.at, held.button);
+      this.at = held.at;
+    }
+  }
+
+  // The button lets go where it was, without a click where the device can.
+  cancel() {
+    const held = this.held;
+    this.held = this.next = null;
+    this.scrolls = this.wheelX = this.wheelY = 0;
+    if (held?.live) this.event(this.can.cancel && held.button === 'left' ? 'cancel' : 'up', this.at, held.button);
+  }
+
+  // A turn of the wheel, or two fingers on a touchpad. mode is WheelEvent's:
+  // 0 pixels, 1 lines (three a notch), 2 pages.
+  wheel(dx, dy, mode, px, py, t) {
+    if (!this.ready || !this.can.wheel || this.held) return;
+    const at = toPicture(this.geo, px, py), by = mode === 1 ? NOTCH / 3 : mode === 2 ? NOTCH * 5 : 1;
+    if (!at?.inside) return;
+    // Turned round: what was left of the other way does not count.
+    if (dy * this.wheelY < 0) this.wheelY = 0;
+    if (dx * this.wheelX < 0) this.wheelX = 0;
+    this.wheelY += dy * by;
+    this.wheelX += dx * by;
+    // A third of a notch away from whole counts, as 33.3 three times does.
+    const y = Math.trunc(this.wheelY / NOTCH + Math.sign(this.wheelY) * 0.01), x = Math.trunc(this.wheelX / NOTCH + Math.sign(this.wheelX) * 0.01);
+    this.wheelY -= y * NOTCH;
+    this.wheelX -= x * NOTCH;
+    if (this.can.every) {
+      // A phone plays one swipe at a time, and a new one cuts it short.
+      if (y * this.scrolls < 0) this.scrolls = 0;
+      this.scrolls = Math.min(Math.max(this.scrolls + y, -3), 3);
+      this.scrollAt = at;
+      this.swipe(t);
+      return;
+    }
+    if (this.can.steps > 1) {
+      const most = v => Math.min(Math.max(v, -this.can.steps), this.can.steps);
+      if (x || y) this.scroll(at, most(x), most(y));
+      return;
+    }
+    for (let n = Math.min(Math.abs(y), 5); n > 0; n--) this.scroll(at, 0, Math.sign(y));
+  }
+
+  swipe(t) {
+    if (!this.scrolls || t - this.scrolledAt < this.can.every) return;
+    this.scrolledAt = t;
+    const way = Math.sign(this.scrolls);
+    this.scrolls -= way;
+    this.scroll(this.scrollAt, 0, way);
+  }
+
+  // y is above 0 for content that moves up, as the wheel turned towards the
+  // person does; can.wheel is the sign the device has for that.
+  scroll(at, x, y) {
+    const e = {kind: 'pointer', action: 'scroll'};
+    if (this.can.wheelAt) { e.x = at.x; e.y = at.y; }
+    if (this.can.size) { e.fw = this.geo.picW; e.fh = this.geo.picH; }
+    if (x) e.dx = x;
+    if (y) e.dy = y * this.can.wheel;
+    this.send(e, false);
+  }
+
+  // What is due by now.
+  tick(t) {
+    if (!this.ready) return;
+    if (this.next) {
+      if (t - this.sentAt >= MOVE_MS) this.moveNow(t);
+    } else if (this.held?.live && t - this.sentAt >= HELD_MS) {
+      this.sentAt = t;
+      this.event('move', this.at, this.held.button, true);
+    }
+    if (this.scrolls) this.swipe(t);
+  }
+
+  // When tick is next needed, or Infinity.
+  get nextAt() {
+    let at = Infinity;
+    if (this.next) at = this.sentAt + MOVE_MS;
+    else if (this.held?.live) at = this.sentAt + HELD_MS;
+    if (this.scrolls) at = Math.min(at, this.scrolledAt + this.can.every);
+    return at;
+  }
+}
+
+// Enter, Backspace or Tab: named keys where the device knows them, and
+// characters where it does not.
+const named = (can, key, char) => can.keys ? {kind: 'key', key} : {kind: 'key', text: char};
+
+// Typed text as events: each line break is Enter, and the text between goes in
+// parts the device takes at once, never splitting a character.
+export function typed(text, can) {
+  const events = [];
+  let part = '';
+  const flush = () => { if (part) events.push({kind: 'key', text: part}); part = ''; };
+  for (const c of text.replace(/\r\n?/g, '\n')) {
+    if (c === '\n') {
+      flush();
+      events.push(named(can, 'enter', '\n'));
+      continue;
+    }
+    if (c < ' ' || c >= '\x7f' && c < '\xa0') continue;
+    if (part.length + c.length > MOST_TEXT) flush();
+    part += c;
+  }
+  flush();
+  return events;
+}
+
+// What a key pressed on the picture does: 'leave' the picture, events to send,
+// or null to leave it to the browser, which turns letters into typed text and
+// keeps its own shortcuts.
+export function pressed(e, can) {
+  if (e.isComposing || e.key === 'Process' || e.key === 'Dead') return null;
+  if (e.key === 'Escape') return 'leave';
+  if (!can?.text) return null;
+  // AltGr is Ctrl and Alt together on Windows, and types characters.
+  if ((e.ctrlKey || e.altKey || e.metaKey) && !e.getModifierState?.('AltGraph')) return null;
+  if (e.key === 'Enter') return [named(can, 'enter', '\n')];
+  if (e.key === 'Backspace') return [named(can, 'backspace', '\b')];
+  // Shift+Tab always moves on to the page's buttons.
+  if (e.key === 'Tab' && !e.shiftKey && can.tab) return [{kind: 'key', text: '\t'}];
+  return null;
+}
+
+// The codec of a keyframe, from its sequence parameter set, as WebCodecs names
+// it ("avc1.64002a"), and the set itself, to notice when it changes. Null when
+// the unit has none.
+export function codecOf(unit) {
+  for (let i = 0; i + 7 < unit.length; i++) {
+    if (unit[i] !== 0 || unit[i + 1] !== 0 || unit[i + 2] !== 1 || (unit[i + 3] & 0x1f) !== 7) continue;
+    let end = i + 4;
+    while (end < unit.length && !(unit[end] === 0 && unit[end + 1] === 0 && unit[end + 2] <= 1)) end++;
+    const hex = b => b.toString(16).padStart(2, '0');
+    return {codec: 'avc1.' + hex(unit[i + 4]) + hex(unit[i + 5]) + hex(unit[i + 6]), sps: Array.from(unit.subarray(i + 3, end), hex).join('')};
+  }
+  return null;
+}

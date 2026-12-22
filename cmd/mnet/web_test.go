@@ -1,0 +1,780 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"image"
+	"image/jpeg"
+	"net"
+	"net/url"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"fintex.au/mnet/internal/daemon"
+	"fintex.au/mnet/internal/session"
+)
+
+// webHost is a device that shares its screen, over loopback. Its video units
+// are what a test puts in units; its screen is one grey picture otherwise.
+type webHost struct {
+	t       *testing.T
+	ln      net.Listener
+	control *session.HostControl
+	units   chan session.VideoUnit
+	keys    atomic.Int32 // keyframes asked for
+	noVideo bool
+	answer  func(session.Hello) (bool, string)
+
+	mu     sync.Mutex
+	hello  session.Hello
+	inputs []session.InputEvent
+	host   *session.Host
+	up     chan struct{}
+}
+
+func (h *webHost) Capture() ([]byte, bool, error) {
+	var b bytes.Buffer
+	err := jpeg.Encode(&b, image.NewGray(image.Rect(0, 0, 64, 48)), nil)
+	return b.Bytes(), true, err
+}
+func (h *webHost) Geometry() (int, int) { return 64, 48 }
+func (h *webHost) StartVideo(string, int) (int, int, error) {
+	if h.noVideo {
+		return 0, 0, errors.New("no encoder")
+	}
+	return 64, 48, nil
+}
+func (h *webHost) NextVideo(wait time.Duration) (session.VideoUnit, error) {
+	select {
+	case u := <-h.units:
+		return u, nil
+	case <-time.After(wait):
+		return session.VideoUnit{}, nil
+	}
+}
+func (h *webHost) SetBitrate(int)   {}
+func (h *webHost) RequestKeyFrame() { h.keys.Add(1) }
+func (h *webHost) StopVideo()       {}
+func (h *webHost) Inject(ev session.InputEvent) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ev.ControlSession, ev.ControlRequest = "", ""
+	h.inputs = append(h.inputs, ev)
+	return nil
+}
+
+// send makes u the host's next unit.
+func (h *webHost) send(u session.VideoUnit) {
+	select {
+	case h.units <- u:
+	case <-time.After(5 * time.Second):
+		h.t.Error("the host takes no unit")
+	}
+}
+func (h *webHost) injected() []session.InputEvent {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]session.InputEvent(nil), h.inputs...)
+}
+func (h *webHost) end() {
+	<-h.up // there has been a picture
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.host.Stop()
+}
+
+func startWebHost(t *testing.T, control *session.HostControl) *webHost {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &webHost{t: t, ln: ln, control: control, units: make(chan session.VideoUnit), up: make(chan struct{})}
+	t.Cleanup(func() { ln.Close() })
+	return h
+}
+
+func (h *webHost) serve() {
+	m, err := session.ListenAttended(h.ln, "desk", func(hello session.Hello, _ net.Addr) (bool, string) {
+		h.mu.Lock()
+		h.hello = hello
+		h.mu.Unlock()
+		if h.answer != nil {
+			return h.answer(hello)
+		}
+		return true, ""
+	})
+	if err != nil {
+		return
+	}
+	h.mu.Lock()
+	h.host = session.ServeHostWithOptions(m, h, h, 30, session.HostOptions{Control: h.control, NegotiateControl: h.hello.ControlV1})
+	h.mu.Unlock()
+	close(h.up)
+	h.t.Cleanup(h.host.Stop)
+}
+
+// webTestRun is one run of the command against h, with the page's address
+// caught instead of opened.
+type webTestRun struct {
+	run    *webRun
+	out    *webTestOutput
+	url    chan string
+	done   chan error
+	denied atomic.Bool
+	dials  atomic.Int32
+}
+
+type webTestOutput struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *webTestOutput) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+func (s *webTestOutput) String() string { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
+
+func startWebRun(t *testing.T, ctx context.Context, h *webHost, change func(*webRun)) *webTestRun {
+	t.Helper()
+	r := &webTestRun{out: &webTestOutput{}, url: make(chan string, 1), done: make(chan error, 1)}
+	peer := daemon.SessionPeer{Name: "desk", IPv4: "127.0.0.1", PublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}
+	lookup := func() ([]daemon.SessionPeer, error) {
+		if r.denied.Load() {
+			return nil, nil
+		}
+		return []daemon.SessionPeer{peer}, nil
+	}
+	r.run = &webRun{selector: "desk", out: r.out, openWait: time.Minute, firstScreen: 15 * time.Second,
+		prepare: func(context.Context) (*cliSessionAuthorization, string, error) {
+			return &cliSessionAuthorization{peer: peer, lookup: lookup}, "laptop", nil
+		},
+		dial: func(ctx context.Context, a *cliSessionAuthorization, name string) (*session.Mux, error) {
+			r.dials.Add(1)
+			var d net.Dialer
+			conn, err := d.DialContext(ctx, "tcp4", h.ln.Addr().String())
+			if err != nil {
+				return nil, err
+			}
+			m, err := dialAuthorizedCLIContextHello(ctx, conn, name, 10*time.Second, a.peer, a.lookup, a.helloFor())
+			if err != nil {
+				return nil, err
+			}
+			go a.watch(m)
+			return m, nil
+		},
+		open: func(u string) error { r.url <- u; return nil },
+	}
+	if change != nil {
+		change(r.run)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	go func() { r.done <- r.run.run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-r.done:
+		case <-time.After(5 * time.Second):
+			t.Error("the command did not stop")
+		}
+	})
+	return r
+}
+
+// wait is how the command ended.
+func (r *webTestRun) wait(t *testing.T) error {
+	t.Helper()
+	select {
+	case err := <-r.done:
+		r.done <- err // for the cleanup
+		return err
+	case <-time.After(5 * time.Second):
+		buf := make([]byte, 64<<10)
+		t.Fatalf("the command goes on\n%s", buf[:runtime.Stack(buf, true)])
+		return nil
+	}
+}
+
+// webTestPage is the page, as far as the server can tell.
+type webTestPage struct {
+	t    *testing.T
+	c    *websocket.Conn
+	hold bool // confirm nothing
+	rev  uint64
+}
+
+type webSaid struct {
+	T     string        `json:"t"`
+	Peer  string        `json:"peer"`
+	Text  string        `json:"text"`
+	State string        `json:"state"`
+	Rev   uint64        `json:"rev"`
+	Can   *webAbilities `json:"can"`
+
+	kind, flags byte // of a binary message
+	seq         uint32
+	data        []byte
+}
+
+func (r *webTestRun) page(t *testing.T, video bool) *webTestPage {
+	t.Helper()
+	var address string
+	select {
+	case address = <-r.url:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no page address")
+	}
+	u, err := url.Parse(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _, err := (&websocket.Dialer{Subprotocols: []string{webProtocol, u.Fragment}}).Dial("ws://"+u.Host+"/ws", map[string][]string{"Origin": {"http://" + u.Host}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	p := &webTestPage{t: t, c: c}
+	p.say(map[string]any{"t": "hello", "video": video})
+	return p
+}
+
+func (p *webTestPage) say(v any) {
+	p.t.Helper()
+	if err := p.c.WriteJSON(v); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+func (p *webTestPage) input(ev map[string]any) {
+	p.t.Helper()
+	p.say(map[string]any{"t": "input", "rev": p.rev, "e": ev})
+}
+
+func (p *webTestPage) next() (webSaid, error) {
+	p.c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	kind, b, err := p.c.ReadMessage()
+	if err != nil {
+		return webSaid{}, err
+	}
+	if kind == websocket.BinaryMessage {
+		if len(b) < webFrameHeader {
+			p.t.Fatalf("a unit of %d bytes", len(b))
+		}
+		s := webSaid{T: "unit", kind: b[0], flags: b[1], seq: binary.BigEndian.Uint32(b[2:]), data: b[webFrameHeader:]}
+		if !p.hold {
+			p.say(map[string]any{"t": "ack", "seq": s.seq})
+		}
+		return s, nil
+	}
+	var s webSaid
+	if err := json.Unmarshal(b, &s); err != nil {
+		p.t.Fatal(err)
+	}
+	if s.T == "control" {
+		p.rev = s.Rev
+	}
+	return s, nil
+}
+
+// until reads until want says so.
+func (p *webTestPage) until(what string, want func(webSaid) bool) webSaid {
+	p.t.Helper()
+	for {
+		s, err := p.next()
+		if err != nil {
+			p.t.Fatalf("waiting for %s: %v", what, err)
+		}
+		if want(s) {
+			return s
+		}
+	}
+}
+
+func (p *webTestPage) state(state string) webSaid {
+	p.t.Helper()
+	return p.until("control "+state, func(s webSaid) bool { return s.T == "control" && s.State == state })
+}
+
+func (p *webTestPage) ending() string {
+	p.t.Helper()
+	return p.until("the end", func(s webSaid) bool { return s.T == "end" }).Text
+}
+
+func webEventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("never: " + what)
+		}
+	}
+}
+
+func webData(n byte, key bool) session.VideoUnit {
+	return session.VideoUnit{Data: append([]byte{0, 0, 0, 1, 0x65}, bytes.Repeat([]byte{n}, 300<<10)...), Key: key}
+}
+
+func TestUnitsRelayedInOrder(t *testing.T) {
+	h := startWebHost(t, nil)
+	go h.serve()
+	r := startWebRun(t, context.Background(), h, nil)
+	p := r.page(t, true)
+	first := p.until("who is asked", func(s webSaid) bool { return s.T == "asking" })
+	if first.Peer != "desk" {
+		t.Fatalf("asking %q", first.Peer)
+	}
+	p.until("the answer", func(s webSaid) bool { return s.T == "joined" })
+	go func() {
+		for n := byte(1); n <= 20; n++ {
+			h.send(webData(n, n == 1))
+		}
+		still, _, _ := h.Capture()
+		h.send(session.VideoUnit{Still: still})
+	}()
+	for n := byte(1); n <= 20; n++ {
+		s := p.until("a unit", func(s webSaid) bool { return s.T == "unit" })
+		want := webData(n, false).Data
+		if s.kind != webFrameVideo || s.seq != uint32(n) || (s.flags == 1) != (n == 1) || !bytes.Equal(s.data, want) {
+			t.Fatalf("unit %d: kind %d flags %d seq %d, %d bytes", n, s.kind, s.flags, s.seq, len(s.data))
+		}
+	}
+	s := p.until("the still", func(s webSaid) bool { return s.T == "unit" })
+	if s.kind != webFrameStill || s.seq != 21 || !bytes.HasPrefix(s.data, []byte{0xff, 0xd8}) {
+		t.Fatalf("still: kind %d seq %d", s.kind, s.seq)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.hello.Codecs) != 1 || h.hello.Codecs[0] != "h264" || !h.hello.ControlV1 || h.hello.RequireAttendedView || h.hello.NodeName != "laptop" {
+		t.Fatalf("hello %+v", h.hello)
+	}
+}
+
+func TestPicturesWithoutVideo(t *testing.T) {
+	for name, c := range map[string]struct{ noVideo, decodes, host bool }{"asked for": {true, true, false}, "browser cannot": {false, false, false}, "host cannot": {false, true, true}} {
+		t.Run(name, func(t *testing.T) {
+			h := startWebHost(t, nil)
+			h.noVideo = c.host
+			go h.serve()
+			r := startWebRun(t, context.Background(), h, func(w *webRun) { w.noVideo = c.noVideo })
+			p := r.page(t, c.decodes)
+			for range 5 {
+				s := p.until("a picture", func(s webSaid) bool { return s.T == "unit" })
+				if _, err := jpeg.Decode(bytes.NewReader(s.data)); s.kind != webFrameStill || err != nil {
+					t.Fatalf("kind %d: %v", s.kind, err)
+				}
+			}
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if offered := len(h.hello.Codecs) > 0; offered != c.host {
+				t.Fatalf("codecs offered: %v", h.hello.Codecs)
+			}
+		})
+	}
+}
+
+// A page that stops confirming gets no more units, and goes on from a new
+// keyframe once it has caught up. Its host is never held up.
+func TestSlowPageGoesOnFromAKeyframe(t *testing.T) {
+	h := startWebHost(t, nil)
+	go h.serve()
+	r := startWebRun(t, context.Background(), h, nil)
+	p := r.page(t, true)
+	p.until("the answer", func(s webSaid) bool { return s.T == "joined" })
+	p.hold = true
+	stop := make(chan struct{})
+	defer close(stop)
+	var sent atomic.Int32
+	go func() {
+		for n, keys := 1, int32(0); ; n++ {
+			key := n == 1 || h.keys.Load() > keys
+			keys = h.keys.Load()
+			select {
+			case h.units <- session.VideoUnit{Data: []byte{0, 0, 0, 1, 0x65, 1, 2, 3}, Key: key}:
+				sent.Store(int32(n))
+			case <-stop:
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	var last uint32
+	for range webWindow {
+		last = p.until("a unit", func(s webSaid) bool { return s.T == "unit" }).seq
+	}
+	webEventually(t, "the host went on", func() bool { return sent.Load() > 120 })
+	if h.keys.Load() != 0 {
+		t.Fatal("a keyframe was asked for while the page is behind")
+	}
+	p.hold = false
+	p.say(map[string]any{"t": "ack", "seq": last})
+	s := p.until("a unit", func(s webSaid) bool { return s.T == "unit" })
+	if s.flags != 1 || s.seq < 100 {
+		t.Fatalf("went on from unit %d, key %d", s.seq, s.flags)
+	}
+	for want := s.seq + 1; want < s.seq+20; want++ {
+		if got := p.until("a unit", func(s webSaid) bool { return s.T == "unit" }); got.seq != want {
+			t.Fatalf("unit %d after %d", got.seq, want-1)
+		}
+	}
+}
+
+func TestLostDecoderGetsAKeyframe(t *testing.T) {
+	h := startWebHost(t, nil)
+	go h.serve()
+	r := startWebRun(t, context.Background(), h, nil)
+	p := r.page(t, true)
+	h.send(webData(1, true))
+	p.until("a unit", func(s webSaid) bool { return s.T == "unit" })
+	p.say(map[string]any{"t": "key"})
+	webEventually(t, "a keyframe was asked for", func() bool { return h.keys.Load() == 1 })
+	h.send(webData(2, false))
+	h.send(webData(3, true))
+	if s := p.until("a unit", func(s webSaid) bool { return s.T == "unit" }); s.seq != 3 || s.flags != 1 {
+		t.Fatalf("unit %d, key %d", s.seq, s.flags)
+	}
+}
+
+func webControl(t *testing.T, h *webHost, allow bool) {
+	t.Helper()
+	webEventually(t, "control was asked for", func() bool { return h.control.Snapshot().State == "pending" })
+	st := h.control.Snapshot()
+	if err := h.control.Decide(st.Session, st.Request, allow); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInputFromPageReachesViewer(t *testing.T) {
+	control := session.NewHostControl(nil)
+	control.SetInputs([]string{"touch", "text"})
+	h := startWebHost(t, control)
+	go h.serve()
+	r := startWebRun(t, context.Background(), h, nil)
+	p := r.page(t, true)
+	if s := p.state("available"); s.Can != nil {
+		t.Fatalf("abilities before a grant: %+v", s.Can)
+	}
+	down := map[string]any{"kind": "pointer", "action": "down", "x": 1, "y": 2, "button": "left", "fw": 64, "fh": 48}
+	p.input(down) // nobody allowed anything
+	p.say(map[string]any{"t": "control", "on": true})
+	p.state("pending")
+	p.input(down)
+	webControl(t, h, true)
+	s := p.state("allowed")
+	if s.Can == nil || s.Can.Press != "live" || !s.Can.Text {
+		t.Fatalf("abilities %+v", s.Can)
+	}
+	p.rev-- // made under a status that is over
+	p.input(down)
+	p.rev++
+	p.input(down)
+	p.input(map[string]any{"kind": "pointer", "action": "up", "x": 3, "y": 4, "button": "left", "fw": 64, "fh": 48})
+	p.input(map[string]any{"kind": "nav", "key": "back"}) // a computer has none
+	p.input(map[string]any{"kind": "key", "text": "h\u00e9"})
+	want := []session.InputEvent{
+		{Kind: "pointer", Action: "down", X: 1, Y: 2, Button: "left", FW: 64, FH: 48},
+		{Kind: "pointer", Action: "up", X: 3, Y: 4, Button: "left", FW: 64, FH: 48},
+		{Kind: "key", Text: "h\u00e9"},
+	}
+	webEventually(t, "the input arrived", func() bool { return len(h.injected()) >= len(want) })
+	// After the grant is taken back nothing goes on, even at the old revision.
+	st := control.Snapshot()
+	if err := control.Revoke(st.Session, st.Request); err != nil {
+		t.Fatal(err)
+	}
+	p.input(map[string]any{"kind": "key", "text": "x"})
+	if s := p.state("revoked"); s.Can != nil {
+		t.Fatalf("abilities after the grant: %+v", s.Can)
+	}
+	p.input(map[string]any{"kind": "key", "text": "y"})
+	p.say(map[string]any{"t": "end"})
+	r.wait(t)
+	got := h.injected()
+	if len(got) != len(want) {
+		t.Fatalf("injected %+v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("event %d: %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	if strings.Contains(r.out.String(), st.Session) {
+		t.Fatal("the grant was printed")
+	}
+}
+
+// The attended Linux host answers a pointer-only request, and the page gets a
+// new chance after a no.
+func TestPointerScopeHostIsAskedForThePointerOnly(t *testing.T) {
+	h := startWebHost(t, session.NewHostControlWithPointerScope(nil))
+	go h.serve()
+	r := startWebRun(t, context.Background(), h, nil)
+	p := r.page(t, true)
+	p.state("available")
+	p.say(map[string]any{"t": "control", "on": true})
+	webControl(t, h, false)
+	p.state("declined")
+	p.say(map[string]any{"t": "control", "on": true})
+	webEventually(t, "the second request", func() bool { return h.control.Snapshot().State == "pending" })
+	if scope := h.control.Snapshot().Scope; scope != session.ControlScopePointer {
+		t.Fatalf("scope %q", scope)
+	}
+	webControl(t, h, true)
+	if s := p.state("allowed"); s.Can == nil || s.Can.Press != "only" || s.Can.Text {
+		t.Fatalf("abilities %+v", s.Can)
+	}
+	p.input(map[string]any{"kind": "pointer", "action": "click", "x": 5, "y": 6, "button": "left"})
+	p.input(map[string]any{"kind": "pointer", "action": "scroll", "dy": -1})
+	webEventually(t, "both arrived", func() bool { return len(h.injected()) == 2 })
+	p.say(map[string]any{"t": "control", "on": false})
+	p.state("declined")
+	webEventually(t, "the host took control back", func() bool { return h.control.Snapshot().State == "declined" })
+}
+
+func webHolding(t *testing.T, silent time.Duration) (*webHost, *webTestRun, *webTestPage) {
+	return webHoldingUntil(t, context.Background(), silent)
+}
+
+func webHoldingUntil(t *testing.T, ctx context.Context, silent time.Duration) (*webHost, *webTestRun, *webTestPage) {
+	t.Helper()
+	control := session.NewHostControl(nil)
+	control.SetInputs([]string{"touch", "text"})
+	h := startWebHost(t, control)
+	go h.serve()
+	r := startWebRun(t, ctx, h, func(w *webRun) { w.silent = silent })
+	p := r.page(t, true)
+	p.state("available")
+	p.say(map[string]any{"t": "control", "on": true})
+	webControl(t, h, true)
+	p.state("allowed")
+	p.input(map[string]any{"kind": "pointer", "action": "down", "x": 1, "y": 2, "button": "left", "fw": 64, "fh": 48})
+	p.input(map[string]any{"kind": "pointer", "action": "move", "x": 7, "y": 8, "button": "left", "fw": 64, "fh": 48})
+	webEventually(t, "the press arrived", func() bool { return len(h.injected()) == 2 })
+	return h, r, p
+}
+
+func webReleased(h *webHost) bool {
+	got := h.injected()
+	last := got[len(got)-1]
+	return len(got) == 3 && last == session.InputEvent{Kind: "pointer", Action: "cancel", X: 7, Y: 8, Button: "left", FW: 64, FH: 48}
+}
+
+func TestHeldButtonIsReleasedWhenThePageGoes(t *testing.T) {
+	h, r, p := webHolding(t, time.Minute)
+	p.c.Close() // no goodbye: the tab crashed
+	if err := r.wait(t); err != nil {
+		t.Fatal(err)
+	}
+	webEventually(t, "the button was let go", func() bool { return webReleased(h) })
+}
+
+func TestHeldButtonIsReleasedWhenTheCommandIsStopped(t *testing.T) {
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	h, r, _ := webHoldingUntil(t, ctx, time.Minute)
+	stop() // Ctrl-C
+	if err := r.wait(t); err != nil {
+		t.Fatal(err)
+	}
+	webEventually(t, "the button was let go", func() bool { return webReleased(h) })
+}
+
+func TestHeldButtonIsReleasedWhenThePageFallsSilent(t *testing.T) {
+	h, _, p := webHolding(t, 50*time.Millisecond)
+	webEventually(t, "the button was let go", func() bool { return webReleased(h) })
+	// A late word of the same press must not press again.
+	p.input(map[string]any{"kind": "pointer", "action": "move", "x": 9, "y": 9, "button": "left", "fw": 64, "fh": 48})
+	p.input(map[string]any{"kind": "key", "text": "a"})
+	webEventually(t, "the key arrived", func() bool { return len(h.injected()) == 4 })
+}
+
+// The host may say its status again under a new revision while a button is
+// down (SetInputs does). The page starts anew with it, so the press is over.
+func TestHeldButtonIsReleasedUnderANewRevision(t *testing.T) {
+	h, _, p := webHolding(t, time.Minute)
+	h.control.SetInputs([]string{"touch"})
+	p.state("allowed")
+	webEventually(t, "the button was let go", func() bool { return webReleased(h) })
+}
+
+func TestServerExitsWhenPageCloses(t *testing.T) {
+	h := startWebHost(t, nil)
+	go h.serve()
+	r := startWebRun(t, context.Background(), h, nil)
+	p := r.page(t, true)
+	h.send(webData(1, true))
+	p.until("a unit", func(s webSaid) bool { return s.T == "unit" })
+	p.c.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
+	p.c.Close()
+	if err := r.wait(t); err != nil {
+		t.Fatalf("closing the page is no error: %v", err)
+	}
+	h.mu.Lock()
+	m := h.host.Mux
+	h.mu.Unlock()
+	select {
+	case <-m.Closed():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the session goes on without its page")
+	}
+	if c, err := net.DialTimeout("tcp4", strings.TrimPrefix(p.c.RemoteAddr().String(), "http://"), time.Second); err == nil {
+		c.Close()
+		t.Fatal("the server goes on without its page")
+	}
+	if r.dials.Load() != 1 {
+		t.Fatalf("%d attempts", r.dials.Load())
+	}
+}
+
+// Closing the page while someone is still being asked withdraws the question.
+func TestPageClosedWhileAsking(t *testing.T) {
+	h := startWebHost(t, nil)
+	asked, withdrawn := make(chan struct{}), make(chan struct{})
+	h.answer = func(session.Hello) (bool, string) { close(asked); <-withdrawn; return false, "late" }
+	defer close(withdrawn)
+	go h.serve()
+	r := startWebRun(t, context.Background(), h, nil)
+	p := r.page(t, true)
+	select {
+	case <-asked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("nobody was asked")
+	}
+	p.c.Close()
+	if err := r.wait(t); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEndings(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		host   func(*webHost)
+		change func(*webRun)
+		during func(*webHost, *webTestRun, *webTestPage)
+		want   string
+		failed bool
+	}{
+		{name: "refused", host: func(h *webHost) {
+			h.answer = func(session.Hello) (bool, string) { return false, "viewing was not allowed\x1b[2J" }
+		}, want: "desk said no: viewing was not allowed?[2J", failed: true},
+		{name: "refused without a word", host: func(h *webHost) {
+			h.answer = func(session.Hello) (bool, string) { return false, "" }
+		}, want: "desk said no.", failed: true},
+		{name: "not sharing", host: func(h *webHost) { h.ln.Close() }, want: "desk is not sharing its screen", failed: true},
+		{name: "ended there", during: func(h *webHost, _ *webTestRun, _ *webTestPage) { h.end() }, want: "desk ended the session."},
+		{name: "no longer allowed", during: func(_ *webHost, r *webTestRun, _ *webTestPage) { r.denied.Store(true) }, want: "may no longer view desk", failed: true},
+		{name: "no picture", change: func(w *webRun) { w.firstScreen = 50 * time.Millisecond }, want: "No picture came from desk", failed: true},
+		{name: "cannot decode", during: func(_ *webHost, _ *webTestRun, p *webTestPage) { p.say(map[string]any{"t": "nodecode"}) }, want: "mnet session web desk --no-video", failed: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := startWebHost(t, nil)
+			if c.host != nil {
+				c.host(h)
+			}
+			go h.serve()
+			r := startWebRun(t, context.Background(), h, c.change)
+			p := r.page(t, true)
+			if c.during != nil {
+				h.send(webData(1, true))
+				p.until("a unit", func(s webSaid) bool { return s.T == "unit" })
+				c.during(h, r, p)
+			}
+			text := p.ending()
+			if !strings.Contains(text, c.want) {
+				t.Errorf("the page says %q, want %q", text, c.want)
+			}
+			err := r.wait(t)
+			if (err != nil) != c.failed || err != nil && err.Error() != text {
+				t.Errorf("the command ended with %v; the page said %q", err, text)
+			}
+			if r.dials.Load() != 1 {
+				t.Errorf("%d attempts", r.dials.Load())
+			}
+		})
+	}
+}
+
+func TestCtrlCTellsThePage(t *testing.T) {
+	h := startWebHost(t, nil)
+	go h.serve()
+	ctx, cancel := context.WithCancel(context.Background())
+	r := startWebRun(t, ctx, h, nil)
+	p := r.page(t, true)
+	p.until("the answer", func(s webSaid) bool { return s.T == "joined" })
+	cancel()
+	if text := p.ending(); !strings.Contains(text, "stopped on this computer") {
+		t.Fatalf("the page says %q", text)
+	}
+	if err := r.wait(t); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPageThatNeverComes(t *testing.T) {
+	h := startWebHost(t, nil)
+	r := startWebRun(t, context.Background(), h, func(w *webRun) { w.openWait = 50 * time.Millisecond })
+	if err := r.wait(t); !errors.Is(err, errWebNotOpened) {
+		t.Fatal(err)
+	}
+	if r.dials.Load() != 0 {
+		t.Fatal("the other device was asked with no page to show it on")
+	}
+}
+
+// The address is printed whether or not a browser opens, and the terminal says
+// so when none does.
+func TestAddressIsAlwaysPrinted(t *testing.T) {
+	for name, open := range map[string]func(string) error{"opens": func(string) error { return nil }, "fails": func(string) error { return errors.New("no browser") }, "not asked": nil} {
+		t.Run(name, func(t *testing.T) {
+			h := startWebHost(t, nil)
+			r := startWebRun(t, context.Background(), h, func(w *webRun) { w.open = open })
+			webEventually(t, "the address", func() bool {
+				return strings.Contains(r.out.String(), "http://127.0.0.1:") && strings.Contains(r.out.String(), "/#")
+			})
+		})
+	}
+}
+
+func TestWebOptions(t *testing.T) {
+	for args, want := range map[string]webOptions{
+		"desk":                       {peer: "desk"},
+		"desk --no-video":            {peer: "desk", noVideo: true},
+		"--no-open desk":             {peer: "desk", noOpen: true},
+		"desk --no-video --no-open":  {peer: "desk", noVideo: true, noOpen: true},
+		"":                           {},
+		"--no-video":                 {},
+		"desk phone":                 {},
+		"desk --no-video --no-video": {},
+		"desk --video":               {},
+	} {
+		got, err := parseWebOptions(strings.Fields(args))
+		if (err == nil) != (want.peer != "") || err == nil && got != want {
+			t.Errorf("%q: %+v %v", args, got, err)
+		}
+		if err != nil && !strings.Contains(err.Error(), "usage: mnet session web") {
+			t.Errorf("%q: %v", args, err)
+		}
+	}
+}
+
+// Never run here: that would open the person's browser.
+func TestBrowserCommand(t *testing.T) {
+	const page = "http://127.0.0.1:1/#abc"
+	t.Setenv("SystemRoot", `C:\Windows`)
+	for system, want := range map[string]string{"windows": "rundll32.exe url.dll,FileProtocolHandler " + page, "darwin": "/usr/bin/open " + page, "linux": "xdg-open " + page} {
+		got := browserCommand(system, page)
+		if line := strings.Join(got, " "); !strings.HasSuffix(line, want) || got[len(got)-1] != page {
+			t.Errorf("%s: %q", system, line)
+		}
+	}
+}
