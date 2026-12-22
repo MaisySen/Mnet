@@ -84,10 +84,8 @@ func newFakeDaemon(t *testing.T) *fakeDaemon {
 	if err := tokens.RefreshViewer(); err != nil {
 		t.Fatal(err)
 	}
-	// As an ordinary person: only the read-only capability can be read.
-	if err := os.Remove(d.dir + "/local-api-token"); err != nil {
-		t.Fatal(err)
-	}
+	// On Windows only the read-only capability can be read.
+	asPerson(t, d.dir)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/localapi/status", func(w http.ResponseWriter, r *http.Request) {
 		d.mu.Lock()

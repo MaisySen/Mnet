@@ -1380,34 +1380,47 @@ func TestFailedRestartKeepsVideo(t *testing.T) {
 	f.wantStarted(3)
 }
 
-// realDesktopWanted is the rule: both variables, with exactly these values.
-func realDesktopWanted(asked, onGitHub string) bool {
-	return asked == "1" && onGitHub == "true"
+// realDesktopWanted is the rule: all three variables, with exactly these
+// values. runner is what tells GitHub's own machines from a self-hosted one,
+// which may be somebody's computer.
+func realDesktopWanted(asked, onGitHub, runner string) bool {
+	return asked == "1" && onGitHub == "true" && runner == "github-hosted"
 }
 
 func needRealDesktop(t *testing.T) {
 	t.Helper()
-	if !realDesktopWanted(os.Getenv("MNET_REAL_DESKTOP"), os.Getenv("GITHUB_ACTIONS")) {
-		t.Skip("captures the real screen: runs only on a GitHub Actions runner (GITHUB_ACTIONS=true) with MNET_REAL_DESKTOP=1")
+	if !realDesktopWanted(os.Getenv("MNET_REAL_DESKTOP"), os.Getenv("GITHUB_ACTIONS"), os.Getenv("RUNNER_ENVIRONMENT")) {
+		t.Skip("captures the real screen: runs only on GitHub's own runners (GITHUB_ACTIONS=true, RUNNER_ENVIRONMENT=github-hosted) with MNET_REAL_DESKTOP=1")
 	}
 	t.Setenv("PATH", realPath)
 }
 
 func TestRealDesktopIsOnlyForTheRunner(t *testing.T) {
 	for _, c := range []struct {
-		asked, onGitHub string
-		want            bool
+		asked, onGitHub, runner string
+		want                    bool
 	}{
-		{"1", "true", true},
-		{"", "", false}, {"1", "", false}, {"", "true", false},
-		{"0", "true", false}, {"true", "true", false}, {"1", "false", false}, {"1", "1", false}, {" 1", "true", false},
+		{"1", "true", "github-hosted", true},
+		{"", "", "", false}, {"1", "", "", false}, {"", "true", "github-hosted", false}, {"1", "", "github-hosted", false},
+		{"0", "true", "github-hosted", false}, {"true", "true", "github-hosted", false}, {" 1", "true", "github-hosted", false},
+		{"1", "false", "github-hosted", false}, {"1", "1", "github-hosted", false},
+		{"1", "true", "", false}, {"1", "true", "self-hosted", false}, {"1", "true", "true", false}, {"1", "true", "GitHub-hosted", false},
 	} {
-		if got := realDesktopWanted(c.asked, c.onGitHub); got != c.want {
-			t.Errorf("MNET_REAL_DESKTOP=%q GITHUB_ACTIONS=%q: %v, want %v", c.asked, c.onGitHub, got, c.want)
+		if got := realDesktopWanted(c.asked, c.onGitHub, c.runner); got != c.want {
+			t.Errorf("MNET_REAL_DESKTOP=%q GITHUB_ACTIONS=%q RUNNER_ENVIRONMENT=%q: %v, want %v", c.asked, c.onGitHub, c.runner, got, c.want)
 		}
 	}
 	if path, err := exec.LookPath("ffmpeg"); err == nil {
 		t.Errorf("a test can run %s without needRealDesktop", path)
+	}
+}
+
+func TestCaptureOfAnEmptySource(t *testing.T) {
+	if c := new(Source).Capture(); c != "" {
+		t.Errorf("a Source that was never made captures with %q", c)
+	}
+	if c := newFixture(t, "windows").src.Capture(); c != captureDDA {
+		t.Errorf("before a start the capture is %q, want %q", c, captureDDA)
 	}
 }
 
@@ -1475,14 +1488,43 @@ func TestRealDesktopFFmpeg(t *testing.T) {
 		}
 		t.Logf("%s: %d units (%.0f a second), %d keys, the first after %v, %.0f kbit/s",
 			what, units, float64(units)/d.Seconds(), keys, firstKey, float64(bytes*8)/d.Seconds()/1000)
+		if units == 0 {
+			t.Errorf("%s: no video in %v", what, d)
+		}
+	}
+	// restart makes a restart, which starts another ffmpeg at once, and waits
+	// until that one's first key has taken over.
+	restart := func(what string, ask func()) {
+		old, before, from := src.cur, len(procs), time.Now()
+		ask()
+		if len(procs) != before+1 {
+			t.Fatalf("%s: started %d more ffmpegs, want 1", what, len(procs)-before)
+		}
+		for src.cur == old {
+			if time.Since(from) > startWait {
+				t.Fatalf("%s: the new ffmpeg has not taken over after %v", what, startWait)
+			}
+			u, err := src.NextVideo(100 * time.Millisecond)
+			if err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+			if src.cur != old && !u.Key {
+				t.Fatalf("%s: the new ffmpeg takes over without a key", what)
+			}
+		}
+		t.Logf("%s: a new ffmpeg took over with a key after %v", what, time.Since(from))
 	}
 	watch("start", 3*time.Second)
 	watch("steady at 2 Mbit/s", 5*time.Second)
-	src.SetBitrate(1_000_000)
-	watch("bitrate restart", 3*time.Second)
+	restart("bitrate restart", func() { src.SetBitrate(1_000_000) })
 	watch("steady at 1 Mbit/s", 5*time.Second)
-	src.RequestKeyFrame()
-	watch("key request", 3*time.Second)
+	restart("key request", func() {
+		// With a key every KeyInterval, a request mostly waits for the next
+		// one. This is as if none had come for a while.
+		src.now = func() time.Time { return time.Now().Add(keyAgain) }
+		src.RequestKeyFrame()
+	})
+	watch("after the key request", 3*time.Second)
 	src.StopVideo()
 	for _, p := range procs {
 		if p.cmd.ProcessState == nil {

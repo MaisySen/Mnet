@@ -304,10 +304,14 @@ func unknownOption(err error, option string) bool {
 func (s *Source) Encoder() string { return s.encoder }
 
 // Capture is the capture that the last StartVideo that worked uses, such as
-// gdigrab, and before that the one to be tried first.
+// gdigrab, and before that the one to be tried first. It is "" for a Source
+// that New did not make.
 func (s *Source) Capture() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.capture >= len(s.captures) {
+		return ""
+	}
 	return s.captures[s.capture]
 }
 
