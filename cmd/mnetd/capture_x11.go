@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/jpeg"
 	"math"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -28,19 +29,22 @@ type x11Host struct {
 	closed    atomic.Bool
 	closeOnce sync.Once
 	closeErr  error
-	pressed   [256]bool       // buttons this injector holds
-	keys      map[string]byte // named keys it holds, and their keycodes
-	conn      *xgb.Conn
-	root      xproto.Window
-	w, h      int
-	scale     int // downscale factor: frames are capped on the long edge
-	last      []byte
-	lastRGBA  *image.RGBA
-	jpegQ     atomic.Int32
-	textMode  string
-	textKeys  []textKey   // spare keycodes bound for out-of-layout text
-	closing   atomic.Bool // Close was called: stop pacing text
-	live      func() bool // of the last event, or nil: whether to go on. Under inputMu.
+	pressed   [256]bool           // buttons this injector holds
+	with      map[byte][]modPress // the modifiers that go with each of them
+	keys      []byte              // keycodes it holds, in the order of their presses
+	// tell, unless it is nil, hears of what is held before each press.
+	tell     func(buttons, keys []byte) error
+	conn     *xgb.Conn
+	root     xproto.Window
+	w, h     int
+	scale    int // downscale factor: frames are capped on the long edge
+	last     []byte
+	lastRGBA *image.RGBA
+	jpegQ    atomic.Int32
+	textMode string
+	textKeys []textKey   // spare keycodes bound for out-of-layout text
+	closing  atomic.Bool // Close was called: stop pacing text
+	live     func() bool // of the last event, or nil: whether to go on. Under inputMu.
 	// videoSize, for an injector whose session may send video, is the size of
 	// the video its viewer sees now, 0 by 0 for pictures. Under inputMu.
 	videoSize func() (int, int)
@@ -220,9 +224,14 @@ func downscale(src *image.RGBA, factor int) *image.RGBA {
 	return out
 }
 
-// Inject applies an event of a viewer without a grant. Such viewers do not
-// count notches: each of their wheel events is one, up or else down.
+// Inject applies an event of a viewer without a grant. Such viewers know no
+// modifiers and no keys but Enter and Backspace, and what they hold does not
+// go when they fall silent. They do not count notches either: each of their
+// wheel events is one, up or else down.
 func (x *x11Host) Inject(ev session.InputEvent) error {
+	if ev.Mods != 0 || ev.Key != "" && ev.Key != "enter" && ev.Key != "backspace" {
+		return inputRefused("a key or a modifier without a grant")
+	}
 	if ev.Action == "scroll" {
 		if ev.DX = 0; ev.DY >= 0 {
 			ev.DY = 1
@@ -234,8 +243,9 @@ func (x *x11Host) Inject(ev session.InputEvent) error {
 }
 
 // InjectAuthorized applies one viewer input event via XTEST. Coordinates
-// arrive in scaled frame space; multiply back to screen space. A text ends
-// when live, unless it is nil, says that the viewer may no longer type.
+// arrive in scaled frame space; multiply back to screen space. A text or a
+// scroll ends when live, unless it is nil, says that the viewer may not go on.
+// What a held button does not need is let go before it returns.
 func (x *x11Host) InjectAuthorized(ev session.InputEvent, live func() bool) error {
 	x.inputMu.Lock()
 	defer x.inputMu.Unlock()
@@ -245,46 +255,86 @@ func (x *x11Host) InjectAuthorized(ev session.InputEvent, live func() bool) erro
 	}
 	switch ev.Kind {
 	case "pointer":
-		switch ev.Action {
-		case "move", "down", "up", "click":
-			btn := buttonCode(ev.Button)
-			if btn == 0 && ev.Action != "move" {
-				return inputRefused("unknown button")
-			}
-			rootX, rootY, err := x.pointerTarget(ev)
-			if err != nil {
-				return err
-			}
-			xtest.FakeInput(x.conn, xproto.MotionNotify, 0, 0, x.root, rootX, rootY, 0)
-			if ev.Action == "move" {
-				return nil
-			}
-			if ev.Action == "down" || ev.Action == "click" {
-				if err := x.press(btn); err != nil {
-					return err
-				}
-			}
-			if ev.Action == "up" || ev.Action == "click" {
-				return x.lift(x.conn, btn)
-			}
-		case "scroll":
-			for _, btn := range wheelTurns(ev) {
-				if err := errors.Join(x.press(btn), x.lift(x.conn, btn)); err != nil {
-					return err
-				}
-			}
-		}
+		return x.pointer(ev)
 	case "key":
-		switch {
-		case ev.Key != "" && ev.Text != "":
-			return inputRefused("a key event with both text and a key")
-		case ev.Key != "":
-			return x.namedKey(ev.Key, ev.Action)
-		case ev.Text != "":
-			return x.TypeText(ev.Text)
+		if err := session.CheckKey(ev); err != nil {
+			return err
 		}
+		switch {
+		case ev.Action == "up": // nothing is down: see typeKey
+			return nil
+		case ev.Key != "":
+			return x.typeKey(ev, false)
+		case x.heldMods() != 0:
+			return inputRefused("a text would be shortcuts while a drag holds a modifier")
+		}
+		return x.TypeText(ev.Text)
 	}
 	x.conn.Sync()
+	return nil
+}
+
+func (x *x11Host) pointer(ev session.InputEvent) error {
+	if err := session.CheckMods(ev); err != nil {
+		return err
+	}
+	var presses []modPress
+	if ev.Mods != 0 {
+		k, err := x.keyboard()
+		if err != nil {
+			return err
+		}
+		if presses, err = k.missing(ev.Mods); err != nil {
+			return err
+		}
+	}
+	switch ev.Action {
+	case "move", "down", "up", "click":
+		btn := buttonCode(ev.Button)
+		if btn == 0 && ev.Action != "move" {
+			return inputRefused("unknown button")
+		}
+		rootX, rootY, err := x.pointerTarget(ev)
+		if err != nil {
+			return err
+		}
+		xtest.FakeInput(x.conn, xproto.MotionNotify, 0, 0, x.root, rootX, rootY, 0)
+		if ev.Action == "down" || ev.Action == "click" {
+			err = x.holdButton(btn, ev.Mods, presses)
+		}
+		if ev.Action == "up" || ev.Action == "click" && err == nil {
+			err = x.liftButton(btn)
+		}
+		return err
+	case "scroll":
+		turns := wheelTurns(ev)
+		if len(turns) == 0 {
+			return nil
+		}
+		return x.around(presses, func() error { return x.turnWheel(turns) })
+	}
+	x.conn.Sync()
+	return nil
+}
+
+// turnWheel presses the wheel's buttons one after the other. X does not tell
+// of buttons 6 and 7, the wheel sideways.
+func (x *x11Host) turnWheel(turns []byte) error {
+	for _, btn := range turns {
+		state, err := xproto.QueryPointer(x.conn, x.root).Reply()
+		if err != nil {
+			return fmt.Errorf("pointer state: %w", err)
+		}
+		if btn <= 5 && state.Mask&(uint16(1)<<uint(btn+7)) != 0 {
+			return errPreheld
+		}
+		if x.live != nil && !x.live() {
+			return errAttendedInputRetired
+		}
+		if err := errors.Join(x.press(btn), x.lift(x.conn, btn)); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -336,6 +386,9 @@ func wheelTurns(ev session.InputEvent) []byte {
 // that it is let go also when the answer to the press is lost.
 func (x *x11Host) press(btn byte) error {
 	x.pressed[btn] = true
+	if err := x.tellHeld(); err != nil {
+		return err
+	}
 	return xtest.FakeInputChecked(x.conn, xproto.ButtonPress, btn, 0, x.root, 0, 0, 0).Check()
 }
 
@@ -347,56 +400,24 @@ func (x *x11Host) lift(c *xgb.Conn, btn byte) error {
 	return err
 }
 
-// keyNamed is the X symbol of a key that viewers send by name.
-func keyNamed(name string) (xproto.Keysym, bool) {
-	switch name {
-	case "enter":
-		return 0xff0d, true
-	case "backspace":
-		return 0xff08, true
-	}
-	return 0, false
-}
-
-// namedKey presses a named key, releases it, or both.
-func (x *x11Host) namedKey(name, action string) error {
-	sym, known := keyNamed(name)
-	if !known || action != "" && action != "down" && action != "up" {
-		return inputRefused("unknown key or key action")
-	}
-	if action != "up" {
-		code := keycodeFor(x.conn, sym)
-		if code == 0 {
-			return inputRefused("the keyboard has no such key")
-		}
-		if err := x.pressKey(name, code); err != nil || action == "down" {
-			return err
+func (x *x11Host) heldButtons() (out []byte) {
+	for btn, down := range x.pressed {
+		if down {
+			out = append(out, byte(btn))
 		}
 	}
-	if _, held := x.keys[name]; !held {
-		return inputRefused("release of a key that is not held")
-	}
-	return x.liftKey(x.conn, name)
+	return out
 }
 
-func (x *x11Host) pressKey(name string, code byte) error {
-	if x.keys == nil {
-		x.keys = map[string]byte{}
+func (x *x11Host) tellHeld() error {
+	if x.tell == nil {
+		return nil
 	}
-	x.keys[name] = code
-	return xtest.FakeInputChecked(x.conn, xproto.KeyPress, code, 0, x.root, 0, 0, 0).Check()
+	return x.tell(x.heldButtons(), x.keys)
 }
 
-func (x *x11Host) liftKey(c *xgb.Conn, name string) error {
-	err := xtest.FakeInputChecked(c, xproto.KeyRelease, x.keys[name], 0, x.root, 0, 0, 0).Check()
-	if err == nil {
-		delete(x.keys, name)
-	}
-	return err
-}
-
-// ReleaseAll lets go of the buttons and keys this injector holds, where the
-// mouse is.
+// ReleaseAll lets go of the buttons this injector holds, where the mouse is,
+// and then of the keys.
 func (x *x11Host) ReleaseAll() error {
 	x.inputMu.Lock()
 	defer x.inputMu.Unlock()
@@ -425,14 +446,13 @@ func (x *x11Host) releaseLocked() error {
 
 func (x *x11Host) releaseOver(c *xgb.Conn) error {
 	var failed error
-	for btn, down := range x.pressed {
-		if down {
-			failed = errors.Join(failed, x.lift(c, byte(btn)))
-		}
+	for _, btn := range x.heldButtons() {
+		failed = errors.Join(failed, x.lift(c, btn))
 	}
-	for name := range x.keys {
-		failed = errors.Join(failed, x.liftKey(c, name))
+	for _, code := range slices.Backward(slices.Clone(x.keys)) {
+		failed = errors.Join(failed, x.liftKey(c, code))
 	}
+	clear(x.with)
 	return failed
 }
 
@@ -524,12 +544,15 @@ func x11PointerTarget(ev session.InputEvent, frameW, frameH, scale int) (int16, 
 	return int16(x * scale), int16(y * scale), nil
 }
 
+// errOutsideFrame refuses a press that is on no picture.
+const errOutsideFrame = inputRefused("pointer press outside the frame")
+
 // x11PointerInside is the event's position inside a frame, by the rules above.
 func x11PointerInside(ev session.InputEvent, frameW, frameH int) (int, int, error) {
 	x, y := ev.X, ev.Y
 	if x < 0 || y < 0 || x >= frameW || y >= frameH {
 		if pointerPress(ev) {
-			return 0, 0, inputRefused(fmt.Sprintf("pointer press outside the %dx%d frame", frameW, frameH))
+			return 0, 0, fmt.Errorf("%w: %dx%d", errOutsideFrame, frameW, frameH)
 		}
 		x, y = min(max(x, 0), frameW-1), min(max(y, 0), frameH-1)
 	}

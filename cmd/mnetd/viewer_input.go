@@ -10,16 +10,18 @@ import (
 	"fintex.au/mnet/internal/session"
 )
 
-// liveInjector is an injector that a viewer's fingers can work: it holds a
-// button through a drag, turns the wheel both ways, knows the keys that have
-// names, and lets go of all it holds when asked, where the mouse is.
+// liveInjector is an injector that a viewer's fingers, mouse and keyboard can
+// work: it holds a button through a drag, with the modifiers of its press,
+// turns the wheel both ways, knows every key and shortcut that session.CheckKey
+// lets through, and lets go of all it holds when asked, where the mouse is. It
+// holds no key: each "down" of one is a whole press.
 type liveInjector interface {
 	session.Injector
 	ReleaseAll() error
 }
 
 // liveInputs is what a viewer hears that a host with a liveInjector takes.
-var liveInputs = []string{session.ControlInputTouch, session.ControlInputText}
+var liveInputs = []string{session.ControlInputTouch, session.ControlInputText, session.ControlInputKeys}
 
 // authorizedInjector is an injector that asks live again while it works, and
 // stops when it says no.
@@ -42,6 +44,10 @@ func injectWhile(inj session.Injector, live func() bool) func(session.InputEvent
 type inputRefused string
 
 func (r inputRefused) Error() string { return string(r) }
+
+// Is makes it a session.ErrInputRefused, which is what the session's own checks
+// of an event say.
+func (r inputRefused) Is(target error) bool { return target == session.ErrInputRefused }
 
 // shownSize is the size of the picture that a session's viewer sees, which
 // its events are in: that of the video while there is one.
@@ -66,15 +72,14 @@ type hand struct {
 
 	w, h    int
 	fingers fingers.Reader
-	heard   time.Duration
-	typing  time.Duration   // spent on texts, while what the viewer says waits
-	keys    map[string]bool // held; only ones the injector knows
-	dirty   bool            // something may be held
-	owed    bool            // it should have been let go already
+	typing  time.Duration    // spent on texts, while what the viewer says waits
+	keys    session.HeldKeys // by the viewer; on the computer none is down
+	dirty   bool             // something may be held
+	owed    bool             // it should have been let go already
 }
 
 func newHand(size func() (int, int), release func() error) *hand {
-	return &hand{size: size, release: release, keys: map[string]bool{}}
+	return &hand{size: size, release: release}
 }
 
 // use injects what ev, which has passed the gate, does. allowed is asked
@@ -86,7 +91,7 @@ func (h *hand) use(ev session.InputEvent, now time.Duration, allowed func() bool
 	now -= h.typing
 	w, high := h.size()
 	resized := w != h.w || high != h.h // what is held was pressed on another picture
-	if resized || h.owed || h.silent(now) {
+	if resized || h.owed || h.fingers.Silent(now) {
 		if err := h.letGo(); err != nil {
 			return err
 		}
@@ -94,7 +99,10 @@ func (h *hand) use(ev session.InputEvent, now time.Duration, allowed func() bool
 	if resized {
 		h.w, h.h, h.fingers = w, high, fingers.New(w, high, false)
 	}
-	h.heard = now
+	h.keys.Silent(now) // forgets those that are; there is nothing to lift for them
+	if err := h.keys.Note(ev, now); err != nil {
+		return err
+	}
 	todo, letGo := h.fingers.Take(ev, now)
 	if letGo {
 		return h.letGo()
@@ -111,6 +119,7 @@ func (h *hand) use(ev session.InputEvent, now time.Duration, allowed func() bool
 			return err
 		}
 	}
+	h.keys.Done(ev)
 	return nil
 }
 
@@ -123,7 +132,7 @@ func (h *hand) do(ev session.InputEvent, inject func(session.InputEvent) error) 
 	if err != nil && ev.Action == "down" && ev.Kind == "pointer" {
 		h.fingers.Forget() // nothing is down
 	}
-	if errors.As(err, new(inputRefused)) {
+	if errors.Is(err, session.ErrInputRefused) {
 		return err
 	}
 	if err != nil {
@@ -131,32 +140,20 @@ func (h *hand) do(ev session.InputEvent, inject func(session.InputEvent) error) 
 		h.dirty, h.owed = true, true
 		return err
 	}
-	switch ev.Action {
-	case "down":
+	if ev.Action == "down" && ev.Kind == "pointer" {
 		h.dirty = true
-		if ev.Key != "" {
-			h.keys[ev.Key] = true
-		}
-	case "up":
-		delete(h.keys, ev.Key)
 	}
 	return nil
 }
 
-// silent reports whether something is held for a viewer that has said nothing
-// for too long.
-func (h *hand) silent(now time.Duration) bool {
-	return h.fingers.Silent(now) || len(h.keys) > 0 && now-h.heard >= fingers.Silence
-}
-
 func (h *hand) letGo() error {
 	h.fingers.Forget()
+	h.keys.Forget()
 	if h.dirty {
 		h.owed = true
 		if err := h.release(); err != nil {
 			return err
 		}
-		clear(h.keys)
 	}
 	h.dirty, h.owed = false, false
 	return nil
@@ -164,7 +161,7 @@ func (h *hand) letGo() error {
 
 // tick lets go for a viewer gone silent, and of what is owed.
 func (h *hand) tick(now time.Duration) error {
-	if h.owed || h.silent(now-h.typing) {
+	if h.owed || h.fingers.Silent(now-h.typing) {
 		return h.letGo()
 	}
 	return nil

@@ -310,7 +310,7 @@ func TestAttendedPointerDialogCannotOfferBroaderApproval(t *testing.T) {
 // The person answers for what the grant allows, so the words follow it: a full
 // grant takes live fingers and typing, a pointer grant takes neither.
 func TestAttendedDialogSaysWhatAFullGrantTakes(t *testing.T) {
-	const live = "move and drag with the pointer live, click, scroll and type here?"
+	const live = "use the pointer and the whole keyboard here, live, with shortcuts?"
 	for scope, want := range map[string]bool{"": true, session.ControlScopePointer: false} {
 		args, err := attendedDialogArgs(attendedPrompt{Kind: "control", Peer: "fixture", Scope: scope})
 		if err != nil {

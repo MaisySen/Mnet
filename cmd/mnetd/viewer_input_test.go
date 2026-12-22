@@ -49,7 +49,9 @@ func (l *inputLog) Inject(ev session.InputEvent) error {
 		if l.down == nil {
 			l.down = map[string]bool{}
 		}
-		l.down[what] = true
+		if ev.Kind == "pointer" { // a key goes down and up at once
+			l.down[what] = true
+		}
 	case "up":
 		delete(l.down, what)
 	}
@@ -65,6 +67,9 @@ func (l *inputLog) Inject(ev session.InputEvent) error {
 	}
 	if ev.Fine {
 		line += " fine"
+	}
+	if ev.Mods != 0 {
+		line += " with " + ev.Mods.String()
 	}
 	if ev.ID != 0 || ev.FW != 0 || ev.FH != 0 {
 		line += fmt.Sprintf(" finger %d on %dx%d", ev.ID, ev.FW, ev.FH)
@@ -222,6 +227,7 @@ type inputRig struct {
 	peers  *atomic.Pointer[[]daemon.SessionPeer] // headless
 	ui     *fixtureAttendedUI                    // attended
 	active localPromptCall                       // attended
+	kill   atomic.Value                          // attended, on a real X server: a func() error that kills the input process
 	stop   func()                                // the host stops
 	served <-chan struct{}                       // headless: the host's loop has returned
 }
@@ -425,10 +431,18 @@ func TestViewersFingersAsMouseAndKeyboard(t *testing.T) {
 			stream("pointer move 100,100", "pointer down left 101,100", "pointer move left 103,100", "pointer up left 104,100")},
 		{"its right button and wheel", stream(rightButton(finger("down", 0, 50, 50)), rightButton(finger("up", 0, 52, 50)), `{"kind":"pointer","action":"scroll","x":1,"y":2,"dx":1,"dy":-3,"fw":1920,"fh":1080}`),
 			stream("pointer down right 50,50", "pointer up right 52,50", "pointer scroll 1,2 by 1,-3")},
+		{"modifiers with the mouse", stream(`{"kind":"pointer","action":"down","button":"left","x":9,"y":9,"mods":["ctrl","shift"],"fw":1920,"fh":1080}`, finger("up", 0, 9, 9), `{"kind":"pointer","action":"scroll","x":1,"y":2,"dy":1,"mods":["ctrl"],"fw":1920,"fh":1080}`),
+			stream("pointer down left 9,9 with ctrl+shift", "pointer up left 9,9", "pointer scroll 1,2 by 0,1 with ctrl")},
+		{"keys and shortcuts", stream(`{"kind":"key","key":"f5"}`, `{"kind":"key","key":"c","mods":["ctrl"]}`, `{"kind":"key","key":"meta"}`),
+			stream("key f5", "key c with ctrl", "key meta")},
+		// The host does not say why it takes a release of nothing for nothing.
+		{"a key that repeats, and one that is not held", stream(`{"kind":"key","key":"left","action":"down"}`, `{"kind":"key","key":"left","action":"down"}`, `{"kind":"key","key":"right","action":"up"}`, `{"kind":"key","key":"left","action":"up"}`, `{"kind":"key","key":"left","action":"up"}`),
+			stream("key down left", "key down left", "key up left")},
+		{"a key that fell silent", stream(`{"kind":"key","key":"left","action":"down"}`, passes(session.KeySilence), `{"kind":"key","key":"left","action":"up"}`), stream("key down left")},
 	}
 	eachHost(t, func(t *testing.T, open func(*testing.T) *inputRig) {
 		r := open(t)
-		if got := r.vc.Snapshot().Inputs; !slices.Equal(got, []string{"touch", "text"}) {
+		if got := r.vc.Snapshot().Inputs; !slices.Equal(got, []string{"touch", "text", "keys"}) {
 			t.Errorf("the viewer hears of %q", got)
 		}
 		for _, c := range rows {
@@ -487,7 +501,7 @@ func TestAttendedInputsBelongToTheWholeGrant(t *testing.T) {
 	}
 	eventually(t, "a pause without inputs", func() bool { s := r.vc.Snapshot(); return s.State == "paused" && len(s.Inputs) == 0 })
 	resume.answer <- "allow"
-	if got := waitAttended(t, r.vc, "allowed").Inputs; !slices.Equal(got, []string{"touch", "text"}) {
+	if got := waitAttended(t, r.vc, "allowed").Inputs; !slices.Equal(got, []string{"touch", "text", "keys"}) {
 		t.Fatalf("resumed with %q", got)
 	}
 	r.active.answer <- "revoke"
@@ -672,7 +686,7 @@ func TestHeadlessControlEndsWithItsAccess(t *testing.T) {
 	if err := r.vc.Request(); err != nil {
 		t.Fatal(err)
 	}
-	if got := waitAttended(t, r.vc, "allowed").Inputs; !slices.Equal(got, []string{"touch", "text"}) {
+	if got := waitAttended(t, r.vc, "allowed").Inputs; !slices.Equal(got, []string{"touch", "text", "keys"}) {
 		t.Fatalf("back with %q", got)
 	}
 	r.log.arrived(t, r.v)
@@ -733,7 +747,7 @@ func TestHeldInputIsLetGo(t *testing.T) {
 			want   []string
 		}{
 			{"a drag", stream(finger("down", 0, 100, 100), landed, finger("move", 0, 300, 100)), stream("pointer down left 100,100", "pointer move left 300,100", "let go")},
-			{"a key", stream(`{"kind":"key","action":"down","key":"enter"}`), stream("key down enter", "let go")},
+			{"a press with Ctrl, of a viewer that says no size", stream(`{"kind":"pointer","action":"down","button":"left","x":100,"y":100,"mods":["ctrl"]}`), stream("pointer down left 100,100 with ctrl", "let go")},
 		} {
 			for _, c := range ends {
 				if c.only != "" && !strings.HasSuffix(t.Name(), c.only) {
@@ -1237,5 +1251,27 @@ func TestAttendedGrantOutlivesTextItCannotType(t *testing.T) {
 	r.send(`{"kind":"key","text":"a"}`, `{"kind":"key","text":"😀"}`, `{"kind":"key","text":"b"}`)
 	if got := r.log.take(t, r.v); !slices.Equal(got, stream(`key "a"`, `key "b"`)) {
 		t.Fatalf("injected %q", got)
+	}
+}
+
+// Letting go is the end of the keys that the viewer held too: what it still
+// says of one belongs to no press any more.
+func TestKeysEndWithWhatWasHeld(t *testing.T) {
+	var log inputLog
+	h := newHand(hdFixtureScreen{}.Geometry, log.ReleaseAll)
+	use := func(ev string) error {
+		return h.use(inputEvent(t, ev), time.Second, func() bool { return true }, log.Inject)
+	}
+	if err := use(`{"kind":"key","key":"left","action":"down"}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.letGo(); err != nil {
+		t.Fatal(err)
+	}
+	if err := use(`{"kind":"key","key":"left","action":"up"}`); !errors.Is(err, session.ErrInputRefused) {
+		t.Errorf("the release of a key from before: %v", err)
+	}
+	if got := log.got(); !slices.Equal(got, []string{"key down left"}) {
+		t.Errorf("the computer did %q", got)
 	}
 }

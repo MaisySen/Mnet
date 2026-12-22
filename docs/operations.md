@@ -232,9 +232,9 @@ What to know:
 - **One viewer at a time**, and the primary monitor only. When that monitor changes size, sharing starts again by itself and the viewer has to ask again. After a no, or `e`, the same viewer has to wait 5 seconds, longer each time, before it can ask again. That wait goes on when sharing starts again by itself, and ends when the command does.
 - **The daemon is checked.** Before it sends anything to the local API, the command makes sure that the program which answers there is the process of the `mnetd` service, since another program could name anybody as an approved device. It refuses to share otherwise. `--allow-unverified-daemon` skips this for engineering runs of mnetd outside the service, and prints a warning.
 
-## Controlling a Linux computer from a phone
+## Controlling a Linux computer
 
-A Linux computer on X11 takes a phone's fingers and typing in both of mnetd's host modes:
+A Linux computer on X11 takes a phone's fingers and typing, and the mouse and whole keyboard of a computer, in both of mnetd's host modes:
 
 - `-session-host -session-attended -session-allow PEER`: a person at the computer answers a question about viewing and another about control. See the [attended host](desktop-attended-host.md).
 - `-session-host -session-auto-accept`: nobody is asked. Every allowed viewer gets the mouse and the keyboard. Use it only for a computer without a person, with `-session-allow`, in a network joined with an invite; in a workspace network it admits nobody.
@@ -247,12 +247,19 @@ With control allowed, from the phone app with live touch:
 - move two fingers to scroll, up and down or sideways, one wheel notch at a time;
 - use the keyboard button to type, with Enter and Backspace.
 
+From a browser, `mnet session web <peer>` on another computer works as it does [with a Windows computer](#sharing-a-windows-computer): every key, shortcuts, and Ctrl, Alt and Shift with a click, a drag and the wheel. What differs on Linux:
+
+- **Ctrl+Alt+F1 to F12 never go through.** They can switch the computer to another console, where Mnet shows nothing. Ctrl+Alt+Delete and Super+L do go through, and do what the desktop does for them. So does Ctrl+Alt+Backspace, which ends the X server where someone turned that on.
+- **Shortcuts with signs** go by the keyboard layout in use there. A sign that the layout has not, or only with AltGr, does nothing.
+- **A key held down** is pressed again and again, as the viewer repeats it. Text and lists do not notice. A game that wants a key held does.
+- **Keys that someone holds at the computer** stay theirs: Mnet neither presses them again nor lets go of them. On an attended host a key does nothing while someone there holds a Ctrl, Alt, Shift or Super that the viewer did not press too.
+
 What to know:
 
 - **On an attended host**, text goes only when the computer's keyboard layout has every character, plain or with Shift. An emoji or a letter of another alphabet types nothing, and the phone does not say so. Neither does text typed while someone holds Ctrl, Alt or another such key there. A headless host types other characters too, see `MNET_TEXT_MODE` in [the session layer](session-layer.md).
 - **A mouse button held at an attended computer** wins: the viewer's press of that same button does nothing, and works again once the person lets go. A viewer that was allowed the pointer alone loses the session, as before.
 - **A screen that changes size** while an attended host shares it: control cannot be allowed or resumed until the viewer connects again.
-- **When the phone goes silent** for 2 seconds with a finger down, or control ends, or mnetd stops, the computer lets go of the button.
+- **When the phone goes silent** for 2 seconds with a finger down, or control ends, or mnetd stops, the computer lets go of the button and of the Ctrl, Alt or Shift that went with it.
 - **On Wayland** a phone can only watch, as before: the input tool there cannot hold a button and move reliably, so the host offers phones no control. Log in to an X11 session to control the computer.
 - **Older phone apps.** One from before live touch only clicks. On a headless host its person has to ask for control first, which is allowed at once.
 

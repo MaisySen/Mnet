@@ -20,7 +20,9 @@ import (
 	"fintex.au/mnet/internal/desk"
 	"fintex.au/mnet/internal/ffvideo"
 	"fintex.au/mnet/internal/session"
+	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
+	"github.com/jezek/xgb/xtest"
 )
 
 const attendedProcessArg = "--mnet-private-attended-input-v1"
@@ -43,6 +45,9 @@ type attendedProcessReply struct {
 	// process goes on. Any other refusal ends it.
 	Refused       bool `json:",omitempty"`
 	Width, Height int  // of the screen, with "ready"
+	// What the process holds: after an event, and with "holding", which goes
+	// before each press. The X server keeps it if the process dies.
+	Buttons, Keys []byte `json:",omitempty"`
 }
 
 // errPreheld refuses a button that someone at the computer holds, and the
@@ -128,6 +133,12 @@ func runAttendedProcess(in io.Reader, out io.Writer, lease time.Duration) (resul
 	if encoder.Encode(attendedProcessReply{Kind: "ready", OK: true, Width: input.host.w, Height: input.host.h}) != nil {
 		return errors.New("local input reply unavailable")
 	}
+	input.host.tell = func(buttons, keys []byte) error {
+		if encoder.Encode(attendedProcessReply{Kind: "holding", Buttons: buttons, Keys: keys}) != nil {
+			return errAttendedInputRetired // nobody is there to read it
+		}
+		return nil
+	}
 	var last uint64
 	for {
 		select {
@@ -177,10 +188,10 @@ func runAttendedProcess(in io.Reader, out io.Writer, lease time.Duration) (resul
 				return nil // the owner went in the middle of it, which is no failure
 			}
 			ok := err == nil
-			// Any other pointer event that is refused was made for another
-			// screen than this process sees.
-			refused := errors.Is(err, errPreheld) || ev.Kind == "key" && errors.As(err, new(inputRefused))
-			if encoder.Encode(attendedProcessReply{Kind: "input", ID: command.ID, OK: ok, Refused: refused}) != nil {
+			// A press outside the picture was made for another screen than this
+			// process sees.
+			refused := errors.Is(err, session.ErrInputRefused) && !errors.Is(err, errOutsideFrame)
+			if encoder.Encode(attendedProcessReply{Kind: "input", ID: command.ID, OK: ok, Refused: refused, Buttons: input.host.heldButtons(), Keys: input.host.keys}) != nil {
 				return errors.New("local input reply unavailable")
 			}
 			if !ok && !refused {
@@ -227,6 +238,7 @@ type attendedProcessInjector struct {
 	terminal      chan struct{}
 	id            uint64
 	err           error
+	display       string // the X server's
 }
 
 func newAttendedProcessInjector(command *exec.Cmd) (*attendedProcessInjector, error) {
@@ -254,9 +266,21 @@ func newInputProcessWithInit(command *exec.Cmd, initial *attendedProcessCommand)
 	}
 	inRead.Close()
 	outWrite.Close()
-	p := &attendedProcessInjector{writer: inWrite, replies: make(chan attendedProcessReply, 2), exit: make(chan struct{}), terminal: make(chan struct{}), cmd: command}
-	go func() { p.err = command.Wait(); close(p.exit); p.retire() }()
+	p := &attendedProcessInjector{writer: inWrite, replies: make(chan attendedProcessReply, 2), exit: make(chan struct{}), terminal: make(chan struct{}), cmd: command, display: os.Getenv("DISPLAY")}
+	var holding attendedProcessReply // by its last word; for others once read is closed
+	gone, read := make(chan struct{}), make(chan struct{})
 	go func() {
+		p.err = command.Wait()
+		close(gone)
+		<-read
+		if p.err != nil {
+			p.err = errors.Join(p.err, liftHeldByDead(p.display, holding.Buttons, holding.Keys))
+		}
+		close(p.exit)
+		p.retire()
+	}()
+	go func() {
+		defer close(read)
 		defer outRead.Close()
 		scanner := bufio.NewScanner(outRead)
 		scanner.Buffer(make([]byte, 256), 1024)
@@ -265,10 +289,12 @@ func newInputProcessWithInit(command *exec.Cmd, initial *attendedProcessCommand)
 			if json.Unmarshal(scanner.Bytes(), &r) != nil {
 				return
 			}
+			if holding = r; r.Kind == "holding" {
+				continue
+			}
 			select {
 			case p.replies <- r:
-			case <-p.exit:
-				return
+			case <-gone:
 			}
 		}
 	}()
@@ -311,6 +337,35 @@ func newInputProcessWithInit(command *exec.Cmd, initial *attendedProcessCommand)
 	}()
 	return p, nil
 }
+
+// liftHeldByDead lets go of what an input process held that died before it
+// could do so itself. The X server keeps that down for ever.
+func liftHeldByDead(display string, buttons, keys []byte) error {
+	if len(buttons)+len(keys) == 0 {
+		return nil
+	}
+	done := make(chan error, 1)
+	go func() {
+		c, err := xgb.NewConnDisplay(display)
+		if err != nil {
+			done <- err
+			return
+		}
+		defer c.Close()
+		x := &x11Host{root: xproto.Setup(c).DefaultScreen(c).Root, keys: keys}
+		for _, btn := range buttons {
+			x.pressed[btn] = true
+		}
+		done <- errors.Join(xtest.Init(c), x.releaseOver(c))
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(2 * time.Second): // a server that stands still ends nothing here
+		return errors.New("input of a dead process not let go")
+	}
+}
+
 func (p *attendedProcessInjector) send(c attendedProcessCommand) error {
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()

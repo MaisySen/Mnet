@@ -10,13 +10,12 @@ import (
 
 	"fintex.au/mnet/internal/session"
 	"github.com/jezek/xgb/xproto"
-	"github.com/jezek/xgb/xtest"
 )
 
 // Attended text never invokes legacy clipboard/global-remapping behavior.
 // It supports only bounded characters already available at level 0/Shift in
-// the current base X keyboard group, and the named keys. Unsupported text is
-// refused before typing, and leaves the grant as it is.
+// the current base X keyboard group. Unsupported text is refused before typing,
+// and leaves the grant as it is. Keys that go by name are x11Host's.
 // This is logical text, not a Shared Desk physical-key protocol.
 type attendedX11Injector struct{ host *x11Host }
 type attendedStroke struct {
@@ -68,40 +67,19 @@ func (i *attendedX11Injector) InjectAuthorized(ev session.InputEvent, live func(
 				return errors.New("unsupported attended pointer button")
 			}
 		case "scroll":
-			turns := wheelTurns(ev)
-			if len(turns) == 0 {
-				return errors.New("empty attended scroll")
-			}
-			x := i.host
-			x.inputMu.Lock()
-			defer x.inputMu.Unlock()
-			if x.closed.Load() {
-				return errors.New("attended injector retired")
-			}
-			for _, button := range turns {
-				// X does not tell of buttons 6 and 7, the wheel sideways.
-				state, err := xproto.QueryPointer(x.conn, x.root).Reply()
-				if err != nil {
-					return errors.New("attended pointer state unavailable")
-				}
-				if button <= 5 && state.Mask&(uint16(1)<<uint(button+7)) != 0 {
-					return errPreheld
-				}
-				if !live() {
-					return errAttendedInputRetired
-				}
-				if err := errors.Join(x.press(button), x.lift(x.conn, button)); err != nil {
-					return err
-				}
-			}
-			return nil
 		default:
 			return errors.New("unsupported attended pointer action")
 		}
-		return i.host.Inject(ev)
+		return i.host.InjectAuthorized(ev, live)
 	}
 	if ev.Kind != "key" {
 		return errors.New("unsupported attended input kind")
+	}
+	if err := session.CheckKey(ev); err != nil {
+		return err
+	}
+	if ev.Action == "up" { // nothing is down: see typeKey
+		return nil
 	}
 	x := i.host
 	x.inputMu.Lock()
@@ -109,11 +87,9 @@ func (i *attendedX11Injector) InjectAuthorized(ev session.InputEvent, live func(
 	if x.conn == nil || x.closed.Load() {
 		return errors.New("attended injector unavailable")
 	}
-	if ev.Key != "" && ev.Text != "" {
-		return inputRefused("a key event with both text and a key")
-	}
-	if ev.Key != "" && ev.Action == "up" {
-		return x.namedKey(ev.Key, "up")
+	x.live = live
+	if ev.Key != "" {
+		return x.typeKey(ev, true)
 	}
 	if len(ev.Text) > 4096 || !utf8.ValidString(ev.Text) || utf8.RuneCountInString(ev.Text) > 1024 {
 		return inputRefused("attended text exceeds supported bounds")
@@ -131,13 +107,6 @@ func (i *attendedX11Injector) InjectAuthorized(ev session.InputEvent, live func(
 		default:
 			wanted = append(wanted, []xproto.Keysym{keysymForRune(r)})
 		}
-	}
-	if ev.Key != "" {
-		sym, known := keyNamed(ev.Key)
-		if !known || ev.Action != "" && ev.Action != "down" {
-			return inputRefused("unknown key or key action")
-		}
-		wanted = append(wanted, []xproto.Keysym{sym})
 	}
 	setup := xproto.Setup(x.conn)
 	mapping, err := xproto.GetKeyboardMapping(x.conn, setup.MinKeycode, byte(setup.MaxKeycode-setup.MinKeycode+1)).Reply()
@@ -209,34 +178,19 @@ func (i *attendedX11Injector) InjectAuthorized(ev session.InputEvent, live func(
 		if !live() {
 			return errAttendedInputRetired
 		}
-		if ev.Action == "down" && ev.Key != "" {
-			return x.pressKey(ev.Key, stroke.key)
-		}
-		heldShift := false
-		if stroke.shift {
-			if err = xtest.FakeInputChecked(x.conn, xproto.KeyPress, shift, 0, root, 0, 0, 0).Check(); err != nil {
-				return err
-			}
-			heldShift = true
-		}
 		// Always attempt paired releases, even when owner cancellation or a request
 		// error intervenes. Only this one stroke is in flight between liveness checks.
-		attempted := live()
-		if attempted {
-			err = xtest.FakeInputChecked(x.conn, xproto.KeyPress, stroke.key, 0, root, 0, 0, 0).Check()
+		var shifted []modPress
+		if stroke.shift {
+			shifted = []modPress{{session.ModShift, shift}}
 		}
-		var releaseErr error
-		if attempted {
-			releaseErr = xtest.FakeInputChecked(x.conn, xproto.KeyRelease, stroke.key, 0, root, 0, 0, 0).Check()
-		}
-		if heldShift {
-			releaseErr = errors.Join(releaseErr, xtest.FakeInputChecked(x.conn, xproto.KeyRelease, shift, 0, root, 0, 0, 0).Check())
-		}
-		if err != nil || releaseErr != nil {
-			return errors.Join(err, releaseErr)
-		}
-		if !attempted {
-			return errAttendedInputRetired
+		if err := x.around(shifted, func() error {
+			if !live() {
+				return errAttendedInputRetired
+			}
+			return errors.Join(x.pressKey(stroke.key), x.liftKey(x.conn, stroke.key))
+		}); err != nil {
+			return err
 		}
 	}
 	return nil

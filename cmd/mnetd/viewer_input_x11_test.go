@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -36,6 +37,8 @@ type xClient struct {
 	c     *xgb.Conn
 	setup *xproto.SetupInfo
 	lines []string
+	every bool // each key by its name as it goes down and up, not what it types; and no move to where the mouse is
+	x, y  int16
 }
 
 func newXClient(t *testing.T, c *xgb.Conn) *xClient {
@@ -88,6 +91,12 @@ func (x *xClient) symbol(code xproto.Keycode, state uint16) string {
 		return "BackSpace"
 	case sym == 0xffe1 || sym == 0xffe2:
 		return "Shift"
+	case sym == 0xffe3:
+		return "Ctrl"
+	case sym == 0xffe9:
+		return "Alt"
+	case sym == 0xffeb:
+		return "Super"
 	case sym >= 0x01000000:
 		return string(rune(sym - 0x01000000))
 	case sym <= 0xff:
@@ -115,17 +124,25 @@ func (x *xClient) read() {
 		case xproto.ButtonReleaseEvent:
 			x.lines = append(x.lines, fmt.Sprintf("release %d at %d,%d", ev.Detail, ev.RootX, ev.RootY))
 		case xproto.MotionNotifyEvent:
+			if x.every && ev.RootX == x.x && ev.RootY == x.y {
+				continue
+			}
+			x.x, x.y = ev.RootX, ev.RootY
 			held := ""
 			if ev.State&xproto.ButtonMask1 != 0 {
 				held = " held"
 			}
 			x.lines = append(x.lines, fmt.Sprintf("move%s to %d,%d", held, ev.RootX, ev.RootY))
 		case xproto.KeyPressEvent:
-			if s := x.symbol(ev.Detail, ev.State); s != "Shift" {
+			if x.every {
+				x.lines = append(x.lines, "down "+x.symbol(ev.Detail, 0))
+			} else if s := x.symbol(ev.Detail, ev.State); s != "Shift" {
 				x.lines = append(x.lines, "key "+s)
 			}
 		case xproto.KeyReleaseEvent:
-			if s := x.symbol(ev.Detail, ev.State); s == "Return" || s == "BackSpace" {
+			if x.every {
+				x.lines = append(x.lines, "up "+x.symbol(ev.Detail, 0))
+			} else if s := x.symbol(ev.Detail, ev.State); s == "Return" || s == "BackSpace" {
 				x.lines = append(x.lines, "key up "+s)
 			}
 		}
@@ -165,28 +182,8 @@ func TestX11ProgramSeesAPhonesFingers(t *testing.T) {
 	for _, attended := range []bool{false, true} {
 		t.Run(map[bool]string{false: "headless", true: "attended"}[attended], func(t *testing.T) {
 			program := newXClient(t, startXvfb(t, 2560, 1440))
-			var v *session.Viewer
-			vc := session.NewViewerControl(nil)
-			if attended {
-				screen, err := newX11Capturer()
-				if err != nil {
-					t.Fatal(err)
-				}
-				r := attendedOnX(t, screen, false)
-				v, vc = r.v, r.vc
-			} else {
-				_, addr := startListenerFixtureWith(t, 3*time.Second, nil, func(h *sessionHost) {
-					h.capturer = func(context.Context, string) (session.Capturer, error) { return newX11Capturer() }
-					h.injector = newInjector
-				})
-				m, _, err := session.DialHello(dialListenerFixture(t, addr, "127.0.0.1"), "viewer", nil, session.Hello{ControlV1: true})
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer m.Close()
-				v = session.ConnectViewerWithOptions(m, session.ViewerOptions{Control: vc})
-			}
-			waitAttended(t, vc, "allowed")
+			r := controlledOnX(t, attended)
+			v, vc := r.v, r.vc
 			at := func(action string, id, x, y int) string { return fingerOn(action, id, x, y, 1280, 720) }
 			send := func(events ...string) {
 				t.Helper()
@@ -237,11 +234,11 @@ func TestX11ProgramSeesAPhonesFingers(t *testing.T) {
 			program.sees("two fingers right", wheel(6, 1)...)
 			send(`{"kind":"key","text":"Hi, you"}`, `{"kind":"key","key":"backspace"}`, `{"kind":"key","key":"enter"}`)
 			program.sees("typing", "key H", "key i", "key ,", "key  ", "key y", "key o", "key u", "key BackSpace", "key up BackSpace", "key Return", "key up Return")
-			if err := v.SendInput(inputEvent(t, `{"kind":"key","key":"escape"}`)); err == nil {
-				t.Error("a key this computer does not take was sent")
-			}
 			send(`{"kind":"key","key":"enter","action":"hold"}`, `{"kind":"key","key":"enter","action":"up"}`, `{"kind":"key","key":"enter","text":"a"}`, `{"kind":"key","key":"backspace","action":"down"}`, `{"kind":"key","key":"backspace","action":"up"}`)
 			program.sees("unknown keys, then a known one", "key BackSpace", "key up BackSpace")
+			if err := v.SendInput(inputEvent(t, `{"kind":"key","key":"f13"}`)); err == nil {
+				t.Error("a key that no computer takes was sent")
+			}
 			if attended {
 				send(`{"kind":"key","text":"a😀"}`, `{"kind":"key","text":"b"}`)
 				program.sees("text without a key for it, then other text", "key b")
@@ -249,11 +246,11 @@ func TestX11ProgramSeesAPhonesFingers(t *testing.T) {
 			send(at("down", 0, 200, 150), passes(100*time.Millisecond), at("move", 0, 300, 150))
 			program.sees("a drag begins", "move to 400,300", "press 1 at 400,300", "move held to 600,300")
 			send(`{"kind":"key","key":"enter","action":"down"}`)
-			program.sees("a key is held", "key Return")
+			program.sees("a key is held", "key Return", "key up Return")
 			if err := vc.Withdraw(); err != nil {
 				t.Fatal(err)
 			}
-			program.sees("control given back", "release 1 at 600,300", "key up Return")
+			program.sees("control given back", "release 1 at 600,300")
 		})
 	}
 }
@@ -261,12 +258,13 @@ func TestX11ProgramSeesAPhonesFingers(t *testing.T) {
 // A viewer gone silent holds nothing, and the input process goes on.
 func TestX11AttendedProcessLetsGoWhenTold(t *testing.T) {
 	program := newXClient(t, startXvfb(t, 640, 480))
+	program.every = true
 	p := attendedChild(t)
 	use := func(ev string) error {
 		return p.InjectAuthorized(inputEvent(t, ev), func() bool { return true })
 	}
 	for range 2 {
-		for _, ev := range []string{`{"kind":"pointer","action":"down","button":"left","x":20,"y":20}`, `{"kind":"key","action":"down","key":"enter"}`} {
+		for _, ev := range []string{`{"kind":"pointer","action":"down","button":"left","x":20,"y":20,"mods":["ctrl"]}`, `{"kind":"key","action":"down","key":"enter"}`} {
 			if err := use(ev); err != nil {
 				t.Fatal(err)
 			}
@@ -275,7 +273,7 @@ func TestX11AttendedProcessLetsGoWhenTold(t *testing.T) {
 			t.Fatal(err)
 		}
 		program.read()
-		if n := len(program.lines); n < 4 || !slices.Equal(program.lines[n-4:], []string{"press 1 at 20,20", "key Return", "release 1 at 20,20", "key up Return"}) {
+		if n := len(program.lines); n < 6 || !slices.Equal(program.lines[n-6:], []string{"down Ctrl", "press 1 at 20,20", "down Return", "up Return", "release 1 at 20,20", "up Ctrl"}) {
 			t.Fatalf("the program saw %q", program.lines)
 		}
 		program.lines = nil
@@ -402,6 +400,44 @@ func TestX11AttendedGrantNeedsTheSameScreen(t *testing.T) {
 	}
 }
 
+// controlledOnX is a host on the test's screen, with its real injector, and a
+// viewer it gave control.
+func controlledOnX(t *testing.T, attended bool) *inputRig {
+	t.Helper()
+	if attended {
+		screen, err := newX11Capturer()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := attendedOnX(t, screen, false)
+		waitAttended(t, r.vc, "allowed")
+		return r
+	}
+	_, addr := startListenerFixtureWith(t, 3*time.Second, nil, func(h *sessionHost) {
+		h.capturer = func(context.Context, string) (session.Capturer, error) { return newX11Capturer() }
+		h.injector = newInjector
+	})
+	m, _, err := session.DialHello(dialListenerFixture(t, addr, "127.0.0.1"), "viewer", nil, session.Hello{ControlV1: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.Close() })
+	r := &inputRig{t: t, vc: session.NewViewerControl(nil)}
+	r.v = session.ConnectViewerWithOptions(m, session.ViewerOptions{Control: r.vc})
+	waitAttended(t, r.vc, "allowed")
+	return r
+}
+
+// sendNow sends events by the viewer's own clock.
+func (r *inputRig) sendNow(events ...string) {
+	r.t.Helper()
+	for _, ev := range events {
+		if err := r.v.SendInput(inputEvent(r.t, ev)); err != nil {
+			r.t.Fatalf("%s: %v", ev, err)
+		}
+	}
+}
+
 // attendedOnX is an attended session with the real input process, whose
 // person has allowed control.
 func attendedOnX(t *testing.T, capture session.Capturer, pointer bool) *inputRig {
@@ -410,9 +446,14 @@ func attendedOnX(t *testing.T, capture session.Capturer, pointer bool) *inputRig
 	vc := session.NewViewerControl(nil)
 	v := session.ConnectViewerWithOptions(client, session.ViewerOptions{Control: vc})
 	ui := &fixtureAttendedUI{make(chan localPromptCall, 8)}
-	_, done := serveAttendedSession(context.Background(), server, "peer", true, ui, capture, func() (session.Injector, error) { return attendedChild(t), nil }, func() bool { return true }, nil)
+	r := &inputRig{t: t, v: v, vc: vc, ui: ui}
+	_, done := serveAttendedSession(context.Background(), server, "peer", true, ui, capture, func() (session.Injector, error) {
+		child := attendedChild(t)
+		r.kill.Store(child.cmd.Process.Kill)
+		return child, nil
+	}, func() bool { return true }, nil)
 	t.Cleanup(func() { client.Close(); <-done })
-	active := takePrompt(t, ui, "active")
+	r.active = takePrompt(t, ui, "active")
 	waitAttended(t, vc, "available")
 	ask := vc.Request
 	if pointer {
@@ -422,7 +463,7 @@ func attendedOnX(t *testing.T, capture session.Capturer, pointer bool) *inputRig
 		t.Fatal(err)
 	}
 	takePrompt(t, ui, "control").answer <- "allow"
-	return &inputRig{t: t, v: v, vc: vc, ui: ui, active: active}
+	return r
 }
 
 // Control that ends in the middle of an event ends the input process, which
@@ -576,23 +617,66 @@ func TestX11AttendedProcessFailsWithItsRelease(t *testing.T) {
 				if !held {
 					return
 				}
-				press := session.InputEvent{Kind: "pointer", Action: "down", Button: "left", X: 40, Y: 40}
+				press := session.InputEvent{Kind: "pointer", Action: "down", Button: "left", X: 40, Y: 40, Mods: session.ModCtrl}
 				if err := json.NewEncoder(commands).Encode(attendedProcessCommand{Kind: "input", ID: 1, Event: press}); err != nil {
 					t.Fatal(err)
 				}
-				if err := answers.Decode(&reply); err != nil || !reply.OK {
-					t.Fatalf("the press: %v", err)
+				// Each press is said before it is made.
+				for _, want := range []attendedProcessReply{
+					{Kind: "holding", Keys: []byte{37}},
+					{Kind: "holding", Buttons: []byte{1}, Keys: []byte{37}},
+					{Kind: "input", ID: 1, OK: true, Buttons: []byte{1}, Keys: []byte{37}},
+				} {
+					var got attendedProcessReply
+					if err := answers.Decode(&got); err != nil || !reflect.DeepEqual(got, want) {
+						t.Fatalf("%+v, %v; want %+v", got, err, want)
+					}
 				}
 			})
 			commands.Close()
 			if !started {
 				t.Skip("no X server")
 			}
+			if t.Failed() {
+				return // it waits for someone to read its next reply
+			}
 			err := <-ended
 			if tried := err != nil && strings.Contains(err.Error(), "cannot connect to :65000"); tried != held {
 				t.Fatalf("the process ended with %v", err)
 			}
 		})
+	}
+}
+
+// An input process that dies in the middle of an event has given no answer to
+// it. What it said before its presses is what is let go.
+func TestX11AttendedProcessDiesInTheMiddleOfAnEvent(t *testing.T) {
+	program := newXClient(t, startXvfb(t, 640, 480))
+	const dies = `echo '{"Kind":"ready","OK":true,"Width":640,"Height":480}' >&4
+while read -r line <&3; do case $line in *input*)
+  echo '{"Kind":"holding","Keys":"JQ=="}' >&4; echo '{"Kind":"holding","Buttons":"AQ==","Keys":"JQ=="}' >&4; kill -9 $$;;
+esac; done`
+	p, err := newInputProcessWithInit(exec.Command("/bin/sh", "-c", dies), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	const ctrl, foreign = 37, 38
+	for _, key := range []byte{ctrl, foreign} {
+		program.holds(xproto.KeyPress, key)
+	}
+	program.holds(xproto.ButtonPress, 1)
+	if err := p.InjectAuthorized(inputEvent(t, `{"kind":"pointer","action":"down","button":"left","x":9,"y":9,"mods":["ctrl"]}`), func() bool { return true }); err == nil || errors.Is(err, session.ErrInputRefused) {
+		t.Errorf("a dead process answers %v", err)
+	}
+	if err := p.Close(); err == nil {
+		t.Error("a killed process ended well")
+	}
+	if _, _, mask := rootPointer(t, program.c); mask&xproto.ButtonMask1 != 0 {
+		t.Error("the button is still down")
+	}
+	if held := program.heldKeys(); !slices.Equal(held, []byte{foreign}) {
+		t.Errorf("%v is down, want only what the process did not press", held)
 	}
 }
 
@@ -740,16 +824,15 @@ func TestX11WheelWithoutAGrant(t *testing.T) {
 // has to lift it.
 func TestX11ReleaseOutlivesItsConnection(t *testing.T) {
 	program := newXClient(t, startXvfb(t, 640, 480))
+	program.every = true
 	for name, release := range map[string]func(*x11Host) error{"let go": (*x11Host).ReleaseAll, "closed": (*x11Host).Close} {
 		inj, err := newX11Injector()
 		if err != nil {
 			t.Fatal(err)
 		}
 		x := inj.(*x11Host)
-		for _, ev := range []string{`{"kind":"pointer","action":"down","button":"left","x":20,"y":20}`, `{"kind":"key","action":"down","key":"backspace"}`} {
-			if err := x.Inject(inputEvent(t, ev)); err != nil {
-				t.Fatal(err)
-			}
+		if err := x.InjectAuthorized(inputEvent(t, `{"kind":"pointer","action":"down","button":"left","x":20,"y":20,"mods":["ctrl","shift"]}`), nil); err != nil {
+			t.Fatal(err)
 		}
 		x.conn.Close()
 		if err := release(x); err != nil {
@@ -763,6 +846,12 @@ func TestX11ReleaseOutlivesItsConnection(t *testing.T) {
 		if mask&xproto.ButtonMask1 != 0 || slices.ContainsFunc(keys.Keys, func(b byte) bool { return b != 0 }) {
 			t.Errorf("%s: still held: buttons %#x, keys %v", name, mask, keys.Keys)
 		}
+		program.sees(name, "move to 20,20", "down Ctrl", "down Shift", "press 1 at 20,20", "release 1 at 20,20", "up Shift", "up Ctrl")
+		if err := xtest.FakeInputChecked(program.c, xproto.MotionNotify, 0, 0, program.setup.DefaultScreen(program.c).Root, 0, 0, 0).Check(); err != nil {
+			t.Fatal(err)
+		}
+		program.read()
+		program.lines = nil
 	}
 }
 
@@ -780,11 +869,12 @@ func TestX11RefusesWhatItDoesNotKnow(t *testing.T) {
 		`{"kind":"pointer","action":"up","button":"x","x":20,"y":20}`,
 		`{"kind":"pointer","action":"click","button":"left","x":640,"y":20}`,
 		`{"kind":"key","key":"tab"}`,
-		`{"kind":"key","key":"enter","action":"click"}`,
-		`{"kind":"key","key":"enter","action":"up"}`,
+		`{"kind":"key","key":"c","mods":["ctrl"]}`,
+		`{"kind":"pointer","action":"click","button":"left","x":20,"y":20,"mods":["shift"]}`,
+		`{"kind":"key","key":"enter","action":"hold"}`,
 		`{"kind":"key","key":"enter","text":"a"}`,
 	} {
-		if err := x.Inject(inputEvent(t, ev)); !errors.As(err, new(inputRefused)) {
+		if err := x.Inject(inputEvent(t, ev)); !errors.Is(err, session.ErrInputRefused) {
 			t.Errorf("%s: %v", ev, err)
 		}
 	}

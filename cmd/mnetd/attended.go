@@ -82,7 +82,7 @@ func (i *attendedInput) Inject(ev session.InputEvent) error {
 	} else {
 		err = inject(ev)
 	}
-	if i.hand != nil && errors.As(err, new(inputRefused)) {
+	if i.hand != nil && errors.Is(err, session.ErrInputRefused) {
 		return err // nothing is held for it. A grant of the pointer alone ends.
 	}
 	if err != nil {
