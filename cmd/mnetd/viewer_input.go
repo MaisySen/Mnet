@@ -67,6 +67,7 @@ type hand struct {
 	w, h    int
 	fingers fingers.Reader
 	heard   time.Duration
+	typing  time.Duration   // spent on texts, while what the viewer says waits
 	keys    map[string]bool // held; only ones the injector knows
 	dirty   bool            // something may be held
 	owed    bool            // it should have been let go already
@@ -78,7 +79,11 @@ func newHand(size func() (int, int), release func() error) *hand {
 
 // use injects what ev, which has passed the gate, does. allowed is asked
 // again before each thing it does.
+//
+// The time in a hand is that of its viewer, which stands still while a text is
+// typed: what the viewer says then waits, and is no silence.
 func (h *hand) use(ev session.InputEvent, now time.Duration, allowed func() bool, inject func(session.InputEvent) error) error {
+	now -= h.typing
 	w, high := h.size()
 	resized := w != h.w || high != h.h // what is held was pressed on another picture
 	if resized || h.owed || h.silent(now) {
@@ -110,7 +115,11 @@ func (h *hand) use(ev session.InputEvent, now time.Duration, allowed func() bool
 }
 
 func (h *hand) do(ev session.InputEvent, inject func(session.InputEvent) error) error {
+	began := bootclock.Running()
 	err := inject(ev)
+	if ev.Text != "" {
+		h.typing += bootclock.Running() - began
+	}
 	if err != nil && ev.Action == "down" && ev.Kind == "pointer" {
 		h.fingers.Forget() // nothing is down
 	}
@@ -155,7 +164,7 @@ func (h *hand) letGo() error {
 
 // tick lets go for a viewer gone silent, and of what is owed.
 func (h *hand) tick(now time.Duration) error {
-	if h.owed || h.silent(now) {
+	if h.owed || h.silent(now-h.typing) {
 		return h.letGo()
 	}
 	return nil
@@ -226,9 +235,7 @@ func (g *grantedInput) Inject(ev session.InputEvent) error {
 		g.letGoUnbound()
 	}
 	allowed := func() bool { return g.allows(ev) }
-	// A long text ends also for a viewer that holds something and goes silent.
-	typing := func() bool { return allowed() && !g.hand.silent(bootclock.Running()) }
-	return g.hand.use(ev, bootclock.Running(), allowed, injectWhile(g.inj, typing))
+	return g.hand.use(ev, bootclock.Running(), allowed, injectWhile(g.inj, allowed))
 }
 
 // letGoUnbound lets go, once, of what the viewer held before it asked.

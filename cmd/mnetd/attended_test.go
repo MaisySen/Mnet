@@ -512,26 +512,34 @@ func TestAttendedInputOwnerCheckedAfterBackendCreation(t *testing.T) {
 	}
 }
 
+func hostIs(t *testing.T, gate *session.HostControl, state string) {
+	t.Helper()
+	eventually(t, "the host's "+state, func() bool { return gate.Snapshot().State == state })
+}
+
+// askedForControl is a gate whose viewer waits for the answer.
+func askedForControl(t *testing.T) (*session.HostControl, *session.ViewerControl) {
+	t.Helper()
+	client, server := attendedPair(t, true)
+	vc := session.NewViewerControl(nil)
+	_ = session.ConnectViewerWithOptions(client, session.ViewerOptions{Control: vc})
+	gate := session.NewHostControl(nil)
+	gate.Start(server)
+	t.Cleanup(gate.End)
+	waitAttended(t, vc, "available")
+	if err := vc.Request(); err != nil {
+		t.Fatal(err)
+	}
+	hostIs(t, gate, "pending")
+	return gate, vc
+}
+
 // Pausing closes the gate and then waits for the input at hand. The viewer or
 // the person at the computer may be faster than that.
 func TestGrantThatChangesWhileItsPauseWaits(t *testing.T) {
 	for _, state := range []string{"declined", "allowed"} {
 		t.Run(state, func(t *testing.T) {
-			client, server := attendedPair(t, true)
-			vc := session.NewViewerControl(nil)
-			_ = session.ConnectViewerWithOptions(client, session.ViewerOptions{Control: vc})
-			gate := session.NewHostControl(nil)
-			gate.Start(server)
-			defer gate.End()
-			hostIs := func(state string) {
-				t.Helper()
-				eventually(t, "the host's "+state, func() bool { return gate.Snapshot().State == state })
-			}
-			waitAttended(t, vc, "available")
-			if err := vc.Request(); err != nil {
-				t.Fatal(err)
-			}
-			hostIs("pending")
+			gate, vc := askedForControl(t)
 			backend := &attendedFixtureInput{}
 			input := &attendedInput{gate: gate, live: func() bool { return true }, create: func() (session.Injector, error) { return backend, nil }}
 			defer input.Close()
@@ -541,9 +549,9 @@ func TestGrantThatChangesWhileItsPauseWaits(t *testing.T) {
 			waitAttended(t, vc, "allowed")
 
 			input.mu.Lock() // as an event at hand does
-			paused := make(chan error, 1)
-			go func() { _, err := input.pause(); paused <- err }()
-			hostIs("paused")
+			paused := make(chan struct{})
+			go func() { input.pause(); close(paused) }()
+			hostIs(t, gate, "paused")
 			closed := int32(1)
 			if state == "allowed" {
 				closed = 0 // it belongs to the new grant
@@ -554,15 +562,40 @@ func TestGrantThatChangesWhileItsPauseWaits(t *testing.T) {
 			} else if err := vc.Withdraw(); err != nil {
 				t.Error(err)
 			}
-			hostIs(state)
+			hostIs(t, gate, state)
 			input.mu.Unlock()
-			if <-paused == nil {
-				t.Fatal("a pause that is over was offered to be resumed")
-			}
+			<-paused
 			if got := backend.closes.Load(); got != closed {
 				t.Fatalf("input closed %d times, want %d", got, closed)
 			}
 		})
+	}
+}
+
+// A grant takes a moment to start. A Pause of that moment counts.
+func TestPauseWhileAGrantStarts(t *testing.T) {
+	gate, vc := askedForControl(t)
+	backend := &attendedFixtureInput{}
+	starting, start := make(chan struct{}), make(chan struct{})
+	input := &attendedInput{gate: gate, live: func() bool { return true }, create: func() (session.Injector, error) {
+		close(starting)
+		<-start
+		return backend, nil
+	}}
+	defer input.Close()
+	decided, paused := make(chan error, 1), make(chan struct{})
+	go func() { decided <- input.decide(gate.Snapshot(), true) }()
+	<-starting
+	go func() { input.pause(); close(paused) }()
+	time.Sleep(100 * time.Millisecond) // the pause comes before the grant
+	close(start)
+	if err := <-decided; err != nil {
+		t.Fatal(err)
+	}
+	<-paused
+	waitAttended(t, vc, "paused")
+	if got := backend.closes.Load(); got != 1 {
+		t.Fatalf("input closed %d times", got)
 	}
 }
 

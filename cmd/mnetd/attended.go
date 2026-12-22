@@ -218,17 +218,17 @@ func (i *attendedInput) decide(s session.ControlStatus, allow bool) error {
 
 // pause and revoke close the gate first. Inject holds the lock for as long as
 // a text is typed, and gives it up once the gate says no.
-func (i *attendedInput) pause() (session.ControlStatus, error) {
-	s := i.gate.Snapshot()
-	if err := i.gate.Pause(s.Session, s.Request); err != nil {
-		return s, err
+func (i *attendedInput) pause() {
+	if i.pauseGate() != nil { // the grant may be starting, which holds the lock
+		i.mu.Lock()
+		_ = i.pauseGate() // refused: there is no grant to pause
+		i.mu.Unlock()
 	}
 	i.retire()
-	paused := i.gate.Snapshot()
-	if paused.State != "paused" {
-		return paused, errors.New("control ended while it was paused") // nothing to resume
-	}
-	return paused, nil
+}
+func (i *attendedInput) pauseGate() error {
+	s := i.gate.Snapshot()
+	return i.gate.Pause(s.Session, s.Request)
 }
 func (i *attendedInput) revoke() {
 	s := i.gate.Snapshot()
@@ -260,24 +260,19 @@ func screenSize(capture session.Capturer) (int, int) {
 func serveAttendedSession(parent context.Context, m *session.Mux, peer string, negotiate bool, ui attendedUI, capture session.Capturer, createInput func() (session.Injector, error), authorized func() bool, screenRate func() int) (*session.Host, <-chan struct{}) {
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
-	requests := make(chan session.ControlStatus, 1)
-	var offerMu sync.Mutex
-	offer := func(s session.ControlStatus) {
-		offerMu.Lock()
-		defer offerMu.Unlock()
+	// changed says that the person may have to be asked about control. What
+	// about is in the gate's status, which more than one side changes.
+	changed := make(chan struct{}, 1)
+	offer := func() {
 		select {
-		case <-requests:
-		default:
-		}
-		select {
-		case requests <- s:
+		case changed <- struct{}{}:
 		default:
 		}
 	}
 	var input *attendedInput
 	gate := session.NewHostControlWithPointerScope(func(s session.ControlStatus) {
 		if s.State == "pending" {
-			offer(s)
+			offer()
 		} else {
 			input.retire()
 		}
@@ -323,16 +318,16 @@ func serveAttendedSession(parent context.Context, m *session.Mux, peer string, n
 			}
 			switch action {
 			case "pause":
-				s, err := input.pause()
-				if err == nil {
-					offer(s)
-				}
+				input.pause()
 			case "revoke":
 				input.revoke()
 			default:
 				m.Close()
 				return
 			}
+			// Whether to resume. Or the viewer has asked again already: that its
+			// old input ended has changed the status the question was about.
+			offer()
 		}
 	}()
 	h := session.ServeHostWithOptions(m, capture, input, 8, session.HostOptions{Control: gate, NegotiateControl: negotiate, Authorized: authorized, ScreenBytesPerSecond: screenRate})
@@ -342,8 +337,9 @@ func serveAttendedSession(parent context.Context, m *session.Mux, peer string, n
 			select {
 			case <-ctx.Done():
 				return
-			case s := <-requests:
-				if !gate.Snapshot().Same(s) {
+			case <-changed:
+				s := gate.Snapshot()
+				if s.State != "pending" && s.State != "paused" {
 					continue
 				}
 				decisionCtx, stop := context.WithTimeout(ctx, 30*time.Second)

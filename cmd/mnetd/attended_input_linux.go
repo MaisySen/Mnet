@@ -53,7 +53,7 @@ func (i *attendedX11Injector) Inject(session.InputEvent) error {
 }
 func (i *attendedX11Injector) InjectAuthorized(ev session.InputEvent, live func() bool) error {
 	if live == nil || !live() {
-		return errors.New("retired attended input")
+		return errAttendedInputRetired
 	}
 	if ev.Kind == "pointer" {
 		switch ev.Action {
@@ -88,7 +88,7 @@ func (i *attendedX11Injector) InjectAuthorized(ev session.InputEvent, live func(
 					return errPreheld
 				}
 				if !live() {
-					return errors.New("retired attended scroll")
+					return errAttendedInputRetired
 				}
 				if err := errors.Join(x.press(button), x.lift(x.conn, button)); err != nil {
 					return err
@@ -181,7 +181,7 @@ func (i *attendedX11Injector) InjectAuthorized(ev session.InputEvent, live func(
 	root := setup.DefaultScreen(x.conn).Root
 	for _, stroke := range strokes {
 		if !live() {
-			return errors.New("retired attended text")
+			return errAttendedInputRetired
 		}
 		// Do not turn text into Ctrl/Alt/Super shortcuts or mutate local modifier
 		// state. Group state also changes keysym meaning, so refuse it here. Num
@@ -197,7 +197,7 @@ func (i *attendedX11Injector) InjectAuthorized(ev session.InputEvent, live func(
 			stroke.shift = !stroke.shift
 		}
 		if !live() {
-			return errors.New("retired attended text")
+			return errAttendedInputRetired
 		}
 		keys, keyErr := xproto.QueryKeymap(x.conn).Reply()
 		if keyErr != nil {
@@ -207,7 +207,7 @@ func (i *attendedX11Injector) InjectAuthorized(ev session.InputEvent, live func(
 			return inputRefused("preheld attended text key refused")
 		}
 		if !live() {
-			return errors.New("retired attended text")
+			return errAttendedInputRetired
 		}
 		if ev.Action == "down" && ev.Key != "" {
 			return x.pressKey(ev.Key, stroke.key)
@@ -234,6 +234,9 @@ func (i *attendedX11Injector) InjectAuthorized(ev session.InputEvent, live func(
 		}
 		if err != nil || releaseErr != nil {
 			return errors.Join(err, releaseErr)
+		}
+		if !attempted {
+			return errAttendedInputRetired
 		}
 	}
 	return nil

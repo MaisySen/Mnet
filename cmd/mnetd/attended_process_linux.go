@@ -67,6 +67,8 @@ func runAttendedProcess(in io.Reader, out io.Writer, lease time.Duration) (resul
 		return errors.New("local input unavailable")
 	}
 	input := backend.(*attendedX11Injector)
+	// Release only this injector's own ledger, never global pressed-state sweep.
+	// A release that fails is a failure however the process came to its end.
 	defer func() { result = errors.Join(result, input.Close()) }()
 	commands := make(chan attendedProcessCommand, 1)
 	pulse := make(chan struct{}, 1)
@@ -130,10 +132,6 @@ func runAttendedProcess(in io.Reader, out io.Writer, lease time.Duration) (resul
 	for {
 		select {
 		case <-ctx.Done():
-			// Release only this injector's own ledger, never global pressed-state sweep.
-			if err = input.Close(); err != nil {
-				return errors.New("local input release failed")
-			}
 			return nil
 		case command := <-commands:
 			if command.ID <= last {
@@ -174,6 +172,9 @@ func runAttendedProcess(in io.Reader, out io.Writer, lease time.Duration) (resul
 			}
 			if err == nil && command.Kind == "input" {
 				err = input.InjectAuthorized(ev, live)
+			}
+			if errors.Is(err, errAttendedInputRetired) {
+				return nil // the owner went in the middle of it, which is no failure
 			}
 			ok := err == nil
 			// Any other pointer event that is refused was made for another

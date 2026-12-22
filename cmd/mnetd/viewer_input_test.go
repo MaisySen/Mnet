@@ -244,6 +244,28 @@ func (r *inputRig) send(events ...string) {
 	}
 }
 
+// allowAgain answers the next question about control. The window with End is
+// there again too.
+func (r *inputRig) allowAgain() {
+	r.t.Helper()
+	for asked := false; !asked; {
+		select {
+		case c := <-r.ui.calls:
+			if asked = c.prompt.Kind == "control"; asked {
+				time.Sleep(100 * time.Millisecond) // a person's; a stale question goes sooner
+				if asked = c.ctx.Err() == nil; asked {
+					c.answer <- "allow"
+				}
+			}
+		case <-r.v.Mux.Closed():
+			r.t.Fatal("viewing ended with control")
+		case <-time.After(5 * time.Second):
+			r.t.Fatal("control is not asked about again")
+		}
+	}
+	waitAttended(r.t, r.vc, "allowed")
+}
+
 func (r *inputRig) ended() bool {
 	select {
 	case <-r.v.Mux.Closed():
@@ -848,8 +870,11 @@ func TestHostStopDoesNotWaitForeverForCapture(t *testing.T) {
 	}
 }
 
-// slowTyper takes a text for as long as it may.
-type slowTyper struct{ *inputLog }
+// slowTyper takes a text until typed says so, or for as long as it may.
+type slowTyper struct {
+	*inputLog
+	typed chan struct{}
+}
 
 func (s slowTyper) InjectAuthorized(ev session.InputEvent, live func() bool) error {
 	if ev.Text != "a long text" {
@@ -857,6 +882,11 @@ func (s slowTyper) InjectAuthorized(ev session.InputEvent, live func() bool) err
 	}
 	_ = s.inputLog.Inject(session.InputEvent{Kind: "key", Text: "begun"})
 	for end := time.Now().Add(20 * time.Second); live(); time.Sleep(time.Millisecond) {
+		select {
+		case <-s.typed:
+			return nil
+		default:
+		}
 		if time.Now().After(end) {
 			return nil
 		}
@@ -865,7 +895,8 @@ func (s slowTyper) InjectAuthorized(ev session.InputEvent, live func() bool) err
 }
 
 // A text can take seconds to type. The end of control does not wait for it,
-// and neither does the release of what the viewer holds.
+// and neither does the release of what the viewer holds. That viewing goes on
+// is the input process's doing: see TestX11AttendedControlEndsInTheMiddle.
 func TestEndOfControlInterruptsAText(t *testing.T) {
 	for _, c := range []struct {
 		name     string
@@ -878,10 +909,9 @@ func TestEndOfControlInterruptsAText(t *testing.T) {
 		{"withdrawn, attended", true, func(r *inputRig) { _ = r.vc.Withdraw() }, "declined"},
 		{"withdrawn, headless", false, func(r *inputRig) { _ = r.vc.Withdraw() }, "declined"},
 		{"access lowered", false, func(r *inputRig) { r.allow(access.View) }, "revoked"},
-		{"silence", false, func(*inputRig) { bootclock.Skip(fingers.Silence) }, "allowed"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			slow := func(l *inputLog) session.Injector { return slowTyper{l} }
+			slow := func(l *inputLog) session.Injector { return slowTyper{l, nil} }
 			var r *inputRig
 			if c.attended {
 				r = controlledAttendedWith(t, false, slow)
@@ -895,9 +925,70 @@ func TestEndOfControlInterruptsAText(t *testing.T) {
 			c.end(r)
 			eventuallyIn(t, beforeSilence, "the release", func() bool { return slices.Equal(r.log.got(), append(begun, "let go")) })
 			waitAttended(t, r.vc, c.state)
-			if r.ended() {
-				t.Fatal("viewing ended with the text")
+		})
+	}
+}
+
+// What a viewer says while its text is typed waits behind the text. That time
+// is not silence, and the finger it still holds goes on after it.
+func TestTypingIsNotTheViewersSilence(t *testing.T) {
+	for _, attended := range []bool{false, true} {
+		t.Run(map[bool]string{false: "headless", true: "attended"}[attended], func(t *testing.T) {
+			typed := make(chan struct{})
+			slow := func(l *inputLog) session.Injector { return slowTyper{l, typed} }
+			var r *inputRig
+			if attended {
+				r = controlledAttendedWith(t, false, slow)
+			} else {
+				r = headlessRigWith(t, session.Hello{ControlV1: true}, true, nil, slow)
+				waitAttended(t, r.vc, "allowed")
 			}
+			r.send(finger("down", 0, 100, 100), landed, finger("move", 0, 300, 100))
+			want := stream("pointer down left 100,100", "pointer move left 300,100")
+			for range 2 {
+				r.send(`{"kind":"key","text":"a long text"}`)
+				want = append(want, `key "begun"`)
+				eventually(t, "the text", func() bool { return slices.Equal(r.log.got(), want) })
+				bootclock.Skip(fingers.Silence + time.Second)
+				typed <- struct{}{}
+				time.Sleep(3 * handTick)
+			}
+			r.send(finger("move", 0, 400, 100))
+			want = append(want, "pointer move left 400,100")
+			eventually(t, "the rest of the drag", func() bool { return len(r.log.got()) == len(want) })
+			bootclock.Skip(fingers.Silence)
+			want = append(want, "let go") // now it is silent
+			eventually(t, "the release", func() bool { return len(r.log.got()) == len(want) })
+			if got := r.log.got(); !slices.Equal(got, want) {
+				t.Fatalf("injected %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// Input can take a moment to end. A viewer that asks again in that moment gets
+// its question, and so does the person who paused.
+func TestAskingAgainWhileInputEnds(t *testing.T) {
+	for _, action := range []string{"pause", "revoke"} {
+		t.Run(action, func(t *testing.T) {
+			until := make(chan struct{})
+			release := sync.OnceFunc(func() { close(until) })
+			r := controlledAttendedWith(t, false, func(l *inputLog) session.Injector { return slowRelease{l, until} })
+			t.Cleanup(release)
+			r.active.answer <- action
+			waitAttended(t, r.vc, action+"d")
+			if action == "pause" {
+				if err := r.vc.Withdraw(); err != nil {
+					t.Fatal(err)
+				}
+				waitAttended(t, r.vc, "declined")
+			}
+			if err := r.vc.Request(); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(200 * time.Millisecond) // the host has the question
+			release()
+			r.allowAgain()
 		})
 	}
 }

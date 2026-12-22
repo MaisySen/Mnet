@@ -5,8 +5,10 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -170,7 +172,8 @@ func TestX11ProgramSeesAPhonesFingers(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				v, vc = attendedOnX(t, screen, false)
+				r := attendedOnX(t, screen, false)
+				v, vc = r.v, r.vc
 			} else {
 				_, addr := startListenerFixtureWith(t, 3*time.Second, nil, func(h *sessionHost) {
 					h.capturer = func(context.Context, string) (session.Capturer, error) { return newX11Capturer() }
@@ -391,15 +394,14 @@ func TestX11AttendedGrantNeedsTheSameScreen(t *testing.T) {
 				want = "declined"
 				startXvfb(t, sizes[2], sizes[3]) // the screen that is there by the time of the answer
 			}
-			_, vc := attendedOnX(t, capture, false)
-			waitAttended(t, vc, want)
+			waitAttended(t, attendedOnX(t, capture, false).vc, want)
 		})
 	}
 }
 
 // attendedOnX is an attended session with the real input process, whose
 // person has allowed control.
-func attendedOnX(t *testing.T, capture session.Capturer, pointer bool) (*session.Viewer, *session.ViewerControl) {
+func attendedOnX(t *testing.T, capture session.Capturer, pointer bool) *inputRig {
 	t.Helper()
 	client, server := attendedPair(t, true)
 	vc := session.NewViewerControl(nil)
@@ -407,7 +409,7 @@ func attendedOnX(t *testing.T, capture session.Capturer, pointer bool) (*session
 	ui := &fixtureAttendedUI{make(chan localPromptCall, 8)}
 	_, done := serveAttendedSession(context.Background(), server, "peer", true, ui, capture, func() (session.Injector, error) { return attendedChild(t), nil }, func() bool { return true }, nil)
 	t.Cleanup(func() { client.Close(); <-done })
-	takePrompt(t, ui, "active")
+	active := takePrompt(t, ui, "active")
 	waitAttended(t, vc, "available")
 	ask := vc.Request
 	if pointer {
@@ -417,7 +419,171 @@ func attendedOnX(t *testing.T, capture session.Capturer, pointer bool) (*session
 		t.Fatal(err)
 	}
 	takePrompt(t, ui, "control").answer <- "allow"
-	return v, vc
+	return &inputRig{t: t, v: v, vc: vc, ui: ui, active: active}
+}
+
+// Control that ends in the middle of an event ends the input process, which
+// lets go. Viewing goes on, and so does control once it is allowed again.
+func TestX11AttendedControlEndsInTheMiddle(t *testing.T) {
+	ends := []struct {
+		name, state string
+		end         func(*inputRig)
+	}{
+		{"pause", "paused", func(r *inputRig) { r.active.answer <- "pause" }},
+		{"revoke", "revoked", func(r *inputRig) { r.active.answer <- "revoke" }},
+		{"withdrawal", "declined", func(r *inputRig) { _ = r.vc.Withdraw() }},
+	}
+	for _, what := range []string{"text", "scroll", "drag"} {
+		for _, c := range ends {
+			t.Run(what+", "+c.name, func(t *testing.T) {
+				program := newXClient(t, startXvfb(t, 1280, 800))
+				capture, err := newX11Capturer()
+				if err != nil {
+					t.Fatal(err)
+				}
+				r := attendedOnX(t, capture, false)
+				waitAttended(t, r.vc, "allowed")
+				// While the program has the X server to itself, the input
+				// process stands still in the middle of what it does.
+				hold := func() {
+					t.Helper()
+					if err := xproto.GrabServerChecked(program.c).Check(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				most := 0
+				switch what {
+				case "text":
+					most = 1000
+					r.send(`{"kind":"key","text":"` + strings.Repeat("a", most) + `"}`)
+					eventually(t, "the text", func() bool { program.read(); return len(program.lines) > 0 })
+					hold()
+				case "scroll":
+					hold()
+					most = 2 * 30
+					r.send(`{"kind":"pointer","action":"scroll","dy":30}`)
+				case "drag":
+					r.send(`{"kind":"pointer","action":"down","button":"left","x":40,"y":40}`)
+					program.sees("the press", "move to 40,40", "press 1 at 40,40")
+					hold()
+					most = 3 // the move, and the end of it
+					r.send(`{"kind":"pointer","action":"move","x":90,"y":40}`)
+				}
+				time.Sleep(100 * time.Millisecond) // until the process is at it
+				c.end(r)
+				waitAttended(t, r.vc, c.state)
+				if err := xproto.UngrabServerChecked(program.c).Check(); err != nil {
+					t.Fatal(err)
+				}
+				eventually(t, "nothing held", func() bool {
+					p, err := xproto.QueryPointer(program.c, program.setup.DefaultScreen(program.c).Root).Reply()
+					if err != nil {
+						t.Fatal(err)
+					}
+					k, err := xproto.QueryKeymap(program.c).Reply()
+					if err != nil {
+						t.Fatal(err)
+					}
+					return p.Mask == 0 && !slices.ContainsFunc(k.Keys, func(b byte) bool { return b != 0 })
+				})
+				if c.state != "paused" {
+					if err := r.vc.Request(); err != nil {
+						t.Fatalf("asking again: %v", err)
+					}
+				}
+				r.allowAgain()
+				if program.read(); len(program.lines) >= most {
+					t.Fatalf("nothing was cut short: %d", len(program.lines))
+				}
+				program.lines = nil
+				r.send(`{"kind":"key","text":"b"}`)
+				program.sees("the next grant", "key b")
+			})
+		}
+	}
+}
+
+// Wherever in an event its owner goes, that is what the injector says, and not
+// that it failed.
+func TestX11AttendedEventSaysThatItsOwnerWent(t *testing.T) {
+	startXvfb(t, 1280, 800)
+	input, err := newAttendedX11Injector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.(*attendedX11Injector).Close()
+	for _, event := range []string{
+		`{"kind":"key","text":"ab"}`,
+		`{"kind":"pointer","action":"scroll","dy":3}`,
+		`{"kind":"pointer","action":"click","button":"left","x":5,"y":5}`,
+	} {
+		whole := 0
+		if err := input.(authorizedInjector).InjectAuthorized(inputEvent(t, event), func() bool { whole++; return true }); err != nil {
+			t.Fatalf("%s: %v", event, err)
+		}
+		for last := range whole {
+			asked := 0
+			err := input.(authorizedInjector).InjectAuthorized(inputEvent(t, event), func() bool { asked++; return asked <= last })
+			if !errors.Is(err, errAttendedInputRetired) {
+				t.Fatalf("%s, its owner gone after %d of %d questions: %v", event, last, whole, err)
+			}
+		}
+	}
+}
+
+// An owner that goes is no failure, but a button that cannot be let go is one.
+func TestX11AttendedReleaseThatFailsIsReported(t *testing.T) {
+	var p *attendedProcessInjector
+	t.Run("a press", func(inner *testing.T) { // the X server goes with it
+		program := newXClient(inner, startXvfb(inner, 1280, 800))
+		p = attendedChild(t)
+		if err := p.InjectAuthorized(session.InputEvent{Kind: "pointer", Action: "down", Button: "left", X: 40, Y: 40}, func() bool { return true }); err != nil {
+			t.Fatal(err)
+		}
+		program.sees("the press", "move to 40,40", "press 1 at 40,40")
+	})
+	if p.Close() == nil {
+		t.Fatal("a button that was not let go counts as let go")
+	}
+}
+
+// The process says so itself, whatever else fails with the X server: only a
+// release that failed tries a connection of its own.
+func TestX11AttendedProcessFailsWithItsRelease(t *testing.T) {
+	for _, held := range []bool{true, false} {
+		t.Run(map[bool]string{true: "held", false: "nothing held"}[held], func(t *testing.T) {
+			// Where the release tries again: no server, and never a real one.
+			t.Setenv("DISPLAY", ":65000")
+			in, commands := io.Pipe()
+			replies, out := io.Pipe()
+			defer replies.Close()
+			ended := make(chan error, 1)
+			t.Run("an X server", func(t *testing.T) {
+				startXvfb(t, 1280, 800)
+				go func() { ended <- runAttendedProcess(in, out, time.Minute) }()
+				answers := json.NewDecoder(replies)
+				var reply attendedProcessReply
+				if err := answers.Decode(&reply); err != nil || !reply.OK {
+					t.Fatalf("not ready: %v", err)
+				}
+				if !held {
+					return
+				}
+				press := session.InputEvent{Kind: "pointer", Action: "down", Button: "left", X: 40, Y: 40}
+				if err := json.NewEncoder(commands).Encode(attendedProcessCommand{Kind: "input", ID: 1, Event: press}); err != nil {
+					t.Fatal(err)
+				}
+				if err := answers.Decode(&reply); err != nil || !reply.OK {
+					t.Fatalf("the press: %v", err)
+				}
+			})
+			commands.Close()
+			err := <-ended
+			if tried := err != nil && strings.Contains(err.Error(), "cannot connect to :65000"); tried != held {
+				t.Fatalf("the process ended with %v", err)
+			}
+		})
+	}
 }
 
 // A person at the computer holds the left button while a viewer taps.
@@ -429,7 +595,8 @@ func TestX11AttendedTapBesideAHeldButton(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			v, vc := attendedOnX(t, capture, pointer)
+			r := attendedOnX(t, capture, pointer)
+			v, vc := r.v, r.vc
 			waitAttended(t, vc, "allowed")
 			at := func(action string, x, y int) string { return fingerOn(action, 0, x, y, 1280, 800) }
 			send := func(events ...string) {
