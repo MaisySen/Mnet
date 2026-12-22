@@ -1,5 +1,7 @@
 package session
 
+import "strconv"
+
 // Payload types carried as JSON on the typed streams.
 
 // ScreenOpen describes the screen stream.
@@ -55,7 +57,8 @@ type InputEvent struct {
 	// Key is a navigation target (kind=nav: back, home, recents,
 	// notifications) or a key by name (kind=key: see CheckKey).
 	Key string `json:"key,omitempty"`
-	// Mods are the modifiers of a shortcut, for kind=key with a Key.
+	// Mods are the modifiers of a shortcut (kind=key with a Key: see CheckKey),
+	// or those held while the mouse does something (see CheckMods).
 	Mods KeyMods `json:"mods,omitempty"`
 	// FW and FH are the size of the picture the viewer was looking at, so the
 	// host can drop an event made against a picture it no longer shows.
@@ -65,11 +68,25 @@ type InputEvent struct {
 	// that began with the session, 1 at the earliest; 0 from a viewer that does
 	// not say. Viewer sets it. A viewer can write anything here: it only tells
 	// how far apart two events were, never whether one is allowed or late.
-	Clock int64 `json:"clock,omitempty"`
+	Clock ViewerTime `json:"clock,omitempty"`
 	// Fine says that a scroll's DX and DY are 120ths of a wheel notch rather
 	// than notches. It never travels: a host sets it, only for an injector
 	// that is a FineScroller.
 	Fine bool `json:"-"`
+}
+
+// ViewerTime is a viewer's time in whole milliseconds. One that is anything
+// else on the wire is read as 0, a viewer that does not say: a strange time
+// alone is no reason to drop what the person did.
+type ViewerTime int64
+
+func (v *ViewerTime) UnmarshalJSON(b []byte) error {
+	n, err := strconv.ParseInt(string(b), 10, 64)
+	if err != nil {
+		n = 0
+	}
+	*v = ViewerTime(n)
+	return nil
 }
 
 // ChatMessage is one chat line.

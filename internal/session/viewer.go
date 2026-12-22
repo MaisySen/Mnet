@@ -156,7 +156,7 @@ func (v *Viewer) SendInput(ev InputEvent) error {
 // sendInput is the only way input leaves. A host can so tell apart what the
 // person did slowly and what the network held up.
 func (v *Viewer) sendInput(ev InputEvent) error {
-	ev.Clock = time.Since(v.began).Milliseconds() + 1
+	ev.Clock = ViewerTime(time.Since(v.began).Milliseconds() + 1)
 	return v.Mux.SendJSON(StreamInput, PriInteractive, ev)
 }
 

@@ -47,7 +47,7 @@ func (h *hands) letGoLocked() error {
 	} else {
 		var errs []error
 		for k, ev := range h.held {
-			ev.Action = "up"
+			ev.Action, ev.Mods = "up", 0
 			if err := h.inj.Inject(ev); err != nil {
 				errs = append(errs, err)
 				continue
@@ -141,6 +141,16 @@ func (i *input) Inject(ev session.InputEvent) error {
 	if letGo {
 		return h.letGoLocked()
 	}
+	if err := i.applyLocked(ev, todo); err != nil || len(todo) == 0 {
+		return err // a key that it would have lifted is down still
+	}
+	i.keys.Done(ev)
+	return nil
+}
+
+// applyLocked injects what one event makes the mouse and the keyboard do.
+func (i *input) applyLocked(ev session.InputEvent, todo []session.InputEvent) error {
+	h := i.hands
 	for n, in := range todo {
 		if n > 0 && !i.allows(ev) {
 			return h.letGoLocked() // control ended between the two
@@ -148,6 +158,9 @@ func (i *input) Inject(ev session.InputEvent) error {
 		if err := h.injectLocked(in); err != nil {
 			if errors.Is(err, session.ErrInputRefused) {
 				return err // before anything was pressed
+			}
+			if in.Mods != 0 {
+				h.owed = true // a modifier may be down, whatever was to go with it
 			}
 			switch in.Action {
 			case "down":

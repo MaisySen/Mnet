@@ -7,6 +7,7 @@ import (
 	"unsafe"
 
 	"fintex.au/mnet/internal/session"
+	"golang.org/x/sys/windows"
 )
 
 // INPUT (winuser.h). The union's largest member is MOUSEINPUT, and its
@@ -41,8 +42,9 @@ const (
 )
 
 var (
-	procSendInput      = user32.NewProc("SendInput")
-	procMapVirtualKeyW = user32.NewProc("MapVirtualKeyW")
+	procSendInput        = user32.NewProc("SendInput")
+	procMapVirtualKeyExW = user32.NewProc("MapVirtualKeyExW")
+	procVkKeyScanExW     = user32.NewProc("VkKeyScanExW")
 )
 
 // sendInput is the only way input leaves this package. The tests replace it
@@ -76,6 +78,7 @@ var currentScreen = primaryScreen
 // toInputs is the INPUT structures for entries.
 func toInputs(as []action) []input {
 	out := make([]input, len(as))
+	layout := keyboardLayout()
 	for i, a := range as {
 		if a.mouse {
 			out[i] = input{typ: inputMouse, mi: mouseInput{dx: a.x, dy: a.y, mouseData: uint32(a.data), flags: a.flags}}
@@ -90,20 +93,51 @@ func toInputs(as []action) []input {
 		}
 		// Some programs read the scan code rather than the virtual key.
 		ki.vk = a.vk
-		ki.scan = scanCode(a.vk)
+		ki.scan = scanCode(a.vk, layout)
 	}
 	return out
 }
 
-func scanCode(vk uint16) uint16 {
+func scanCode(vk uint16, layout uintptr) uint16 {
 	if vk == vkSnapshot {
 		return 0x37 // Windows names the code of Alt+Print Screen, 0x54
 	}
-	if procMapVirtualKeyW.Find() != nil {
+	if procMapVirtualKeyExW.Find() != nil {
 		return 0
 	}
-	r, _, _ := procMapVirtualKeyW.Call(uintptr(vk), mapVKToVSC)
+	r, _, _ := procMapVirtualKeyExW.Call(uintptr(vk), mapVKToVSC, layout)
 	return uint16(r)
+}
+
+// keyboardLayout is the layout in which the window in front reads its keys:
+// every program has its own. The tests replace it, and vkKeyScan.
+var keyboardLayout = func() uintptr {
+	thread, _ := windows.GetWindowThreadProcessId(windows.GetForegroundWindow(), nil)
+	if layout := windows.GetKeyboardLayout(thread); layout != 0 {
+		return uintptr(layout)
+	}
+	return uintptr(windows.GetKeyboardLayout(0)) // this program's own
+}
+
+// vkKeyScan is VkKeyScanExW: the virtual key that types char, and in the high
+// byte the modifiers it takes. All bits are set when no key does.
+var vkKeyScan = func(char uint16, layout uintptr) uint16 {
+	if procVkKeyScanExW.Find() != nil {
+		return 0xffff
+	}
+	r, _, _ := procVkKeyScanExW.Call(uintptr(char), layout)
+	return uint16(r)
+}
+
+// layoutSign is a signKey. A sign that takes more than Shift is no use in a
+// shortcut: AltGr would add Ctrl and Alt to it.
+func layoutSign(sign rune) (vk uint16, shift bool, err error) {
+	const needsShift = 1
+	k := vkKeyScan(uint16(sign), keyboardLayout())
+	if k>>8&^needsShift != 0 {
+		return 0, false, errNoSign(sign)
+	}
+	return k & 0xff, k>>8 != 0, nil
 }
 
 // Injector applies a viewer's mouse and keyboard to this session's desktop
@@ -135,6 +169,7 @@ func NewInjector(frameW, frameH int) (*Injector, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.sign = layoutSign
 	return &Injector{c: c}, nil
 }
 

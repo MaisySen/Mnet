@@ -56,10 +56,10 @@ func TestNothingStaysPressed(t *testing.T) {
 				ev.FW, ev.FH = h, w
 			}
 			if seed%3 > 0 { // its times are near the truth, or anything
-				ev.Clock = 1 + now.Milliseconds() + int64(rnd.Intn(1000))
+				ev.Clock = session.ViewerTime(1 + now.Milliseconds() + int64(rnd.Intn(1000)))
 			}
 			if seed%3 > 1 {
-				ev.Clock = int64(rnd.Uint64())
+				ev.Clock = session.ViewerTime(rnd.Uint64())
 			}
 			return ev
 		}
@@ -102,13 +102,13 @@ func TestStrangeNumbers(t *testing.T) {
 // how long the finger was down, and when it tapped before.
 func TestViewersTimeTellsHowLongAFingerWas(t *testing.T) {
 	const ms = time.Millisecond
-	ev := func(action string, x int, clock int64) session.InputEvent {
+	ev := func(action string, x int, clock session.ViewerTime) session.InputEvent {
 		return session.InputEvent{Kind: "pointer", Action: action, Button: "left", X: x, Y: 50, FW: 1000, FH: 500, Clock: clock}
 	}
 	for _, c := range []struct {
 		name     string
 		apart    time.Duration // as they arrive
-		from, to int64
+		from, to session.ViewerTime
 		long     bool
 	}{
 		{"the network held the second", 700 * ms, 10, 110, false},
@@ -162,7 +162,7 @@ func TestViewersTimeTellsHowLongAFingerWas(t *testing.T) {
 		}
 	}
 	// Whether a second finger may still come is by arrival, whatever they say.
-	for _, clock := range []int64{0, 1, 1000} {
+	for _, clock := range []session.ViewerTime{0, 1, 1000} {
 		r := New(1000, 500, true)
 		r.Take(ev("down", 50, 1), time.Second)
 		if out, _ := r.Take(ev("move", 300, clock), time.Second+secondFinger-1); len(out) != 0 {

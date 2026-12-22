@@ -67,8 +67,8 @@ type point struct{ x, y int }
 
 // moment is when an event was.
 type moment struct {
-	arrived time.Duration // by the host's clock
-	clock   int64         // by the viewer's, in ms; 0 if it did not say
+	arrived time.Duration      // by the host's clock
+	clock   session.ViewerTime // by the viewer's, in ms; 0 if it did not say
 }
 
 // since is how long after from the person did this. The viewer's times say it,
@@ -80,7 +80,7 @@ func (m moment) since(from moment) time.Duration {
 	if m.clock <= 0 || from.clock <= 0 {
 		return gap
 	}
-	said := m.clock - from.clock
+	said := int64(m.clock - from.clock)
 	if said < 0 || said > (gap+Silence).Milliseconds() || gap-time.Duration(said)*time.Millisecond > Silence {
 		return gap
 	}
@@ -107,7 +107,8 @@ type Reader struct {
 	since  moment
 	moves  []point // since it moved away, while it waits
 	button string
-	live   bool // it is heard of each second
+	mods   session.KeyMods // held when it landed
+	live   bool            // it is heard of each second
 
 	// The last tap, for a second one on its spot.
 	tapped bool
@@ -180,12 +181,18 @@ func mouse(action, button string, at point) session.InputEvent {
 	return session.InputEvent{Kind: "pointer", Action: action, Button: button, X: at.x, Y: at.y}
 }
 
+// with adds the modifiers of the finger that landed first to what it presses.
+func (r *Reader) with(ev session.InputEvent) session.InputEvent {
+	ev.Mods = r.mods
+	return ev
+}
+
 // begin reads an event while nothing is down.
 func (r *Reader) begin(ev session.InputEvent, id int, live bool, now moment) []session.InputEvent {
 	switch at := (point{ev.X, ev.Y}); ev.Action {
 	case "down":
 		r.first, r.landed, r.since, r.button, r.live = finger{id, at}, at, now, ev.Button, live
-		r.moves = nil
+		r.moves, r.mods = nil, ev.Mods
 		if ev.Button != "left" && ev.Button != "" {
 			r.mouse = r.mouse || live
 		}
@@ -243,10 +250,10 @@ func (r *Reader) wait(ev session.InputEvent, id int, gone bool, now moment) []se
 		spot := r.spot(now)
 		r.state = idle
 		if now.since(r.since) >= Hold {
-			return pass(mouse("click", "right", r.landed))
+			return pass(r.with(mouse("click", "right", r.landed)))
 		}
 		r.tapped, r.tapAt, r.tap = true, now, spot
-		return pass(mouse("click", "left", spot))
+		return pass(r.with(mouse("click", "left", spot)))
 	}
 	return nil
 }
@@ -264,7 +271,7 @@ func (r *Reader) keep(at point) {
 
 // drag presses where the finger landed, and follows it to where it is.
 func (r *Reader) drag(now moment) []session.InputEvent {
-	out := pass(mouse("down", "left", r.spot(now)))
+	out := pass(r.with(mouse("down", "left", r.spot(now))))
 	for _, at := range r.moves {
 		out = append(out, mouse("move", "left", at))
 	}

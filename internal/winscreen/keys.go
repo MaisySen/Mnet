@@ -2,6 +2,7 @@ package winscreen
 
 import (
 	"fmt"
+	"slices"
 
 	"fintex.au/mnet/internal/session"
 )
@@ -62,29 +63,76 @@ func keptByWindows(ev session.InputEvent) error {
 	return nil
 }
 
-// planShortcut presses the modifiers, then the key, and lets all go again.
-func planShortcut(ev session.InputEvent, k key) []action {
-	var mods []key
-	for _, m := range ev.Mods.All() {
-		mods = append(mods, modKeys[m])
-	}
+// signKey finds the key that carries a sign in the keyboard layout of this
+// computer, and whether that takes Shift. The error is ErrInputRefused when
+// the layout has no such key.
+type signKey func(sign rune) (vk uint16, shift bool, err error)
+
+func errNoSign(sign rune) error {
+	return fmt.Errorf("%w: this computer's keyboard has no key for %q in a shortcut", session.ErrInputRefused, sign)
+}
+
+// modPresses presses mods in their order, or lets go of them in the opposite
+// one.
+func modPresses(mods session.KeyMods, up bool) []action {
 	var out []action
-	for _, m := range mods {
-		out = append(out, m.press(false))
+	for _, m := range mods.All() {
+		out = append(out, modKeys[m].press(up))
 	}
-	out = append(out, k.press(false), k.press(true))
-	for i := len(mods) - 1; i >= 0; i-- {
-		out = append(out, mods[i].press(true))
+	if up {
+		slices.Reverse(out)
 	}
 	return out
 }
 
-// undoLocked lets go of the keys of a shortcut that Windows took in part.
-// What it refuses stays held, for the next releaseAll or close.
+// around puts the press and the lift of mods around what they go with. Those
+// that a held button keeps down are down already, and stay.
+func (h *held) around(mods session.KeyMods, inner ...action) []action {
+	mods &^= h.mods()
+	return slices.Concat(modPresses(mods, false), inner, modPresses(mods, true))
+}
+
+// planShortcut presses the modifiers, then the key, and lets all go again.
+func planShortcut(ev session.InputEvent, sign signKey, h *held) ([]action, error) {
+	if err := keptByWindows(ev); err != nil {
+		return nil, err
+	}
+	mods := ev.Mods
+	var k key
+	if s := session.KeySign(ev.Key); s != 0 {
+		if sign == nil {
+			return nil, errNoSign(s)
+		}
+		vk, shift, err := sign(s)
+		if err != nil {
+			return nil, err
+		}
+		if k.code = vk; shift {
+			mods |= session.ModShift
+		}
+	} else {
+		var err error
+		if k, err = namedKey(ev.Key); err != nil {
+			return nil, err
+		}
+	}
+	return h.around(mods, k.press(false), k.press(true)), nil
+}
+
+// undoLocked lets go of the keys, and of the button, of an event with
+// modifiers that Windows took in part. What it refuses stays held, for the
+// next releaseAll or close.
 func (c *controller) undoLocked(as []action) {
 	var out []action
 	for i := len(as) - 1; i >= 0; i-- {
-		if k := as[i].key(); as[i].flags&keyUp == 0 && c.held.keys[k] {
+		a := as[i]
+		if a.mouse {
+			for n, b := range buttons {
+				if a.flags&b.down != 0 && c.held.buttons[n] {
+					out = append(out, action{mouse: true, flags: b.up})
+				}
+			}
+		} else if k := a.key(); a.flags&keyUp == 0 && c.held.keys[k] {
 			out = append(out, k.press(true))
 		}
 	}

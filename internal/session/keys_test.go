@@ -18,8 +18,20 @@ func TestKeyWireNames(t *testing.T) {
 	if got := strings.Join(NamedKeys(), " "); got != want {
 		t.Errorf("named keys\n got %s\nwant %s", got, want)
 	}
-	if got := strings.Join(ShortcutKeys(), " "); got != "a b c d e f g h i j k l m n o p q r s t u v w x y z 0 1 2 3 4 5 6 7 8 9 space" {
+	if got := strings.Join(ShortcutKeys(), " "); got != "a b c d e f g h i j k l m n o p q r s t u v w x y z 0 1 2 3 4 5 6 7 8 9 space "+
+		"plus minus equals comma period slash backslash semicolon quote bracketleft bracketright backquote" {
 		t.Errorf("shortcut keys %s", got)
+	}
+	signs := ""
+	for _, k := range ShortcutKeys() {
+		if r := KeySign(k); r != 0 {
+			signs += string(r)
+		} else if len(k) != 1 && k != "space" {
+			t.Errorf("%s names no sign", k)
+		}
+	}
+	if signs != "+-=,./\\;'[]`" || KeySign("left") != 0 || KeySign("s") != 0 {
+		t.Errorf("the signs are %s", signs)
 	}
 	NamedKeys()[0] = "x" // the caller's own copy
 	if NamedKeys()[0] != "enter" {
@@ -93,7 +105,12 @@ func TestLegalKeys(t *testing.T) {
 		InputEvent{Kind: "key", Key: "s", Mods: 1 << 4},
 		InputEvent{Kind: "key", Key: "s", Mods: ModCtrl | 1<<7},
 		InputEvent{Kind: "nav", Key: "home"},
-		InputEvent{Kind: "pointer", Action: "down"})
+		InputEvent{Kind: "pointer", Action: "down"},
+		// Fields of a pointer, for one that has them all and one for text.
+		InputEvent{Kind: "key", Key: "left", X: 1}, InputEvent{Kind: "key", Key: "left", Y: -1},
+		InputEvent{Kind: "key", Key: "left", Action: "up", FW: 1080}, InputEvent{Kind: "key", Key: "left", Action: "up", FH: 1920},
+		InputEvent{Kind: "key", Key: "left", ID: 1}, InputEvent{Kind: "key", Key: "left", Button: "left"},
+		InputEvent{Kind: "key", Key: "left", DX: 1}, InputEvent{Kind: "key", Text: "a", DY: 1})
 	for _, ev := range legal {
 		if err := CheckKey(ev); err != nil {
 			t.Errorf("%+v: %v", ev, err)
@@ -103,6 +120,56 @@ func TestLegalKeys(t *testing.T) {
 		if err := CheckKey(ev); !errors.Is(err, ErrInputRefused) {
 			t.Errorf("%+v: %v, want a refusal", ev, err)
 		}
+	}
+}
+
+// A mouse has modifiers where something is pressed or turned, and nowhere
+// else: a lift lets go of those its press held.
+func TestModifiersOfAMouse(t *testing.T) {
+	for _, action := range []string{"down", "click", "scroll"} {
+		for _, mods := range []KeyMods{0, ModCtrl, ModShift, ModAlt, ModCtrl | ModAlt | ModShift} {
+			if err := CheckMods(InputEvent{Kind: "pointer", Action: action, Mods: mods}); err != nil {
+				t.Errorf("%s with %v: %v", action, mods, err)
+			}
+		}
+	}
+	for _, ev := range []InputEvent{
+		{Kind: "pointer", Action: "move", Mods: ModShift}, {Kind: "pointer", Action: "up", Mods: ModCtrl}, {Kind: "pointer", Action: "cancel", Mods: ModCtrl},
+		{Kind: "pointer", Action: "twist", Mods: ModCtrl}, {Kind: "nav", Key: "home", Mods: ModAlt},
+		{Kind: "pointer", Action: "click", Mods: ModMeta}, // opens the Start menu, or nothing
+		{Kind: "pointer", Action: "click", Mods: ModCtrl | ModMeta}, {Kind: "pointer", Action: "click", Mods: 1 << 5},
+	} {
+		if err := CheckMods(ev); !errors.Is(err, ErrInputRefused) {
+			t.Errorf("%+v: %v, want a refusal", ev, err)
+		}
+	}
+	for _, ev := range []InputEvent{{Kind: "pointer", Action: "up"}, {Kind: "nav", Key: "home"}} {
+		if err := CheckMods(ev); err != nil {
+			t.Errorf("%+v: %v", ev, err)
+		}
+	}
+}
+
+// A viewer can write any number as its time. One that is no time is left out,
+// and the event stays; nothing else in it may be wrong.
+func TestStrangeTimesAreLeftOut(t *testing.T) {
+	for wire, want := range map[string]ViewerTime{
+		`7`: 7, `9223372036854775807`: 9223372036854775807, `-3`: -3,
+		`12.5`: 0, `1e3`: 0, `9223372036854775808`: 0, `1e999`: 0, `"7"`: 0, `null`: 0, `{"a":[1]}`: 0, `true`: 0,
+	} {
+		ev := InputEvent{Clock: 5}
+		err := json.Unmarshal([]byte(`{"kind":"pointer","action":"click","x":3,"clock":`+wire+`,"y":4,"button":"left"}`), &ev)
+		if (ev != InputEvent{Kind: "pointer", Action: "click", X: 3, Y: 4, Button: "left", Clock: want}) || err != nil {
+			t.Errorf("clock %s: %+v %v", wire, ev, err)
+		}
+	}
+	for _, wire := range []string{`{"clock":1.5,"x":1.5}`, `{"clock":1.5,"mods":["hyper"]}`, `{"clock":1.2.3}`, `{"clock":nope}`} {
+		if err := json.Unmarshal([]byte(wire), &InputEvent{}); err == nil {
+			t.Errorf("%s is read", wire)
+		}
+	}
+	if b, _ := json.Marshal(InputEvent{Kind: "nav", Clock: 12}); string(b) != `{"kind":"nav","clock":12}` {
+		t.Errorf("written as %s", b)
 	}
 }
 
@@ -144,6 +211,10 @@ var newKeyEvents = []InputEvent{
 	{Kind: "key", Key: "delete"},
 	{Kind: "key", Key: "s", Mods: ModCtrl},
 	{Kind: "key", Key: "enter", Mods: ModAlt},
+	{Kind: "key", Key: "plus", Mods: ModCtrl},
+	{Kind: "pointer", Action: "down", Button: "left", X: 1, Y: 1, FW: 10, FH: 10, Mods: ModShift},
+	{Kind: "pointer", Action: "click", Button: "left", X: 1, Y: 1, Mods: ModCtrl},
+	{Kind: "pointer", Action: "scroll", X: 1, Y: 1, DY: 1, Mods: ModCtrl},
 }
 
 func TestKeysReachAHostThatTakesThem(t *testing.T) {
@@ -177,7 +248,10 @@ func TestKeysReachAHostThatTakesThem(t *testing.T) {
 		{Kind: "key", Key: "s"},
 		{Kind: "key", Key: "tab", Action: "down", Mods: ModAlt},
 		{Kind: "key", Text: "a", Mods: ModCtrl},
-		{Kind: "pointer", Action: "click", Button: "left", Mods: ModCtrl},
+		{Kind: "pointer", Action: "click", Button: "left", Mods: ModMeta},
+		{Kind: "pointer", Action: "move", Mods: ModCtrl},
+		{Kind: "pointer", Action: "up", Button: "left", Mods: ModCtrl},
+		{Kind: "key", Key: "left", Action: "up", FW: 10, FH: 10},
 		{Kind: "nav", Key: "home", Mods: ModAlt},
 	} {
 		if v.SendInputFor(grant, ev) == nil || v.SendInput(ev) == nil {
@@ -283,7 +357,7 @@ func TestReleasedVersionsReadTheNewEvents(t *testing.T) {
 // application put there.
 func TestViewerStampsInput(t *testing.T) {
 	v, client, grant, _, got := controlledKeys(t, "touch", "text")
-	at := func() int64 {
+	at := func() ViewerTime {
 		t.Helper()
 		select {
 		case ev := <-got:
@@ -336,6 +410,7 @@ func TestHeldKeys(t *testing.T) {
 		if err := h.Note(ev, now); err != nil {
 			t.Fatal(err)
 		}
+		h.Done(ev)
 	}
 	silent(time.Hour)
 	note(down("left"), time.Second)
@@ -353,6 +428,19 @@ func TestHeldKeys(t *testing.T) {
 	}
 	note(down("up"), 0)
 	note(InputEvent{Kind: "key", Key: "up", Mods: ModCtrl}, 1) // a press lifts it too
+	silent(time.Hour)
+
+	// A lift or a press that did nothing leaves the key held.
+	note(down("delete"), 0)
+	for _, ev := range []InputEvent{up("delete"), {Kind: "key", Key: "delete", Mods: ModCtrl | ModAlt}, {Kind: "key", Key: "delete"}} {
+		if err := h.Note(ev, time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.Done(InputEvent{Kind: "pointer", Action: "up"})
+	h.Done(down("delete")) // no lift
+	silent(KeySilence - 1)
+	silent(KeySilence, up("delete"))
 	note(down("end"), 0)
 	h.Forget()
 	silent(time.Hour)

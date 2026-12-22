@@ -60,7 +60,7 @@ func (l *mouseLog) Inject(ev session.InputEvent) error {
 	}
 	key := ev.Key
 	if ev.Mods != 0 {
-		key = ev.Mods.String() + "+" + key
+		key = strings.TrimSuffix(ev.Mods.String()+"+"+key, "+")
 	}
 	line := strings.Join(strings.Fields(ev.Kind+" "+ev.Action+" "+ev.Button+" "+key), " ")
 	if ev.Kind == "pointer" {
@@ -149,7 +149,7 @@ func sendJSON(t *testing.T, vw *viewer, events ...string) {
 			t.Fatalf("%s: %v", e, err)
 		}
 		if vw.clock != nil {
-			ev.Clock = 1 + vw.clock.now().Milliseconds()
+			ev.Clock = session.ViewerTime(1 + vw.clock.now().Milliseconds())
 		}
 		sendRaw(t, vw, ev)
 	}

@@ -200,6 +200,79 @@ func TestNamedKeysHaveTheirScanCodes(t *testing.T) {
 	}
 }
 
+// What Windows says of a sign: the key in the low byte, and in the high one
+// whether it takes Shift (1), Ctrl (2) or Alt (4). AltGr is the last two.
+func TestSignsFromWindows(t *testing.T) {
+	real := vkKeyScan
+	defer func() { vkKeyScan = real }()
+	for _, k := range []struct {
+		says  uint16
+		vk    uint16
+		shift bool
+		ok    bool
+	}{
+		{0x00bf, 0xbf, false, true},
+		{0x0137, '7', true, true}, // the slash of a German keyboard
+		{0x06db, 0, false, false}, // its backslash: AltGr
+		{0x02bf, 0, false, false},
+		{0x08bf, 0, false, false}, // a shift of a Japanese keyboard
+		{0xffff, 0, false, false},
+	} {
+		var asked uint16
+		vkKeyScan = func(char uint16, layout uintptr) uint16 { asked = char; return k.says }
+		vk, shift, err := layoutSign('/')
+		if vk != k.vk || shift != k.shift || (err == nil) != k.ok || err != nil && !errors.Is(err, session.ErrInputRefused) || asked != '/' {
+			t.Errorf("%#x: key %#x, Shift %v, %v; asked for %q", k.says, vk, shift, err, rune(asked))
+		}
+	}
+	// Windows itself, which this only reads.
+	vkKeyScan = real
+	if keyboardLayout() == 0 {
+		t.Error("no keyboard layout")
+	}
+	for sign := range usSigns {
+		vk, _, err := layoutSign(sign)
+		if err != nil && !errors.Is(err, session.ErrInputRefused) || err == nil && (vk == 0 || scanCode(vk, keyboardLayout()) == 0) {
+			t.Errorf("%q: key %#x, %v", sign, vk, err)
+		}
+	}
+}
+
+// The injector asks Windows where a sign is, in the layout of the window that
+// will hear it.
+func TestInjectorPressesSigns(t *testing.T) {
+	var got []input
+	sendInput = func(in []input) (int, error) {
+		got = append(got, in...)
+		return len(in), nil
+	}
+	defer func() { sendInput = refuseInput }()
+	scan, layout := vkKeyScan, keyboardLayout
+	defer func() { vkKeyScan, keyboardLayout = scan, layout }()
+	own := layout()
+	keyboardLayout = func() uintptr { return own }
+	vkKeyScan = func(char uint16, layout uintptr) uint16 {
+		if char != '/' || layout != own {
+			t.Errorf("asked for %q in %#x", rune(char), layout)
+		}
+		return 0x0137
+	}
+	inj, err := NewInjector(1920, 1080)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := inj.Inject(session.InputEvent{Kind: "key", Key: "slash", Mods: session.ModCtrl}); err != nil {
+		t.Fatal(err)
+	}
+	var vks []uint16
+	for _, in := range got {
+		vks = append(vks, (*keybdInput)(unsafe.Pointer(&in.mi)).vk)
+	}
+	if want := []uint16{0xa2, 0xa0, '7', '7', 0xa0, 0xa2}; !reflect.DeepEqual(vks, want) {
+		t.Errorf("sent %#x, want %#x", vks, want)
+	}
+}
+
 func TestRealDesktopCaptureProducesJPEG(t *testing.T) {
 	needRealDesktop(t)
 	c, err := NewCapturer()

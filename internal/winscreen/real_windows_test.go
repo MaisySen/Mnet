@@ -261,8 +261,9 @@ type pixel struct{ x, y int32 }
 // quarters.
 var quarters = [4]color.RGBA{{220, 30, 30, 255}, {30, 180, 60, 255}, {40, 60, 210, 255}, {230, 200, 40, 255}}
 
-// heard is one thing the window was told. n is a move's buttons, a wheel's
-// delta, a virtual key or a UTF-16 unit; x and y are in the client area.
+// heard is one thing the window was told. n is a move's buttons, the
+// modifiers down with a button (Shift 4, Ctrl 8), a wheel's delta, a virtual
+// key or a UTF-16 unit; x and y are in the client area.
 type heard struct {
 	class, what string
 	x, y, n     int
@@ -273,7 +274,7 @@ func (e heard) String() string {
 	case "key", "char":
 		return fmt.Sprintf("%s %#x", e.what, e.n)
 	case "button":
-		return fmt.Sprintf("%s (%d,%d)", e.what, e.x, e.y)
+		return fmt.Sprintf("%s (%d,%d) with %#x", e.what, e.x, e.y, e.n)
 	}
 	return fmt.Sprintf("%s (%d,%d) %d", e.what, e.x, e.y, e.n)
 }
@@ -392,7 +393,7 @@ func (w *testWindow) proc(window uintptr, message uint32, wParam, lParam uintptr
 		w.hear(heard{"move", "move", x, y, int(wParam & 0x13)}) // left 1, right 2, middle 16
 	case message >= wmLButtonDown && message <= wmMButtonDbl:
 		n := int(message - wmLButtonDown)
-		w.hear(heard{"button", [...]string{"left", "right", "middle"}[n/3] + [...]string{" down", " up", " double"}[n%3], x, y, 0})
+		w.hear(heard{"button", [...]string{"left", "right", "middle"}[n/3] + [...]string{" down", " up", " double"}[n%3], x, y, int(wParam & 0x0c)})
 	case message == wmMouseWheel, message == wmMouseHWheel:
 		var corner pixel // these say where on the screen
 		procClientToScreen.Call(window, uintptr(unsafe.Pointer(&corner)))
@@ -1122,6 +1123,9 @@ func TestRealDesktopKeysAndShortcutsReachAWindow(t *testing.T) {
 	defer inj.Close()
 	h := &hand{t: t, inj: inj, win: win}
 	h.w, h.h = c.Geometry()
+	if sw, sh := c.Screen(); h.w != sw || h.h != sh {
+		h.off = sw/h.w + 2
+	}
 	h.inject(h.pointer("click", "left", 60, 50))
 	for deadline := time.Now().Add(2 * time.Second); windows.GetForegroundWindow() != windows.HWND(win.handle); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
@@ -1218,6 +1222,53 @@ func TestRealDesktopKeysAndShortcutsReachAWindow(t *testing.T) {
 		}
 		waitKeys(t, "after "+k.name)
 	}
+
+	// A sign is the key that has it in this window's layout, which is the US one
+	// on the runner. The plus needs Shift there.
+	slash, plus := press(0xbf, 0x35, false), press(0xbb, 0x0d, false)
+	if r, _, _ := procVkKeyScanExW.Call('+', keyboardLayout()); uint16(r) != 0x01bb {
+		t.Logf("this layout is not the US one, so no signs: the plus is %#x", uint16(r))
+	} else {
+		for _, k := range []struct {
+			name, key string
+			want      []keyMessage
+		}{
+			{"Ctrl+/", "slash", []keyMessage{ctrl, slash, lift(slash), lift(ctrl)}},
+			{"Ctrl and plus", "plus", []keyMessage{ctrl, shift, plus, lift(plus), lift(shift), lift(ctrl)}},
+		} {
+			begin()
+			h.inject(session.InputEvent{Kind: "key", Key: k.key, Mods: session.ModCtrl})
+			win.keys.expect(t, k.name, k.want...)
+			waitKeys(t, "after "+k.name)
+		}
+	}
+
+	// Ctrl+click, and Shift with a drag: the window hears the keys around the
+	// button, and the button with them.
+	const withShift, withCtrl = 0x04, 0x08
+	primary := vkLButton
+	if metric(smSwapButton) != 0 {
+		primary = vkRButton
+	}
+	begin()
+	h.begin()
+	click := h.pointer("click", "left", 150, 120)
+	click.Mods = session.ModCtrl
+	h.inject(click)
+	h.expect("Ctrl+click", heard{"button", "left down", 150, 120, withCtrl}, heard{"button", "left up", 150, 120, withCtrl})
+	win.keys.expect(t, "Ctrl+click", ctrl, lift(ctrl))
+	waitKeys(t, "after Ctrl+click")
+	begin()
+	h.begin()
+	drag := h.pointer("down", "left", 300, 200)
+	drag.Mods = session.ModShift
+	h.inject(drag)
+	win.keys.expect(t, "Shift+drag begins", shift)
+	waitKeys(t, "Shift+drag", primary, 0x10, 0xa0) // Shift, and the left Shift
+	h.inject(h.pointer("up", "left", 320, 210))
+	h.expect("Shift+drag", heard{"button", "left down", 300, 200, withShift}, heard{"button", "left up", 320, 210, withShift})
+	win.keys.expect(t, "Shift+drag ends", shift, lift(shift))
+	waitKeys(t, "after Shift+drag")
 
 	for _, k := range []struct {
 		name string

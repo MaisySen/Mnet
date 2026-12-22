@@ -10,8 +10,9 @@ import (
 )
 
 // ControlInputKeys is a computer's whole keyboard: every key of NamedKeys,
-// held as well as pressed, and shortcuts. CheckKey says which events that is.
-// A host that does not declare it gets text, Enter and Backspace alone.
+// held as well as pressed, shortcuts, and modifiers held while the mouse does
+// something. CheckKey and CheckMods say which events that is. A host that does
+// not declare it gets text, Enter and Backspace, and no modifiers.
 const ControlInputKeys = "keys"
 
 // KeyMods are the modifiers of a shortcut. They travel as a list of names,
@@ -75,7 +76,12 @@ func (m *KeyMods) UnmarshalJSON(b []byte) error {
 var (
 	namedKeys = strings.Fields("enter backspace tab escape insert delete home end pageup pagedown up down left right " +
 		"f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 printscreen meta")
-	shortcutKeys = strings.Fields("a b c d e f g h i j k l m n o p q r s t u v w x y z 0 1 2 3 4 5 6 7 8 9 space")
+	shortcutKeys = strings.Fields("a b c d e f g h i j k l m n o p q r s t u v w x y z 0 1 2 3 4 5 6 7 8 9 space " +
+		"plus minus equals comma period slash backslash semicolon quote bracketleft bracketright backquote")
+	keySigns = map[string]rune{
+		"plus": '+', "minus": '-', "equals": '=', "comma": ',', "period": '.', "slash": '/', "backslash": '\\',
+		"semicolon": ';', "quote": '\'', "bracketleft": '[', "bracketright": ']', "backquote": '`',
+	}
 )
 
 // NamedKeys are the keys that go by name whether or not modifiers are down.
@@ -85,6 +91,14 @@ func NamedKeys() []string { return slices.Clone(namedKeys) }
 // ShortcutKeys are the keys that go by name only with Ctrl, Alt or Meta.
 // Without one of them they are text.
 func ShortcutKeys() []string { return slices.Clone(shortcutKeys) }
+
+// KeySign is the sign that a key of ShortcutKeys is named after, or 0 for a
+// letter, a digit, space and every other key. Where that sign is, and whether
+// it takes Shift, depends on the keyboard: the host presses the key that has
+// it in the layout of its own computer, with Shift when the layout needs it,
+// and refuses a sign that the layout has not. The viewer sends Shift only when
+// the person held it on top of what their own keyboard needs.
+func KeySign(name string) rune { return keySigns[name] }
 
 // ErrInputRefused is an event that no host applies, or that this one does not.
 // Nothing of it was pressed, so there is nothing to let go.
@@ -104,6 +118,8 @@ func refused(format string, a ...any) error {
 //     named key that is held already is its repeat: the viewer decides when
 //     keys repeat, not the host.
 //   - A key of ShortcutKeys needs Ctrl, Alt or Meta. Meta itself goes alone.
+//   - It has no field of a pointer event: no point, button, finger or size of
+//     a picture.
 //
 // Anything else is refused with ErrInputRefused, never guessed.
 func CheckKey(ev InputEvent) error {
@@ -112,6 +128,8 @@ func CheckKey(ev InputEvent) error {
 	switch {
 	case ev.Kind != "key":
 		return refused("a %q event is no key", ev.Kind)
+	case ev.X != 0 || ev.Y != 0 || ev.Button != "" || ev.DX != 0 || ev.DY != 0 || ev.ID != 0 || ev.FW != 0 || ev.FH != 0:
+		return refused("a key event has no pointer")
 	case !held && ev.Action != "" && ev.Action != "click":
 		return refused("unknown key action %q", ev.Action)
 	case (ev.Text == "") == (ev.Key == ""):
@@ -134,17 +152,35 @@ func CheckKey(ev InputEvent) error {
 	return nil
 }
 
+// CheckMods reports whether the modifiers of an event that is no key are ones
+// a host that declares ControlInputKeys applies. They go with a pointer's
+// "click" and "scroll", which the host presses them around, and with its
+// "down": they stay down until that button is let go, in whatever way. A
+// "move" and an "up" have none, and Meta never goes with the mouse.
+func CheckMods(ev InputEvent) error {
+	switch {
+	case ev.Mods == 0:
+		return nil
+	case ev.Kind != "pointer" || ev.Action != "down" && ev.Action != "click" && ev.Action != "scroll":
+		return refused("%s %s with modifiers", ev.Kind, ev.Action)
+	case ev.Mods&^(ModCtrl|ModAlt|ModShift) != 0:
+		return refused("a pointer goes with Ctrl, Alt and Shift alone")
+	}
+	return nil
+}
+
 // takesInput reports whether a host with a full grant takes ev, given the
 // inputs it declares. Hosts that do not declare keys get what they got before
 // there were any.
 func takesInput(inputs []string, ev InputEvent) bool {
+	keys := slices.Contains(inputs, ControlInputKeys)
 	switch {
 	case ev.Kind != "key":
-		return ev.Mods == 0
+		return ev.Mods == 0 || keys && CheckMods(ev) == nil
 	case ev.Mods == 0 && (ev.Key == "" || ev.Key == "enter" || ev.Key == "backspace"):
 		return true
 	}
-	return slices.Contains(inputs, ControlInputKeys) && CheckKey(ev) == nil
+	return keys && CheckKey(ev) == nil
 }
 
 const (
@@ -156,8 +192,9 @@ const (
 )
 
 // HeldKeys knows which keys one viewer holds down, for a host to let go of
-// those that fall silent. It holds no clock, and is not safe for concurrent
-// use. The zero value is ready.
+// those that fall silent. The host calls Note, then injects the event, then
+// Done if that worked. It holds no clock, and is not safe for concurrent use.
+// The zero value is ready.
 type HeldKeys struct {
 	heard map[InputEvent]time.Duration // by the event that lets go
 }
@@ -165,6 +202,9 @@ type HeldKeys struct {
 // Note takes in a key event that passed the host's gate, before it is
 // applied. After an error, do not apply it: too many keys are held already, or
 // the event lets go of one that this viewer does not hold. Someone else may.
+// A key counts as held from here on even if pressing it fails, since a part of
+// it may be down. So Silent may name a key that is not down, and the injector
+// must lift only what it pressed itself.
 func (h *HeldKeys) Note(ev InputEvent, now time.Duration) error {
 	if ev.Kind != "key" {
 		return nil
@@ -176,7 +216,6 @@ func (h *HeldKeys) Note(ev InputEvent, now time.Duration) error {
 		if ev.Action == "up" && !held {
 			return refused("a key that is not held")
 		}
-		delete(h.heard, up)
 		return nil
 	case !held && len(h.heard) >= MaxHeldKeys:
 		return refused("more than %d keys held", MaxHeldKeys)
@@ -186,6 +225,16 @@ func (h *HeldKeys) Note(ev InputEvent, now time.Duration) error {
 	}
 	h.heard[up] = now
 	return nil
+}
+
+// Done takes in that an event which passed Note was injected without an error.
+// Only then is a key that it lifts no longer held: one whose lift was dropped
+// or refused on the way is down still, and must fall silent. A whole press
+// lifts its key too.
+func (h *HeldKeys) Done(ev InputEvent) {
+	if ev.Kind == "key" && ev.Action != "down" {
+		delete(h.heard, InputEvent{Kind: "key", Key: ev.Key, Text: ev.Text, Action: "up"})
+	}
 }
 
 // Silent returns the events that let go of the keys of which nothing was
