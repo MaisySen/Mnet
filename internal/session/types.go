@@ -59,6 +59,10 @@ type InputEvent struct {
 	// host can drop an event made against a picture it no longer shows.
 	FW int `json:"fw,omitempty"`
 	FH int `json:"fh,omitempty"`
+	// Fine says that a scroll's DX and DY are 120ths of a wheel notch rather
+	// than notches. It never travels: a host sets it, only for an injector
+	// that is a FineScroller.
+	Fine bool `json:"-"`
 }
 
 // ChatMessage is one chat line.

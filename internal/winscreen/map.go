@@ -329,12 +329,17 @@ func planPointer(ev session.InputEvent, frameW, frameH int, desk func() (screen,
 		// The wheel turns where the pointer is. A viewer's DY < 0 is up,
 		// which is the wheel turned forward, a positive delta; DX > 0 is
 		// right, a positive tilt.
-		var out []action
-		if dy := min(max(ev.DY, -maxScrollSteps), maxScrollSteps); dy != 0 {
-			out = append(out, action{mouse: true, flags: mouseWheel, data: int32(-dy * wheelDelta)})
+		step := wheelDelta
+		if ev.Fine {
+			step = 1
 		}
-		if dx := min(max(ev.DX, -maxScrollSteps), maxScrollSteps); dx != 0 {
-			out = append(out, action{mouse: true, flags: mouseHWheel, data: int32(dx * wheelDelta)})
+		most := maxScrollSteps * wheelDelta / step
+		var out []action
+		if dy := min(max(ev.DY, -most), most); dy != 0 {
+			out = append(out, action{mouse: true, flags: mouseWheel, data: int32(-dy * step)})
+		}
+		if dx := min(max(ev.DX, -most), most); dx != 0 {
+			out = append(out, action{mouse: true, flags: mouseHWheel, data: int32(dx * step)})
 		}
 		return out, nil
 	case "move", "down", "up", "click":

@@ -580,6 +580,8 @@ type rig struct {
 	done   chan error
 	result error
 	ended  bool
+
+	session *atomic.Pointer[viewerSession] // of controlled
 }
 
 func defaultOptions(peers *peerList, ap *fakeApprover, cap *fakeCapturer, inj session.Injector) Options {

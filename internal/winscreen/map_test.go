@@ -467,6 +467,29 @@ func TestEnterBackspaceKeys(t *testing.T) {
 	}
 }
 
+// Parts of a notch go as they are, with the same most as whole ones.
+func TestFineScroll(t *testing.T) {
+	r := &recorder{}
+	ctl := mustController(t, 1920, 1080, screen{w: 1920, h: 1080, vw: 1920, vh: 1080}, r)
+	for _, c := range []struct {
+		dx, dy int
+		fine   bool
+		want   []action
+	}{
+		{0, 7, true, []action{{mouse: true, flags: mouseWheel, data: -7}}},
+		{0, -7, true, []action{{mouse: true, flags: mouseWheel, data: 7}}},
+		{40, 0, true, []action{{mouse: true, flags: mouseHWheel, data: 40}}},
+		{-5000, 5000, true, []action{{mouse: true, flags: mouseWheel, data: -1200}, {mouse: true, flags: mouseHWheel, data: -1200}}},
+		{2, 3, false, []action{{mouse: true, flags: mouseWheel, data: -360}, {mouse: true, flags: mouseHWheel, data: 240}}},
+	} {
+		r.reset()
+		mustInject(t, ctl, session.InputEvent{Kind: "pointer", Action: "scroll", DX: c.dx, DY: c.dy, Fine: c.fine})
+		if !reflect.DeepEqual(r.all(), c.want) {
+			t.Errorf("%d,%d fine %v sent %+v, want %+v", c.dx, c.dy, c.fine, r.all(), c.want)
+		}
+	}
+}
+
 // The phones say Enter and Backspace by name, and type everything else.
 func TestNamedKeys(t *testing.T) {
 	r := &recorder{}
