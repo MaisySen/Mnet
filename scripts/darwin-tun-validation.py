@@ -323,7 +323,8 @@ try:
     control.terminate()
     control.wait(timeout=10)
     snapshot = json.loads(snapshot_path.read_text())
-    expiry = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=45)
+    # Longer than the wait for a direct path below, which a slow Mac needs.
+    expiry = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=100)
     node = next(n for n in snapshot['nodes'].values() if n['id'] == identity['node_id'])
     node['key_expiry'] = expiry.isoformat().replace('+00:00', 'Z')
     snapshot_path.write_text(json.dumps(snapshot))
@@ -348,7 +349,7 @@ try:
     def locally_expired():
         value = api()
         return value['status'] == 'key-expired' and not value.get('peers')
-    wait_for(locally_expired, 'known native key expiry enforced with control/relay offline', 70)
+    wait_for(locally_expired, 'known native key expiry enforced with control/relay offline', 130)
     assert control.poll() is not None, 'control unexpectedly alive at local expiry'
     for _ in range(3):
         try:
