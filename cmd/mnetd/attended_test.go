@@ -512,6 +512,60 @@ func TestAttendedInputOwnerCheckedAfterBackendCreation(t *testing.T) {
 	}
 }
 
+// Pausing closes the gate and then waits for the input at hand. The viewer or
+// the person at the computer may be faster than that.
+func TestGrantThatChangesWhileItsPauseWaits(t *testing.T) {
+	for _, state := range []string{"declined", "allowed"} {
+		t.Run(state, func(t *testing.T) {
+			client, server := attendedPair(t, true)
+			vc := session.NewViewerControl(nil)
+			_ = session.ConnectViewerWithOptions(client, session.ViewerOptions{Control: vc})
+			gate := session.NewHostControl(nil)
+			gate.Start(server)
+			defer gate.End()
+			hostIs := func(state string) {
+				t.Helper()
+				eventually(t, "the host's "+state, func() bool { return gate.Snapshot().State == state })
+			}
+			waitAttended(t, vc, "available")
+			if err := vc.Request(); err != nil {
+				t.Fatal(err)
+			}
+			hostIs("pending")
+			backend := &attendedFixtureInput{}
+			input := &attendedInput{gate: gate, live: func() bool { return true }, create: func() (session.Injector, error) { return backend, nil }}
+			defer input.Close()
+			if err := input.decide(gate.Snapshot(), true); err != nil {
+				t.Fatal(err)
+			}
+			waitAttended(t, vc, "allowed")
+
+			input.mu.Lock() // as an event at hand does
+			paused := make(chan error, 1)
+			go func() { _, err := input.pause(); paused <- err }()
+			hostIs("paused")
+			closed := int32(1)
+			if state == "allowed" {
+				closed = 0 // it belongs to the new grant
+				s := gate.Snapshot()
+				if err := gate.Decide(s.Session, s.Request, true); err != nil {
+					t.Error(err)
+				}
+			} else if err := vc.Withdraw(); err != nil {
+				t.Error(err)
+			}
+			hostIs(state)
+			input.mu.Unlock()
+			if <-paused == nil {
+				t.Fatal("a pause that is over was offered to be resumed")
+			}
+			if got := backend.closes.Load(); got != closed {
+				t.Fatalf("input closed %d times, want %d", got, closed)
+			}
+		})
+	}
+}
+
 type checkedAttendedFixtureInput struct {
 	attendedFixtureInput
 	checked atomic.Int32

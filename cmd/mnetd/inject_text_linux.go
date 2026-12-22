@@ -276,10 +276,10 @@ func (x *x11Host) typeKeysyms(s string) error {
 		if err := x.bindTextKeys(wave.binds, spare, base, per); err != nil {
 			return err
 		}
-		typed := false
+		typed, over := false, false
 		for _, stroke := range wave.strokes {
-			if x.interrupted() {
-				return errTextInterrupted
+			if over = x.interrupted(); over {
+				break
 			}
 			code := stroke.code
 			if stroke.key >= 0 {
@@ -306,6 +306,9 @@ func (x *x11Host) typeKeysyms(s string) error {
 					x.textKeys[stroke.key].used = now
 				}
 			}
+		}
+		if over {
+			return errTextInterrupted
 		}
 	}
 	return nil

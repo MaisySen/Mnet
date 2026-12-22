@@ -379,19 +379,17 @@ func TestX11HeadlessStopLeavesNoButtonDown(t *testing.T) {
 // that finds another screen than the capture's gets no grant: every click
 // would land in the wrong place.
 func TestX11AttendedGrantNeedsTheSameScreen(t *testing.T) {
-	for _, sizes := range [][4]int{{1280, 800, 2560, 1600}, {1920, 1080, 2880, 1620}, {2560, 1600, 2560, 1600}} {
+	for _, sizes := range [][4]int{{1280, 800, 2560, 1600}, {1920, 1080, 2880, 1620}, {1280, 800, 1280, 720}, {1280, 800, 1024, 800}, {2560, 1600, 2560, 1600}} {
 		t.Run(fmt.Sprint(sizes), func(t *testing.T) {
 			startXvfb(t, sizes[0], sizes[1])
 			capture, err := newX11Capturer()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if sizes[0] != sizes[2] {
+			want := "allowed"
+			if sizes[0] != sizes[2] || sizes[1] != sizes[3] {
+				want = "declined"
 				startXvfb(t, sizes[2], sizes[3]) // the screen that is there by the time of the answer
-			}
-			want := "declined"
-			if sizes[0] == sizes[2] {
-				want = "allowed"
 			}
 			_, vc := attendedOnX(t, capture, false)
 			waitAttended(t, vc, want)
@@ -516,6 +514,24 @@ func TestX11TextEndsWithItsGrant(t *testing.T) {
 	if n := len(program.lines); err == nil || n < 1 || n > 3 {
 		t.Fatalf("%v, and the program saw %q", err, program.lines)
 	}
+	// The injector goes on after a grant: a key it borrowed for a character
+	// that was typed must not get another one before programs have read it.
+	used := func() (last time.Time) {
+		for _, key := range x.textKeys {
+			if key.used.After(last) {
+				last = key.used
+			}
+		}
+		return last
+	}
+	time.Sleep(remapSettle) // so that nothing has to wait, and each stroke asks once
+	before := used()
+	asked = 0
+	err = checked.InjectAuthorized(session.InputEvent{Kind: "key", Text: "\u5b57\u5b58"}, func() bool { asked++; return asked <= 2 })
+	if err == nil || !used().After(before) {
+		t.Fatalf("%v, and no key counts as typed since", err)
+	}
+	program.read()
 	program.lines = nil
 	if err := x.Inject(session.InputEvent{Kind: "key", Text: "a"}); err != nil {
 		t.Fatal(err)

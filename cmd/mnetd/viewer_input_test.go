@@ -547,6 +547,37 @@ func (o *oldControl) is(state string) func() bool {
 	return func() bool { o.mu.Lock(); defer o.mu.Unlock(); return o.state == state }
 }
 
+// The viewer hears that it has control before the host's own code does. Its
+// first press may come in between, and must not be let go with what it held
+// from before.
+func TestFirstPressBeforeTheHostHearsOfTheGrant(t *testing.T) {
+	client, server := attendedPair(t, true)
+	log, heard := &inputLog{}, make(chan session.ControlStatus, 1)
+	g := &grantedInput{inj: log, may: func() bool { return true }}
+	g.hand = newHand(hdFixtureScreen{}.Geometry, log.ReleaseAll)
+	g.gate = session.NewGrantedHostControl(func(s session.ControlStatus) { heard <- s }, g.may)
+	g.gate.SetInputs(liveInputs)
+	vc := session.NewViewerControl(nil)
+	client.OnStream(vc.Handle)
+	inject := func(ev session.InputEvent) {
+		if err := g.Inject(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inject(inputEvent(t, `{"kind":"pointer","x":10,"y":10,"button":"left","action":"down"}`))
+	g.gate.Start(server) // the viewer asks as soon as it can
+	waitAttended(t, vc, "allowed")
+	press := inputEvent(t, `{"kind":"key","key":"Shift","action":"down"}`)
+	if err := vc.BindInput(&press); err != nil {
+		t.Fatal(err)
+	}
+	inject(press)
+	g.changed(<-heard)
+	if got := log.got(); !slices.Equal(got, []string{"pointer down left 10,10", "let go", "key down Shift"}) {
+		t.Fatalf("injected %q", got)
+	}
+}
+
 func TestHeadlessOlderViewerAsksItself(t *testing.T) {
 	r := headlessRig(t, session.Hello{ControlV1: true}, false, nil)
 	// The rig's viewer leaves the channel alone; this one of 0.11 does not.

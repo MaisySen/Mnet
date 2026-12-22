@@ -40,7 +40,7 @@ type x11Host struct {
 	textMode  string
 	textKeys  []textKey   // spare keycodes bound for out-of-layout text
 	closing   atomic.Bool // Close was called: stop pacing text
-	live      func() bool // of the event at hand, or nil: whether to go on. Under inputMu.
+	live      func() bool // of the last event, or nil: whether to go on. Under inputMu.
 	// videoSize, for an injector whose session may send video, is the size of
 	// the video its viewer sees now, 0 by 0 for pictures. Under inputMu.
 	videoSize func() (int, int)
@@ -240,7 +240,6 @@ func (x *x11Host) InjectAuthorized(ev session.InputEvent, live func() bool) erro
 	x.inputMu.Lock()
 	defer x.inputMu.Unlock()
 	x.live = live
-	defer func() { x.live = nil }()
 	if x.conn == nil || x.closed.Load() {
 		return fmt.Errorf("injector not connected")
 	}

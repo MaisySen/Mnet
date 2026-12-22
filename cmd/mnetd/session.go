@@ -301,8 +301,9 @@ func (s *sessionHost) releaseSession() {
 
 // serve accepts connections until the owner closes, then ends everything the
 // host owns and joins pending hellos and local cleanup: the process may exit
-// when this returns, and what a viewer holds then stays down. Each connection reads its hello on its own goroutine under its own deadline, so
-// a socket that connects and says nothing delays no one else.
+// when this returns, and what a viewer holds then stays down. Each connection
+// reads its hello on its own goroutine under its own deadline, so a socket
+// that connects and says nothing delays no one else.
 func (s *sessionHost) serve(ln net.Listener) {
 	defer func() {
 		s.owner.Close()
