@@ -115,7 +115,15 @@ func (l *inputLog) fail(actions ...string) {
 
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	for end := time.Now().Add(5 * time.Second); !ok(); time.Sleep(time.Millisecond) {
+	eventuallyIn(t, 5*time.Second, what, ok)
+}
+
+// beforeSilence is too soon for the rule about silent viewers to have let go.
+const beforeSilence = fingers.Silence * 3 / 4
+
+func eventuallyIn(t *testing.T, d time.Duration, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(d); !ok(); time.Sleep(time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatalf("still waiting for %s", what)
 		}
@@ -577,7 +585,7 @@ func TestHeadlessControlEndsWithItsAccess(t *testing.T) {
 	eventually(t, "the drag", func() bool { return len(r.log.got()) == 2 })
 	grant := r.vc.Snapshot()
 	r.allow(access.View)
-	eventually(t, "the release", func() bool { return len(r.log.got()) == 3 })
+	eventuallyIn(t, beforeSilence, "the release", func() bool { return len(r.log.got()) == 3 })
 	waitAttended(t, r.vc, "revoked")
 	late := inputEvent(t, `{"kind":"key","text":"late"}`)
 	late.ControlSession, late.ControlRequest = grant.Session, grant.Request
@@ -663,7 +671,7 @@ func TestHeldInputIsLetGo(t *testing.T) {
 					r.send(held.events...)
 					eventually(t, "the press", func() bool { return len(r.log.got()) == len(held.want)-1 })
 					c.end(r)
-					eventually(t, "the release", func() bool { return len(r.log.got()) >= len(held.want) })
+					eventuallyIn(t, beforeSilence, "the release", func() bool { return len(r.log.got()) >= len(held.want) })
 					if got := r.log.got(); !slices.Equal(got, held.want) {
 						t.Fatalf("injected %q, want %q", got, held.want)
 					}
@@ -752,7 +760,7 @@ func TestViewerThatGoesHoldsNothingWhileCaptureEnds(t *testing.T) {
 	r.send(finger("down", 0, 100, 100), landed, finger("move", 0, 300, 100))
 	eventually(t, "the drag", func() bool { return len(r.log.got()) == 2 })
 	r.v.Mux.Close()
-	eventually(t, "the release", func() bool { return slices.Equal(r.log.got()[2:], []string{"let go"}) })
+	eventuallyIn(t, beforeSilence, "the release", func() bool { return slices.Equal(r.log.got()[2:], []string{"let go"}) })
 	closed := func() bool { r.log.mu.Lock(); defer r.log.mu.Unlock(); return r.log.closed }
 	if closed() {
 		t.Fatal("the capture was not waited for: this tests nothing")
@@ -774,16 +782,21 @@ func TestRefusedPressIsForgotten(t *testing.T) {
 	}
 }
 
-// A refused key is no reason to drop what a finger drags.
-func TestRefusedKeyLeavesTheDrag(t *testing.T) {
+// A refused key, or a refused move of a finger that is still down, is no
+// reason to drop what it drags.
+func TestRefusedEventLeavesTheDrag(t *testing.T) {
 	eachHost(t, func(t *testing.T, open func(*testing.T) *inputRig) {
 		r := open(t)
+		r.log.soft = true
+		r.log.fail("move")
 		r.send(finger("down", 0, 100, 100), landed, finger("move", 0, 300, 100))
 		r.log.arrived(t, r.v)
-		r.log.soft = true
-		r.log.fail("down")
-		r.send(`{"kind":"key","action":"down","key":"enter"}`, finger("move", 0, 400, 100), finger("up", 0, 400, 100))
-		if got, want := r.log.take(t, r.v), stream("pointer down left 100,100", "pointer move left 300,100", "pointer move left 400,100", "pointer up left 400,100"); !slices.Equal(got, want) {
+		r.log.fail("down", "up")
+		r.send(`{"kind":"key","action":"down","key":"enter"}`, `{"kind":"key","action":"up","key":"enter"}`)
+		r.log.arrived(t, r.v)
+		r.log.fail()
+		r.send(finger("move", 0, 400, 100), finger("up", 0, 400, 100))
+		if got, want := r.log.take(t, r.v), stream("pointer down left 100,100", "pointer move left 400,100", "pointer up left 400,100"); !slices.Equal(got, want) {
 			t.Fatalf("injected %q, want %q", got, want)
 		}
 	})
@@ -799,7 +812,7 @@ func TestRefusedMoveOfAFlickHoldsNothing(t *testing.T) {
 			r.log.fail("move")
 			r.send(finger("down", 0, 100, 100), finger("move", 0, 300, 100), finger("up", 0, 400, 100))
 			want := stream("pointer down left 100,100", "let go")
-			eventually(t, "the release", func() bool { return slices.Equal(r.log.got(), want) })
+			eventuallyIn(t, beforeSilence, "the release", func() bool { return slices.Equal(r.log.got(), want) })
 			if !soft && r.ui != nil {
 				eventually(t, "the end", r.ended) // the injector failed
 				continue
@@ -910,7 +923,7 @@ func TestControlIsAskedForEachPart(t *testing.T) {
 				}
 				waitAttended(t, r.vc, "allowed")
 				r.send(events...)
-				eventually(t, "the release", func() bool { return len(r.log.got()) >= 2 })
+				eventuallyIn(t, beforeSilence, "the release", func() bool { return len(r.log.got()) >= 2 })
 				if got := r.log.got(); !slices.Equal(got, stream("pointer down left 100,100", "let go")) {
 					t.Fatalf("injected %q", got)
 				}

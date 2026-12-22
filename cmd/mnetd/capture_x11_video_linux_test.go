@@ -699,8 +699,8 @@ func TestX11AttendedPointerMapsFromTheVideoSize(t *testing.T) {
 						if x != beforeX || y != beforeY {
 							t.Errorf("%s, %s: moved the pointer to (%d,%d)", what, c.what, x, y)
 						}
-						if err == nil {
-							t.Errorf("%s, %s: accepted", what, c.what)
+						if err == nil || errors.As(err, new(inputRefused)) {
+							t.Errorf("%s, %s: the grant goes on (%v)", what, c.what, err)
 						}
 						restart()
 					case err != nil:
