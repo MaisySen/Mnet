@@ -214,7 +214,7 @@ const usageText = `mnet - the Mnet command line
   mnet session browse  (Linux X11 chooser, exact current peer; no automatic control)
   mnet session web <peer> [--no-video] [--no-open]
                             (view a phone's or computer's screen in this computer's browser, and
-                            control it when someone there allows that; --no-video sends pictures
+                            control it when that device allows it; --no-video asks for pictures
                             only, --no-open just prints the page's address)
   mnet session view <peer>  (attended Linux X11, view-only)
   mnet session point <peer> (attended Linux X11, explicit pointer request; no keyboard/dragging)

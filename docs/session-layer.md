@@ -62,7 +62,7 @@ Current source caps active stream-table entries at 256, per-stream inbound queue
 
 JPEG frames and 64x64 changed-tile deltas with periodic keyframes are implemented. Backend capture size, frame rate and quality vary; the desktop host typically requests 8fps and can adjust supported capture quality with observed RTT. Deltas are composited onto a previous frame. These are implementation choices, not measured physical-platform frame-rate guarantees.
 
-Capture backends include Android MediaProjection and Linux X11/Wayland paths. X11 proof runs under Xvfb; real GNOME portal/PipeWire and physical mobile capture remain open.
+Capture backends include Android MediaProjection, Linux X11/Wayland paths and Windows GDI. The Windows host asks for up to 15 pictures a second. X11 proof runs under Xvfb, and the Windows capture ran on the desktop of a GitHub runner; real GNOME portal/PipeWire and physical mobile capture remain open.
 
 A screen-production failure now ends the host session transport instead of leaving a keepalive-connected frozen screen. That also ends its chat/file traffic; reconnect requires capture to work again. Recording-only output failure remains separate and does not end hosting. Full/delta/keyframe-fallback failure coverage and all-five CI pass at 0396795. A mobile owner-level callback/listener reuse test passes locally, not physical Android capture proof.
 
@@ -85,14 +85,14 @@ Measured on a simulated link of about 300 KB/s behind a 512 KB send buffer, at 6
 
 ## Screen video (H.264, 19 December 2026)
 
-A phone that shares its screen can send hardware H.264 video instead of JPEG pictures, to a viewer that decodes it. Video sends only what changed between pictures, so the same link carries a sharper, smoother screen. `protoVersion` stays 1.
+A host can send H.264 video instead of JPEG pictures, to a viewer that decodes it. A phone makes it with its hardware encoder, a Windows or Linux X11 computer with ffmpeg. This section holds for all of them, and tells how a phone does it; [Computers as hosts](#computers-as-hosts-and-the-browser-viewer-23-december-2026) tells the rest. Video sends only what changed between pictures, so the same link carries a sharper, smoother screen. `protoVersion` stays 1.
 
 **Negotiation.**
-- A viewer lists the codecs it decodes in its hello (`codecs`, for example `["h264"]`; the match is exact and lower case). The Android viewer lists `h264` when the phone has an AVC decoder of any kind (the one it uses is the one MediaCodec picks for the type, on a phone its hardware decoder; telling hardware from software needs Android 10), unless that device's video already failed on it (below). The iPhone viewer always lists it.
-- A host uses video only for a viewer that says `screen_v2` and lists `h264`, only when its capturer can make video, and only after the encoder has started. The screen stream's OPEN then says `codec: "h264"` and carries the video's size. Its `fps` is the host's configured picture rate (20 on a phone), as for pictures; it is not the video's rate, which is up to 60 a second (30 at a size the encoder cannot run at 60).
-- Anything else gets JPEG exactly as in Screen v2: an older app, a computer host without video (Linux X11 hosts have it, below), an encoder that will not start, a session whose video never started (below), and a phone with Send screen as video turned off. A session that has a recorder stays JPEG, because the recorder is MJPEG.
+- A viewer lists the codecs it decodes in its hello (`codecs`, for example `["h264"]`; the match is exact and lower case). The Android viewer lists `h264` when the phone has an AVC decoder of any kind (the one it uses is the one MediaCodec picks for the type, on a phone its hardware decoder; telling hardware from software needs Android 10), unless that device's video already failed on it (below). The iPhone viewer always lists it. The browser viewer lists it when the browser says that it decodes H.264 at 1920x1080, unless `--no-video` was given.
+- A host uses video only for a viewer that says `screen_v2` and lists `h264`, only when its capturer can make video, and only after the encoder has started. The screen stream's OPEN then says `codec: "h264"` and carries the video's size. Its `fps` is the host's configured picture rate (20 on a phone, 15 on Windows, 8 on Linux), as for pictures; it is not the video's rate, which is up to 60 a second (30 at a size the encoder cannot run at 60).
+- Anything else gets JPEG exactly as in Screen v2: an older app, a computer without a usable ffmpeg, a Wayland host, an encoder that will not start, a session whose video never started (below), and a phone with Send screen as video turned off. A session that has a recorder stays JPEG, because the recorder is MJPEG.
 
-**Frames.** Flags in the version 2 frame header: 4 means video, an Annex-B access unit of the stream's codec; 8 means a keyframe, with its parameter sets (SPS and PPS) in front, where decoding can start. Flag 1 (a whole JPEG) may still appear in a video stream as a still: the "screen is off" notice, shown until the next keyframe. A viewer hands video units to the application in order, never joined or skipped, and none before the first keyframe. A still reaches the application in order with the video around it. The viewer writes into each keyframe's SPS that no picture is reordered (`h264.NoReorder`), which holds for everything Mnet sends. A decoder that is not told waits for several pictures before it shows the first.
+**Frames.** Flags in the version 2 frame header: 4 means video, an Annex-B access unit of the stream's codec; 8 means a keyframe, with its parameter sets (SPS and PPS) in front, where decoding can start. Flag 1 (a whole JPEG) may still appear in a video stream as a still: the "screen is off" notice, shown until the next keyframe. A viewer hands video units to the application in order, never joined or skipped, and none before the first keyframe. A still reaches the application in order with the video around it. The viewer writes into each keyframe's SPS that no picture is reordered (`h264.NoReorder`), which holds for everything Mnet sends, and for every viewer, phones included. A decoder that is not told waits for several pictures before it shows the first.
 
 **The viewer asks for a keyframe.** When its decoder fails, falls behind or loses the surface, the viewer sends one byte, `{1}`, on the acknowledgement channel (acknowledgements stay four bytes). The engine's viewer does the same by itself when a video frame cannot be read, since the units after it are dropped until a keyframe. The host asks its encoder for a keyframe, at most about once in half a second; a request that comes too early is held, not lost. A host that is older, or sends JPEG, ignores it. The viewer asks again every second while it still waits for a keyframe. Before the first keyframe it asks for nothing: the host starts with one.
 
@@ -107,7 +107,7 @@ A phone that shares its screen can send hardware H.264 video instead of JPEG pic
 
 **Access and pause.** Video goes through the same checks as pictures: no unit leaves unless the viewer's access allows the screen. While the viewer is paused (away) nothing is asked of the encoder, and each pull waits out its time (about 100 ms) instead of returning at once; the host's video loop also waits out the rest of that time whenever its source answers early with nothing, so it never spins. When the viewer is back the host asks for a keyframe and discards delta units until one arrives, all in the same pull, so the viewer never decodes new frames against pictures it did not see.
 
-**One encoder, one owner.** A phone has one encoder, and starting video releases whatever an earlier start left running, whether or not the new start succeeds. The phone bridge keeps one owner per host run: the connection whose start reached the app last. A connection that is not the owner reaches the encoder no more: its stop, bitrate and keyframe requests go nowhere, and its next pull ends its screen. This matters when a viewer comes back while its old connection is still ending: that connection's late stop would otherwise release the new encoder and end the new screen. The owner check and the call to the app are one step, so a stop already in the app ends before a newer start reaches it. The engine stops each connection's video itself, on every way a connection ends, so the Android app no longer stops video when it hears that a session ended: that can be heard after the next session's video started.
+**One encoder, one owner (phones).** A phone has one encoder, and starting video releases whatever an earlier start left running, whether or not the new start succeeds. The phone bridge keeps one owner per host run: the connection whose start reached the app last. A connection that is not the owner reaches the encoder no more: its stop, bitrate and keyframe requests go nowhere, and its next pull ends its screen. This matters when a viewer comes back while its old connection is still ending: that connection's late stop would otherwise release the new encoder and end the new screen. The owner check and the call to the app are one step, so a stop already in the app ends before a newer start reaches it. The engine stops each connection's video itself, on every way a connection ends, so the Android app no longer stops video when it hears that a session ended: that can be heard after the next session's video started.
 
 **Video that never starts.** An encoder that starts and makes neither a keyframe nor a still within 3 seconds, the viewer's time away not counted, ends the screen. The session is marked, its viewer comes back as after any lost connection, and the session goes on as pictures for the rest of its life. The time is measured on what the encoder hands over, not on what the viewer acknowledges, so a keyframe the relay takes long to carry is on time. A still counts, because a phone whose screen is off holds video until it comes on; an encoder that fails while the screen is off at the start is therefore not caught this way, and Send screen as video (below) covers it.
 
@@ -140,7 +140,7 @@ A phone that shares its screen can send hardware H.264 video instead of JPEG pic
 New Android source makes session admission view-only, including its auto-accept option. The host can use **Remote control** to approve taps/scrolling separately for that viewer, or revoke input while viewing continues. Session end/hosting stop clears the approval. Each new control dialog and answer rotates a one-use handle, so stale dialogs cannot approve a later viewer or restore control after a newer same-viewer decision. Opening control management pauses remote input before the dialog appears; Keep explicitly resumes, while Revoke/cancel stays off. Android's actual input callback and accessibility-hosting gate enforce that decision. This is a local attended control boundary, not Multies authentication, a viewer-side request/status protocol or cross-platform separate consent. Disposable API34/36 native runs have exercised separate approval, real taps, revoke preserving viewing and stop closing the peer, with inspected revoke screenshots. Same-viewer stale-answer rejection has framework simulation coverage; physical/OEM behavior is unverified. Native DNS reliability still fails intermittently and is tracked separately in STATUS. A gesture already dispatched to Android may finish when control is revoked.
 
 JSON events, one per DATA message on the input stream: {"kind":"pointer","x":..,"y":..,"button":..,"action":..}
-and {"kind":"key","text":..} in host coordinates. A whole tap is `action` `click`. A scroll is `scroll` with `dy`. Linux hosts inject with XTEST or ydotool. An Android host injects accessibility gestures. Each event also carries `control_session` and `control_request`, and the host applies it only while that exact request is allowed. Input v1 is what older viewers use. Live touch, navigation and typing are Input v2, which phones, Windows computers and Linux X11 computers take.
+and {"kind":"key","text":..} in host coordinates. A whole tap is `action` `click`. A scroll is `scroll` with `dy`. Linux hosts inject with XTEST or ydotool, the Windows host with SendInput. An Android host injects accessibility gestures. Each event also carries `control_session` and `control_request`, and the host applies it only while that exact request is allowed. Input v1 is what older viewers use. Live touch, navigation and typing are Input v2, which phones, Windows computers and Linux X11 computers take.
 
 ## Input v2: full control of a shared phone (22 December 2026)
 
@@ -153,62 +153,19 @@ and {"kind":"key","text":..} in host coordinates. A whole tap is `action` `click
 | `id` | the finger, 0 or more; left out when 0 |
 | `x`, `y` | a point in the picture's own pixels; left out when 0 |
 | `fw`, `fh` | the size of the picture the viewer was looking at; both or neither |
-| `dy` | scroll direction |
-| `key` | for `nav`: `back`, `home`, `recents`, `notifications`. For `key`: `enter`, `backspace`, and for a host that takes `keys` the names below |
+| `dx`, `dy` | how far a scroll goes, sideways and up or down; a phone takes only the direction of `dy` |
+| `key` | for `nav`: `back`, `home`, `recents`, `notifications`. For `key`: `enter`, `backspace`, and for a host that takes `keys` the names in [the whole keyboard](#the-whole-keyboard) |
 | `mods` | for a host that takes `keys`. For `key` with a name: the modifiers of a shortcut, any of `ctrl`, `alt`, `shift`, `meta`. For `pointer` with `down`, `click` or `scroll`: any of `ctrl`, `alt`, `shift` |
 | `text` | for `key`: the typed text. An event has `text` or `key`, never both |
 | `clock` | when the viewer sent the event, in milliseconds by its own clock since its session began, 1 or more. `session.Viewer` sets it, so no viewer does it itself. Anything there but a whole number counts as left out |
 
-Live events also carry `button` `left`. The limits are ten fingers, and 1,000 UTF-16 units of `text` in one event. The viewers split longer text without cutting a character. A line break typed on the iPhone goes as `enter`.
+Fingers also carry `button` `left`. The limits are ten fingers, and 1,000 UTF-16 units of `text` in one event. The viewers split longer text without cutting a character. A line break typed on the iPhone goes as `enter`.
 
-**What a phone takes.** The control status has an `inputs` list: `touch`, `nav`, `text`. An Android host lists `touch` and `nav` while Mnet's Accessibility service is connected, and `text` too from Android 13 once Android has given the service its input method. The list is read when a viewer is served and at each control decision, and again when the service connects or goes (`RefreshControlInputs`); a change is sent as a new status revision. Unknown names are dropped. `SessionViewer.ControlInputs` gives the viewer the list, comma separated.
+**What a host takes.** The control status has an `inputs` list, of `touch`, `nav`, `text` and `keys`. Computers list `touch`, `text` and `keys`, and what they make of them is in [Computers as hosts](#computers-as-hosts-and-the-browser-viewer-23-december-2026). An Android host lists `touch` and `nav` while Mnet's Accessibility service is connected, and `text` too from Android 13 once Android has given the service its input method. The list is read when a viewer is served and at each control decision, and again when the service connects or goes (`RefreshControlInputs`); a change is sent as a new status revision. Unknown names are dropped. `SessionViewer.ControlInputs` gives the viewer the list, comma separated.
 
-**The whole keyboard.** A host that lists `keys` takes every key and shortcut. The names and rules are in `internal/session/keys.go`, once for all hosts and viewers.
-- Keys with a name: `enter`, `backspace`, `tab`, `escape`, `insert`, `delete`, `home`, `end`, `pageup`, `pagedown`, `up`, `down`, `left`, `right`, `f1` to `f12`, `printscreen`, and `meta` (the Windows key).
-- `a` to `z`, `0` to `9`, `space` and the signs `plus`, `minus`, `equals`, `comma`, `period`, `slash`, `backslash`, `semicolon`, `quote`, `bracketleft`, `bracketright` and `backquote` are keys only together with `ctrl`, `alt` or `meta`. What a person types goes as `text`.
-- A sign means the sign, not a place on a keyboard. The host presses the key that has it in the layout of the shared computer, with Shift if it needs that there, and refuses one that the layout has not, or has only with AltGr. The viewer sends `shift` with a sign only when it was held on top of what the viewer's own keyboard needs.
-- A key with `mods` is a shortcut, and always a whole press: the host presses the modifiers in the order `ctrl`, `alt`, `shift`, `meta`, then the key, and lets go in reverse. It lets go of all of them even when a part is refused.
-- A key without `mods` may be held with `down` and `up`. A `down` for a key that is down already is a repeat: the viewer decides when a key repeats. `printscreen` and `meta` are only pressed whole, and `meta` never has `mods`.
-- `mods` with the mouse: the host presses them for a `click` or a `scroll` and lets them go with it. With a `down` they stay down until that button is let go, in whatever way, and the button goes first. Neither `move` nor `up` has `mods`, and `meta` never goes with the mouse.
-- A `key` event has no field of a pointer: one with `x`, `y`, `button`, `dx`, `dy`, `id`, `fw` or `fh` is refused.
-- A held key that is not heard of for 2 seconds is let go, each by its own time, while the rest goes on. A lift that could not be injected does not count: the key stays held, and falls silent. A viewer holds 32 keys at most, and an `up` for a key it does not hold does nothing. What lets go of a held button lets go of held keys too.
-- A name or modifier that is not listed is refused, never guessed. Everything here is refused under a pointer-only grant.
-- A host that does not list `keys` gets text, `enter` and `backspace` only: a new viewer sends it nothing else, and a new host refuses it.
+**Older apps.** An older host sends no `inputs`, so a new viewer's touch becomes whole clicks, as before. Linux Wayland hosts and pointer-only grants send none either. An older viewer ignores the field and sends what it always did; a new phone still takes its click and its fixed scroll. A pointer-only grant refuses `id`, `key`, `mods`, `fw`, `fh`, text and button holds; it takes `clock`. Hosts of 0.10 and 0.11 do not know `clock` and `mods` and skip them; `mods` is never sent to them.
 
-**What a Windows computer takes.** `mnet session host` lists `touch`, `text` and `keys`, never `nav`, which it drops. Windows gives Ctrl+Alt+Delete and Windows+L to no program, so those two are refused with nothing pressed.
-- Fingers work one mouse. A finger does nothing when it lands, since the computer cannot know yet what it will be:
-  - **Tap** (lifts within half a second): a left click where it landed. A second tap close by and within half a second lands on the same spot, as a double click must.
-  - **Drag** (moves away, at once or after a rest): the left button goes down where the finger landed, and follows it until it lifts. It goes down 80 ms after the finger landed at the earliest, since a second finger may be on its way; what the finger did until then is made up for.
-  - **Long press** (rests for half a second or more, then lifts): a right click. It comes when the finger lifts, not before.
-  - **Two fingers**: they scroll, up and down or sideways, and the content follows them. Nothing is clicked until both are up, even when they never move.
-- A finger may roll by a hundredth of the picture's long side and still count as resting.
-- Two fingers scroll by the movement of the middle between them, so a pinch scrolls little or nothing. There is no zoom. A swipe over the picture's height is 12 wheel notches, about a screenful, in steps smaller than a notch. A scroll keeps the way it set out in. One finger can lift and land again, and the two go on. A third finger does nothing.
-- A second finger that lands after the button went down does nothing.
-- A `cancel` before the button is down clicks nothing. During a drag it lets the button go where the mouse is, and that can still click: Windows cannot call a press off.
-- An event against a picture of another size is dropped. An `up` against one counts as a `cancel`. An event without `fw` and `fh` is taken as before.
-- When nothing at all is heard for 2 seconds while a finger is down, the finger is forgotten: a held button is let go, and what was still waiting never clicks. That does not apply to a viewer that sends no `fw`, `fh` or `id`, which says nothing while its button is held still. A press with `mods` is no such case: it is let go after 2 seconds like any other, and one that comes under a button of such a viewer does nothing.
-- How long a finger rested, and how soon it tapped again, goes by the difference of the two events' `clock` when both have one, so that a lift which the network held up does not turn a tap into a right click. Two times that run backwards, or differ from the times of arrival by more than 2 seconds, are not believed, and the times of arrival count. A viewer can write any number there, so nothing else uses it: not the 2 seconds of silence, not the 80 ms, and no permission.
-- A tap, a long press or a drag takes the `mods` of the `down` it began with. A scroll with two fingers has none.
-- A viewer with a mouse shows it by moving with no button held, or by using another button than the left. Its buttons go down and up at once, and its wheel turns by whole notches. The same holds for a viewer that sends no `fw`, `fh` or `id`.
-- Every click and every turn of the wheel needs control to be allowed at that moment, not only when the finger landed.
-
-**What a Linux computer takes.** An X11 host of mnetd lists `touch`, `text` and `keys`, never `nav`, which it drops. Fingers do what they do on a Windows computer, by the same code (`internal/fingers`), with these differences:
-- **Scrolling goes by whole notches**, since X11 has no smaller ones. Up and down are the buttons 4 and 5, sideways 6 and 7. One event turns at most 50 notches each way.
-- **Keys** are found by their X symbol in the keyboard map that the X server has at that moment, and nothing in that map is changed or borrowed for one.
-  - A sign is looked for in the layout in use, plain and with Shift. In a third or fourth layout every sign is refused: the server's list does not say where the symbols of those begin.
-  - A letter or a digit is the key that has it in the layout in use, or else in another one, as programs look for shortcuts themselves. A keyboard without Latin letters uses the place of the key on a US keyboard. In a third or fourth layout a letter that two of the layouts have on different keys is refused, since it could be the wrong one.
-  - Each `down` of a key is a whole press, and `up` does nothing. X repeats a key that is down by itself, and would go on while the viewer's line stands still. So a program that wants to see a key held, such as a game, sees it pressed again and again.
-  - Ctrl+Alt with F1 to F12 is refused, whoever holds the Ctrl or the Alt: it can switch to another console, away from X. Ctrl+Alt+Delete and Super+L do what the desktop does for them.
-  - A modifier that the keyboard does not have refuses the whole event.
-- **Letting go.** Buttons, and after them the modifiers they were pressed with, are let go, before anything else ends, when the viewer has said nothing for 2 seconds, when control is revoked, paused or withdrawn, when the viewer or its access goes, when the picture changes size, and when the host stops. A release that the X server refuses is tried again eight times a second on a headless host, over a new connection when the old one is lost. An attended host ends the session instead, and its input process lets go as it ends. If that process is killed, mnetd lets go of what it held. A text that is still being typed stops when control ends, on both. The time it takes to type is not silence of the viewer, whose next events wait behind it: the 2 seconds go on after it.
-- **Someone at the computer.** A key that is down there already is refused, and a modifier that is down there is neither pressed again nor let go. An attended host also refuses a key while a modifier is down that the viewer did not ask for: Delete with someone's Shift would be another command. On an attended host a press, click or wheel notch of a button that is already down there is refused, and so is the release that belongs to it. The finger that made it does nothing until it lands again. Under a grant for the whole mouse and keyboard the session goes on; a pointer-only grant ends it. The input process also refuses to start when the screen is not the size that is captured, so control is declined.
-- **An attended host** (`-session-attended`) lists the inputs only while a grant for the whole mouse and keyboard is on. Its question says that the viewer will use the pointer and the whole keyboard, with shortcuts. A pointer-only grant lists nothing and works as before. Text goes only as far as the [attended text path](attended-text-ownership.md) does: characters that the keyboard layout has, plain or with Shift. Text with any other character is refused whole. The viewer is not told, and control goes on.
-- **A headless host** (`-session-auto-accept`) offers a control channel to a viewer that says it knows control (`control_v1`) and may control. A request is allowed at once, without a question, as nobody is there to answer; the viewer's access is asked again for each event, and control ends when that access does. From its first request on, only events that carry the grant count. What the viewer still held from before is let go then. A viewer that never asks keeps the input it had before there was a channel: its events go to the mouse as they are, it gets no keys but `enter` and `backspace` and no modifiers, and each of its wheel events is one notch, up for a `dy` below 0 and down for any other.
-- **Wayland hosts list nothing** and offer no channel. Viewers that send input without asking for control are taken as before; phone apps ask, so they can only watch. `ydotool` cannot place the pointer: it sends it to the top left corner and then moves it from there, through the desktop's pointer acceleration. A button held during that would drag across the screen.
-
-**Older apps.** An older host sends no `inputs`, so a new viewer sends it only whole clicks, as before. Linux Wayland hosts and pointer-only grants send none either. An older viewer ignores the field and sends what it always did; a new phone still takes its click and its fixed scroll. A pointer-only grant refuses `id`, `key`, `mods`, `fw`, `fh`, text and button holds; it takes `clock`. Hosts of 0.10 and 0.11 do not know `clock` and `mods` and skip them; `mods` is never sent to them.
-
-**Coalescing and timing.** Each viewer sends at most one move every 17 ms for each finger, and the newest point wins. An `up` carries the final point. While 32 events wait to be sent, further moves are dropped; nothing else is. A finger held still is sent again each second. The phone lets every finger go when it has heard nothing about any finger for 2 seconds; it checks twice a second.
+**Coalescing and timing.** Each viewer sends at most one move every 17 ms for each finger, and the newest point wins. An `up` carries the final point. While 32 events wait to be sent, further moves are dropped; nothing else is. A finger held still is sent again each second. The phone lets every finger go when it has heard nothing about any finger for 2 seconds; it checks twice a second. A computer does the same with a button.
 
 **What the phone checks.** Numbers must be whole. A new finger outside the picture is refused; a finger dragged past the edge stays on the edge. An event made against a picture of the other orientation is dropped and that finger lets go. The same shape at another size is scaled into the current picture.
 
@@ -222,6 +179,120 @@ Live events also carry `button` `left`. The limits are ten fingers, and 1,000 UT
 
 On the iPhone, fingers on the picture go to the phone while it takes touch; Zoom turns that off, so a pinch moves the picture and a tap goes as a click.
 
+## Computers as hosts, and the browser viewer (23 December 2026)
+
+A computer shares its screen with one of three hosts. The wire format is the one above.
+
+| Host | System | Who allows it | Sessions at once | Lists |
+| --- | --- | --- | --- | --- |
+| `mnet session host` | Windows, in the signed-in person's session | that person, once for viewing and once for control | 1 | `touch`, `text`, `keys` |
+| `mnetd -session-host -session-attended` | Linux X11 | the person at the computer, once for each | 1 | the same, while a grant for the whole mouse and keyboard is on |
+| `mnetd -session-host -session-auto-accept` | Linux X11 or Wayland | nobody | 4 | the same on X11, once the viewer has control; nothing on Wayland |
+
+None of them lists `nav`, and all drop it.
+
+### The Windows host
+
+The mnetd service has no desktop to see, so `mnet session host` runs as an ordinary program of the person (`internal/deskhost`, with `internal/winscreen` for capture and input). It asks the service who the approved devices are, with the [read-only capability](operations.md#local-daemon-api-authentication) when Windows denies the full one, and first checks that the program which answers is the process of the `mnetd` service.
+
+- **Access** is asked again eight times a second. When the service has given no fresh answer for a second, the session ends.
+- **The two questions** wait 45 seconds for viewing and 30 for control. Only OK allows. An OK counts only after the box was visible, with the computer unlocked, for a second in which nobody used the keyboard or the mouse; one that comes earlier brings the question back.
+- **After a no**, an unanswered question, a request the viewer withdrew, or a session ended from here, that viewer has to wait 5 seconds, doubled each time up to 5 minutes. After control was refused or taken back the same holds for control. A yes that counts clears it.
+- **The secure desktop** (UAC, the lock screen) can be neither captured nor controlled. The last picture stays and input is dropped until it is gone. Windows also refuses input to programs that run as Administrator.
+- **The primary monitor** only. When its size changes, sharing starts again and the viewer has to ask again.
+- Windows gives Ctrl+Alt+Delete and Windows+L to no program, so those two are refused with nothing pressed.
+- It takes no files and keeps no audit log; it writes what happens to its console.
+
+### Video from a computer
+
+`internal/ffvideo` runs `ffmpeg`, found on the PATH, and passes its H.264 on. Without a usable one the screen goes as pictures.
+
+- **Capture:** `ddagrab`, else `gdigrab`, on Windows; `x11grab` on Linux X11. At most 1920 pixels on the long side and 60 pictures a second. `ddagrab` takes the first output of the first graphics card, which on a computer with several monitors may not be the primary one.
+- **Encoder:** the first that works in a trial, of `h264_nvenc`, `h264_qsv`, `h264_amf`, `h264_mf` (hardware only) and `libx264` on Windows, and of `h264_nvenc` and `libx264` on Linux. A keyframe comes every 2 seconds.
+- **When it is tried:** on Windows once, before the host says Ready, for up to 30 seconds; after installing ffmpeg, start the command again. On Linux in the background when hosting starts: sessions before the answer go as pictures, and when the trial failed 5 minutes ago or more, the next session has it tried again.
+- **Bitrate:** ffmpeg cannot change it while it runs. A change of 30% or more starts a second ffmpeg, at most every 5 seconds, which takes over at its first keyframe. When the graphics card runs only one encoder, the old one stops first.
+- **Keyframes on request:** ffmpeg is started again only when no keyframe came in the last 2 seconds.
+- **On Linux** version 4.4 or later is needed, `MNET_VIDEO=off` in mnetd's environment keeps every session in pictures, and a host that records uses pictures too. The log names the capture and the encoder, or says once for each reason why there is no video.
+- While video runs, the viewer's positions are in the video's pixels, and the host maps them to the whole screen.
+- A viewer reached through the relay, or by an unknown path, is held to the relay's allowance, with video and with pictures.
+
+### The whole keyboard
+
+A host that lists `keys` takes every key and shortcut. The names and rules are in `internal/session/keys.go`, once for all hosts and viewers.
+- Keys with a name: `enter`, `backspace`, `tab`, `escape`, `insert`, `delete`, `home`, `end`, `pageup`, `pagedown`, `up`, `down`, `left`, `right`, `f1` to `f12`, `printscreen`, and `meta` (the Windows key).
+- `a` to `z`, `0` to `9`, `space` and the signs `plus`, `minus`, `equals`, `comma`, `period`, `slash`, `backslash`, `semicolon`, `quote`, `bracketleft`, `bracketright` and `backquote` are keys only together with `ctrl`, `alt` or `meta`. What a person types goes as `text`.
+- A sign means the sign, not a place on a keyboard. The host presses the key that has it in the layout of the shared computer, with Shift if it needs that there, and refuses one that the layout has not, or has only with AltGr. The viewer sends `shift` with a sign only when it was held on top of what the viewer's own keyboard needs.
+- A key with `mods` is a shortcut, and always a whole press: the host presses the modifiers in the order `ctrl`, `alt`, `shift`, `meta`, then the key, and lets go in reverse. It lets go of all of them even when a part is refused.
+- A key without `mods` may be held with `down` and `up`. A `down` for a key that is down already is a repeat: the viewer decides when a key repeats. `printscreen` and `meta` are only pressed whole, and `meta` never has `mods`.
+- `mods` with the mouse: the host presses them for a `click` or a `scroll` and lets them go with it. With a `down` they stay down until that button is let go, in whatever way, and the button goes first. Neither `move` nor `up` has `mods`, and `meta` never goes with the mouse. So a modifier that is pressed or let go in the middle of a drag is not passed on: Ctrl just before a file is dropped does not turn the move into a copy.
+- A `key` event has no field of a pointer: one with `x`, `y`, `button`, `dx`, `dy`, `id`, `fw` or `fh` is refused.
+- A held key that is not heard of for 2 seconds is let go, each by its own time, while the rest goes on. A lift that could not be injected does not count: the key stays held, and falls silent. A viewer holds 32 keys at most, and an `up` for a key it does not hold does nothing. What lets go of a held button lets go of held keys too.
+- A name or modifier that is not listed is refused, never guessed. Everything here is refused under a pointer-only grant.
+- A host that does not list `keys` gets text, `enter` and `backspace` only: a new viewer sends it nothing else, and a new host refuses it.
+
+### Fingers on a computer
+
+A phone's fingers become one mouse, by the same code on Windows and Linux X11 (`internal/fingers`).
+
+- One finger works the mouse. It does nothing when it lands, since the computer cannot know yet what it will be:
+  - **Tap** (lifts within half a second): a left click where it landed. A second tap close by and within half a second lands on the same spot, as a double click must.
+  - **Drag** (moves away, at once or after a rest): the left button goes down where the finger landed, and follows it until it lifts. It goes down 80 ms after the finger landed at the earliest, since a second finger may be on its way; what the finger did until then is made up for. When the finger stops dead within those 80 ms, its next word can be the repeat a second later, and the drag begins only then.
+  - **Long press** (rests for half a second or more, then lifts): a right click. It comes when the finger lifts, not before.
+  - **Two fingers**: they scroll, up and down or sideways, and the content follows them. Nothing is clicked until both are up, even when they never move.
+- A finger may roll by a hundredth of the picture's long side and still count as resting.
+- Two fingers scroll by the movement of the middle between them, so a pinch scrolls little or nothing. There is no zoom. A swipe over the picture's height is 12 wheel notches, about a screenful, on Windows in steps smaller than a notch. A scroll keeps the way it set out in. One finger can lift and land again, and the two go on. A third finger does nothing.
+- A second finger that lands after the button went down does nothing.
+- A `cancel` before the button is down clicks nothing. During a drag it lets the button go where the mouse is, and that can still click: neither system can call a press off.
+- An event against a picture of another size is dropped. An `up` against one counts as a `cancel`. An event without `fw` and `fh` is taken as before.
+- When nothing at all is heard for 2 seconds while a finger is down, the finger is forgotten: a held button is let go, and what was still waiting never clicks. That does not apply to a viewer that sends no `fw`, `fh` or `id`, which says nothing while its button is held still. A press with `mods` is no such case: it is let go after 2 seconds like any other, and one that comes under a button of such a viewer does nothing.
+- How long a finger rested, and how soon it tapped again, goes by the difference of the two events' `clock` when both have one, so that a lift which the network held up does not turn a tap into a right click. Two times that run backwards, or differ from the times of arrival by more than 2 seconds, are not believed, and the times of arrival count. A viewer can write any number there, so nothing else uses it: not the 2 seconds of silence, not the 80 ms, and no permission.
+- A tap, a long press or a drag takes the `mods` of the `down` it began with. A scroll with two fingers has none.
+- A viewer with a mouse shows it by moving with no button held, or by using another button than the left. Its buttons go down and up at once, and its wheel turns by whole notches. The same holds for a viewer that sends no `fw`, `fh` or `id`.
+- Every click and every turn of the wheel needs control to be allowed at that moment, not only when the finger landed.
+
+### What differs on Linux
+
+An X11 host of mnetd takes fingers and keys by the rules above, with these differences:
+- **Scrolling goes by whole notches**, since X11 has no smaller ones. Up and down are the buttons 4 and 5, sideways 6 and 7. One event turns at most 50 notches each way.
+- **Keys** are found by their X symbol in the keyboard map that the X server has at that moment, and nothing in that map is changed or borrowed for one.
+  - A sign is looked for in the layout in use, plain and with Shift. In a third or fourth layout every sign is refused: the server's list does not say where the symbols of those begin.
+  - A letter or a digit is the key that has it in the layout in use, or else in another one, as programs look for shortcuts themselves. A keyboard without Latin letters uses the place of the key on a US keyboard. In a third or fourth layout a letter that two of the layouts have on different keys is refused, since it could be the wrong one.
+  - Each `down` of a key is a whole press, and `up` does nothing. X repeats a key that is down by itself, and would go on while the viewer's line stands still. So a program that wants to see a key held, such as a game, sees it pressed again and again.
+  - Ctrl+Alt with F1 to F12 is refused, whoever holds the Ctrl or the Alt: it can switch to another console, away from X. Ctrl+Alt+Delete and Super+L do what the desktop does for them.
+  - A modifier that the keyboard does not have refuses the whole event.
+- **Letting go.** Buttons, and after them the modifiers they were pressed with, are let go, before anything else ends, when the viewer has said nothing for 2 seconds, when control is revoked, paused or withdrawn, when the viewer or its access goes, when the picture changes size, and when the host stops. A release that the X server refuses is tried again eight times a second on a headless host, over a new connection when the old one is lost. An attended host ends the session instead, and its input process lets go as it ends. If that process is killed, mnetd lets go of what it held. A text that is still being typed stops when control ends, on both. The time it takes to type is not silence of the viewer, whose next events wait behind it: the 2 seconds go on after it. So a button that is held while a text is typed stays down for the rest of that text, and of the texts already on their way. When the connection is lost meanwhile, this ends within about a minute. Control that ends lets go at once.
+- **Someone at the computer.** A key that is down there already is refused, and a modifier that is down there is neither pressed again nor let go. An attended host also refuses a key while a modifier is down that the viewer did not ask for: Delete with someone's Shift would be another command. On an attended host a press, click or wheel notch of a button that is already down there is refused, and so is the release that belongs to it. The finger that made it does nothing until it lands again. Under a grant for the whole mouse and keyboard the session goes on; a pointer-only grant ends it. The input process also refuses to start when the screen is not the size that is captured, so control is declined.
+- **An attended host** (`-session-attended`) lists the inputs only while a grant for the whole mouse and keyboard is on. Its question says that the viewer will use the pointer and the whole keyboard, with shortcuts. An Allow in the first second of a question, for viewing or for control, does not count, and the question is asked again. A pointer-only grant lists nothing and works as before: moves, whole clicks and the wheel. The phone apps ask for the whole grant. `mnet session point` and the browser viewer ask an attended host for the pointer alone, so no viewer of Mnet sends it named keys or shortcuts yet. Text goes only as far as the [attended text path](attended-text-ownership.md) does: characters that the keyboard layout has, plain or with Shift. Text with any other character is refused whole. The viewer is not told, and control goes on.
+- **A headless host** (`-session-auto-accept`) offers a control channel to a viewer that says it knows control (`control_v1`) and may control. A request is allowed at once, without a question, as nobody is there to answer; the viewer's access is asked again for each event, and control ends when that access does. From its first request on, only events that carry the grant count. What the viewer still held from before is let go then. A viewer that never asks keeps the input it had before there was a channel: its events go to the mouse as they are, it gets no keys but `enter` and `backspace` and no modifiers, and each of its wheel events is one notch, up for a `dy` below 0 and down for any other.
+- **Wayland hosts list nothing** and offer no channel. Viewers that send input without asking for control are taken as before; phone apps ask, so they can only watch. `ydotool` cannot place the pointer: it sends it to the top left corner and then moves it from there, through the desktop's pointer acceleration. A button held during that would drag across the screen. The wheel does not work there either: in `ydotool` 1 the codes the host gives it are extra buttons of the mouse.
+
+### The browser viewer
+
+`mnet session web <peer>` shows the screen of a phone or a computer in a page of this computer's browser, and sends the mouse and the keyboard back. The command is the viewer: it dials the host and serves the page (`cmd/mnet/web*.go`, `cmd/mnet/web/`). It runs on Windows, macOS and Linux.
+
+- **Who can reach the page.** It is served on 127.0.0.1 only, to requests made to that address and from the page itself, and only with a one-use token from the address. The token stands after the `#`, which browsers send to nobody. It is good for a minute; when somebody uses it a second time, the session ends. The page never sees the daemon's token or the grant.
+- **One page, one session.** Closing the page ends the session. Nothing connects again by itself, since that would ask the person there again.
+- **Video** is decoded by the browser (WebCodecs), pictures are JPEG. The page confirms each unit when its decoder has taken it. When the page falls behind, what waits is dropped and a keyframe is asked for. A decoder that fails again and again ends the session, and the page says to use `--no-video`.
+- **Input** follows what the host lists. A computer that lists `touch`, `text` and `keys` gets every button, drags, the wheel, typed text, keys and shortcuts. A phone gets one finger, its four buttons and text. An older host, or a pointer-only grant, gets whole clicks and single wheel steps.
+- **An attended Linux host** is asked for the pointer alone, although it could allow more. The page then says that only the pointer works there.
+- **Keys:** a key alone is held for as long as the person holds it, a shortcut goes whole, and characters go as text. The page's **Keys** button sends the ones a browser keeps for itself. Ctrl+Alt+Shift, let go together, leaves the picture.
+- **Letting go.** The page repeats a held button every second. When the page says nothing of a held button or key for 3 seconds, loses the focus or gets another grant, what is held is let go. While the link stands still, moves and repeats are dropped, not played back later.
+
+### Tested
+
+- **On the desktop of GitHub's Windows runner**, one monitor and no graphics card: capture, video with `gdigrab` and `libx264` at about 33 pictures a second, mouse, wheel, drags, Unicode text, a phone's tap, long press and two-finger scroll sent as events, every named key, shortcuts with letters and signs, Ctrl+click, Shift+drag, letting go, and the question answered with mouse and keyboard.
+- **Under Xvfb in WSL**, a private X server that shows nothing: the same input on both Linux modes with stand-in viewers, video with ffmpeg 4.4.2 and `libx264`, and what is let go when either side ends or is killed.
+- **In headless Chrome 159** against a stand-in host on the same computer: video at 1920x1080, clicks, typing, shortcuts, a change of size and recovery. The page's rules for input and decoding have tests that run in Node.
+- The numbers are in [STATUS](STATUS.md).
+
+### Not tested
+
+- A real phone, a second computer or a person with any of this, and a real Linux desktop.
+- UAC prompts and the lock screen, several monitors, scaled displays, two people signed in to one computer, and the live relay.
+- `h264_nvenc` and `h264_amf`. `h264_qsv` ran on one PC with an Intel graphics card.
+- Safari and Firefox, Chrome on macOS and Linux, input methods for Chinese, Japanese and Korean, and real keyboards of other layouts.
+- How the finger rules feel, and Wayland with any of the new viewers.
+
 ## Chat v1
 
 UTF-8 text, one DATA message per line.
@@ -233,7 +304,7 @@ Offer (name, size, sha256), acceptance, 256KiB chunks and final digest ACK. Prio
 ## Security model
 
 The mesh authenticates and encrypts the path; the host decides consent:
-an accept prompt/app policy or explicit auto-accept on the headless daemon, optionally narrowed by an allowlist. The desktop host records accept/refuse/end in its state-directory audit log. A symmetric audit on every viewer/platform is not guaranteed. No
+an accept prompt/app policy or explicit auto-accept on the headless daemon, optionally narrowed by an allowlist. The Linux desktop host records accept/refuse/end in its state-directory audit log; the Windows host keeps none. A symmetric audit on every viewer/platform is not guaranteed. No
 passwords on top of the mesh.
 
 ## Who may open a session in a workspace network
@@ -272,28 +343,22 @@ The greeting (`Hello`) has a field `user_verified`: the viewer's app confirmed i
 - internal/session: framing, mux, stream types, handshake, host and
   viewer logic, file transfer (implemented with race-tested local regressions)
 - mnetd -session-host -session-auto-accept: desktop host on Linux.
-  X11 sessions capture with XGetImage and inject with XTEST, and give
-  a viewer that asks for control live touch and typing. Wayland
+  X11 sessions capture with XGetImage and inject with XTEST. Wayland
   sessions capture with grim on wlroots compositors, or through the
   XDG ScreenCast portal (D-Bus negotiation in pure Go, frames pumped
   out of PipeWire by a gst-launch helper) on compositors without
   wlr-screencopy, GNOME above all; MNET_CAPTURE=portal forces the
   portal path. Input injects with ydotool (evdev level, compositor
   agnostic) on every Wayland backend.
-  X11 sessions, also attended ones, send H.264 video to a viewer that
-  plays it, from an `ffmpeg` of version 4.4 or later on mnetd's PATH
-  (h264_nvenc, else libx264). It captures with x11grab, at most 1920
-  pixels on the long side and 60 pictures a second. mnetd tries ffmpeg
-  out in the background when hosting starts: sessions before the answer,
-  or without a usable ffmpeg, go as pictures, and the log says why, once
-  for each reason. When that failed 5 minutes ago or more, the next
-  session goes as pictures too but has ffmpeg tried again, so after
-  installing ffmpeg no restart is needed. MNET_VIDEO=off in
-  its environment keeps every session in pictures; a host that records
-  uses pictures too. While video runs, the viewer's positions refer to
-  the video's size and are mapped to the whole screen. A viewer reached
-  through the relay, or by an unknown path, is held to the relay's
-  allowance, with video and with pictures.
+- mnetd -session-host -session-attended: the same on X11, with a person
+  who is asked ([attended host](desktop-attended-host.md)).
+- mnet session host: desktop host on Windows (internal/deskhost,
+  internal/winscreen).
+- internal/ffvideo (H.264 from ffmpeg), internal/h264 (its units and
+  parameter sets), internal/fingers (fingers to a mouse): shared by the
+  computer hosts, see
+  [Computers as hosts](#computers-as-hosts-and-the-browser-viewer-23-december-2026).
+- mnet session web: viewer in this computer's browser.
 - mnet session connect / mnet session send: terminal viewer with
   chat, frame saving, file push (implemented; see platform validation)
 - Android: HostSessionService (MediaProjection capture, consent
@@ -355,7 +420,7 @@ Completed file-transfer entries are released, and a reset is distinct
 from a successful FIN. These limits bound selected queues and tables,
 not all per-session memory or process-wide concurrent connections.
 
-The desktop host (`mnetd -session-host`) bounds admission separately. Each
+The Linux desktop host (`mnetd -session-host`) bounds admission separately. Each
 accepted connection reads its hello on its own, under its own 15 second
 deadline, so a connection that says nothing delays no other viewer. At most
 32 connections may be waiting to finish their hello, two per source
@@ -364,6 +429,8 @@ most four sessions at once and refuses a further one with that reason,
 which a terminal viewer reports and does not retry; a place returns when a
 session's capture and input are released. The attended host serves one
 session and refuses a second request while one is being answered or served.
+The Windows host serves one session too. It lets 16 connections wait to
+finish their hello, four per source address, for 15 seconds each.
 
 
 ## Screen decode recovery and Android input limits

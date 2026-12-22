@@ -6,7 +6,7 @@ A private network for your team's devices, with remote screen viewing. Mnet is t
 
 **Invite links** remain for computers and for networks outside Multies. Whoever runs such a network clicks **Add a device** on the Mnet dashboard and gets an invite link and a QR code. The other device opens the link, confirms once, and is connected. The manual controls still exist under **Advanced** for the people who want them.
 
-**What is not there yet.** Mnet for Multies passed a test that runs the real Multies server, the real Mnet control server and the app's engine together on one computer, and the app ran on Android emulators; it has not yet run on the live Multies and the hosted control server, or on a real phone against them. Sign-in through Multies exists only in the Android app: the Windows, macOS and Linux programs and the iOS source join with an invite, and there is no Windows or iOS screen app. Screens cannot be viewed in a browser. The hosted control server runs on free hosting that sleeps when idle and shares its monthly hours with another free service, so the first connection after a quiet spell waits up to about a minute. All builds are test builds.
+**What is not there yet.** Mnet for Multies passed a test that runs the real Multies server, the real Mnet control server and the app's engine together on one computer, and the app ran on Android emulators; it has not yet run on the live Multies and the hosted control server, or on a real phone against them. Sign-in through Multies exists only in the Android app: the Windows, macOS and Linux programs and the iOS source join with an invite, and sharing or viewing a screen on a computer is a command, not an app (see [Remote sessions](#remote-sessions)). iPhones can view and control, not share. The hosted control server runs on free hosting that sleeps when idle and shares its monthly hours with another free service, so the first connection after a quiet spell waits up to about a minute. All builds are test builds.
 
 **Test builds only. Do not use Mnet for sensitive traffic or important file transfers yet.** It is not complete, independently audited, or a demonstrated replacement for Tailscale or a production remote-desktop service.
 
@@ -28,8 +28,8 @@ The current product direction separates Mnet private networking, Remote Desktop 
 | Component | Purpose |
 | --- | --- |
 | `mnet-control` | Node registry, invite links, approvals, enrollment keys, enrollment through Multies and its checks, maps, OIDC, admin dashboard and encrypted-packet relay. Its registry can be a state file or a sealed copy kept in Multies. |
-| `mnetd` | WireGuard device, endpoint discovery, direct/relay selection, Magic DNS and optional session host. |
-| `mnet` | Local authenticated daemon controls and session CLI. |
+| `mnetd` | WireGuard device, endpoint discovery, direct/relay selection, Magic DNS and optional session host on Linux. |
+| `mnet` | Local authenticated daemon controls, session CLI, the screen host for Windows and the viewer in the browser. |
 | `mobile`, `android`, `ios` | Shared Go engine (including sign-in through Multies), Android app and iOS source integration. Platform readiness differs. |
 
 The control-plane operator sees device identities, addresses, endpoints and topology, and for devices that joined through Multies the person's name and workspace. Teammates in the same workspace see each other's device names and names. With its registry kept in Multies, Multies stores a copy sealed with a key it does not hold. A hosting operator can also observe that metadata. The relay sees encrypted WireGuard packets and traffic metadata, not their plaintext. Sessions may use the relay too. A compromised endpoint or control plane is outside a promise of absolute privacy.
@@ -67,7 +67,21 @@ Addresses come from `100.64.0.0/10`. This range can conflict with an existing VP
 
 ## Remote sessions
 
-Start one daemon with hosting enabled, rather than a second daemon sharing its state:
+To see and use another device's screen in this computer's browser:
+
+```sh
+mnet --state /path/to/viewer-state session web host-name
+```
+
+To share a Windows computer's screen, run this in an ordinary window of the person who is signed in. It asks there before anyone sees the screen, and again before anyone uses the mouse and keyboard:
+
+```powershell
+mnet --state C:\MnetState session host
+```
+
+Both are explained in [operations](docs/operations.md#sharing-a-windows-computer), with the steps to try them and how to get smooth video with ffmpeg. No real phone or second computer has used them yet.
+
+To share a Linux computer that nobody sits at, start one daemon with hosting enabled, rather than a second daemon sharing its state:
 
 ```sh
 sudo ./mnetd -state /var/lib/mnet-test -session-host -session-auto-accept -session-allow laptop,phone
@@ -76,7 +90,7 @@ sudo ./mnetd -state /var/lib/mnet-test -session-host -session-auto-accept -sessi
 ./mnet --state /path/to/viewer-state session send host-name ./test-file.zip
 ```
 
-The headless host requires explicit auto-accept; the optional allowlist narrows verified peers. Viewer identity is checked against its source mesh address. Those legacy commands remain engineering paths. Separate attended Linux X11 `session view` and `session point` entries now open actual native windows, with host-local view approval and a separate pointer-only request in the latter. They are not a full installed cross-platform desktop app. See the [native viewer](docs/desktop-native-viewer.md) and [pointer entry](docs/desktop-pointer-viewer.md). On Windows, `mnet session host` shares the screen from the signed-in session, with a dialog for viewing and another for control; it has not been tried on a real desktop ([operations](docs/operations.md#sharing-a-windows-computer)). See [session protocol and policies](docs/session-layer.md) and [reliability evidence](docs/session-reliability.md). Physical capture/input and mobile tests remain incomplete.
+The headless host requires explicit auto-accept; the optional allowlist narrows verified peers. Viewer identity is checked against its source mesh address. Those legacy commands remain engineering paths. Separate attended Linux X11 `session view` and `session point` entries now open actual native windows, with host-local view approval and a separate pointer-only request in the latter. They are not a full installed cross-platform desktop app. See the [native viewer](docs/desktop-native-viewer.md) and [pointer entry](docs/desktop-pointer-viewer.md). Where a person sits at the Linux computer, use the [attended host](docs/desktop-attended-host.md) instead. See [session protocol and policies](docs/session-layer.md) and [reliability evidence](docs/session-reliability.md). Physical capture/input and mobile tests remain incomplete.
 
 ## Routing, authorization and expiry
 

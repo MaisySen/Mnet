@@ -98,8 +98,8 @@ func TestViewerTokenFileReadableByInteractiveUsers(t *testing.T) {
 // capability by its DACL. Where Windows says so depends on the folder: one
 // that is private too hides even the file's attributes, one the person may
 // list gives them away and refuses the open. Both use the viewer capability,
-// for the two reads only. Anything else that keeps the full one away fails
-// closed, for the same person.
+// for the two reads only. A full one that is missing fails closed, for the same
+// person too. What else Windows reports as a denial is named at readTokenFile.
 func TestTransportFallsBackOnlyWhenWindowsDeniesTheFullToken(t *testing.T) {
 	if !tokenHasEnabledGroup(t, "S-1-5-4") {
 		t.Skip("this process is not in an interactive logon, so it cannot stand for one")

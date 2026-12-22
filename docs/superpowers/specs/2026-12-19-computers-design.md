@@ -21,7 +21,7 @@ The owner asked for HD, real-time viewing and control "for all and everything": 
 - The Windows secure desktop (UAC prompts, lock screen) and elevated windows, which a user-session process cannot capture or control. The session says so instead of freezing.
 - Audio and clipboard.
 - Hosting from the Windows service. It runs in session 0 and cannot see the desktop.
-- Changing the Linux daemon's existing hosting modes in `cmd/mnetd`.
+- Changing the Linux daemon's existing hosting modes in `cmd/mnetd`. (Changed later, 22 and 23 December 2026: on X11 both modes now take phones' touch and typing, the whole keyboard, and send video, which also changes the last anti-goal below. See `docs/session-layer.md`.)
 
 ## Anti-goals
 
