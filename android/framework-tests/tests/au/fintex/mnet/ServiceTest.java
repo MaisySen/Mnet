@@ -135,7 +135,7 @@ public class ServiceTest{
    assertEquals(0,new org.json.JSONObject(sink.lastJson).getInt("id"));
    service.inject("{\"kind\":\"pointer\",\"action\":\"cancel\",\"id\":\"3\"}");assertEquals(3,sink.injections);
    service.inject("{\"kind\":\"nav\",\"key\":\"home\"}");service.inject("{\"kind\":\"key\",\"text\":\"hi\"}");
-   assertEquals("Back, Home, Recents or typing after control ended",0,sink.navigations+sink.typed);
+   assertEquals("Back, Home, Recents, Notifications or typing after control ended",0,sink.navigations+sink.typed);
   } finally {controller.destroy();MnetAccessibilityService.current=null;}
  }
  // Back, Home, Recents and Notifications go to Android's own actions; typing goes from Android 13
@@ -189,8 +189,8 @@ public class ServiceTest{
    assertTrue(HostSessionService.controlAsked());
   }finally{controller.destroy();}
  }
- // What this phone tells a viewer it takes (Task 4): touch and Back, Home and Recents while Mnet's
- // Accessibility service is connected; typing too from Android 13, with its input method there.
+ // What this phone tells a viewer it takes (Task 4): touch and Back, Home, Recents and
+ // Notifications while Mnet's Accessibility service is connected; typing too from Android 13, with its input method there.
  @Test public void nothingAdvertisedWithoutService(){
   ServiceController<HostSessionService> controller=Robolectric.buildService(HostSessionService.class).create();
   try{MnetAccessibilityService.current=null;assertEquals("",controller.get().controlInputs());}

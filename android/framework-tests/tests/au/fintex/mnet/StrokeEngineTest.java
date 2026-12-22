@@ -16,8 +16,8 @@ import java.util.List;
 
 import static org.junit.Assert.*;
 
-// A viewer's fingers on this phone (StrokeEngine), its Back, Home and Recents,
-// and its typing (RemoteKeys). The phone is a fake of Android's injector that
+// A viewer's fingers on this phone (StrokeEngine), its Back, Home, Recents
+// and Notifications, and its typing (RemoteKeys). The phone is a fake of Android's injector that
 // says a gesture was played or cancelled only when a test says so, unless it
 // refuses or cancels the gesture itself, as Android does.
 @RunWith(RobolectricTestRunner.class) @Config(manifest = Config.NONE, sdk = {26, 33})

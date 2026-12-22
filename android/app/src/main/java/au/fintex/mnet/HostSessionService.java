@@ -1927,9 +1927,11 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         }catch(RuntimeException unavailable){}
     }
 
+    // What control includes, in the same words wherever it is given.
+    static final String CONTROL_INCLUDES="tap, swipe, type and use Back, Home, Recents and the notification shade";
     // What allowing control lets a viewer do, as the question and its notification say it.
     static String controlWords(String who){
-        return who+" will be able to tap, swipe, type and use Back, Home, Recents and the notification shade on this phone for this session. You can stop at any time. Viewing continues if you decline.";
+        return who+" will be able to "+CONTROL_INCLUDES+" on this phone for this session. You can stop at any time. Viewing continues if you decline.";
     }
 
     private static final int CONTROL_NOTIF_ID = 4;

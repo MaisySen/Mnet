@@ -9,12 +9,13 @@ Source on `claude/realtime-control` (built on pull requests 15 and 16), not rele
 - Both viewers have Back, Home, Recents and Notifications buttons, and a keyboard when the phone is on Android 13 or later.
 - A phone says what it takes (`touch`, `nav`, `text`). A host that says nothing gets taps as before, and older viewers keep their tap and scroll.
 - Held fingers let go without a tap when control ends, the viewer goes away, the picture turns or nothing is heard from them.
-- The question that allows control now says what it allows: tap, swipe, type and use Back, Home, Recents and the notification shade.
+- The question that allows control now says what it allows: tap, swipe, type and use Back, Home, Recents and the notification shade. Always allow says the same when Control is chosen.
+- An Always allow with Control given before this version covers all of that without a new question. A phone that has one says so once on Home after the update, with a way to its page, until the card is closed.
 - Details are in the [session layer](session-layer.md#input-v2-full-control-of-a-shared-phone-22-december-2026).
 
 **Tested.**
 - Go: unit and end-to-end tests, also under the race detector on Linux.
-- Android: the framework suite (1102 cases) passes, and the APK builds.
+- Android: the framework suite (1112 cases) passes, and the APK builds.
 - iPhone: the hosted workflow compiled the app, ran its touch tests, signed the build and took simulator pictures.
 
 **Not established.**

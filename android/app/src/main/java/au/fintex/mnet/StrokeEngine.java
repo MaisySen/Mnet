@@ -40,8 +40,9 @@ import java.util.function.LongSupplier;
  *
  * <p>Android cancels the gesture it plays when someone touches this phone or
  * another gesture comes. The fingers it carried are then forgotten, and what the
- * viewer sends for them is ignored until they go down again. A finger nobody
- * has said anything about for two seconds lets go (an up that never came).
+ * viewer sends for them is ignored until they go down again. When nothing has
+ * been heard about any finger for two seconds, every finger lets go (an up that
+ * never came). Word of one finger keeps them all down.
  *
  * <p>Letting go (cancel, and control ending) sends at once, also while Android
  * still plays a gesture, a part for every finger that does not start where the
