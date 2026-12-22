@@ -1,7 +1,7 @@
 // The page of `mnet session web`: it shows the units the server sends, and
 // sends back what the person does. The rules for input are in input.js, the
 // decoder is in screen.js; the other end of the socket is web_bridge.go.
-import {fit, Pointer, typed, pressed} from './input.js';
+import {fit, Pointer, Keyboard, hint, typed} from './input.js';
 import {Screen, WATCH_MS} from './screen.js';
 
 const $ = id => document.getElementById(id);
@@ -58,12 +58,13 @@ let control = {state: 'unavailable', rev: 0, can: null, reason: ''};
 let asked = false; // control was asked for on this page
 
 const say = message => { if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message)); };
-const send = (event, move) => {
-  // Behind already: the next move says more.
-  if (move && socket.bufferedAmount > 4096) return;
+const send = (event, late) => {
+  // Behind already: the next move says more, and a repeat says nothing new.
+  if (late && socket.bufferedAmount > 4096) return;
   say({t: 'input', rev: control.rev, e: event});
 };
-const pointer = new Pointer(send);
+const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+const pointer = new Pointer(send), keyboard = new Keyboard(send, mac);
 const picture = new Picture(() => { place(); show(); });
 const screen = new Screen(picture, say);
 setInterval(() => screen.watch(), WATCH_MS);
@@ -115,20 +116,22 @@ function show() {
   $('control').classList.toggle('main', !['pending', 'allowed', 'paused'].includes(control.state));
   $('full').hidden = !viewing || !document.documentElement.requestFullscreen;
   $('nav').hidden = !can?.nav;
-  $('hint').textContent = !can ? '' : can.text
-    ? 'Click the picture to type there. Esc leaves the picture. Shortcuts with Ctrl, Alt or Cmd stay on this computer.'
-    : 'Only the pointer works there, not typing. Esc leaves the picture.';
+  $('menu').hidden = !can?.shortcuts;
+  $('hint').textContent = hint(can, mac);
   $('foot').classList.toggle('empty', !can);
   // Read-only keeps a touch keyboard away where there is no typing.
   keys.readOnly = !can?.text;
   keys.tabIndex = can ? 0 : -1;
-  if (!can && document.activeElement === keys) $('control').focus();
+  const focused = document.activeElement;
+  if (!can && focused === keys || !can?.shortcuts && focused?.closest('#menu, #more')) $('control').focus();
+  if (!can?.shortcuts) menu(false);
 }
 
 function setControl(now) {
   const had = !!control.can;
   control = now;
   pointer.allow(now.can);
+  keyboard.allow(now.can);
   wake();
   show();
   // They asked and got it: the picture is ready to be used.
@@ -139,10 +142,12 @@ function finish(text) {
   if (over) return;
   over = true;
   pointer.allow(null);
+  keyboard.allow(null);
+  menu(false);
   screen.drop();
   if (document.fullscreenElement) document.exitFullscreen();
   picture.clear();
-  for (const id of ['control', 'full', 'end', 'nav']) $(id).hidden = true;
+  for (const id of ['control', 'menu', 'full', 'end', 'nav']) $(id).hidden = true;
   $('foot').classList.add('empty');
   keys.hidden = true;
   words(text + '\nYou can close this page.', false);
@@ -193,18 +198,18 @@ keys.addEventListener('wheel', e => {
 }, {passive: false});
 
 // Nothing stays pressed when the person looks elsewhere.
-keys.addEventListener('blur', () => { letGo(); keys.value = ''; });
-addEventListener('blur', letGo);
-document.addEventListener('visibilitychange', () => { if (document.hidden) letGo(); });
-addEventListener('pagehide', () => { letGo(); socket?.close(1000); });
+const letAllGo = () => { letGo(); keyboard.cancel(); };
+keys.addEventListener('blur', () => { letAllGo(); keys.value = ''; });
+addEventListener('blur', letAllGo);
+document.addEventListener('visibilitychange', () => { if (document.hidden) letAllGo(); });
+addEventListener('pagehide', () => { letAllGo(); socket?.close(1000); });
 
 keys.addEventListener('keydown', e => {
-  const does = pressed(e, control.can);
-  if (!does) return;
-  e.preventDefault();
+  const does = keyboard.down(e);
+  if (does) e.preventDefault();
   if (does === 'leave') $('control').focus();
-  else for (const event of does) send(event, false);
 });
+keys.addEventListener('keyup', e => { if (keyboard.up(e) === 'leave') $('control').focus(); });
 let composing = false;
 function takeText() {
   if (composing) return;
@@ -221,9 +226,32 @@ keys.addEventListener('beforeinput', e => { if (['insertFromPaste', 'insertFromD
 $('control').addEventListener('click', () => {
   const on = !['pending', 'allowed', 'paused'].includes(control.state);
   if (on) asked = true;
-  else letGo();
+  else letAllGo();
   say({t: 'control', on});
 });
+// The keys that a browser keeps for itself.
+function menu(open) {
+  $('more').hidden = !open;
+  $('menu').setAttribute('aria-expanded', open);
+}
+$('menu').addEventListener('click', () => {
+  menu($('more').hidden);
+  if (!$('more').hidden) $('more').querySelector('button').focus();
+});
+$('more').addEventListener('click', e => {
+  const {key, mods} = e.target.dataset;
+  if (!key) return;
+  send({kind: 'key', key, ...mods && {mods: mods.split(' ')}}, false);
+  menu(false);
+  keys.focus(); // what they do next is on the other screen
+});
+$('actions').addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || $('more').hidden) return;
+  e.preventDefault();
+  menu(false);
+  $('menu').focus();
+});
+for (const kind of ['focusin', 'pointerdown']) document.addEventListener(kind, e => { if (!e.target.closest('#menu, #more')) menu(false); });
 $('nav').addEventListener('click', e => { if (e.target.dataset.nav) send({kind: 'nav', key: e.target.dataset.nav}, false); });
 // The whole page, not the picture alone: who is viewed, whether control is on
 // and the way to stop it stay in sight.
@@ -232,7 +260,7 @@ $('full').addEventListener('click', () => {
   else document.documentElement.requestFullscreen().then(() => { if (control.can) keys.focus(); }, () => {});
 });
 document.addEventListener('fullscreenchange', () => { $('full').textContent = document.fullscreenElement ? 'Leave full screen' : 'Full screen'; });
-$('end').addEventListener('click', () => { letGo(); say({t: 'end'}); finish('You ended the session.'); });
+$('end').addEventListener('click', () => { letAllGo(); say({t: 'end'}); finish('You ended the session.'); });
 
 // Whether this browser decodes H.264 at full size. Only a page it trusts has
 // VideoDecoder; one served on 127.0.0.1 is that.

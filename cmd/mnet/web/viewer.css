@@ -15,7 +15,7 @@
 html, body { height: 100%; margin: 0; }
 body { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; color: var(--text); background: var(--back); }
 header, footer { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 8px 12px; background: var(--surface); }
-header { border-bottom: 1px solid var(--line); }
+header { position: relative; border-bottom: 1px solid var(--line); }
 footer { justify-content: center; border-top: 1px solid var(--line); }
 footer.empty { display: none; }
 h1 { margin: 0; font-size: 1rem; font-weight: 600; overflow-wrap: anywhere; }
@@ -23,6 +23,9 @@ p { margin: 0; overflow-wrap: anywhere; }
 #status { flex: 1 1 12em; color: var(--quiet); }
 #hint { color: var(--quiet); font-size: .8667rem; }
 #actions, #nav { display: flex; flex-wrap: wrap; gap: 8px; }
+/* Under the header, over the picture. */
+#more { position: absolute; z-index: 1; top: calc(100% + 8px); right: 12px; display: grid; grid-template-columns: repeat(3, auto); gap: 8px; max-width: calc(100% - 24px); padding: 12px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: 0 8px 24px rgba(0, 0, 0, .2); }
 button { min-height: 36px; padding: 6px 14px; border: 1px solid transparent; border-radius: 8px; font: inherit; font-weight: 500; color: var(--text); background: var(--fill); cursor: pointer; }
 button:hover { background: var(--hover); }
 button.main { color: #fff; background: var(--accent); }

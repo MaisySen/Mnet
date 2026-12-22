@@ -6,7 +6,7 @@ import {readFileSync} from 'node:fs';
 // A copy with a module's name: .js files are modules in a browser because the
 // page says so, and Node 20 asks for more than that.
 const source = readFileSync(new URL('./input.js', import.meta.url), 'utf8');
-const {fit, toPicture, Pointer, typed, pressed, codecOf, MOVE_MS, HELD_MS, MOST_TEXT} =
+const {fit, toPicture, Pointer, Keyboard, KEYS, hint, typed, pressed, codecOf, MOVE_MS, HELD_MS, MOST_TEXT} =
   await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
 
 const phone = {press: 'live', cancel: true, size: true, wheel: -1, wheelAt: true, steps: 1, every: 320, text: true, keys: true, nav: true};
@@ -15,6 +15,7 @@ const computer = {press: 'live', cancel: true, right: true, hover: true, size: t
 // device's today, and still has its form.
 const plain = {press: 'click', wheel: -1, wheelAt: true, steps: 1, every: 320};
 const characters = {text: true, tab: true};
+const whole = {...computer, shortcuts: true};
 const scoped = {press: 'only', right: true, hover: true, wheel: 1, steps: 1};
 
 function pointer(can, geo = fit(960, 540, 1920, 1080)) {
@@ -251,6 +252,187 @@ test('keys: what is sent, what leaves the picture and what stays with the browse
   assert.equal(pressed(key('Enter', {ctrlKey: true}), computer), null);
   assert.equal(pressed(key('Enter', {ctrlKey: true, altKey: true, altgr: true}), computer).length, 1);
   assert.equal(pressed(key('Escape', {isComposing: true}), computer), null, 'the input method has it');
+});
+
+// A keyboard and what it sends. down and up take KeyboardEvent.key, its code
+// and the modifiers that are down: c, a, s, m, and g for AltGr.
+function board(can = whole, mac = false) {
+  const out = [];
+  const k = new Keyboard((e, late) => out.push(late ? {...e, late} : e), mac);
+  k.allow(can);
+  const event = (key, code, mods, more) => ({key, code, ctrlKey: mods.includes('c'), altKey: mods.includes('a'), shiftKey: mods.includes('s'), metaKey: mods.includes('m'),
+    getModifierState: m => m === 'AltGraph' && mods.includes('g'), repeat: false, isComposing: false, keyCode: 0, ...more});
+  return {k, take: () => out.splice(0), down: (key, code = key, mods = '', more = {}) => k.down(event(key, code, mods, more)), up: (key, code = key, mods = '') => k.up(event(key, code, mods, {})),
+    again: (key, code = key, mods = '') => k.down(event(key, code, mods, {repeat: true}))};
+}
+const press = (key, ...mods) => ({kind: 'key', key, mods});
+
+test('a key goes down, repeats as the keyboard does, and goes up', () => {
+  const {down, again, up, take} = board();
+  assert.equal(down('ArrowLeft'), 'take');
+  assert.equal(again('ArrowLeft'), 'take');
+  assert.equal(up('ArrowLeft'), null);
+  up('ArrowLeft');
+  assert.deepEqual(take(), [{kind: 'key', key: 'left', action: 'down'}, {kind: 'key', key: 'left', action: 'down', repeat: true, late: true}, {kind: 'key', key: 'left', action: 'up'}]);
+  for (const [key, name] of Object.entries(KEYS)) {
+    down(key); up(key);
+    assert.deepEqual(take(), [{kind: 'key', key: name, action: 'down'}, {kind: 'key', key: name, action: 'up'}]);
+  }
+  for (const key of ['Escape', 'Tab', 'Delete', 'PageUp', 'F1', 'F12']) assert.ok(KEYS[key], key);
+});
+
+test('letters are text, and shortcuts with a modifier', () => {
+  const {down, again, take} = board();
+  for (const mods of ['', 's']) for (const key of ['a', '1', ' ', '\u00e9']) assert.equal(down(key, 'KeyA', mods), null, key + mods);
+  assert.equal(down('@', 'KeyQ', 'cag'), null, 'AltGr types');
+  assert.deepEqual(take(), []);
+  assert.equal(down('s', 'KeyS', 'c'), 'take');
+  assert.equal(again('s', 'KeyS', 'c'), 'take');
+  down('S', 'KeyS', 'cs'); down('f', 'KeyF', 'a'); down('e', 'KeyE', 'm'); down(' ', 'Space', 'c'); down('ArrowLeft', 'ArrowLeft', 's'); down('Tab', 'Tab', 's'); down('F4', 'F4', 'a');
+  assert.deepEqual(take(), [press('s', 'ctrl'), {...press('s', 'ctrl'), repeat: true, late: true}, press('s', 'ctrl', 'shift'), press('f', 'alt'), press('e', 'meta'), press('space', 'ctrl'),
+    press('left', 'shift'), press('tab', 'shift'), press('f4', 'alt')]);
+  // A named key with AltGr is that key.
+  down('Enter', 'Enter', 'cag');
+  assert.deepEqual(take(), [{kind: 'key', key: 'enter', action: 'down'}]);
+});
+
+test('a shortcut is found on keyboards of other languages', () => {
+  const {down, take} = board();
+  down('\u044f', 'KeyZ', 'c'); // Russian
+  down('z', 'KeyY', 'c'); // German: the letter counts, not the place
+  down('!', 'Digit1', 'cs'); down('&', 'Digit1', 'c'); // French
+  assert.deepEqual(take(), [press('z', 'ctrl'), press('z', 'ctrl'), press('1', 'ctrl', 'shift'), press('1', 'ctrl')]);
+  for (const [key, code] of [[',', 'KeyM'], ['+', 'Equal'], ['-', 'Minus'], ['F13', 'F13'], ['CapsLock', 'CapsLock'], ['Unidentified', 'KeyA'], ['constructor', '']]) assert.equal(down(key, code, 'c'), null, key);
+  assert.deepEqual(take(), []);
+});
+
+test('on a Mac, Cmd is Ctrl there and Option types', () => {
+  const {down, take} = board(whole, true);
+  down('c', 'KeyC', 'm'); down('z', 'KeyZ', 'ms'); down('c', 'KeyC', 'c'); down('ArrowLeft', 'ArrowLeft', 'a');
+  assert.deepEqual(take(), [press('c', 'ctrl'), press('z', 'ctrl', 'shift'), press('c', 'ctrl'), press('left', 'alt')]);
+  assert.equal(down('@', 'KeyL', 'a'), null);
+  assert.equal(down('1', 'Digit1', 'a'), null);
+  down('\u0192', 'KeyF', 'am');
+  assert.deepEqual(take(), [press('f', 'ctrl', 'alt')]);
+});
+
+test('Ctrl, Alt and Shift together leave the picture, and Esc does not', () => {
+  const {down, up, again, take} = board();
+  assert.equal(down('Escape'), 'take');
+  up('Escape');
+  take();
+  const chord = () => { down('Control', 'ControlLeft', 'c'); down('Alt', 'AltLeft', 'ca'); down('Shift', 'ShiftLeft', 'cas'); };
+  chord();
+  assert.equal(up('Shift', 'ShiftLeft', 'ca'), 'leave');
+  assert.equal(up('Alt', 'AltLeft', 'c'), null, 'once');
+  // Linux gives Alt another name while Shift is down, and may not count it yet.
+  down('Shift', 'ShiftLeft', 's'); down('Control', 'ControlLeft', 'cs'); down('Meta', 'AltLeft', 'cs');
+  assert.equal(up('Control', 'ControlLeft', 'as'), 'leave');
+  // Not when it was the beginning of a shortcut, or only two of them.
+  chord();
+  down('S', 'KeyS', 'cas');
+  again('Shift', 'ShiftLeft', 'cas');
+  assert.equal(up('Shift', 'ShiftLeft', 'ca'), null);
+  down('Control', 'ControlLeft', 'c'); down('Shift', 'ShiftLeft', 'cs');
+  assert.equal(up('Shift', 'ShiftLeft', 'c'), null);
+  chord();
+  assert.equal(up('s', 'KeyS', 'cas'), null, 'the lift of another key');
+  assert.deepEqual(take(), [press('s', 'ctrl', 'alt', 'shift')]);
+});
+
+test('Alt alone does not open the menu of this browser', () => {
+  assert.equal(board().down('Alt', 'AltLeft', 'a'), 'take');
+  assert.equal(board().down('AltGraph', 'AltRight', 'g'), null);
+  assert.equal(board().down('Shift', 'ShiftLeft', 's'), null);
+  assert.equal(board(computer).down('Alt', 'AltLeft', 'a'), null);
+});
+
+test('a held key is lifted before anything else goes', () => {
+  const up = {kind: 'key', key: 'left', action: 'up'};
+  for (const [what, act, then] of [
+    ['another key', b => b.down('End'), [{kind: 'key', key: 'end', action: 'down'}]],
+    ['a modifier', b => b.down('Shift', 'ShiftLeft', 's'), []],
+    ['a letter', b => b.down('a', 'KeyA'), []],
+    ['a shortcut', b => b.down('c', 'KeyC', 'c'), [press('c', 'ctrl')]],
+    ['looking elsewhere', b => { b.k.cancel(); b.k.cancel(); }, []],
+  ]) {
+    const b = board();
+    b.down('ArrowLeft');
+    b.take();
+    act(b);
+    assert.deepEqual(b.take(), [up, ...then], what);
+    b.up('ArrowLeft');
+    assert.deepEqual(b.take(), [], what + ': once');
+  }
+});
+
+test('a held key goes on after Shift, as another press', () => {
+  const b = board();
+  b.down('ArrowLeft');
+  b.down('Shift', 'ShiftLeft', 's');
+  b.again('ArrowLeft', 'ArrowLeft', 's');
+  b.up('Shift', 'ShiftLeft', '');
+  b.again('ArrowLeft');
+  b.up('ArrowLeft');
+  const held = action => ({kind: 'key', key: 'left', action});
+  assert.deepEqual(b.take(), [held('down'), held('up'), {...press('left', 'shift'), repeat: true, late: true}, held('down'), held('up')]);
+});
+
+test('a key that went down elsewhere does nothing here', () => {
+  const b = board();
+  // The Enter that pressed a button of the page, still down.
+  assert.equal(b.again('Enter'), 'take');
+  b.up('Enter');
+  assert.deepEqual(b.take(), []);
+  b.down('ArrowLeft');
+  b.k.cancel();
+  b.take();
+  b.again('ArrowLeft');
+  assert.deepEqual(b.take(), []);
+});
+
+test('a new grant starts with no key held, and sends nothing for the old one', () => {
+  const b = board();
+  b.down('ArrowLeft');
+  b.take();
+  b.k.allow(null);
+  assert.equal(b.down('ArrowLeft'), null);
+  b.k.allow(whole);
+  b.up('ArrowLeft'); b.k.cancel();
+  assert.deepEqual(b.take(), []);
+});
+
+test('the input method keeps its keys', () => {
+  const b = board();
+  for (const more of [{isComposing: true}, {keyCode: 229}]) assert.equal(b.down('Enter', 'Enter', '', more), null);
+  assert.equal(b.down('Dead', 'KeyE', 'a'), null);
+  assert.deepEqual(b.take(), []);
+});
+
+test('a device without shortcuts gets what it did before', () => {
+  const b = board(computer);
+  assert.equal(b.down('Enter'), 'take');
+  b.up('Enter');
+  b.down('Tab');
+  assert.deepEqual(b.take(), [{kind: 'key', key: 'enter'}, {kind: 'key', text: '\t'}]);
+  assert.equal(b.down('Escape'), 'leave');
+  assert.equal(b.down('s', 'KeyS', 'c'), null);
+  assert.equal(b.down('ArrowLeft'), null);
+  assert.equal(b.down('Shift', 'ShiftLeft', 'cas'), null);
+  assert.equal(b.up('Shift', 'ShiftLeft', 'ca'), null);
+  assert.equal(board(null).down('Escape'), 'leave');
+  assert.deepEqual(b.take(), []);
+});
+
+test('the page says how to leave, and what stays here', () => {
+  assert.equal(hint(null), '');
+  assert.match(hint(computer), /Esc leaves the picture/);
+  assert.match(hint(scoped), /Only the pointer/);
+  for (const mac of [false, true]) assert.doesNotMatch(hint(whole, mac), /Esc leaves the picture/);
+  assert.match(hint(whole), /Press Ctrl\+Alt\+Shift together to leave/);
+  assert.match(hint(whole), /Ctrl\+T.*Alt\+Tab.*Keys/);
+  assert.match(hint(whole, true), /Press Control\+Option\+Shift together to leave/);
+  assert.match(hint(whole, true), /Cmd works as Ctrl/);
 });
 
 test('the codec comes from the parameter set', () => {

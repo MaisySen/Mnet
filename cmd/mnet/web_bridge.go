@@ -23,14 +23,14 @@ const (
 
 const (
 	// Input that waits for the goroutine that sends it. From webMovesMost on
-	// moves are dropped, as they are while the link stands still. Nothing else
-	// is, as long as the session goes on: when webTodoMost wait it ends with
-	// errWebStuck, since reading the page must never wait, and what waits then
-	// is discarded.
+	// moves and a key's repeats are dropped, as they are while the link stands
+	// still. Nothing else is, as long as the session goes on: when webTodoMost
+	// wait it ends with errWebStuck, since reading the page must never wait, and
+	// what waits then is discarded.
 	webMovesMost = 32
 	webTodoMost  = 256
-	// webSilent is how long the page may say nothing of a button it holds. It
-	// repeats itself every second.
+	// webSilent is how long the page may say nothing of a button or a key it
+	// holds. It repeats a button every second, and a key as the keyboard does.
 	webSilent = 3 * time.Second
 	// webWriteWait bounds one write to a browser on this same computer.
 	webWriteWait = 10 * time.Second
@@ -58,8 +58,8 @@ type webRequest struct {
 // One goroutine reads the page, one writes to it and one sends input, so a
 // slow link never holds up the picture and a slow page never holds up the
 // session. Every event goes out under the grant the page was looking at when
-// the person made it, never a later one, and a button that is down is let go
-// when the page goes, falls silent or gets a new grant.
+// the person made it, never a later one, and a button or a key that is down is
+// let go when the page goes, falls silent or gets a new grant.
 type webBridge struct {
 	conn    *websocket.Conn
 	allowed func() bool // the device is still one this computer may view
@@ -91,10 +91,15 @@ type webBridge struct {
 	can     *webAbilities
 
 	// Of the goroutine that sends input.
-	held    *session.InputEvent // the button that is down, where it was last
-	heldCan *webAbilities
-	heldRev uint64
-	heard   time.Time
+	button, key webHeld
+}
+
+// webHeld is what the page holds down: one button, or one key.
+type webHeld struct {
+	down  *session.InputEvent // nil when nothing is; a button is where it was last
+	can   *webAbilities       // what it was pressed under
+	rev   uint64
+	heard time.Time
 }
 
 func newWebBridge(conn *websocket.Conn, allowed func() bool, silent time.Duration) *webBridge {
@@ -244,7 +249,7 @@ func (b *webBridge) read() {
 			b.mu.Unlock()
 			nudge(b.wake)
 		case "input", "control":
-			if r.T == "input" && r.E.Action == "move" && len(b.todo) >= webMovesMost {
+			if r.T == "input" && r.E.late() && len(b.todo) >= webMovesMost {
 				continue
 			}
 			select {
@@ -360,13 +365,9 @@ func (b *webBridge) work() {
 			b.mu.Lock()
 			rev := b.rev
 			b.mu.Unlock()
-			if b.heldRev != rev {
-				b.letGo()
-			}
+			b.letGoIf(func(h *webHeld) bool { return h.rev != rev })
 		case now := <-tick.C:
-			if now.Sub(b.heard) > b.silent {
-				b.letGo()
-			}
+			b.letGoIf(func(h *webHeld) bool { return now.Sub(h.heard) > b.silent })
 		case r := <-b.todo:
 			if r.T == "control" {
 				b.askControl(r.On)
@@ -386,7 +387,7 @@ func (b *webBridge) askControl(on bool) {
 	}
 	switch st := control.Snapshot(); {
 	case !on:
-		if b.held != nil {
+		if b.button.down != nil || b.key.down != nil {
 			b.letGo()
 			// It goes on another stream than the word that control is over,
 			// and the host must not hear that first.
@@ -412,16 +413,26 @@ func (b *webBridge) input(r webRequest) {
 	if !ok {
 		return
 	}
-	if b.held != nil && b.heldRev != rev {
-		b.letGo()
+	b.letGoIf(func(h *webHeld) bool { return h.rev != rev })
+	held, more := &b.button, ev.Button != "" && ev.Action != "down" && ev.Action != "click"
+	if ev.Kind == "key" {
+		held, more = &b.key, ev.Action == "up" || ev.Action == "down" && r.E.Repeat
+		if held.down != nil && ev.Action != "" && held.down.Key != ev.Key {
+			if more {
+				return // of a key that was let go for another
+			}
+			b.letGoIf(func(h *webHeld) bool { return h == held })
+		}
 	}
-	if ev.Kind == "pointer" && ev.Button != "" && ev.Action != "down" && ev.Action != "click" && b.held == nil {
+	if more && held.down == nil {
 		return // of a press that was let go already
 	}
-	b.heard = time.Now()
+	if ev.Kind == "pointer" || ev.Action != "" {
+		held.heard = time.Now()
+	}
 	// Played back when the link goes on, moves would move things long after the
-	// person did. The next one says where the pointer is.
-	if stalled := viewer.Mux.Stalled(); stalled && ev.Action == "move" {
+	// person did, and repeats would go on deleting. The next one says enough.
+	if stalled := viewer.Mux.Stalled(); stalled && r.E.late() {
 		return
 	}
 	if viewer.SendInputFor(grant, ev) != nil {
@@ -429,26 +440,31 @@ func (b *webBridge) input(r webRequest) {
 	}
 	switch ev.Action {
 	case "down":
-		b.held, b.heldCan, b.heldRev = &ev, can, rev
+		held.down, held.can, held.rev = &ev, can, rev
 	case "up", "cancel":
-		b.held = nil
+		held.down = nil
 	case "move":
-		if b.held != nil {
-			b.held.X, b.held.Y, b.held.FW, b.held.FH = ev.X, ev.Y, ev.FW, ev.FH
+		if held.down != nil {
+			held.down.X, held.down.Y, held.down.FW, held.down.FH = ev.X, ev.Y, ev.FW, ev.FH
 		}
 	}
 }
 
-// letGo releases the button that is down. Under a grant that ended it does
-// nothing: the host lets go by itself then, and would not listen.
-func (b *webBridge) letGo() {
-	held := b.held
-	if held == nil {
-		return
+// letGo releases the button and the key that are down.
+func (b *webBridge) letGo() { b.letGoIf(func(*webHeld) bool { return true }) }
+
+// letGoIf releases those of them that it says. Under a grant that ended it
+// does nothing: the host lets go by itself then, and would not listen.
+func (b *webBridge) letGoIf(due func(*webHeld) bool) {
+	for _, h := range []*webHeld{&b.key, &b.button} {
+		if h.down == nil || !due(h) {
+			continue
+		}
+		down := *h.down
+		h.down = nil
+		b.mu.Lock()
+		viewer, grant := b.viewer, b.grant
+		b.mu.Unlock()
+		_ = viewer.SendInputFor(grant, h.can.release(down))
 	}
-	b.held = nil
-	b.mu.Lock()
-	viewer, grant := b.viewer, b.grant
-	b.mu.Unlock()
-	_ = viewer.SendInputFor(grant, b.heldCan.release(*held))
 }

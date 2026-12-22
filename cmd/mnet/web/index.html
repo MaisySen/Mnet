@@ -14,6 +14,18 @@
 <p id="status" role="status"></p>
 <div id="actions">
 <button id="control" type="button" class="main" hidden>Ask for control</button>
+<button id="menu" type="button" aria-expanded="false" aria-controls="more" hidden>Keys</button>
+<div id="more" role="group" aria-label="Keys to send" hidden>
+<button type="button" data-key="escape">Esc</button>
+<button type="button" data-key="tab">Tab</button>
+<button type="button" data-key="tab" data-mods="alt">Alt+Tab</button>
+<button type="button" data-key="meta">Windows key</button>
+<button type="button" data-key="w" data-mods="ctrl">Ctrl+W</button>
+<button type="button" data-key="t" data-mods="ctrl">Ctrl+T</button>
+<button type="button" data-key="n" data-mods="ctrl">Ctrl+N</button>
+<button type="button" data-key="f4" data-mods="alt">Alt+F4</button>
+<button type="button" data-key="printscreen">Print Screen</button>
+</div>
 <button id="full" type="button" hidden>Full screen</button>
 <button id="end" type="button" class="stop" hidden>End</button>
 </div>

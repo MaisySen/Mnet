@@ -254,13 +254,15 @@ export function typed(text, can) {
   return events;
 }
 
-// What a key pressed on the picture does: 'leave' the picture, events to send,
-// or null to leave it to the browser, which turns letters into typed text and
-// keeps its own shortcuts.
+// 229 is a key that an input method took. Safari ends the composition before
+// the Enter that accepts it, and says it in no other way.
+const composing = e => e.isComposing || e.keyCode === 229 || e.key === 'Process' || e.key === 'Dead';
+
+// What a key pressed on the picture does where the device takes no shortcuts:
+// 'leave' the picture, events to send, or null to leave it to the browser,
+// which turns letters into typed text and keeps its own shortcuts.
 export function pressed(e, can) {
-  // 229 is a key that an input method took. Safari ends the composition before
-  // the Enter that accepts it, and says it in no other way.
-  if (e.isComposing || e.keyCode === 229 || e.key === 'Process' || e.key === 'Dead') return null;
+  if (composing(e)) return null;
   if (e.key === 'Escape') return 'leave';
   if (!can?.text) return null;
   // AltGr is Ctrl and Alt together on Windows, and types characters.
@@ -270,6 +272,129 @@ export function pressed(e, can) {
   // Shift+Tab always moves on to the page's buttons.
   if (e.key === 'Tab' && !e.shiftKey && can.tab) return [{kind: 'key', text: '\t'}];
   return null;
+}
+
+// Keys by KeyboardEvent.key, with their names in internal/session/keys.go.
+// What is missing here is in the page's Keys menu: no browser tells of it.
+export const KEYS = {
+  Enter: 'enter', Backspace: 'backspace', Tab: 'tab', Escape: 'escape', Insert: 'insert', Delete: 'delete',
+  Home: 'home', End: 'end', PageUp: 'pageup', PageDown: 'pagedown', ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right',
+  ...Object.fromEntries(Array.from({length: 12}, (_, i) => ['F' + (i + 1), 'f' + (i + 1)])),
+};
+
+// The letter, digit or space of a shortcut, or '' for any other sign.
+function letter(e) {
+  if (e.key === ' ') return 'space';
+  if (e.key.length !== 1) return '';
+  const c = e.key.toLowerCase();
+  if (/^[a-z0-9]$/.test(c)) return c;
+  // Shift makes another sign of a digit, and some keyboards have no Latin
+  // letters. Then the place of the key says which one it is.
+  const [, digit] = /^Digit(\d)$/.exec(e.code) || [], [, place] = /^Key([A-Z])$/.exec(e.code) || [];
+  return digit || (place && c > '\x7f' ? place.toLowerCase() : '');
+}
+
+const MODIFIERS = ['Control', 'Alt', 'Shift', 'Meta', 'AltGraph'];
+
+// The keyboard on the picture, for a device that takes shortcuts: a key alone
+// is held as long as the person holds it, one with modifiers goes whole, and
+// letters stay typed text. For any other device it does what pressed says.
+export class Keyboard {
+  // send(event, late): a late event may be dropped by a line that is behind.
+  // mac: this computer is a Mac, so Cmd is Ctrl for the other one.
+  constructor(send, mac) {
+    this.send = send;
+    this.mac = mac;
+    this.allow(null);
+  }
+
+  // What the other device takes under a new grant, or null without one.
+  allow(can) {
+    this.can = can;
+    this.held = null; // {id, key}: the key that is down there
+    this.forget();
+  }
+
+  forget() {
+    this.last = ''; // the key pressed last on the picture; only that repeats
+    this.leaving = false; // Ctrl, Alt and Shift are down, and nothing else was
+  }
+
+  lift() {
+    const held = this.held;
+    this.held = null;
+    if (held) this.send({kind: 'key', key: held.key, action: 'up'}, false);
+  }
+
+  // The person looks elsewhere: nothing stays down.
+  cancel() {
+    this.lift();
+    this.forget();
+  }
+
+  // 'take' when the key is the other device's, 'leave' to leave the picture, or
+  // null for the browser.
+  down(e) {
+    if (!this.can?.shortcuts) {
+      const does = pressed(e, this.can);
+      if (!Array.isArray(does)) return does;
+      for (const event of does) this.send(event, false);
+      return 'take';
+    }
+    if (composing(e)) return null;
+    // AltGr is Ctrl and Alt together on Windows, and types characters.
+    const altgr = e.getModifierState?.('AltGraph');
+    if (MODIFIERS.includes(e.key)) {
+      this.lift();
+      const down = (name, flag) => flag || e.code.startsWith(name);
+      if (!e.repeat) this.leaving = !altgr && down('Control', e.ctrlKey) && down('Alt', e.altKey) && down('Shift', e.shiftKey);
+      return e.key === 'Alt' ? 'take' : null; // or this browser opens its menu
+    }
+    this.leaving = false;
+    const id = e.code || e.key, elsewhere = e.repeat && id !== this.last;
+    if (!e.repeat) this.last = id;
+    const ctrl = e.ctrlKey && !altgr || this.mac && e.metaKey, alt = e.altKey && !altgr, meta = !this.mac && e.metaKey;
+    let key = Object.hasOwn(KEYS, e.key) ? KEYS[e.key] : '';
+    // On a Mac, Option types characters as AltGr does.
+    if (!key && (ctrl || meta || alt && !this.mac)) key = letter(e);
+    if (!key) {
+      this.lift();
+      return null;
+    }
+    if (elsewhere) return 'take'; // it may have pressed a button of this page
+    const mods = [ctrl && 'ctrl', alt && 'alt', e.shiftKey && 'shift', meta && 'meta'].filter(Boolean);
+    if (mods.length) {
+      this.lift();
+      this.send({kind: 'key', key, mods, ...e.repeat && {repeat: true}}, e.repeat);
+      return 'take';
+    }
+    const again = this.held?.id === id;
+    if (!again) this.lift();
+    this.held = {id, key};
+    this.send({kind: 'key', key, action: 'down', ...again && {repeat: true}}, again);
+    return 'take';
+  }
+
+  up(e) {
+    if (MODIFIERS.includes(e.key)) {
+      const leave = this.leaving;
+      this.leaving = false;
+      return leave ? 'leave' : null;
+    }
+    if (this.held?.id === (e.code || e.key)) this.lift();
+    return null;
+  }
+}
+
+// How the keyboard works on the picture, in words for the person.
+export function hint(can, mac) {
+  if (!can) return '';
+  if (can.shortcuts) return 'Click the picture to type there. ' + (mac ? 'Cmd works as Ctrl. ' : '') + 'Most shortcuts go there too. This browser keeps some, such as '
+    + (mac ? 'Cmd+T, Cmd+W and Cmd+Tab' : 'Ctrl+T, Ctrl+W and Alt+Tab') + ', and Esc in full screen: use Keys for those. Press '
+    + (mac ? 'Control+Option+Shift' : 'Ctrl+Alt+Shift') + ' together to leave the picture.';
+  return can.text
+    ? 'Click the picture to type there. Esc leaves the picture. Shortcuts with Ctrl, Alt or Cmd stay on this computer.'
+    : 'Only the pointer works there, not typing. Esc leaves the picture.';
 }
 
 // The codec of a keyframe, from its sequence parameter set, as WebCodecs names

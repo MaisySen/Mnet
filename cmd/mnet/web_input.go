@@ -30,6 +30,8 @@ type webAbilities struct {
 	Keys    bool `json:"keys,omitempty"`  // Enter and Backspace by name, not as characters
 	Tab     bool `json:"tab,omitempty"`
 	Nav     bool `json:"nav,omitempty"` // Back, Home, Recents and Notifications
+	// Shortcuts: the whole keyboard (session.ControlInputKeys).
+	Shortcuts bool `json:"shortcuts,omitempty"`
 }
 
 // webSwipe is a little longer than a phone takes over one scroll, which the
@@ -48,13 +50,14 @@ func webAbilitiesFor(st session.ControlStatus) *webAbilities {
 	if st.Scope == session.ControlScopePointer {
 		return &webAbilities{Press: "only", Right: true, Hover: true, Wheel: 1, Steps: 1}
 	}
-	var touch, nav, text bool
+	var touch, nav, text, keys bool
 	for _, in := range st.Inputs {
 		touch = touch || in == session.ControlInputTouch
 		nav = nav || in == session.ControlInputNav
 		text = text || in == session.ControlInputText
+		keys = keys || in == session.ControlInputKeys
 	}
-	can := &webAbilities{Press: "click", WheelAt: true, Text: text, Keys: text, Nav: nav}
+	can := &webAbilities{Press: "click", WheelAt: true, Text: text, Keys: text || keys, Nav: nav, Shortcuts: keys}
 	if touch {
 		can.Press, can.Cancel, can.Size = "live", true, true
 	}
@@ -82,9 +85,16 @@ type webInput struct {
 	DY     int    `json:"dy"`
 	Text   string `json:"text"`
 	Key    string `json:"key"`
-	FW     int    `json:"fw"`
-	FH     int    `json:"fh"`
+	// Mods and Repeat are for keys: a repeat may be dropped, as a move may.
+	Mods   session.KeyMods `json:"mods"`
+	Repeat bool            `json:"repeat"`
+	FW     int             `json:"fw"`
+	FH     int             `json:"fh"`
 }
+
+// late reports whether the event is worth nothing once it is late: the next
+// one says as much.
+func (in webInput) late() bool { return in.Action == "move" || in.Repeat }
 
 // event is the input to send, if can allows it.
 func (in webInput) event(can *webAbilities) (session.InputEvent, bool) {
@@ -99,13 +109,15 @@ func (in webInput) event(can *webAbilities) (session.InputEvent, bool) {
 			return session.InputEvent{Kind: "nav", Key: in.Key}, can.Nav
 		}
 	case "key":
-		if !can.Text || (in.Text == "") == (in.Key == "") {
+		ev := session.InputEvent{Kind: "key", Key: in.Key, Text: in.Text, Action: in.Action, Mods: in.Mods}
+		whole := in.Action == "" && in.Mods == 0
+		switch {
+		case session.CheckKey(ev) != nil:
 			return none, false
+		case in.Text != "":
+			return ev, can.Text && whole && utf8.ValidString(in.Text) && len(utf16.Encode([]rune(in.Text))) <= webTextMost
 		}
-		if in.Key != "" {
-			return session.InputEvent{Kind: "key", Key: in.Key}, can.Keys && (in.Key == "enter" || in.Key == "backspace")
-		}
-		return session.InputEvent{Kind: "key", Text: in.Text}, utf8.ValidString(in.Text) && len(utf16.Encode([]rune(in.Text))) <= webTextMost
+		return ev, can.Shortcuts || can.Keys && whole && (in.Key == "enter" || in.Key == "backspace")
 	case "pointer":
 		return in.pointer(can)
 	}
@@ -159,7 +171,7 @@ func (in webInput) pointer(can *webAbilities) (session.InputEvent, bool) {
 	return ev, false
 }
 
-// release is the event that lets go of what down pressed.
+// release is the event that lets go of what down pressed, a button or a key.
 func (can *webAbilities) release(down session.InputEvent) session.InputEvent {
 	down.Action = "up"
 	if can.Cancel && down.Button == "left" {

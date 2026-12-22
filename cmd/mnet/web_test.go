@@ -821,6 +821,166 @@ func TestHeldButtonIsReleasedBeforeControlIsGivenBack(t *testing.T) {
 	webEventually(t, "the button was let go", func() bool { return webReleased(h) })
 }
 
+// webKeyboard is a run whose page controls a computer that takes keys.
+func webKeyboard(t *testing.T, ctx context.Context, silent time.Duration) (*webHost, *webTestRun, *webTestPage) {
+	t.Helper()
+	control := session.NewHostControl(nil)
+	control.SetInputs([]string{"touch", "text", "keys"})
+	h := startWebHost(t, control)
+	go h.serve()
+	r := startWebRun(t, ctx, h, func(w *webRun) { w.silent = silent })
+	p := r.page(t, true)
+	p.state("available")
+	p.say(map[string]any{"t": "control", "on": true})
+	webControl(t, h, true)
+	p.state("allowed")
+	return h, r, p
+}
+
+func webKey(name string, more ...any) map[string]any {
+	e := map[string]any{"kind": "key", "key": name}
+	for n := 0; n < len(more); n += 2 {
+		e[more[n].(string)] = more[n+1]
+	}
+	return e
+}
+
+// webHeard is the keys that arrived, in a word each.
+func webHeard(h *webHost) string {
+	var out []string
+	for _, ev := range h.injected() {
+		word := ev.Action + ":" + ev.Key + ev.Text
+		if ev.Mods != 0 {
+			word = ev.Action + ":" + ev.Mods.String() + "+" + ev.Key
+		}
+		out = append(out, word)
+	}
+	return strings.Join(out, " ")
+}
+
+func webHears(t *testing.T, h *webHost, want string) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); webHeard(h) != want; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("the host heard %q, want %q", webHeard(h), want)
+		}
+	}
+}
+
+func TestKeysFromPageReachTheHost(t *testing.T) {
+	h, _, p := webKeyboard(t, context.Background(), time.Minute)
+	p.input(webKey("left", "action", "down"))
+	p.input(webKey("left", "action", "down", "repeat", true))
+	p.input(webKey("left", "action", "up"))
+	p.input(webKey("left", "action", "up")) // it is up already
+	p.input(webKey("s", "mods", []string{"ctrl"}))
+	p.input(webKey("tab", "mods", []string{"alt"}))
+	p.input(webKey("meta"))
+	// One key at a time: a page that forgets to lift one has it lifted.
+	p.input(webKey("up", "action", "down"))
+	p.input(webKey("end", "action", "down"))
+	p.input(webKey("up", "action", "up"))
+	p.input(webKey("end", "action", "up"))
+	p.input(map[string]any{"kind": "key", "text": "a"})
+	webHears(t, h, "down:left down:left up:left :ctrl+s :alt+tab :meta down:up up:up down:end up:end :a")
+}
+
+func TestHeldKeyIsReleased(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		silent time.Duration
+		end    func(*webHost, *webTestPage, context.CancelFunc)
+	}{
+		{"the page goes", time.Minute, func(_ *webHost, p *webTestPage, _ context.CancelFunc) { p.c.Close() }},
+		{"the command is stopped", time.Minute, func(_ *webHost, _ *webTestPage, stop context.CancelFunc) { stop() }},
+		{"control is given back", time.Minute, func(_ *webHost, p *webTestPage, _ context.CancelFunc) {
+			p.say(map[string]any{"t": "control", "on": false})
+		}},
+		{"a new revision", time.Minute, func(h *webHost, _ *webTestPage, _ context.CancelFunc) { h.control.SetInputs([]string{"touch", "keys"}) }},
+		{"the page falls silent", 50 * time.Millisecond, func(*webHost, *webTestPage, context.CancelFunc) {}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			h, _, p := webKeyboard(t, ctx, c.silent)
+			p.input(webKey("left", "action", "down"))
+			webEventually(t, "the press arrived", func() bool { return len(h.injected()) >= 1 })
+			c.end(h, p, stop)
+			webHears(t, h, "down:left up:left")
+		})
+	}
+}
+
+// A key can be silent while the mouse is not, when its lift was lost. A late
+// repeat of it does not press again.
+func TestSilentKeyIsReleasedWhileTheMouseMoves(t *testing.T) {
+	h, _, p := webKeyboard(t, context.Background(), 400*time.Millisecond)
+	p.input(map[string]any{"kind": "pointer", "action": "down", "x": 1, "y": 2, "button": "left", "fw": 64, "fh": 48})
+	p.input(webKey("left", "action", "down"))
+	webEventually(t, "the key was let go and the button was not", func() bool {
+		p.input(map[string]any{"kind": "pointer", "action": "move", "x": 1, "y": 2, "button": "left", "fw": 64, "fh": 48})
+		for _, ev := range h.injected() {
+			if ev.Kind == "pointer" && ev.Action != "down" && ev.Action != "move" {
+				t.Fatalf("the button too: %+v", ev)
+			}
+		}
+		return strings.HasSuffix(webKeysOnly(h), "down:left up:left")
+	})
+	p.input(webKey("left", "action", "down", "repeat", true))
+	p.input(map[string]any{"kind": "key", "text": "z"})
+	webEventually(t, "what came after", func() bool { return strings.HasSuffix(webKeysOnly(h), ":z") })
+	if got := webKeysOnly(h); got != "down:left up:left :z" {
+		t.Fatalf("heard %q", got)
+	}
+}
+
+func webKeysOnly(h *webHost) string {
+	var out []string
+	for _, ev := range h.injected() {
+		if ev.Kind == "key" {
+			out = append(out, ev.Action+":"+ev.Key+ev.Text)
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+// Repeats of a key are not played back after a stall either: the text would
+// go on being deleted long after the person let go. Its first press and its
+// lift arrive, and so do shortcuts.
+func TestRepeatsAreDroppedWhileTheLinkStandsStill(t *testing.T) {
+	control := session.NewHostControl(nil)
+	control.SetInputs([]string{"touch", "text", "keys"})
+	h := startWebHost(t, control)
+	link := startWebLink(t, h)
+	go h.serve()
+	r := startWebRun(t, context.Background(), h, func(w *webRun) { w.silent = time.Minute })
+	p := r.page(t, true)
+	p.state("available")
+	p.say(map[string]any{"t": "control", "on": true})
+	webControl(t, h, true)
+	p.state("allowed")
+	p.input(webKey("delete", "action", "down"))
+	webEventually(t, "the press arrived", func() bool { return len(h.injected()) == 1 })
+	const repeats = 300
+	link.hold.Lock()
+	for n := range repeats {
+		if n%2 == 0 {
+			p.input(webKey("delete", "action", "down", "repeat", true))
+		} else {
+			p.input(webKey("z", "mods", []string{"ctrl"}, "repeat", true))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	p.input(webKey("delete", "action", "up"))
+	p.input(webKey("s", "mods", []string{"ctrl"}))
+	time.Sleep(100 * time.Millisecond)
+	link.hold.Unlock()
+	webEventually(t, "the rest arrived", func() bool { return strings.HasSuffix(webHeard(h), "up:delete :ctrl+s") })
+	if n := len(h.injected()) - 3; n > repeats/2 {
+		t.Fatalf("%d of %d repeats were played back", n, repeats)
+	}
+}
+
 // From the moment access is gone nothing passes, though the connection may
 // still take a while to close.
 func TestNothingPassesWithoutAccess(t *testing.T) {
