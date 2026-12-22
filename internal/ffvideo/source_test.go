@@ -3,7 +3,9 @@ package ffvideo
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -11,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -390,18 +393,24 @@ func TestArgsLowLatencyPerEncoder(t *testing.T) {
 		{1080, 1920, 1080, 1920}, {2160, 3840, 1080, 1920}, {1366, 768, 1366, 768},
 		{1365, 767, 1364, 766}, {3440, 1440, 1920, 802}, {5120, 1440, 1920, 540},
 	} {
-		if vw, vh := videoSize(c.w, c.h); vw != c.vw || vh != c.vh {
+		if vw, vh := VideoSize(c.w, c.h); vw != c.vw || vh != c.vh {
 			t.Errorf("video for %dx%d is %dx%d, want %dx%d", c.w, c.h, vw, vh, c.vw, c.vh)
 		}
 	}
 
-	// The trial encode uses the capture's encoder options.
-	trial := trialArgs("h264_nvenc", 2560, 1440, 2_000_000)
-	for _, p := range [][2]string{{"-c:v", "h264_nvenc"}, {"-zerolatency", "1"}, {"-i", "color=c=black:s=1920x1080:r=60"}, {"-vf", "format=nv12"}} {
-		wantPair(t, trial, p[0], p[1])
-	}
-	if tail := trial[len(trial)-3:]; !reflect.DeepEqual(tail, []string{"-f", "null", "-"}) {
-		t.Errorf("trial output %q", tail)
+	// The trial encode uses the capture's output options, all of them, so that
+	// one ffmpeg does not know fails the probe and not a session.
+	for _, rate := range []string{rateFPSMode, rateVsync} {
+		for _, c := range []struct{ capture, encoder string }{{"x11grab", "libx264"}, {"x11grab", "h264_nvenc"}, {"gdigrab", "h264_qsv"}} {
+			capture := captureArgs(c.capture, c.encoder, 2560, 1440, 2_000_000, ":0", rate)
+			trial := trialArgs(c.encoder, 2560, 1440, 2_000_000, rate)
+			from := slices.Index(capture, "-force_key_frames")
+			if from < 0 || len(trial) < len(capture)-from || !reflect.DeepEqual(trial[len(trial)-len(capture)+from:], capture[from:]) {
+				t.Errorf("%s %s: the trial %q does not end as the capture %q", c.capture, c.encoder, trial, capture)
+			}
+			wantPair(t, trial, rate, "vfr")
+			wantPair(t, trial, "-i", "color=c=black:s=1920x1080:r=60")
+		}
 	}
 }
 
@@ -473,7 +482,7 @@ func TestEncoderOrderPerPlatform(t *testing.T) {
 	t.Run("hanging hardware trials leave libx264 its time", func(t *testing.T) {
 		setFake(t, "TRIAL_MS", "5000", "TRIAL_SLOW", "h264_nvenc,h264_qsv,h264_amf,h264_mf")
 		start := time.Now()
-		src, err := newWithin(Options{FFmpeg: fakeFFmpeg, Platform: "windows", ScreenW: 1920, ScreenH: 1080},
+		src, err := newWithin(context.Background(), Options{FFmpeg: fakeFFmpeg, Platform: "windows", ScreenW: 1920, ScreenH: 1080},
 			300*time.Millisecond, time.Second, 300*time.Millisecond)
 		if err != nil {
 			t.Fatalf("New: %v", err)
@@ -594,7 +603,7 @@ func TestMissingFFmpegMeansNoVideo(t *testing.T) {
 	t.Run("trial encodes take too long", func(t *testing.T) {
 		setFake(t, "TRIAL_MS", "2000")
 		start := time.Now()
-		_, err := newWithin(Options{FFmpeg: fakeFFmpeg, Platform: "windows", ScreenW: 1920, ScreenH: 1080},
+		_, err := newWithin(context.Background(), Options{FFmpeg: fakeFFmpeg, Platform: "windows", ScreenW: 1920, ScreenH: 1080},
 			300*time.Millisecond, 700*time.Millisecond, 200*time.Millisecond)
 		if err == nil || !strings.Contains(err.Error(), "not tried") {
 			t.Errorf("New: %v", err)
@@ -1122,7 +1131,7 @@ func (f *fixture) childrenGone() int {
 	}
 	children := 0
 	for _, r := range runs(f.t, f.rec) {
-		if ours[r.Pid] || value(r.Args, "-f") != "h264" {
+		if ours[r.Pid] || value(r.Args, "-f") != "h264" || slices.Contains(r.Args, "lavfi") { // not a capture
 			continue
 		}
 		children++
@@ -1435,5 +1444,278 @@ func TestRealFFmpeg(t *testing.T) {
 		if p.cmd.ProcessState == nil {
 			t.Errorf("ffmpeg %d was never waited for", p.cmd.Process.Pid)
 		}
+	}
+}
+
+// ffmpeg before 5.1 has no -fps_mode, only -vsync, which newer ones deprecate:
+// the probe finds out which, and captures use what the probe did.
+func TestOlderFFmpegGetsVsync(t *testing.T) {
+	for _, c := range []struct{ name, unknown, uses, not string }{
+		{"4.4", "-fps_mode", "-vsync", "-fps_mode"},
+		{"with both", "", "-fps_mode", "-vsync"},
+		{"without -vsync", "-vsync", "-fps_mode", "-vsync"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t, "linux", "UNKNOWN", c.unknown, "FAIL", "h264_nvenc")
+			if f.src.encoder != "libx264" {
+				t.Errorf("uses %s", f.src.encoder)
+			}
+			if _, _, err := f.src.StartVideo("h264", 2_000_000); err != nil {
+				t.Fatal(err)
+			}
+			f.unit()
+			f.src.StopVideo()
+			all := runs(t, f.rec)
+			trial, capture := all[len(all)-2].Args, all[len(all)-1].Args
+			for _, args := range [][]string{trial, capture} {
+				wantPair(t, args, c.uses, "vfr")
+				if slices.Contains(args, c.not) {
+					t.Errorf("%s in %q", c.not, args)
+				}
+			}
+			// Asked once: not again for the second encoder.
+			refused := 0
+			for _, r := range all {
+				if c.unknown != "" && slices.Contains(r.Args, c.unknown) {
+					refused++
+				}
+			}
+			if want := map[bool]int{true: 1}[c.unknown == "-fps_mode"]; refused != want {
+				t.Errorf("%d runs with %s, want %d", refused, c.unknown, want)
+			}
+		})
+	}
+}
+
+// Another option that ffmpeg does not know fails that encoder's trial, so
+// video never starts with it.
+func TestUnknownOptionFailsTheProbe(t *testing.T) {
+	for _, option := range []string{"-flush_packets", "-force_key_frames"} {
+		setFake(t, "UNKNOWN", option)
+		if _, err := New(Options{FFmpeg: fakeFFmpeg, Platform: "linux", Display: ":0", ScreenW: 1920, ScreenH: 1080}); err == nil || !strings.Contains(err.Error(), "Unrecognized option") {
+			t.Errorf("%s: New: %v", option, err)
+		}
+	}
+}
+
+// The context ends whatever a Source does: a probe, a start that waits for
+// its first picture, and running video, whose processes StopVideo then finds
+// ended.
+func TestContextEndsEverything(t *testing.T) {
+	t.Run("probe", func(t *testing.T) {
+		setFake(t, "TRIAL_MS", "20000")
+		ctx, cancel := context.WithCancel(context.Background())
+		time.AfterFunc(200*time.Millisecond, cancel)
+		start := time.Now()
+		_, err := NewContext(ctx, Options{FFmpeg: fakeFFmpeg, Platform: "linux", Display: ":0", ScreenW: 1920, ScreenH: 1080})
+		if err == nil || time.Since(start) > 3*time.Second {
+			t.Errorf("NewContext after %v: %v", time.Since(start), err)
+		}
+	})
+	for _, silent := range []bool{true, false} {
+		t.Run(map[bool]string{true: "start", false: "video"}[silent], func(t *testing.T) {
+			f := newFixture(t, "linux", "SILENT", map[bool]string{true: "1"}[silent])
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			f.src.ctx = ctx
+			if silent {
+				time.AfterFunc(200*time.Millisecond, cancel)
+			}
+			start := time.Now()
+			_, _, err := f.src.StartVideo("h264", 2_000_000)
+			if silent {
+				if err == nil || time.Since(start) > 3*time.Second {
+					t.Errorf("StartVideo after %v: %v", time.Since(start), err)
+				}
+				f.noProcessLeft()
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			cancel()
+			deadline := time.Now().Add(5 * time.Second)
+			for err == nil && time.Now().Before(deadline) {
+				_, err = f.src.NextVideo(20 * time.Millisecond)
+			}
+			if err == nil {
+				t.Error("video went on")
+			}
+			f.noProcessLeft()
+			if _, _, err := f.src.StartVideo("h264", 2_000_000); err == nil {
+				t.Error("video started again")
+			}
+		})
+	}
+}
+
+// A session's context ends only its own start. The source goes on: the next
+// start works, and video that runs is not that context's any more.
+func TestStartVideoContext(t *testing.T) {
+	f := newFixture(t, "linux", "SILENT", "1")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	time.AfterFunc(200*time.Millisecond, cancel)
+	start := time.Now()
+	if _, _, err := f.src.StartVideoContext(ctx, "h264", 2_000_000); !errors.Is(err, context.Canceled) {
+		t.Errorf("StartVideoContext: %v", err)
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("the start ended after %v", took)
+	}
+	f.noProcessLeft()
+	f.wantStarted(1)
+	if _, _, err := f.src.StartVideoContext(ctx, "h264", 2_000_000); !errors.Is(err, context.Canceled) {
+		t.Errorf("with a context that is over: %v", err)
+	}
+	f.wantStarted(1)
+
+	setFake(t, "SILENT", "")
+	next, end := context.WithCancel(t.Context())
+	defer end()
+	if _, _, err := f.src.StartVideoContext(next, "h264", 2_000_000); err != nil {
+		t.Fatal(err)
+	}
+	if u := f.unit(); !u.Key {
+		t.Error("no key first")
+	}
+	end()
+	time.Sleep(200 * time.Millisecond)
+	for range 3 {
+		f.unit()
+	}
+}
+
+// A viewer who leaves while the first capture is tried again says nothing
+// about that capture: the next start tries it again, and as briefly.
+func TestStartThatEndsKeepsTheFallback(t *testing.T) {
+	f := newFixture(t, "windows", "FAIL", "ddagrab")
+	if _, _, err := f.src.StartVideo("h264", 2_000_000); err != nil {
+		t.Fatal(err)
+	}
+	f.src.StopVideo()
+	setFake(t, "FAIL", "", "SILENT", "ddagrab")
+	f.clock.Add(fallbackFor)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	time.AfterFunc(200*time.Millisecond, cancel)
+	if _, _, err := f.src.StartVideoContext(ctx, "h264", 2_000_000); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	f.src.retryWait = 400 * time.Millisecond
+	start := time.Now()
+	if _, _, err := f.src.StartVideo("h264", 2_000_000); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("the capture that took over was reached after %v", took)
+	}
+	var tried []string
+	for _, p := range f.started() {
+		tried = append(tried, p.capture)
+	}
+	if want := []string{"ddagrab", "gdigrab", "ddagrab", "ddagrab", "gdigrab"}; !slices.Equal(tried, want) {
+		t.Errorf("tried %q, want %q", tried, want)
+	}
+}
+
+// A launcher's child that holds the output open must not hold up a stop: the
+// start hears of the Source's context itself, also one with
+// a context of its own.
+func TestContextEndsAStartBehindALauncher(t *testing.T) {
+	f := newFixture(t, "linux", "SILENT", "1", "SHIM", "1")
+	t.Cleanup(func() {
+		for _, r := range runs(t, f.rec) { // the child writes nothing, so it would not end by itself
+			if !processGone(r.Pid) {
+				if p, err := os.FindProcess(r.Pid); err == nil {
+					_ = p.Kill()
+				}
+			}
+		}
+	})
+	before := len(runs(t, f.rec))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.src.ctx = ctx
+	result := make(chan error, 1)
+	go func() {
+		_, _, err := f.src.StartVideoContext(t.Context(), "h264", 2_000_000)
+		result <- err
+	}()
+	for deadline := time.Now().Add(5 * time.Second); len(runs(t, f.rec)) < before+2; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the launcher did not start its child")
+		}
+	}
+	cancel()
+	start := time.Now()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("the start failed with %v", err)
+		}
+		if took := time.Since(start); took > waitDelay+time.Second {
+			t.Errorf("the start ended %v after its context", took)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the start did not end")
+	}
+	f.noProcessLeft()
+}
+
+// Sessions that share a screen at the same time each run their own ffmpeg
+// from one probe.
+func TestForScreenSharesTheProbe(t *testing.T) {
+	f := newFixture(t, "linux", "UNKNOWN", "-fps_mode", "FAIL", "h264_nvenc")
+	probes := len(runs(t, f.rec))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	other, err := f.src.ForScreen(ctx, 3840, 2160)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.spawned = f.src.spawned
+	if w, h, err := f.src.StartVideo("h264", 2_000_000); err != nil || w != 1920 || h != 1080 {
+		t.Fatal(w, h, err)
+	}
+	f.unit()
+	if w, h, err := other.StartVideo("h264", 2_000_000); err != nil || w != 1920 || h != 1080 {
+		t.Fatal(w, h, err)
+	}
+	f.unit() // the first goes on
+	other.StopVideo()
+	f.unit()
+	all := runs(t, f.rec)
+	if len(all) != probes+2 {
+		t.Fatalf("%d runs after a probe of %d and two starts", len(all), probes)
+	}
+	last := all[len(all)-1].Args
+	wantPair(t, last, "-video_size", "3840x2160")
+	wantPair(t, last, "-vsync", "vfr")
+	wantPair(t, last, "-c:v", "libx264")
+	wantPair(t, last, "-i", ":9")
+	for _, s := range [][2]int{{1, 1080}, {maxScreen + 1, 1080}} {
+		if _, err := f.src.ForScreen(context.Background(), s[0], s[1]); err == nil {
+			t.Errorf("a Source for %v", s)
+		}
+	}
+	// Its context is its own; the probe's ends it as well.
+	cancel()
+	if _, _, err := other.StartVideo("h264", 2_000_000); !errors.Is(err, context.Canceled) {
+		t.Errorf("a start after its context: %v", err)
+	}
+	f.unit()
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	f.src.ctx = ctx
+	third, err := f.src.ForScreen(context.Background(), 1920, 1080)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case <-third.ctx.Done():
+	case <-time.After(5 * time.Second):
+		t.Error("a Source outlives the context of its probe")
 	}
 }

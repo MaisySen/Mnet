@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -158,9 +159,12 @@ func runSessionHostWithUI(owner *sessionHostOwner, d *daemon.Daemon, stateDir st
 	host := &sessionHost{
 		owner: owner, peers: func() []daemon.SessionPeer { return daemon.SessionViewers(d.SessionPeers(), ui != nil) }, trusted: d.Trusted, stateDir: stateDir, autoAccept: autoAccept, allow: allow, recordDir: recordDir, ui: ui,
 		audit: &sessionLogger{path: filepath.Join(stateDir, "sessions.jsonl")}, helloBudget: 15 * time.Second,
-		capturer: newCapturer, injector: newInjector,
+		injector: newInjector, safety: newAttendedSafety, paths: d.PeerStatuses,
 	}
 	defer owner.Close()
+	var stopVideo func()
+	host.capturer, stopVideo = hostCapturer(owner.ctx, recordDir != "")
+	defer stopVideo()
 	// One quota for every session of this host: they share one directory.
 	var quotaErr error
 	if host.quota, quotaErr = sessionReceiveQuota(os.Getenv("MNET_RECEIVE_QUOTA_MIB")); quotaErr != nil {
@@ -209,9 +213,14 @@ type sessionHost struct {
 	ui          attendedUI
 	audit       *sessionLogger
 	helloBudget time.Duration
-	capturer    func(string) (session.Capturer, error)
-	injector    func() (session.Injector, error)
-	quota       *session.ReceiveQuota // shared by every session's file reception
+	// capturer opens a session's capture. What it runs for the session ends
+	// with the context, whatever the session still waits for.
+	capturer func(context.Context, string) (session.Capturer, error)
+	injector func() (session.Injector, error)
+	safety   func() (attendedSafety, error)
+	quota    *session.ReceiveQuota // shared by every session's file reception
+	// paths is daemon.PeerStatuses, for whether a viewer is reached directly.
+	paths func() []daemon.PeerStatus
 
 	attendedBusy atomic.Bool
 	handlers     sync.WaitGroup // connections between accept and admission
@@ -358,6 +367,12 @@ func (s *sessionHost) stillAllowed(viewer, key string, source net.Addr, control 
 	}
 }
 
+// screenRate holds what a session sends of the screen to the relay's allowance
+// while its viewer is reached through the relay, or by a path not known.
+func (s *sessionHost) screenRate(viewer net.Addr) func() int {
+	return session.RelayLimit(func() bool { return s.paths != nil && daemon.ReachedDirectly(s.paths(), viewer) }, time.Now)
+}
+
 // admit runs one connection from hello to a served session. handshake performs
 // the hello exchange and calls the admission decision it is given.
 func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Conn) (bool, string)) (*session.Mux, error)) {
@@ -454,7 +469,7 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 	}
 	var safety attendedSafety
 	if ui != nil {
-		safety, err = newAttendedSafety()
+		safety, err = s.safety()
 		if err != nil {
 			log.Printf("mnetd: attended host: %v", err)
 			m.Close()
@@ -462,7 +477,15 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 			return
 		}
 	}
-	cap, capErr := s.capturer(s.stateDir)
+	// Starting video can take many seconds, all of them inside
+	// ServeHostWithOptions: this is what ends it when the viewer leaves, its
+	// access ends or the owner stops the session meanwhile.
+	sessionCtx, endSession := context.WithCancel(owner.ctx)
+	go func() {
+		<-m.Closed()
+		endSession()
+	}()
+	cap, capErr := s.capturer(sessionCtx, s.stateDir)
 	if capErr != nil {
 		if safety != nil {
 			if err := safety.Close(); err != nil {
@@ -479,7 +502,7 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 	}
 	if ui != nil {
 		authorized = attendedSafetyAuthorized(safety, authorized)
-		_, sessionDone := serveAttendedSession(owner.ctx, m, viewer, negotiateControl, ui, cap, newAttendedInjector, authorized)
+		_, sessionDone := serveAttendedSession(owner.ctx, m, viewer, negotiateControl, ui, cap, newAttendedInjector, authorized, s.screenRate(admittedSource))
 		attendedDone := bindAttendedSafety(owner.ctx, m, safety, sessionDone, func(err error) { log.Printf("mnetd: attended safety cleanup failed: %v", err); owner.Close() })
 		s.attended.Add(1)
 		go func(done <-chan struct{}, viewer, source string, start time.Time) {
@@ -496,6 +519,7 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 		log.Printf("mnetd: session host: input injection unavailable: %v", injErr)
 	}
 	useCaptureScale(cap, inj)
+	useVideoSize(cap, inj)
 	var rec *session.Recorder
 	recPath := ""
 	if s.recordDir != "" {
@@ -510,6 +534,7 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 	}
 	h := session.ServeHostWithOptions(m, cap, inj, 8, session.HostOptions{
 		FileDir: filepath.Join(s.stateDir, "received-files"), FileQuota: s.quota, Recorder: rec, Authorized: authorized,
+		ScreenBytesPerSecond: s.screenRate(admittedSource),
 	})
 	log.Printf("mnetd: session started for %s (%s)", viewer, viewerIP)
 	audit.log(sessionAudit{Event: "accept", Viewer: viewer, SourceIP: viewerIP, Reason: recPath})
@@ -540,5 +565,18 @@ func useCaptureScale(cap session.Capturer, inj session.Injector) {
 	}
 	if target, ok := inj.(interface{ SetFrameScale(int) }); ok {
 		target.SetFrameScale(source.FrameScale())
+	}
+}
+
+// useVideoSize lets an injector follow the size of its own session's video.
+// While video runs, that and not the pictures' size is what the viewer's
+// positions refer to.
+func useVideoSize(cap session.Capturer, inj session.Injector) {
+	source, ok := cap.(interface{ VideoSize() (int, int) })
+	if !ok {
+		return
+	}
+	if target, ok := inj.(interface{ SetVideoSize(func() (int, int)) }); ok {
+		target.SetVideoSize(source.VideoSize)
 	}
 }

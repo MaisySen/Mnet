@@ -204,13 +204,20 @@ It runs in the signed-in person's session, because the mnetd service has no desk
 
 1. Install and start mnetd as a service and join the network, as described under [Nodes](#nodes).
 2. In an ordinary window, not an Administrator one, name the service's state directory: `mnet --state C:\MnetState session host`. Keep that window open.
-3. On another device of the network, connect to this computer. A dialog here asks whether that device may see the screen, for 45 seconds. When it asks for control, a second dialog asks whether it may use the whole mouse and keyboard, for 30 seconds. Only OK allows anything. Cancel is the default, and closing the dialog or not answering refuses too. An OK counts only once the dialog has been visible, with the computer unlocked, for a second; before that the question comes again. Refusing control leaves the viewing on.
+3. On another device of the network, connect to this computer. A dialog here asks whether that device may see the screen, for 45 seconds. When it asks for control, a second dialog asks whether it may use the whole mouse and keyboard, for 30 seconds. Only OK allows anything. Cancel is the default, and closing the dialog or not answering refuses too. An OK counts only once the dialog has been visible, with the computer unlocked, for a second in which nobody used the keyboard or the mouse, so that keys meant for another window cannot allow anything. Before that the question comes again and says so. Refusing control leaves the viewing on.
 4. Type a letter in the window, then Enter: `r` takes control back, `e` ends the viewer's session, `q` stops sharing. Ctrl+C, closing the window, signing out and shutting down stop it as well, and let go of keys and buttons that the viewer held down.
 
 What to know:
 
 - **Firewall.** Viewers connect to TCP port 5909 on this computer's mesh address. Windows Firewall blocks that until mnet.exe is allowed: answer its question when it appears, or run as Administrator, with the real path, `New-NetFirewallRule -DisplayName "Mnet screen sharing" -Direction Inbound -Program "C:\Mnet\mnet.exe" -Protocol TCP -LocalPort 5909 -Action Allow`. Mnet does not change the firewall itself.
 - **Port 5909 refused.** If the command says that Windows does not let it listen, another program has taken the port for itself alone, or Windows has reserved a range that includes it. `netsh interface ipv4 show excludedportrange protocol=tcp` lists the reserved ranges.
+- **From a phone.** With control allowed:
+  - tap to click, tap twice to double-click;
+  - drag to drag, or to select;
+  - press for half a second or longer and lift for a right click (the menu opens when the finger lifts);
+  - move two fingers to scroll, up and down or sideways. Pinching does not zoom.
+
+  The keyboard button types. This needs the phone app with live touch; an older one only clicks. Touch from a real phone has not been tried.
 - **Video.** With an `ffmpeg` on the PATH that can make H.264, viewers that can play it get video. Otherwise the screen goes as pictures. A viewer reached through the relay, or by an unknown path, is held to the relay's allowance.
 - **The secure desktop.** UAC prompts and the lock screen cannot be seen or used by the viewer: the picture stays as it was and input is dropped until they are gone. Windows also refuses the viewer's input in programs that run as Administrator.
 - **One viewer at a time**, and the primary monitor only. When that monitor changes size, sharing starts again by itself and the viewer has to ask again. After a no, or `e`, the same viewer has to wait 5 seconds, longer each time, before it can ask again. That wait goes on when sharing starts again by itself, and ends when the command does.

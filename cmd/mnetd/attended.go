@@ -207,7 +207,7 @@ func (i *attendedInput) revoke() {
 
 // Serve only after view approval and a fresh authorization check at admission.
 // No file destination/approval or recording is configured in this mode.
-func serveAttendedSession(parent context.Context, m *session.Mux, peer string, negotiate bool, ui attendedUI, capture session.Capturer, createInput func() (session.Injector, error), authorized func() bool) (*session.Host, <-chan struct{}) {
+func serveAttendedSession(parent context.Context, m *session.Mux, peer string, negotiate bool, ui attendedUI, capture session.Capturer, createInput func() (session.Injector, error), authorized func() bool, screenRate func() int) (*session.Host, <-chan struct{}) {
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
 	requests := make(chan session.ControlStatus, 1)
@@ -256,13 +256,15 @@ func serveAttendedSession(parent context.Context, m *session.Mux, peer string, n
 				return backend, err // the grant owner joins/reports cleanup failure
 			}
 		}
+		useVideoSize(capture, backend)
 		return backend, nil
 	}
 	input = &attendedInput{gate: gate, create: createOwnedInput, live: live, fail: func() { m.Close() }}
-	h := session.ServeHostWithOptions(m, capture, input, 8, session.HostOptions{Control: gate, NegotiateControl: negotiate, Authorized: authorized})
 	peer = attendedPeerLabel(peer)
 	var wg sync.WaitGroup
 	wg.Add(2)
+	// The window with End is there before the session starts, since video can
+	// take many seconds to. Control is asked about only after that.
 	go func() {
 		defer wg.Done()
 		for {
@@ -285,6 +287,7 @@ func serveAttendedSession(parent context.Context, m *session.Mux, peer string, n
 			}
 		}
 	}()
+	h := session.ServeHostWithOptions(m, capture, input, 8, session.HostOptions{Control: gate, NegotiateControl: negotiate, Authorized: authorized, ScreenBytesPerSecond: screenRate})
 	go func() {
 		defer wg.Done()
 		for {

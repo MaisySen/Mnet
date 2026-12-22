@@ -38,6 +38,8 @@ var (
 	procGetMessageW         = hostUser32.NewProc("GetMessageW")
 	procDispatchMessageW    = hostUser32.NewProc("DispatchMessageW")
 	procPostQuitMessage     = hostUser32.NewProc("PostQuitMessage")
+	procGetLastInputInfo    = hostUser32.NewProc("GetLastInputInfo")
+	procGetTickCount        = hostKernel32.NewProc("GetTickCount")
 	procGetModuleHandleW    = hostKernel32.NewProc("GetModuleHandleW")
 	procGetExtendedTCPTable = hostIphlpapi.NewProc("GetExtendedTcpTable")
 )
@@ -95,8 +97,8 @@ func windowsDevices() (hostDevices, error) {
 	w, h := capturer.Screen()
 	return hostDevices{
 		capturer: capturer, injector: injector, check: capturer.Check,
-		video: func(prefer string) (*ffvideo.Source, string, error) {
-			src, err := ffvideo.New(ffvideo.Options{Prefer: prefer, Platform: "windows", ScreenW: w, ScreenH: h})
+		video: func(ctx context.Context, prefer string) (*ffvideo.Source, string, error) {
+			src, err := ffvideo.NewContext(ctx, ffvideo.Options{Prefer: prefer, Platform: "windows", ScreenW: w, ScreenH: h})
 			if err != nil {
 				return nil, "", err
 			}
@@ -208,21 +210,22 @@ const (
 // Cancel button. It is the command's questionBox. OK has no letter that
 // presses it, as Yes has.
 //
-// The question counts as readable while its dialog is visible and this
-// session's own desktop is in front. That is looked at every 50 ms. Another
-// window that stays on top may still cover it.
-func messageBox(ctx context.Context, title, text string) (code int, seen time.Duration) {
+// The question can be read while its dialog is visible and this session's own
+// desktop is in front. That, and when the keyboard or the mouse was last used,
+// is looked at every 50 ms. Another window that stays on top may still cover
+// it.
+func messageBox(ctx context.Context, title, text string) (code int, read bool) {
 	title16, err := windows.UTF16PtrFromString(title)
 	if err != nil {
-		return 0, 0
+		return 0, false
 	}
 	text16, err := windows.UTF16PtrFromString(text)
 	if err != nil {
-		return 0, 0
+		return 0, false
 	}
 	deadline, ok := ctx.Deadline()
 	if !ok || ctx.Err() != nil {
-		return 0, 0
+		return 0, false
 	}
 	// The end of ctx closes the dialog. Its own time, a second longer, is for
 	// when that does not work.
@@ -240,20 +243,41 @@ func messageBox(ctx context.Context, title, text string) (code int, seen time.Du
 	id := <-thread
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
-	var since seenSince
+	var r reading
 	for {
 		select {
 		case code := <-answer:
-			return code, since.seen(time.Now())
+			// Not looked at again: the answer is itself the last input.
+			return code, r.done
 		case <-tick.C:
 		}
 		if ctx.Err() == nil {
-			since.look(dialogShows(id) && winscreen.OnInputDesktop(), time.Now())
+			r.look(dialogShows(id), winscreen.OnInputDesktop(), sinceInput(), time.Now())
 			continue
 		}
 		// Again until it is gone: the dialog may not have been made yet.
 		cancelDialog(id)
 	}
+}
+
+// lastInputInfo is LASTINPUTINFO.
+type lastInputInfo struct{ size, tick uint32 }
+
+// sinceInput is how long ago anything was typed, clicked or moved in this
+// session. It is 0, which counts as input just now, when Windows does not say.
+func sinceInput() time.Duration {
+	info := lastInputInfo{size: uint32(unsafe.Sizeof(lastInputInfo{}))}
+	if r, _, _ := procGetLastInputInfo.Call(uintptr(unsafe.Pointer(&info))); r == 0 {
+		return 0
+	}
+	tick, _, _ := procGetTickCount.Call()
+	return sinceTick(uint32(tick), info.tick)
+}
+
+// sinceTick is the time from last to tick, in milliseconds that start again
+// at 0 after 49 days. An input can be stamped a little ahead of tick.
+func sinceTick(tick, last uint32) time.Duration {
+	return time.Duration(max(int32(tick-last), 0)) * time.Millisecond
 }
 
 // cancelDialog presses Cancel in the message box that a thread shows.

@@ -465,6 +465,10 @@ type fakeVideo struct {
 func (v *fakeVideo) set(f func()) { v.mu.Lock(); f(); v.mu.Unlock() }
 
 func (v *fakeVideo) StartVideo(codec string, bitrate int) (int, int, error) {
+	return v.StartVideoContext(context.Background(), codec, bitrate)
+}
+
+func (v *fakeVideo) StartVideoContext(ctx context.Context, codec string, bitrate int) (int, int, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if codec != "h264" {
@@ -476,8 +480,16 @@ func (v *fakeVideo) StartVideo(codec string, bitrate int) (int, int, error) {
 		block := v.block
 		v.blocked = true
 		v.mu.Unlock()
-		<-block
+		var ended error
+		select {
+		case <-block:
+		case <-ctx.Done():
+			ended = ctx.Err()
+		}
 		v.mu.Lock()
+		if ended != nil {
+			return 0, 0, ended
+		}
 	}
 	if v.startErr != nil {
 		return 0, 0, v.startErr
@@ -580,6 +592,8 @@ type rig struct {
 	done   chan error
 	result error
 	ended  bool
+
+	session *atomic.Pointer[viewerSession] // of controlled
 }
 
 func defaultOptions(peers *peerList, ap *fakeApprover, cap *fakeCapturer, inj session.Injector) Options {
@@ -1107,7 +1121,7 @@ func TestOneSessionAtATime(t *testing.T) {
 
 func TestHostWithoutVideoSourceSendsJPEG(t *testing.T) {
 	leakCheck(t)
-	if _, video := newMedia(&fakeCapturer{}, nil, &videoOwner{}, nil).screen().(session.VideoSource); video {
+	if _, video := newMedia(t.Context(), &fakeCapturer{}, nil, &videoOwner{}, nil).screen().(session.VideoSource); video {
 		t.Fatal("a screen without a video source can encode video")
 	}
 	peers := newPeers(viewerPeer())
@@ -1318,8 +1332,8 @@ func TestSecureDesktopPausesSession(t *testing.T) {
 func TestLateStopVideoLeavesNewerSessionAlone(t *testing.T) {
 	video := &fakeVideo{}
 	owner := &videoOwner{}
-	older := newMedia(&fakeCapturer{}, video, owner, nil).screen().(session.VideoSource)
-	newer := newMedia(&fakeCapturer{}, video, owner, nil).screen().(session.VideoSource)
+	older := newMedia(t.Context(), &fakeCapturer{}, video, owner, nil).screen().(session.VideoSource)
+	newer := newMedia(t.Context(), &fakeCapturer{}, video, owner, nil).screen().(session.VideoSource)
 	if _, _, err := older.StartVideo("h264", 1_000_000); err != nil {
 		t.Fatal(err)
 	}

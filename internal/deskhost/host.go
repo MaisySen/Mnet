@@ -6,9 +6,10 @@
 // daemon's session evidence names uniquely by name, address and key, and
 // that a workspace lets view. The person at the computer allows viewing,
 // and separately control, through an Approver; control means the whole
-// mouse and keyboard. Authorization is checked again every 125 ms, and a
-// session whose viewer lost its access ends. Input stops, and whatever the
-// viewer holds down is let go, as soon as control or the session ends.
+// mouse and keyboard, which a phone's fingers work through package
+// fingers. Authorization is checked again every 125 ms, and a session whose
+// viewer lost its access ends. Input stops, and whatever the viewer holds
+// down is let go, as soon as control or the session ends.
 package deskhost
 
 import (
@@ -264,7 +265,7 @@ func newServer(opts Options) *server {
 	}
 	s.viewRest, s.controlRest = rests.view, rests.control
 	if opts.Injector != nil {
-		s.hands = &hands{inj: opts.Injector}
+		s.hands = &hands{inj: opts.Injector, now: func() time.Duration { return s.now() }}
 	}
 	return s
 }
@@ -743,8 +744,15 @@ type videoOwner struct {
 	cur *media
 }
 
+// contextStarter is a video source whose start ends with a context, which the
+// video itself does not.
+type contextStarter interface {
+	StartVideoContext(ctx context.Context, codec string, bitrate int) (width, height int, err error)
+}
+
 // media is one session's view of the screen and the encoder.
 type media struct {
+	ctx       context.Context // the session's
 	cap       session.Capturer
 	src       session.VideoSource // nil without video
 	owner     *videoOwner
@@ -773,8 +781,8 @@ type media struct {
 	again    bool // it was started again, and has given no key yet
 }
 
-func newMedia(cap session.Capturer, src session.VideoSource, owner *videoOwner, pauseErrs []error) *media {
-	return &media{cap: cap, src: src, owner: owner, pauseErrs: pauseErrs, news: true}
+func newMedia(ctx context.Context, cap session.Capturer, src session.VideoSource, owner *videoOwner, pauseErrs []error) *media {
+	return &media{ctx: ctx, cap: cap, src: src, owner: owner, pauseErrs: pauseErrs, news: true}
 }
 
 // screen is the session's capturer: one that can also encode video only
@@ -883,10 +891,10 @@ func (v *videoScreen) StartVideo(codec string, bitrate int) (int, int, error) {
 	m.mu.Lock()
 	closed := m.closed
 	m.mu.Unlock()
-	if closed {
+	if closed || m.ctx.Err() != nil {
 		return 0, 0, errSessionOver
 	}
-	w, h, err := m.src.StartVideo(codec, bitrate)
+	w, h, err := m.start(codec, bitrate)
 	// A start releases what ran before, whether it works or not.
 	m.owner.cur = nil
 	if err != nil {
@@ -896,6 +904,15 @@ func (v *videoScreen) StartVideo(codec string, bitrate int) (int, int, error) {
 	m.probedAt, m.needKey, m.lost, m.again = time.Time{}, false, false, false
 	m.codec, m.bitrate, m.width, m.height = codec, bitrate, w, h
 	return w, h, nil
+}
+
+// start starts the encoder. It can take many seconds, in which the viewer may
+// leave or the host stop: neither its place nor Serve then waits for it.
+func (m *media) start(codec string, bitrate int) (int, int, error) {
+	if s, ok := m.src.(contextStarter); ok {
+		return s.StartVideoContext(m.ctx, codec, bitrate)
+	}
+	return m.src.StartVideo(codec, bitrate)
 }
 
 // NextVideo passes the encoder's units on, but none while the secure
@@ -968,7 +985,7 @@ func (m *media) sourceEnded(ended error) error {
 // told the video's size once, so another size ends the screen as a changed
 // monitor does. Under owner.mu.
 func (m *media) restart() error {
-	w, h, err := m.src.StartVideo(m.codec, m.bitrate)
+	w, h, err := m.start(m.codec, m.bitrate)
 	if err != nil {
 		if _, _, cerr := m.capture(true); cerr != nil {
 			return cerr

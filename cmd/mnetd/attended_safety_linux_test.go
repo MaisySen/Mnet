@@ -163,7 +163,7 @@ func TestAttendedX11SafetyStopsPendingRequest(t *testing.T) {
 	ui := &fixtureAttendedUI{make(chan localPromptCall, 8)}
 	capture := &attendedFixtureCapture{}
 	var creates atomic.Int32
-	_, sessionDone := serveAttendedSession(context.Background(), server, "fixture-peer", true, ui, capture, func() (session.Injector, error) { creates.Add(1); return &attendedFixtureInput{}, nil }, attendedSafetyAuthorized(s, func() bool { return true }))
+	_, sessionDone := serveAttendedSession(context.Background(), server, "fixture-peer", true, ui, capture, func() (session.Injector, error) { creates.Add(1); return &attendedFixtureInput{}, nil }, attendedSafetyAuthorized(s, func() bool { return true }), nil)
 	done := bindAttendedSafety(context.Background(), server, s, sessionDone, func(err error) { t.Errorf("safety cleanup: %v", err) })
 	_ = takePrompt(t, ui, "active")
 	waitAttended(t, vc, "available")

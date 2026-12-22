@@ -174,3 +174,29 @@ func TestTimedMessageBoxExists(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The tick count starts again after 49 days, and an input's time can be a
+// little ahead of it.
+func TestSinceInput(t *testing.T) {
+	for _, c := range []struct {
+		tick, last uint32
+		want       time.Duration
+	}{
+		{5000, 5000, 0},
+		{6500, 5000, 1500 * time.Millisecond},
+		{5000, 5016, 0},
+		{400, ^uint32(0) - 599, time.Second},
+	} {
+		if got := sinceTick(c.tick, c.last); got != c.want {
+			t.Errorf("tick %d, input at %d: %v, want %v", c.tick, c.last, got, c.want)
+		}
+	}
+	for _, p := range []*windows.LazyProc{procGetLastInputInfo, procGetTickCount} {
+		if err := p.Find(); err != nil {
+			t.Error(err)
+		}
+	}
+	if size := unsafe.Sizeof(lastInputInfo{}); size != 8 {
+		t.Errorf("LASTINPUTINFO is %d bytes", size)
+	}
+}

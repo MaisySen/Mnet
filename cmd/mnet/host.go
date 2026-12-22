@@ -87,9 +87,13 @@ func sessionHost(args []string) {
 	must(runSessionHost(o))
 }
 
-// hostEncoder makes the encoder and says its name. prefer is the one that
-// worked last time, to try first.
-type hostEncoder func(prefer string) (src *ffvideo.Source, name string, err error)
+// softwareEncoder is ffvideo's last resort, which uses the processor.
+const softwareEncoder = "libx264"
+
+// hostEncoder makes the encoder and says its name. prefer is the hardware one
+// that worked last time, to try first. Trying encoders and the encoder itself
+// end with ctx.
+type hostEncoder func(ctx context.Context, prefer string) (src *ffvideo.Source, name string, err error)
 
 // hostDevices are the screen and input of one run of deskhost.Serve, which
 // closes them.
@@ -133,7 +137,7 @@ type host struct {
 	stopWait time.Duration
 
 	rests     *deskhost.Rests // the waits after a no, for as long as the command runs
-	encoder   string          // the encoder that worked last
+	encoder   string          // the hardware encoder that worked last
 	videoNote string          // the last thing said about video
 }
 
@@ -290,16 +294,19 @@ func (h *host) makeDevices(ctx context.Context) (hostDevices, session.VideoSourc
 	go func() {
 		var m made
 		if m.dev, m.err = h.devices(); m.err == nil && m.dev.video != nil {
-			m.video, m.name, m.note = hostVideo(m.dev.video, prefer)
+			m.video, m.name, m.note = hostVideo(ctx, m.dev.video, prefer)
 		}
 		c <- m
 	}()
 	select {
 	case m := <-c:
-		if m.name != "" {
+		// The software one is not kept: tried first it always works, and the
+		// hardware that failed once would never be tried again.
+		if m.name != "" && m.name != softwareEncoder {
 			h.encoder = m.name
 		}
-		if m.note != "" && m.note != h.videoNote {
+		// Encoders that were cut short say nothing about ffmpeg.
+		if m.note != "" && m.note != h.videoNote && ctx.Err() == nil {
 			h.videoNote = m.note
 			h.out.line(m.note)
 		}
@@ -317,8 +324,8 @@ func (h *host) makeDevices(ctx context.Context) (hostDevices, session.VideoSourc
 // hostVideo is the encoder that source gives and its name, or nil, which must
 // be the interface's own nil and not a nil *ffvideo.Source in it, and a line
 // that says why.
-func hostVideo(source hostEncoder, prefer string) (video session.VideoSource, name, note string) {
-	src, name, err := source(prefer)
+func hostVideo(ctx context.Context, source hostEncoder, prefer string) (video session.VideoSource, name, note string) {
+	src, name, err := source(ctx, prefer)
 	switch {
 	case err == nil && src != nil:
 		return src, name, ""

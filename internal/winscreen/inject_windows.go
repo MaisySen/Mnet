@@ -117,7 +117,7 @@ type Injector struct {
 	c *controller
 }
 
-var _ session.Injector = (*Injector)(nil)
+var _ session.FineScroller = (*Injector)(nil)
 
 // NewInjector makes an injector for pictures of frameW by frameH pixels,
 // the capturer's Geometry. It makes the process DPI aware, and returns
@@ -137,6 +137,10 @@ func NewInjector(frameW, frameH int) (*Injector, error) {
 
 // Inject applies one viewer input event.
 func (i *Injector) Inject(ev session.InputEvent) error { return i.c.inject(ev) }
+
+// ScrollsFine is session.FineScroller's: a wheel may turn by less than a
+// notch, as a touchpad's does.
+func (i *Injector) ScrollsFine() bool { return true }
 
 // ReleaseAll lets go of every key and button the viewer holds, and goes on
 // accepting input: for control taken away from a viewer who stays.

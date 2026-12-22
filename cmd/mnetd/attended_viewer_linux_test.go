@@ -252,7 +252,7 @@ func builtNativeViewerFixture(t *testing.T, pointer bool) {
 			return &observedPointerProcess{backend.(*attendedProcessInjector), t}, nil
 		}
 		return nil, errors.New("view-only must not create input")
-	}, attendedSafetyAuthorized(safety, current))
+	}, attendedSafetyAuthorized(safety, current), nil)
 	done := bindAttendedSafety(ctx, host, safety, sessionDone, func(err error) { t.Errorf("native safety cleanup: %v", err) })
 	stage("live")
 	exited := make(chan error, 1)

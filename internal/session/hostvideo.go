@@ -173,10 +173,12 @@ func (h *Host) relayRate() int {
 // books on every frame but never holds one back, since a video unit cannot be
 // made again later as a picture can.
 func (h *Host) videoLoop(vs *videoGuard, rate videoRate) {
-	// An encoder that fails ends the session, as a failed capture does.
-	defer h.Mux.Close()
 	defer h.wg.Done()
 	defer h.stopVideo()
+	// An encoder that fails ends the session, as a failed capture does. The
+	// connection closes first: with the video gone, a position from the viewer
+	// would be taken for one in a picture.
+	defer h.Mux.Close()
 	var (
 		seq          uint32
 		pace         pacer

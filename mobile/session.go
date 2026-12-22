@@ -771,9 +771,6 @@ const levelView, levelControl = access.View, access.Control
 // new picture only when the screen changed, so a still screen sends nothing.
 const hostFPS = 20
 
-// pathCheckEvery is how long one answer about a peer's path is used.
-const pathCheckEvery = 2 * time.Second
-
 // screenRate limits the pictures sent to a viewer while it is reached through
 // the relay, whose monthly allowance every device shares. A viewer whose path
 // is not known counts as relayed.
@@ -786,23 +783,7 @@ func (n *Node) screenRate(viewer net.Addr) func() int {
 }
 
 func screenRateFor(viewer net.Addr, peers func() []daemon.PeerStatus, now func() time.Time) func() int {
-	ip := ""
-	if tcp, ok := viewer.(*net.TCPAddr); ok && tcp != nil {
-		ip = tcp.IP.String()
-	}
-	var checked time.Time
-	rate := session.RelayedScreenBytesPerSecond
-	return func() int {
-		if t := now(); checked.IsZero() || t.Sub(checked) >= pathCheckEvery {
-			checked, rate = t, session.RelayedScreenBytesPerSecond
-			for _, p := range peers() {
-				if p.IPv4 == ip && p.Endpoint != "" && !p.Relay {
-					rate = 0
-				}
-			}
-		}
-		return rate
-	}
+	return session.RelayLimit(func() bool { return daemon.ReachedDirectly(peers(), viewer) }, now)
 }
 
 // appCapturer adapts HostCallbacks to session.Capturer.

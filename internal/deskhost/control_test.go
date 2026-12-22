@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"fintex.au/mnet/internal/daemon"
+	"fintex.au/mnet/internal/ffvideo"
 	"fintex.au/mnet/internal/session"
 )
 
@@ -121,6 +122,11 @@ func TestEvidenceIsAsOldAsItsQuestion(t *testing.T) {
 	}
 }
 
+// ffmpeg's source has the start that ends with a session.
+var _ contextStarter = (*ffvideo.Source)(nil)
+
+// Starting video can take many seconds. It holds neither a button, nor the
+// place, nor Serve once its viewer or the host is gone.
 func TestInputLetGoWhileVideoStarts(t *testing.T) {
 	for _, how := range []string{"viewer leaves", "context ends"} {
 		t.Run(how, func(t *testing.T) {
@@ -130,14 +136,8 @@ func TestInputLetGoWhileVideoStarts(t *testing.T) {
 			opts := defaultOptions(newPeers(viewerPeer()), ap, &fakeCapturer{}, inj)
 			opts.Video = video
 			r := startHost(t, opts, nil)
-			unblocked := false
-			unblock := func() {
-				if !unblocked {
-					unblocked = true
-					close(video.block)
-				}
-			}
-			t.Cleanup(unblock)
+			block := video.block
+			t.Cleanup(func() { close(block) })
 			vw := r.admit(t, "viewer", "127.0.0.1", "h264")
 			r.grantControl(t, vw)
 			press(t, vw, "left")
@@ -150,13 +150,87 @@ func TestInputLetGoWhileVideoStarts(t *testing.T) {
 			deadline := time.Now().Add(time.Second)
 			for inj.holds() > 0 {
 				if time.Now().After(deadline) {
-					unblock()
 					t.Fatal("the button stayed held while StartVideo ran")
 				}
 				time.Sleep(5 * time.Millisecond)
 			}
-			unblock()
+			if how == "context ends" {
+				r.returnsSoon(t)
+				return
+			}
+			ap.endsSoon(t)
+			video.set(func() { video.block = nil })
+			nextUnit(t, r.admit(t, "viewer", "127.0.0.1", "h264"))
 		})
+	}
+}
+
+// endsSoon waits for a session to give its place back.
+func (a *fakeApprover) endsSoon(t *testing.T) {
+	t.Helper()
+	began := time.Now()
+	a.waitState(t, StateEnded)
+	if took := time.Since(began); took > time.Second {
+		t.Fatalf("the place was free after %v", took)
+	}
+}
+
+// returnsSoon waits for Serve after its context ended.
+func (r *rig) returnsSoon(t *testing.T) {
+	t.Helper()
+	select {
+	case r.result = <-r.done:
+		r.ended = true
+	case <-time.After(time.Second):
+		t.Fatal("Serve waited for the video to start")
+	}
+}
+
+// The same while video starts again after the secure desktop.
+func TestLeavingWhileVideoStartsAgain(t *testing.T) {
+	for _, how := range []string{"viewer leaves", "context ends"} {
+		t.Run(how, func(t *testing.T) {
+			leakCheck(t)
+			ap, cap, video := newApprover(t), &fakeCapturer{}, &fakeVideo{}
+			opts := defaultOptions(newPeers(viewerPeer()), ap, cap, &fakeInjector{})
+			opts.Video, opts.PauseErrors = video, []error{errSecureFake}
+			r := startHost(t, opts, nil)
+			vw := r.admit(t, "viewer", "127.0.0.1", "h264")
+			nextUnit(t, vw)
+			block := make(chan struct{})
+			t.Cleanup(func() { close(block) })
+			cap.setErr(errSecureFake)
+			video.set(func() { video.err, video.block = errors.New("ffmpeg ended"), block })
+			ap.waitState(t, StateSecureDesktop)
+			time.Sleep(100 * time.Millisecond)
+			video.set(func() { video.err, video.blocked = nil, false })
+			cap.setErr(nil)
+			waitFor(t, "the second start", func() (on bool) {
+				video.set(func() { on = video.blocked })
+				return
+			})
+			if how == "context ends" {
+				r.cancel()
+				r.returnsSoon(t)
+				return
+			}
+			vw.m.Close()
+			ap.endsSoon(t)
+			video.set(func() { video.block = nil })
+			nextUnit(t, r.admit(t, "viewer", "127.0.0.1", "h264"))
+		})
+	}
+}
+
+// A session that is over starts nothing, also when it was only waiting for
+// the source: a start releases what a newer session runs.
+func TestSessionThatIsOverStartsNoVideo(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	video := &fakeVideo{}
+	_, _, err := newMedia(ctx, &fakeCapturer{}, video, &videoOwner{}, nil).screen().(session.VideoSource).StartVideo("h264", 1_000_000)
+	if starts, _, _, _ := video.counts(); !errors.Is(err, errSessionOver) || starts != 0 {
+		t.Fatalf("%d starts, %v", starts, err)
 	}
 }
 
@@ -244,7 +318,7 @@ func TestEachSessionGetsAFirstPicture(t *testing.T) {
 	}
 
 	// A change that the probe of a video session used up is still told.
-	m := newMedia(&fakeCapturer{still: true}, &fakeVideo{}, &videoOwner{}, nil)
+	m := newMedia(t.Context(), &fakeCapturer{still: true}, &fakeVideo{}, &videoOwner{}, nil)
 	screen := m.screen()
 	vs := screen.(session.VideoSource)
 	if _, _, err := vs.StartVideo("h264", 1_000_000); err != nil {
@@ -858,7 +932,7 @@ func TestEndedViewerHasToWait(t *testing.T) {
 // after the first has given its key, and ends that encoder too.
 func TestSecondSecureDesktopBeforeTheFirstKey(t *testing.T) {
 	cap, video := &fakeCapturer{}, &fakeVideo{}
-	m := newMedia(cap, video, &videoOwner{}, []error{errSecureFake})
+	m := newMedia(t.Context(), cap, video, &videoOwner{}, []error{errSecureFake})
 	vs := m.screen().(session.VideoSource)
 	if _, _, err := vs.StartVideo("h264", 1_000_000); err != nil {
 		t.Fatal(err)

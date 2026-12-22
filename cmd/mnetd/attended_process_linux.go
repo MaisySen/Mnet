@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"fintex.au/mnet/internal/desk"
+	"fintex.au/mnet/internal/ffvideo"
 	"fintex.au/mnet/internal/session"
 	"github.com/jezek/xgb/xproto"
 )
@@ -31,6 +32,8 @@ type attendedProcessCommand struct {
 	Kind      string
 	ID        uint64
 	Event     session.InputEvent
+	// The size of the video the event's position is in, 0 by 0 for pictures.
+	VideoW, VideoH int `json:",omitempty"`
 }
 type attendedProcessReply struct {
 	Kind          string
@@ -130,6 +133,14 @@ func runAttendedProcess(in io.Reader, out io.Writer, lease time.Duration) (resul
 				return errors.New("retired local input request")
 			}
 			last = command.ID
+			if command.VideoW != 0 || command.VideoH != 0 {
+				// The same check as CheckCaptureGeometry's: the video must be one
+				// of this injector's own screen.
+				if w, h := ffvideo.VideoSize(input.host.w, input.host.h); command.VideoW != w || command.VideoH != h {
+					return errors.New("attended input/video geometry differs")
+				}
+			}
+			input.host.SetVideoSize(func() (int, int) { return command.VideoW, command.VideoH })
 			live := func() bool { return ctx.Err() == nil }
 			ev := command.Event
 			if ev.Kind == "pointer" && (ev.Action == "down" || ev.Action == "click" || ev.Action == "up") {
@@ -190,6 +201,10 @@ func maybeRunAttendedProcess() bool {
 
 type attendedProcessInjector struct {
 	width, height int
+	videoSize     func() (int, int) // nil without video; under eventMu
+	// Buttons the child holds, and those whose press never went to it, as
+	// their release must not then either. Under eventMu.
+	held, dropped map[string]bool
 	writer        *os.File
 	replies       chan attendedProcessReply
 	exit          chan struct{}
@@ -227,7 +242,7 @@ func newInputProcessWithInit(command *exec.Cmd, initial *attendedProcessCommand)
 	}
 	inRead.Close()
 	outWrite.Close()
-	p := &attendedProcessInjector{writer: inWrite, replies: make(chan attendedProcessReply, 2), exit: make(chan struct{}), terminal: make(chan struct{}), cmd: command}
+	p := &attendedProcessInjector{writer: inWrite, replies: make(chan attendedProcessReply, 2), exit: make(chan struct{}), terminal: make(chan struct{}), cmd: command, held: map[string]bool{}, dropped: map[string]bool{}}
 	go func() { p.err = command.Wait(); close(p.exit); p.retire() }()
 	go func() {
 		defer outRead.Close()
@@ -325,8 +340,25 @@ func (p *attendedProcessInjector) InjectAuthorized(ev session.InputEvent, live f
 		p.retire()
 		return errAttendedInputRetired
 	}
+	var videoW, videoH int
+	if p.videoSize != nil {
+		videoW, videoH = p.videoSize()
+	}
+	// The child takes a refusal for the end of its grant. So a press made on
+	// another picture is dropped here, and its release with it.
+	pointer := ev.Kind == "pointer"
+	if pointer && ev.Action == "up" && p.dropped[ev.Button] {
+		delete(p.dropped, ev.Button)
+		return nil
+	}
+	if videoW > 0 && otherPicture(ev, videoW, videoH) {
+		if ev.Action == "down" && !p.held[ev.Button] {
+			p.dropped[ev.Button] = true
+		}
+		return nil
+	}
 	p.id++
-	if p.send(attendedProcessCommand{Kind: "input", ID: p.id, Event: ev}) != nil {
+	if p.send(attendedProcessCommand{Kind: "input", ID: p.id, Event: ev, VideoW: videoW, VideoH: videoH}) != nil {
 		p.retire()
 		return errors.New("local input command failed")
 	}
@@ -340,6 +372,12 @@ func (p *attendedProcessInjector) InjectAuthorized(ev session.InputEvent, live f
 			if r.Kind != "input" || r.ID != p.id || !r.OK {
 				p.retire()
 				return errors.New("local input refused or retired")
+			}
+			if pointer && ev.Action == "down" {
+				p.held[ev.Button] = true
+				delete(p.dropped, ev.Button)
+			} else if pointer && ev.Action == "up" {
+				delete(p.held, ev.Button)
 			}
 			return nil
 		case <-tick.C:
@@ -356,6 +394,13 @@ func (p *attendedProcessInjector) InjectAuthorized(ev session.InputEvent, live f
 			return errors.New("local input command timed out")
 		}
 	}
+}
+
+// SetVideoSize has every event go with the size of the video its viewer sees.
+func (p *attendedProcessInjector) SetVideoSize(size func() (int, int)) {
+	p.eventMu.Lock()
+	defer p.eventMu.Unlock()
+	p.videoSize = size
 }
 
 func (p *attendedProcessInjector) CheckCaptureGeometry(width, height int) error {

@@ -17,37 +17,48 @@ const (
 	// allows anything. The dialog has no Yes button: a y typed for another
 	// window would press that one.
 	boxOK = 1
-	// hostReadTime is how long a question has to have been there to be read
-	// before an OK can be an answer to it. The dialog comes in front of
-	// whatever is being typed, and Tab and Space reach its OK button.
+	// hostReadTime is how long a question has to have been there, with the
+	// keyboard and mouse left alone, before an OK can be an answer to it. The
+	// dialog comes in front of whatever is being typed, and an arrow key and
+	// Enter, or Tab and Space, press its OK button.
 	hostReadTime = time.Second
 	// maxShownName bounds a device's name in a dialog.
 	maxShownName = 100
 )
 
-// questionBox shows a question and returns the answer's code, and how long the
-// question had been there to be read when the answer came: visible, with the
-// computer unlocked. It returns soon after ctx ends.
-type questionBox func(ctx context.Context, title, text string) (code int, seen time.Duration)
+// questionBox shows a question and returns the answer's code, and whether the
+// question had been read by then (reading). It returns soon after ctx ends.
+type questionBox func(ctx context.Context, title, text string) (code int, read bool)
 
-// seenSince is since when a question can be read.
-type seenSince struct{ at time.Time }
-
-// look takes in whether it can be read now.
-func (s *seenSince) look(readable bool, now time.Time) {
-	switch {
-	case !readable:
-		s.at = time.Time{}
-	case s.at.IsZero():
-		s.at = now
-	}
+// reading finds out whether a question has been read: whether it was visible,
+// with the computer unlocked, for hostReadTime in which nobody touched the
+// keyboard or the mouse. Once that has been so it stays so until the computer
+// is locked, also when the question has gone: its answer comes a little later.
+// The way to the OK button and the click on it are input too, so asking for
+// quiet right before the answer would refuse everybody.
+type reading struct {
+	quiet time.Time // since when it shows and nothing was touched; zero before it shows
+	done  bool
 }
 
-func (s *seenSince) seen(now time.Time) time.Duration {
-	if s.at.IsZero() {
-		return 0
+// look takes in, at now, whether the question shows, whether this session's
+// own desktop is in front, and how long ago the keyboard or the mouse was last
+// used.
+func (r *reading) look(shows, unlocked bool, idle time.Duration, now time.Time) {
+	if !unlocked {
+		*r = reading{}
+		return
 	}
-	return now.Sub(s.at)
+	if !shows {
+		return // not yet, or chosen already
+	}
+	if r.quiet.IsZero() {
+		r.quiet = now
+	}
+	if last := now.Add(-idle); last.After(r.quiet) {
+		r.quiet = last
+	}
+	r.done = r.done || now.Sub(r.quiet) >= hostReadTime
 }
 
 // hostApprover is deskhost's Approver: dialogs for the questions, lines in
@@ -105,14 +116,16 @@ func (a *hostApprover) ask(control bool, peer string, timeout time.Duration, tit
 	// The name is the other device's choice: it stands alone on a line, in
 	// quotes it cannot contain.
 	text := fmt.Sprintf("%s\n\n    \"%s\"\n\n%s\n\n%s Choose OK to allow, or Cancel to refuse.\n\nNo answer within %d seconds refuses.", who, name, what, question, int(timeout/time.Second))
+	again := ""
 	for ctx.Err() == nil {
-		code, seen := a.box(ctx, title, text)
+		code, read := a.box(ctx, title, text+again)
 		if code != boxOK || ctx.Err() != nil {
 			return false
 		}
-		if seen >= hostReadTime {
+		if read {
 			return true
 		}
+		again = "\n\nThat OK came too soon and did not count. Leave the keyboard and mouse alone for a second, then choose."
 	}
 	return false
 }

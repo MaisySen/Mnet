@@ -467,6 +467,59 @@ func TestEnterBackspaceKeys(t *testing.T) {
 	}
 }
 
+// Parts of a notch go as they are, with the same most as whole ones.
+func TestFineScroll(t *testing.T) {
+	r := &recorder{}
+	ctl := mustController(t, 1920, 1080, screen{w: 1920, h: 1080, vw: 1920, vh: 1080}, r)
+	for _, c := range []struct {
+		dx, dy int
+		fine   bool
+		want   []action
+	}{
+		{0, 7, true, []action{{mouse: true, flags: mouseWheel, data: -7}}},
+		{0, -7, true, []action{{mouse: true, flags: mouseWheel, data: 7}}},
+		{40, 0, true, []action{{mouse: true, flags: mouseHWheel, data: 40}}},
+		{-5000, 5000, true, []action{{mouse: true, flags: mouseWheel, data: -1200}, {mouse: true, flags: mouseHWheel, data: -1200}}},
+		{2, 3, false, []action{{mouse: true, flags: mouseWheel, data: -360}, {mouse: true, flags: mouseHWheel, data: 240}}},
+	} {
+		r.reset()
+		mustInject(t, ctl, session.InputEvent{Kind: "pointer", Action: "scroll", DX: c.dx, DY: c.dy, Fine: c.fine})
+		if !reflect.DeepEqual(r.all(), c.want) {
+			t.Errorf("%d,%d fine %v sent %+v, want %+v", c.dx, c.dy, c.fine, r.all(), c.want)
+		}
+	}
+}
+
+// The phones say Enter and Backspace by name, and type everything else.
+func TestNamedKeys(t *testing.T) {
+	r := &recorder{}
+	ctl := mustController(t, 1920, 1080, screen{w: 1920, h: 1080, vw: 1920, vh: 1080}, r)
+	for _, c := range []struct {
+		ev   session.InputEvent
+		want []action
+	}{
+		{session.InputEvent{Kind: "key", Key: "enter"}, []action{{vk: vkReturn}, {vk: vkReturn, flags: keyUp}}},
+		{session.InputEvent{Kind: "key", Key: "backspace"}, []action{{vk: vkBack}, {vk: vkBack, flags: keyUp}}},
+		{session.InputEvent{Kind: "key", Key: "enter", Action: "down"}, []action{{vk: vkReturn}}},
+		{session.InputEvent{Kind: "key", Key: "enter", Action: "up"}, []action{{vk: vkReturn, flags: keyUp}}},
+	} {
+		r.reset()
+		mustInject(t, ctl, c.ev)
+		if !reflect.DeepEqual(r.all(), c.want) {
+			t.Errorf("%+v sent %+v, want %+v", c.ev, r.all(), c.want)
+		}
+	}
+	r.reset()
+	for _, ev := range []session.InputEvent{
+		{Kind: "key", Key: "delete"}, {Kind: "key", Key: "Enter"}, {Kind: "key", Key: "home"},
+		{Kind: "key", Key: "enter", Text: "a"}, {Kind: "nav", Key: "back"},
+	} {
+		if err := ctl.inject(ev); err == nil || len(r.all()) != 0 {
+			t.Errorf("%+v: error %v, sent %+v", ev, err, r.all())
+		}
+	}
+}
+
 // Host.Stop closes the injector while its input loop may be injecting:
 // nothing is sent after close returns, and nothing is left held.
 func TestCloseWhileInjecting(t *testing.T) {

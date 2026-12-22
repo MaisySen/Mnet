@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"fintex.au/mnet/internal/fingers"
 	"fintex.au/mnet/internal/session"
 )
 
@@ -20,6 +21,7 @@ type releaser interface{ ReleaseAll() error }
 // release never lets go of what a later session holds.
 type hands struct {
 	inj session.Injector
+	now func() time.Duration
 
 	mu    sync.Mutex
 	owner *input                        // whose input may be held
@@ -29,6 +31,9 @@ type hands struct {
 }
 
 func (h *hands) letGoLocked() error {
+	if h.owner != nil {
+		h.owner.fingers.Forget()
+	}
 	if !h.dirty {
 		h.owed = false
 		return nil
@@ -56,7 +61,8 @@ func (h *hands) letGoLocked() error {
 	return nil
 }
 
-// retry tries owed releases again until quit closes.
+// retry tries owed releases again until quit closes, and lets go for a finger
+// that has gone silent.
 func (h *hands) retry(quit <-chan struct{}) {
 	tick := time.NewTicker(releaseAgain)
 	defer tick.Stop()
@@ -67,7 +73,7 @@ func (h *hands) retry(quit <-chan struct{}) {
 		case <-tick.C:
 		}
 		h.mu.Lock()
-		if h.owed {
+		if h.owed || h.owner != nil && h.owner.fingers.Silent(h.now()) {
 			_ = h.letGoLocked() // refused: again at the next tick
 		}
 		h.mu.Unlock()
@@ -89,26 +95,63 @@ type input struct {
 	gate  *session.HostControl
 	may   func() bool
 	shut  atomic.Bool
+
+	fingers fingers.Reader // under hands.mu
+}
+
+// allows reports whether ev may do anything now.
+func (i *input) allows(ev session.InputEvent) bool {
+	return !i.shut.Load() && i.gate.InputAllowed(ev) && i.may()
 }
 
 func (i *input) Inject(ev session.InputEvent) error {
 	h := i.hands
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if i.shut.Load() || !i.gate.InputAllowed(ev) || !i.may() {
+	if !i.allows(ev) {
 		return nil // dropped, never kept for later
 	}
-	if h.owed || h.owner != i {
+	now := h.now()
+	if h.owed || h.owner != i || i.fingers.Silent(now) {
 		if err := h.letGoLocked(); err != nil {
 			return err
 		}
 		h.owner = i
 	}
+	todo, letGo := i.fingers.Take(ev, now)
+	if letGo {
+		return h.letGoLocked()
+	}
+	for n, in := range todo {
+		if n > 0 && !i.allows(ev) {
+			return h.letGoLocked() // control ended between the two
+		}
+		if err := h.injectLocked(in); err != nil {
+			switch in.Action {
+			case "down":
+				if in.Kind == "pointer" {
+					i.fingers.Forget() // nothing is down
+				}
+			case "up", "click", "": // typed text has no action
+				h.owed = true // it may be down still, and the viewer will not lift it again
+			default:
+				// A flick comes whole, and what is left of it is dropped.
+				if todo[len(todo)-1].Action == "up" {
+					h.owed = true
+				}
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func (h *hands) injectLocked(ev session.InputEvent) error {
 	if _, ok := h.inj.(releaser); ok {
 		h.dirty = true
 		return h.inj.Inject(ev)
 	}
-	k := ev.Kind + "\x00" + ev.Button + "\x00" + ev.Text
+	k := ev.Kind + "\x00" + ev.Button + "\x00" + ev.Text + "\x00" + ev.Key
 	switch ev.Action {
 	case "down":
 		if _, held := h.held[k]; !held && len(h.held) >= maxHeld {

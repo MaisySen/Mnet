@@ -1,6 +1,6 @@
 // Command fakeffmpeg stands in for ffmpeg in the ffvideo tests. The tests
 // build it with go build. It lists encoders for -encoders, succeeds at once
-// for a trial encode to the null output, and writes a canned Annex-B stream
+// for a trial encode of made-up pictures, and writes a canned Annex-B stream
 // for a capture: an SPS, a PPS and an IDR picture, then P pictures at a
 // steady pace. Each slice carries "pid=<process id> n=<picture number>", so a
 // test can tell which run made a unit.
@@ -11,6 +11,8 @@
 //	FAKEFFMPEG_ENCODERS    the encoders -encoders lists, comma-separated (unset: a stock Windows build's)
 //	FAKEFFMPEG_FAIL        comma-separated words: a run with an argument equal to one, or starting
 //	                       with one and "=", fails at once; "all" fails every run but -encoders
+//	FAKEFFMPEG_UNKNOWN     comma-separated options this ffmpeg does not have: a run with one
+//	                       fails at once, as ffmpeg does before it opens anything
 //	FAKEFFMPEG_FPS         pictures a second (default 60)
 //	FAKEFFMPEG_GOP         a keyframe every so many pictures (default 0: the first only)
 //	FAKEFFMPEG_EXIT_AFTER  a capture fails after this many pictures (default 0: never)
@@ -70,11 +72,17 @@ func main() {
 		listEncoders()
 		return
 	}
+	for _, o := range strings.Split(os.Getenv("FAKEFFMPEG_UNKNOWN"), ",") {
+		if o != "" && has(args, o) {
+			fmt.Fprintf(os.Stderr, "Unrecognized option '%s'.\nError splitting the argument list: Option not found\n", strings.TrimPrefix(o, "-"))
+			os.Exit(1)
+		}
+	}
 	if matches(args, os.Getenv("FAKEFFMPEG_FAIL")) {
 		fmt.Fprintln(os.Stderr, "fake: Error while opening encoder")
 		os.Exit(1)
 	}
-	if lastValue(args, "-f") == "null" {
+	if has(args, "lavfi") {
 		if slow, ok := os.LookupEnv("FAKEFFMPEG_TRIAL_SLOW"); !ok || matches(args, slow) {
 			time.Sleep(time.Duration(envInt("FAKEFFMPEG_TRIAL_MS", 0)) * time.Millisecond)
 		}
@@ -206,17 +214,6 @@ func has(args []string, a string) bool {
 		}
 	}
 	return false
-}
-
-// lastValue is the value after the last occurrence of flag.
-func lastValue(args []string, flag string) string {
-	v := ""
-	for i := 0; i+1 < len(args); i++ {
-		if args[i] == flag {
-			v = args[i+1]
-		}
-	}
-	return v
 }
 
 func envInt(name string, def int) int {

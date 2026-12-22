@@ -90,7 +90,7 @@ A phone that shares its screen can send hardware H.264 video instead of JPEG pic
 **Negotiation.**
 - A viewer lists the codecs it decodes in its hello (`codecs`, for example `["h264"]`; the match is exact and lower case). The Android viewer lists `h264` when the phone has an AVC decoder of any kind (the one it uses is the one MediaCodec picks for the type, on a phone its hardware decoder; telling hardware from software needs Android 10), unless that device's video already failed on it (below). The iPhone viewer always lists it.
 - A host uses video only for a viewer that says `screen_v2` and lists `h264`, only when its capturer can make video, and only after the encoder has started. The screen stream's OPEN then says `codec: "h264"` and carries the video's size. Its `fps` is the host's configured picture rate (20 on a phone), as for pictures; it is not the video's rate, which is up to 60 a second (30 at a size the encoder cannot run at 60).
-- Anything else gets JPEG exactly as in Screen v2: an older app, a computer host or viewer, an encoder that will not start, a session whose video never started (below), and a phone with Send screen as video turned off. A session that has a recorder stays JPEG, because the recorder is MJPEG.
+- Anything else gets JPEG exactly as in Screen v2: an older app, a computer host without video (Linux X11 hosts have it, below), an encoder that will not start, a session whose video never started (below), and a phone with Send screen as video turned off. A session that has a recorder stays JPEG, because the recorder is MJPEG.
 
 **Frames.** Flags in the version 2 frame header: 4 means video, an Annex-B access unit of the stream's codec; 8 means a keyframe, with its parameter sets (SPS and PPS) in front, where decoding can start. Flag 1 (a whole JPEG) may still appear in a video stream as a still: the "screen is off" notice, shown until the next keyframe. A viewer hands video units to the application in order, never joined or skipped, and none before the first keyframe. A still reaches the application in order with the video around it.
 
@@ -140,7 +140,7 @@ A phone that shares its screen can send hardware H.264 video instead of JPEG pic
 New Android source makes session admission view-only, including its auto-accept option. The host can use **Remote control** to approve taps/scrolling separately for that viewer, or revoke input while viewing continues. Session end/hosting stop clears the approval. Each new control dialog and answer rotates a one-use handle, so stale dialogs cannot approve a later viewer or restore control after a newer same-viewer decision. Opening control management pauses remote input before the dialog appears; Keep explicitly resumes, while Revoke/cancel stays off. Android's actual input callback and accessibility-hosting gate enforce that decision. This is a local attended control boundary, not Multies authentication, a viewer-side request/status protocol or cross-platform separate consent. Disposable API34/36 native runs have exercised separate approval, real taps, revoke preserving viewing and stop closing the peer, with inspected revoke screenshots. Same-viewer stale-answer rejection has framework simulation coverage; physical/OEM behavior is unverified. Native DNS reliability still fails intermittently and is tracked separately in STATUS. A gesture already dispatched to Android may finish when control is revoked.
 
 JSON events, one per DATA message on the input stream: {"kind":"pointer","x":..,"y":..,"button":..,"action":..}
-and {"kind":"key","text":..} in host coordinates. A whole tap is `action` `click`. A scroll is `scroll` with `dy`. Linux hosts inject with XTEST or ydotool. An Android host injects accessibility gestures. Each event also carries `control_session` and `control_request`, and the host applies it only while that exact request is allowed. Input v1 is what older viewers and computer hosts use. Live touch, navigation and typing on a phone are Input v2.
+and {"kind":"key","text":..} in host coordinates. A whole tap is `action` `click`. A scroll is `scroll` with `dy`. Linux hosts inject with XTEST or ydotool. An Android host injects accessibility gestures. Each event also carries `control_session` and `control_request`, and the host applies it only while that exact request is allowed. Input v1 is what older viewers and Linux hosts use. Live touch, navigation and typing are Input v2.
 
 ## Input v2: full control of a shared phone (22 December 2026)
 
@@ -161,7 +161,22 @@ Live events also carry `button` `left`. The limits are ten fingers, and 1,000 UT
 
 **What a phone takes.** The control status has an `inputs` list: `touch`, `nav`, `text`. An Android host lists `touch` and `nav` while Mnet's Accessibility service is connected, and `text` too from Android 13 once Android has given the service its input method. The list is read when a viewer is served and at each control decision, and again when the service connects or goes (`RefreshControlInputs`); a change is sent as a new status revision. Unknown names are dropped. `SessionViewer.ControlInputs` gives the viewer the list, comma separated.
 
-**Older apps.** An older host sends no `inputs`, so a new viewer sends it only whole clicks, as before. Computer hosts send none either. An older viewer ignores the field and sends what it always did; a new phone still takes its click and its fixed scroll. A pointer-only grant refuses `id`, `key`, `fw`, `fh`, text and button holds.
+**What a Windows computer takes.** `mnet session host` lists `touch` and `text`, never `nav`, which it drops.
+- Fingers work one mouse. A finger does nothing when it lands, since the computer cannot know yet what it will be:
+  - **Tap** (lifts within half a second): a left click where it landed. A second tap close by and within half a second lands on the same spot, as a double click must.
+  - **Drag** (moves away, at once or after a rest): the left button goes down where the finger landed, and follows it until it lifts. It goes down 80 ms after the finger landed at the earliest, since a second finger may be on its way; what the finger did until then is made up for.
+  - **Long press** (rests for half a second or more, then lifts): a right click. It comes when the finger lifts, not before.
+  - **Two fingers**: they scroll, up and down or sideways, and the content follows them. Nothing is clicked until both are up, even when they never move.
+- A finger may roll by a hundredth of the picture's long side and still count as resting.
+- Two fingers scroll by the movement of the middle between them, so a pinch scrolls little or nothing. There is no zoom. A swipe over the picture's height is 12 wheel notches, about a screenful, in steps smaller than a notch. A scroll keeps the way it set out in. One finger can lift and land again, and the two go on. A third finger does nothing.
+- A second finger that lands after the button went down does nothing.
+- A `cancel` before the button is down clicks nothing. During a drag it lets the button go where the mouse is, and that can still click: Windows cannot call a press off.
+- An event against a picture of another size is dropped. An `up` against one counts as a `cancel`. An event without `fw` and `fh` is taken as before.
+- When nothing at all is heard for 2 seconds while a finger is down, the finger is forgotten: a held button is let go, and what was still waiting never clicks. That does not apply to a viewer that sends no `fw`, `fh` or `id`, which says nothing while its button is held still.
+- A viewer with a mouse shows it by moving with no button held, or by using another button than the left. Its buttons go down and up at once, and its wheel turns by whole notches. The same holds for a viewer that sends no `fw`, `fh` or `id`.
+- Every click and every turn of the wheel needs control to be allowed at that moment, not only when the finger landed.
+
+**Older apps.** An older host sends no `inputs`, so a new viewer sends it only whole clicks, as before. Linux hosts send none either. An older viewer ignores the field and sends what it always did; a new phone still takes its click and its fixed scroll. A pointer-only grant refuses `id`, `key`, `fw`, `fh`, text and button holds.
 
 **Coalescing and timing.** Each viewer sends at most one move every 17 ms for each finger, and the newest point wins. An `up` carries the final point. While 32 events wait to be sent, further moves are dropped; nothing else is. A finger held still is sent again each second. The phone lets every finger go when it has heard nothing about any finger for 2 seconds; it checks twice a second.
 
@@ -234,6 +249,20 @@ The greeting (`Hello`) has a field `user_verified`: the viewer's app confirmed i
   wlr-screencopy, GNOME above all; MNET_CAPTURE=portal forces the
   portal path. Input injects with ydotool (evdev level, compositor
   agnostic) on every Wayland backend.
+  X11 sessions, also attended ones, send H.264 video to a viewer that
+  plays it, from an `ffmpeg` of version 4.4 or later on mnetd's PATH
+  (h264_nvenc, else libx264). It captures with x11grab, at most 1920
+  pixels on the long side and 60 pictures a second. mnetd tries ffmpeg
+  out in the background when hosting starts: sessions before the answer,
+  or without a usable ffmpeg, go as pictures, and the log says why, once
+  for each reason. When that failed 5 minutes ago or more, the next
+  session goes as pictures too but has ffmpeg tried again, so after
+  installing ffmpeg no restart is needed. MNET_VIDEO=off in
+  its environment keeps every session in pictures; a host that records
+  uses pictures too. While video runs, the viewer's positions refer to
+  the video's size and are mapped to the whole screen. A viewer reached
+  through the relay, or by an unknown path, is held to the relay's
+  allowance, with video and with pictures.
 - mnet session connect / mnet session send: terminal viewer with
   chat, frame saving, file push (implemented; see platform validation)
 - Android: HostSessionService (MediaProjection capture, consent
