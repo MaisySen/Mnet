@@ -385,21 +385,19 @@ func (b *webBridge) askControl(on bool) {
 	if control == nil || !b.allowed() {
 		return
 	}
-	switch st := control.Snapshot(); {
-	case !on:
-		if b.button.down != nil || b.key.down != nil {
-			b.letGo()
-			// It goes on another stream than the word that control is over,
-			// and the host must not hear that first.
-			time.Sleep(webFlush)
-		}
-		_ = control.Withdraw()
-	case st.PointerV1:
-		// The attended Linux host grants the pointer alone.
-		_ = control.RequestPointer()
-	default:
+	if on {
+		// Everything, also from a host that can allow the pointer alone: its
+		// question names what is asked for, and the person there decides.
 		_ = control.Request()
+		return
 	}
+	if b.button.down != nil || b.key.down != nil {
+		b.letGo()
+		// It goes on another stream than the word that control is over, and
+		// the host must not hear that first.
+		time.Sleep(webFlush)
+	}
+	_ = control.Withdraw()
 }
 
 func (b *webBridge) input(r webRequest) {

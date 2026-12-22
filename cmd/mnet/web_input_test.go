@@ -111,6 +111,8 @@ func TestWebAbilitiesFollowTheHost(t *testing.T) {
 		{"pointer permission on it", webAllowed(session.ControlScopePointer, "touch", "text", "keys"), webAbilities{Press: "only", Right: true, Hover: true, Wheel: 1, Steps: 1}},
 		{"computer with a mouse only", webAllowed("", "touch"), webAbilities{Press: "live", Cancel: true, Right: true, Hover: true, Size: true, Wheel: 1, WheelAt: true, Steps: 10}},
 		{"phone of 0.11, which says nothing", webAllowed(""), webAbilities{Press: "click", Wheel: -1, WheelAt: true, Steps: 1, Every: 320}},
+		{"attended Linux computer of 0.11, which says nothing either", session.ControlStatus{State: "allowed", PointerV1: true}, webAbilities{Press: "only", Right: true, Hover: true, Wheel: 1, Steps: 1}},
+		{"attended Linux computer", session.ControlStatus{State: "allowed", PointerV1: true, Inputs: []string{"touch", "text", "keys"}}, webAbilities{Press: "live", Cancel: true, Right: true, Hover: true, Size: true, Wheel: 1, WheelAt: true, Steps: 10, Text: true, Keys: true, Tab: true, Shortcuts: true}},
 		{"pointer permission", webAllowed(session.ControlScopePointer), webAbilities{Press: "only", Right: true, Hover: true, Wheel: 1, Steps: 1}},
 	} {
 		if got := webAbilitiesFor(c.st); got == nil || *got != c.want {

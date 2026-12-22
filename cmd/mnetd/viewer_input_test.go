@@ -1135,6 +1135,42 @@ func TestScreenThatChangesSizeTakesNoOldEvents(t *testing.T) {
 	}
 }
 
+// A press made on another picture than the one shown is dropped. So must its
+// release be: an attended host's input process takes one without its press for
+// the end of the grant.
+func TestAttendedDropsTheReleaseOfADroppedPress(t *testing.T) {
+	old := func(action string, x int) string { return fingerOn(action, 0, x, 100, 1280, 720) }
+	for _, c := range []struct {
+		name   string
+		events []string
+		want   []string
+	}{
+		{"the pair", stream(old("down", 100), old("up", 100)), nil},
+		{"with a drag", stream(old("down", 100), landed, old("move", 300), old("up", 300)), nil},
+		{"released on the new picture", stream(old("down", 100), finger("up", 0, 100, 100)), nil},
+		{"its release never came", stream(old("down", 100), finger("down", 0, 200, 100), finger("up", 0, 200, 100)), stream("pointer click left 200,100")},
+		{"another button", stream(old("down", 100), rightButton(finger("down", 1, 200, 100)), rightButton(finger("up", 1, 200, 100)), finger("up", 0, 100, 100)), stream("pointer down right 200,100", "pointer up right 200,100")},
+		// The button that is really held must be let go.
+		{"held already", stream(finger("down", 0, 100, 100), landed, finger("move", 0, 300, 100), old("down", 50), finger("up", 0, 300, 100)), stream("pointer down left 100,100", "pointer move left 300,100", "pointer up left 300,100")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := controlledAttended(t, false)
+			r.send(c.events...)
+			if got := r.log.take(t, r.v); !slices.Equal(got, c.want) {
+				t.Errorf("injected %q, want %q", got, c.want)
+			}
+			r.send(finger("down", 0, 50, 50), finger("up", 0, 50, 50))
+			// A mouse, as after a right button, is not read as a tap.
+			if got := r.log.take(t, r.v); len(got) == 0 || !strings.HasSuffix(got[len(got)-1], " left 50,50") {
+				t.Errorf("the next tap became %q", got)
+			}
+			if state := r.vc.Snapshot().State; state != "allowed" || r.ended() {
+				t.Errorf("control is %s", state)
+			}
+		})
+	}
+}
+
 // While video runs, the picture a viewer sees is the video, and its size is
 // not that of the pictures.
 func TestFingersAreMeasuredOnTheVideo(t *testing.T) {

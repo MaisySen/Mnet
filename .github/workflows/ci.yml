@@ -170,18 +170,26 @@ jobs:
         with:
           go-version-file: go.mod
       - name: install isolated X11 proof dependencies
-        run: sudo apt-get update && sudo apt-get install -y xvfb ffmpeg xfonts-base x11-xserver-utils x11-utils zenity xdotool imagemagick python3-pil python3-gi gir1.2-glib-2.0 desktop-file-utils
-      - name: H.264 video of an X11 screen with the real ffmpeg (disposable X11, no skips)
-        timeout-minutes: 10
+        run: sudo apt-get update && sudo apt-get install -y xvfb x11-xkb-utils ffmpeg xfonts-base x11-xserver-utils x11-utils zenity xdotool imagemagick python3-pil python3-gi gir1.2-glib-2.0 desktop-file-utils
+      - name: H.264 video, keys and mouse of an X11 screen with the real ffmpeg (disposable X11, no skips)
+        timeout-minutes: 12
         run: |
-          log="$RUNNER_TEMP/mnet-x11-video.log"
-          go test -race -count=1 -v -timeout=8m ./cmd/mnetd -run '^TestX11Video|^TestX11PointerMaps|^TestX11AttendedPointerMaps|^TestX11SessionThatEnds|^TestVideoIsOff|^TestAttendedDropsTheRelease' 2>&1 | tee "$log"
-          if grep -e '--- SKIP' "$log"; then echo 'an X11 video test was skipped'; exit 1; fi
+          log="$RUNNER_TEMP/mnet-x11.log"
+          # Those left out need the one display that session-validation.sh gives them.
+          go test -race -count=1 -v -timeout=10m ./cmd/mnetd -run '^TestX11|^TestVideoIsOff|^TestAttendedDropsTheRelease' \
+            -skip '^TestX11Cleanup|^TestX11Headless(Text|Pointer|Injector|StopHarness)' 2>&1 | tee "$log"
+          if grep -e '--- SKIP' "$log"; then echo 'an X11 test was skipped'; exit 1; fi
           for part in TestX11VideoFallsBackWithoutFFmpeg TestX11VideoProbesAgainAfterAFailure TestX11VideoOff \
             TestX11VideoProbeDoesNotDelayASession TestX11VideoStopsWithItsSessionAndItsHost \
             TestX11VideoEndsWhenTheViewerLeaves TestX11VideoEndToEnd TestX11PointerMapsFromTheVideoSize \
             TestX11AttendedPointerMapsFromTheVideoSize TestX11SessionThatEndsWhileVideoStarts \
-            TestVideoIsOffWhenAskedOrRecording TestAttendedDropsTheReleaseOfADroppedPress; do
+            TestVideoIsOffWhenAskedOrRecording TestAttendedDropsTheReleaseOfADroppedPress \
+            TestX11EveryKeyOfTheProtocol TestX11HeldKeyRepeatsWhenTheViewerSaysSo TestX11ShortcutsFollowTheLayout \
+            TestX11ShortcutNeedsAKeyOfItsOwn TestX11ShortcutsKeepOffTheNumberPad TestX11ModifiersAroundTheMouse \
+            TestX11LeavesThePersonsKeysAlone TestX11LeavesThePersonsOtherCtrlAlone TestX11LeavesTheConsoleAlone \
+            TestX11KeyboardWithoutAModifier TestX11InputChecksEachEventItself TestX11InputEndsWithItsControl \
+            TestX11PartThatFailsHoldsNothing TestX11NothingStaysHeld TestX11BrowserViewersMouse \
+            TestX11ProgramSeesAPhonesFingers TestX11HeadlessStopLeavesNoButtonDown; do
             grep -q -e "^--- PASS: $part " "$log" || { echo "$part did not run"; exit 1; }
           done
       - name: actual readable-font prerequisite and home refusal
