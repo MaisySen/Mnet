@@ -20,6 +20,8 @@ xcrun swiftc -swift-version 5 -parse-as-library "$ROOT/ios/Team.swift" "$ROOT/io
 "$OUT/viewer-flow-test"
 xcrun swiftc -swift-version 5 -parse-as-library "$ROOT/ios/H264Stream.swift" "$ROOT/ios-tests/H264StreamTest.swift" -o "$OUT/h264-stream-test"
 "$OUT/h264-stream-test"
+xcrun swiftc -swift-version 5 -parse-as-library "$ROOT/ios/TouchForwarder.swift" "$ROOT/ios-tests/TouchForwarderTest.swift" -o "$OUT/touch-forwarder-test"
+"$OUT/touch-forwarder-test"
 SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
 
 xcrun swiftc -swift-version 5 "$ROOT/ios/PacketFlowBuffer.swift" "$ROOT/ios-tests/PacketFlowBufferTest.swift" -o "$OUT/flow-test"
@@ -44,7 +46,7 @@ xcrun swiftc -swift-version 5 -typecheck -parse-as-library -module-name MnetApp 
     "$ROOT/ios/Viewer.swift" "$ROOT/ios/ViewerFlow.swift" "$ROOT/ios/Access.swift" "$ROOT/ios/SharingView.swift" \
     "$ROOT/ios/SharingStore.swift" "$ROOT/ios/SharingPages.swift" "$ROOT/ios/Pictures.swift" \
     "$ROOT/ios/Style.swift" "$ROOT/ios/Invite.swift" "$ROOT/ios/TunnelManagerPolicy.swift" \
-    "$ROOT/ios/VideoRenderer.swift" "$ROOT/ios/H264Stream.swift"
+    "$ROOT/ios/VideoRenderer.swift" "$ROOT/ios/H264Stream.swift" "$ROOT/ios/TouchForwarder.swift" "$ROOT/ios/ControlOverlay.swift"
 printf '%s\n' 'PASS actual iOS app source typecheck against the generated engine API; no signature or runtime acceptance'
 # Again as a debug build, with the code for the simulator pictures (Pictures.swift).
 xcrun swiftc -swift-version 5 -typecheck -parse-as-library -D DEBUG -module-name MnetApp -target arm64-apple-ios16.0-simulator -sdk "$SDK" \
@@ -52,5 +54,5 @@ xcrun swiftc -swift-version 5 -typecheck -parse-as-library -D DEBUG -module-name
     "$ROOT"/ios/Viewer.swift "$ROOT"/ios/ViewerFlow.swift "$ROOT"/ios/Access.swift "$ROOT"/ios/SharingView.swift \
     "$ROOT"/ios/SharingStore.swift "$ROOT"/ios/SharingPages.swift "$ROOT"/ios/Pictures.swift \
     "$ROOT"/ios/Style.swift "$ROOT"/ios/Invite.swift "$ROOT"/ios/TunnelManagerPolicy.swift \
-    "$ROOT"/ios/VideoRenderer.swift "$ROOT"/ios/H264Stream.swift
+    "$ROOT"/ios/VideoRenderer.swift "$ROOT"/ios/H264Stream.swift "$ROOT"/ios/TouchForwarder.swift "$ROOT"/ios/ControlOverlay.swift
 printf '%s\n' 'PASS iOS app source typecheck as a debug build, with the picture pages'

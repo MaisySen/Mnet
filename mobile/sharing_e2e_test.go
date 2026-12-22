@@ -239,9 +239,10 @@ func (a *hostApp) AcceptSession(string) bool {
 	defer a.mu.Unlock()
 	return a.answer
 }
-func (a *hostApp) OnChat(string)        {}
-func (a *hostApp) OnFile(string, int64) {}
-func (a *hostApp) OnSessionEnd()        { a.with(func() { a.ends++; a.events = append(a.events, "end") }) }
+func (a *hostApp) OnChat(string)         {}
+func (a *hostApp) OnFile(string, int64)  {}
+func (a *hostApp) OnSessionEnd()         { a.with(func() { a.ends++; a.events = append(a.events, "end") }) }
+func (a *hostApp) ControlInputs() string { return "" }
 func (a *hostApp) OnUnattended(json string) {
 	a.with(func() { a.unattended = append(a.unattended, json) })
 }

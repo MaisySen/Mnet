@@ -234,6 +234,92 @@ public class PermissionsPagesTest {
   }finally{c.pause().stop().destroy();}
  }
 
+ // Always allow with Control names what control includes, in the words of the control question; View does not.
+ @Test public void alwaysAllowWithControlSaysWhatControlIncludes()throws Exception{
+  mobile.Mobile.sharing.view=view("[]",false,"[]");SharingStore.refresh(RuntimeEnvironment.getApplication(),null);idle();
+  ActivityController<AlwaysActivity> c=Robolectric.buildActivity(AlwaysActivity.class,new Intent()
+   .putExtra(AlwaysActivity.EXTRA_KIND,"person").putExtra(AlwaysActivity.EXTRA_ID,"usr_sam").putExtra(AlwaysActivity.EXTRA_NAME,"Sam").putExtra(AlwaysActivity.EXTRA_LEVEL,"view")).create().start().resume();idle();
+  AlwaysActivity a=c.get();
+  try{
+   String includes="tap, swipe, type and use Back, Home, Recents and the notification shade";
+   assertTrue(HostSessionService.controlWords("Sam").contains("will be able to "+includes+" on this phone"));
+   assertEquals("Sam can view this phone without asking, even when nobody is there.",((TextView)a.findViewById(R.id.always_says)).getText().toString());
+   a.findViewById(android.R.id.content).findViewWithTag("level-control").performClick();idle();
+   assertEquals("Sam can view and control this phone without asking, even when nobody is there. Sam will be able to "+includes+".",((TextView)a.findViewById(R.id.always_says)).getText().toString());
+   a.findViewById(android.R.id.content).findViewWithTag("level-view").performClick();idle();
+   assertFalse(shownText(a).contains(includes));
+  }finally{c.pause().stop().destroy();}
+ }
+
+ // Raising someone already always allowed from View to Control asks with the same words; lowering asks nothing.
+ @Test public void raisingAnAlwaysAllowToControlSaysWhatControlIncludes()throws Exception{
+  mobile.Mobile.sharing.view=view(SAM_ALWAYS,false,"[]");
+  ActivityController<DeviceActivity> c=Robolectric.buildActivity(DeviceActivity.class).create().start().resume();idle();
+  DeviceActivity d=c.get();
+  try{
+   d.findViewById(R.id.device_grants).findViewWithTag("grant-person:usr_sam").performClick();idle();
+   confirms=false;
+   ((android.app.Dialog)field(d,"sheet")).getWindow().getDecorView().findViewWithTag("level-control").performClick();idle();
+   assertEquals(java.util.Arrays.asList("To let Sam control this phone. Sam will be able to tap, swipe, type and use Back, Home, Recents and the notification shade, even when nobody is there"),asked);
+   for(String made:mobile.Mobile.sharing.calls)assertFalse("raised without a confirmation: "+made,made.contains("usr_sam control"));
+  }finally{c.pause().stop().destroy();}
+ }
+
+ // Always allow with Control, given before control included typing and the phone's buttons:
+ // said once on Home after the update, beside the other cards, and never again once closed.
+ static final String PC_CONTROLS="[{\"kind\":\"device\",\"id\":\"enr_pc\",\"name\":\"Office PC\",\"level\":\"control\",\"until\":null,\"new_device\":false}]";
+ private static android.view.View controlNotice(android.app.Activity a){return a.findViewById(android.R.id.content).findViewWithTag("notice-control");}
+ private MainActivity reopen()throws Exception{home.pause().stop().destroy();home=null;return open(up("",""));}
+ private static android.view.View closeButton(android.view.View card){
+  for(android.view.View v:all(card))if("Dismiss: Control now includes more".contentEquals(v.getContentDescription()==null?"":v.getContentDescription()))return v;
+  throw new AssertionError("the notice cannot be closed");
+ }
+ @Test public void anEarlierAlwaysAllowWithControlIsToldOnceWhatItNowIncludes()throws Exception{
+  mobile.Mobile.sharing.view=view(PC_CONTROLS,false,"[]");
+  MainActivity a=open(up("",""));
+  assertNotNull("not told",controlNotice(a));
+  assertTrue(shownText(a),shownText(a).contains("Anyone you always allow to control this phone can now tap, swipe, type and use Back, Home, Recents and the notification shade, even when nobody is there. You can change this on this phone's page."));
+  assertNull("the notice is a dialog in the way",latestDialog());
+  assertTrue("sharing cannot be started beside the notice",a.findViewById(R.id.start_sharing_button).isEnabled());
+  // Not lost to a page that was drawn again before anyone read it.
+  a=reopen();
+  assertNotNull(controlNotice(a));
+  closeButton(controlNotice(a)).performClick();idle();
+  assertNull("still there once closed",controlNotice(a));
+  assertTrue("the other cards went with it",visible(a.findViewById(R.id.start_sharing_button)));
+  a=reopen();
+  assertNull("told again",controlNotice(a));
+ }
+ @Test public void theControlNoticeLeadsToWhereItIsChangedAndIsThenDone()throws Exception{
+  mobile.Mobile.sharing.view=view(PC_CONTROLS,false,"[]");
+  MainActivity a=open(up("",""));
+  Button page=null;for(android.view.View v:all(controlNotice(a)))if(v instanceof Button)page=(Button)v;
+  assertEquals("See who can use this phone",page.getText().toString());
+  page.performClick();idle();
+  assertEquals(DeviceActivity.class.getName(),Shadows.shadowOf(a).getNextStartedActivity().getComponent().getClassName());
+  assertNull("told again",controlNotice(reopen()));
+ }
+ // A new install, or one with View only: nothing to say, then or once Control is given with today's words.
+ @Test public void withoutAnEarlierControlNobodyIsTold()throws Exception{
+  for(String before:new String[]{"[]",SAM_ALWAYS}){
+   RuntimeEnvironment.getApplication().getSharedPreferences("mnet",0).edit().remove(HomeCards.CONTROL_NOTICE_KEY).commit();
+   mobile.Mobile.sharing.view=view(before,false,"[]");
+   MainActivity a=home==null?open(up("","")):reopen();
+   assertNull("told without a grant: "+before,controlNotice(a));
+   mobile.Mobile.sharing.view=view(PC_CONTROLS,false,"[]");
+   a=reopen();
+   assertNull("told of a grant this version gave",controlNotice(a));
+  }
+ }
+ // Turned off before the notice was read: nothing is left to say.
+ @Test public void theControlNoticeGoesWithTheLastControl()throws Exception{
+  mobile.Mobile.sharing.view=view(PC_CONTROLS,false,"[]");
+  MainActivity a=open(up("",""));
+  assertNotNull(controlNotice(a));
+  mobile.Mobile.sharing.view=view("[]",false,"[]");SharingStore.refresh(a,null);idle();
+  assertNull(controlNotice(a));
+ }
+
  @Test public void alwaysAllowForAnOwnDeviceCanRunUntilTurnedOff()throws Exception{
   mobile.Mobile.sharing.view=view("[]",false,"[]");SharingStore.refresh(RuntimeEnvironment.getApplication(),null);idle();
   ActivityController<AlwaysActivity> c=Robolectric.buildActivity(AlwaysActivity.class,new Intent()

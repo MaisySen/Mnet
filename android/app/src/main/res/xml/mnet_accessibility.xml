@@ -1,9 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Accessibility config for Mnet session input injection: gestures
-     on behalf of a connected viewer, only while the user has enabled
-     this service and is hosting a session. -->
+<!-- Accessibility config for Mnet session input injection: gestures, Back,
+     Home, Recents and Notifications on behalf of a connected viewer, and from
+     Android 13 typing into the open field through the service's own input
+     method (flagInputMethodEditor), only while the user has enabled this
+     service and is hosting a session. It never reads window content. -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagInputMethodEditor"
     android:canPerformGestures="true"
     android:canRetrieveWindowContent="false"
     android:description="@string/accessibility_desc"

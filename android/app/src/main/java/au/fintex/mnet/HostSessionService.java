@@ -1061,6 +1061,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                     captureDisplayW = screen[0];
                     captureDisplayH = screen[1];
                     captureRotation = screen[2];
+                    inputMapChanged();
                 } else {
                     back = ++videoTurn; // a switch still on its way does nothing now
                 }
@@ -1231,6 +1232,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                     captureDisplayW = screen[0];
                     captureDisplayH = screen[1];
                     captureRotation = screen[2];
+                    inputMapChanged();
                 }
             }
             return;
@@ -1278,6 +1280,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                     captureDisplayW = screen[0];
                     captureDisplayH = screen[1];
                     captureRotation = screen[2];
+                    inputMapChanged();
                     live = true;
                 }
             }
@@ -1372,6 +1375,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
                     captureDisplayW = jpegDisplayW;
                     captureDisplayH = jpegDisplayH;
                     captureRotation = jpegRotation;
+                    inputMapChanged();
                     latestJpeg = null;
                     servedSeq = latestSeq;
                     pictures = reader;
@@ -1543,6 +1547,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             captureDisplayW = jpegDisplayW;
             captureDisplayH = jpegDisplayH;
             captureRotation = jpegRotation;
+            inputMapChanged();
             latestJpeg = null;
             servedSeq = latestSeq;
             shown = running ? mirror : null;
@@ -1619,85 +1624,182 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         }
     }
 
-    // A tap in video pixels, in screen pixels for the accessibility service,
-    // through the bars Android's mirroring leaves (VideoEncoder.onScreen).
-    // Null when it is on a bar. Called with hostLifecycle held.
-    private String videoTap(String evJson, int screenW, int screenH) {
+    // ---- Input from a viewer with control -------------------------------------
+    //
+    // One session.InputEvent: a finger (pointer: down, move, up and cancel with
+    // the finger's id, from live touch, and the older whole click and scroll),
+    // Back, Home, Recents or Notifications (nav), or typing (key, Android 13 and
+    // later). Anything else is refused rather than reinterpreted. Go's omitempty
+    // leaves zero values out: an absent x, y or id is 0. A finger never stays
+    // down because of a check: a move or up that cannot be used lets it go.
+
+    @Override
+    public void inject(String evJson) {
+        org.json.JSONObject event;
         try {
-            org.json.JSONObject event = new org.json.JSONObject(evJson);
-            float[] at = VideoEncoder.onScreen(event.optDouble("x", 0), event.optDouble("y", 0), frameW, frameH, screenW, screenH);
-            if (at == null) return null;
-            event.put("x", (double) at[0]);
-            event.put("y", (double) at[1]);
-            return event.toString();
-        } catch (org.json.JSONException invalid) {
+            event = new org.json.JSONObject(evJson);
+        } catch (Exception unreadable) {
+            return;
+        }
+        String kind = event.optString("kind"), action = event.optString("action");
+        if ("pointer".equals(kind) && "cancel".equals(action)) {
+            // Letting go is never refused, also after control has ended: Go lets go
+            // of every finger the viewer holds then, after this phone ended it.
+            double id = whole(event, "id");
+            if (id >= 0 && id <= Integer.MAX_VALUE) letGo((int) id);
+            return;
+        }
+        synchronized(hostLifecycle){
+            if (!running || !control.allowed() || inputGeometryInvalid || frameW <= 0 || frameH <= 0) return;
+            if ("pointer".equals(kind)) pointer(event, action);
+            else if ("nav".equals(kind)) navigate(event);
+            else if ("key".equals(kind)) type(event);
+        }
+    }
+
+    // What input maps through (the picture's size, the screen's size and
+    // rotation) changed: a finger the viewer holds must not go on in a screen
+    // that turned or moved under it, so every finger lets go. Called with
+    // hostLifecycle held, wherever they change.
+    private static void inputMapChanged() {
+        MnetAccessibilityService.letGoOfEveryFinger();
+    }
+
+    // A whole number in the event, 0 when it is not there, NaN when it is there and is not one.
+    private static double whole(org.json.JSONObject event, String key) {
+        if (!event.has(key)) return 0;
+        Object raw = event.opt(key);
+        if (!(raw instanceof Number)) return Double.NaN;
+        double value = ((Number) raw).doubleValue();
+        return Double.isInfinite(value) || value != Math.floor(value) ? Double.NaN : value;
+    }
+
+    // Mnet's Accessibility service, or null. Without it input is dropped, and once
+    // the service is switched off control ends. Otherwise Android has the service
+    // stopped for a moment while it stays switched on
+    // (MnetAccessibilityService.onUnbind). Called with hostLifecycle held.
+    private MnetAccessibilityService accessibility() {
+        MnetAccessibilityService svc = MnetAccessibilityService.instance();
+        if (svc == null && !MnetAccessibilityService.switchedOn(this)) accessibilityLost();
+        return svc;
+    }
+
+    // The finger lets go at once, without a tap (StrokeEngine.cancel).
+    private static void letGo(int id) {
+        MnetAccessibilityService svc = MnetAccessibilityService.instance();
+        if (svc != null) svc.inject("{\"kind\":\"pointer\",\"action\":\"cancel\",\"id\":" + id + "}", 1f);
+    }
+
+    // Called with hostLifecycle held.
+    private void pointer(org.json.JSONObject event, String action) {
+        boolean live = "down".equals(action) || "move".equals(action) || "up".equals(action);
+        if (!live && !"click".equals(action) && !"scroll".equals(action)) return;
+        // A finger that is down: one that cannot be used lets go.
+        boolean held = "move".equals(action) || "up".equals(action);
+        double id = whole(event, "id");
+        if (!(id >= 0 && id <= Integer.MAX_VALUE)) return;
+        int finger = (int) id;
+        // The picture the viewer saw, or from an older viewer that does not say, the one shown now.
+        double fw = whole(event, "fw"), fh = whole(event, "fh");
+        if (!(fw >= 0 && fh >= 0 && fw <= Integer.MAX_VALUE && fh <= Integer.MAX_VALUE) || (fw == 0) != (fh == 0)) {
+            if (held) letGo(finger);
+            return;
+        }
+        int w = fw > 0 ? (int) fw : frameW, h = fh > 0 ? (int) fh : frameH;
+        if ((w > h) != (frameW > frameH)) {
+            // Made against the picture from before the phone turned: it would land
+            // somewhere else now.
+            if (held) letGo(finger);
+            return;
+        }
+        double x = whole(event, "x"), y = whole(event, "y");
+        if (!(x >= 0 && y >= 0 && x < w && y < h)) {
+            // A finger dragged past the picture's edge stays on the edge. Anything
+            // else outside the picture, or a point that cannot be read, is refused.
+            if (!held) return;
+            if (Double.isNaN(x) || Double.isNaN(y)) {
+                letGo(finger);
+                return;
+            }
+            x = Math.max(0, Math.min(w - 1, x));
+            y = Math.max(0, Math.min(h - 1, y));
+        }
+        if (w != frameW || h != frameH) {
+            // The same shape at another size: into the picture shown now.
+            x = Math.min(frameW - 1, Math.floor(x * frameW / w));
+            y = Math.min(frameH - 1, Math.floor(y * frameH / h));
+        }
+        MnetAccessibilityService svc = accessibility();
+        if (svc == null) return;
+        WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+        DisplayMetrics dm = new DisplayMetrics();
+        wm.getDefaultDisplay().getRealMetrics(dm);
+        if (video != null) {
+            // Video turns with the screen (turnVideo). Until it has, input is
+            // dropped, never mapped into a screen the video no longer shows, and
+            // control stays: the turn is on its way, asked for here too in case
+            // Android's word of it is late. A finger lets go.
+            int[] now = turnedScreen(dm.widthPixels, dm.heightPixels, wm.getDefaultDisplay().getRotation(),
+                    captureDisplayW, captureDisplayH, captureRotation);
+            if (now[0] != captureDisplayW || now[1] != captureDisplayH || now[2] != captureRotation) {
+                askTurn();
+                if (held) letGo(finger);
+                return;
+            }
+            // In screen pixels, through the bars Android's mirroring leaves. A tap
+            // on a bar is dropped; a finger is taken to the nearest edge of the
+            // screen, so a swipe from the edge of the picture starts at the edge.
+            float[] at = live ? VideoEncoder.nearestOnScreen(x, y, frameW, frameH, captureDisplayW, captureDisplayH)
+                    : VideoEncoder.onScreen(x, y, frameW, frameH, captureDisplayW, captureDisplayH);
+            if (at != null) svc.inject(pointerEvent(action, finger, at[0], at[1], event), 1f);
+            else if (held) letGo(finger);
+            return;
+        }
+        // Pictures are not set up again on rotation/resize. Never map
+        // an old capture coordinate system into a different display.
+        if (dm.widthPixels != captureDisplayW || dm.heightPixels != captureDisplayH
+                || wm.getDefaultDisplay().getRotation() != captureRotation) {
+            inputGeometryInvalid = true;
+            controlUnavailable();
+            log("display changed; stop and start sharing again to use remote control");
+            return;
+        }
+        float scale = (float) dm.widthPixels / frameW;
+        svc.inject(pointerEvent(action, finger, x, y, event), scale);
+    }
+
+    // What the accessibility service is given: what it needs and nothing else the viewer sent.
+    private static String pointerEvent(String action, int id, double x, double y, org.json.JSONObject event) {
+        try {
+            org.json.JSONObject out = new org.json.JSONObject().put("kind", "pointer").put("action", action)
+                    .put("id", id).put("x", x).put("y", y);
+            // Up unless it says down, as scroll has always been.
+            if ("scroll".equals(action)) out.put("dy", event.optDouble("dy", -300) < 0 ? -1 : 1);
+            return out.toString();
+        } catch (org.json.JSONException impossible) {
             return null;
         }
     }
 
-    // Android currently supports completed clicks and fixed scroll gestures,
-    // not a held down/up stream. Reject rather than reinterpret unsupported input.
-    private boolean supportedPointer(String json) {
-        try {
-            org.json.JSONObject event = new org.json.JSONObject(json);
-            if (!"pointer".equals(event.optString("kind"))) return false;
-            String action = event.optString("action");
-            if (!"click".equals(action) && !"scroll".equals(action)) return false;
-            for (String axis : new String[]{"x", "y"}) {
-                // Go's omitempty leaves zero coordinates absent.
-                Object raw = event.has(axis) ? event.get(axis) : Integer.valueOf(0);
-                if (!(raw instanceof Number)) return false;
-                double value = ((Number) raw).doubleValue();
-                int limit = "x".equals(axis) ? frameW : frameH;
-                if (Double.isNaN(value) || Double.isInfinite(value) || value < 0
-                        || value >= limit || value != Math.floor(value)) return false;
-            }
-            return true;
-        } catch (Exception invalid) {
-            return false;
-        }
+    // Back, Home, Recents or Notifications. Called with hostLifecycle held.
+    private void navigate(org.json.JSONObject event) {
+        Object key = event.opt("key");
+        if (!(key instanceof String) || StrokeEngine.globalAction((String) key) < 0) return;
+        MnetAccessibilityService svc = accessibility();
+        if (svc != null) svc.navigate((String) key);
     }
 
-    @Override
-    public void inject(String evJson) {
-        synchronized(hostLifecycle){
-            if (!running || !control.allowed() || inputGeometryInvalid || frameW <= 0 || frameH <= 0) return;
-            if (!supportedPointer(evJson)) return;
-            MnetAccessibilityService svc = MnetAccessibilityService.instance();
-            if (svc != null) {
-                WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
-                DisplayMetrics dm = new DisplayMetrics();
-                wm.getDefaultDisplay().getRealMetrics(dm);
-                if (video != null) {
-                    // Video turns with the screen (turnVideo). Until it has, a
-                    // tap is dropped, never mapped into a screen the video no
-                    // longer shows, and control stays: the turn is on its way,
-                    // asked for here too in case Android's word of it is late.
-                    int[] now = turnedScreen(dm.widthPixels, dm.heightPixels, wm.getDefaultDisplay().getRotation(),
-                            captureDisplayW, captureDisplayH, captureRotation);
-                    if (now[0] != captureDisplayW || now[1] != captureDisplayH || now[2] != captureRotation) {
-                        askTurn();
-                        return;
-                    }
-                    String onScreen = videoTap(evJson, captureDisplayW, captureDisplayH);
-                    if (onScreen != null) svc.inject(onScreen, 1f);
-                    return;
-                }
-                // Pictures are not set up again on rotation/resize. Never map
-                // an old capture coordinate system into a different display.
-                if (dm.widthPixels != captureDisplayW || dm.heightPixels != captureDisplayH
-                        || wm.getDefaultDisplay().getRotation() != captureRotation) {
-                    inputGeometryInvalid = true;
-                    controlUnavailable();
-                    log("display changed; stop and start sharing again to use remote control");
-                    return;
-                }
-                float scale = (float) dm.widthPixels / frameW;
-                svc.inject(evJson, scale);
-            }else if(!MnetAccessibilityService.switchedOn(this)){accessibilityLost();}
-            // Otherwise Android has the service stopped for a moment while it stays
-            // switched on (MnetAccessibilityService.onUnbind): this tap is dropped.
-        }
+    // Text, Enter or Backspace into the field open on this phone. Android 13 and
+    // later only (AccessibilityService.InputMethod): an older phone never says it
+    // takes typing, and is never sent it. Called with hostLifecycle held.
+    private void type(org.json.JSONObject event) {
+        if (Build.VERSION.SDK_INT < 33) return;
+        Object text = event.opt("text"), key = event.opt("key");
+        if (text != null && !(text instanceof String) || key != null && !(key instanceof String)) return;
+        String typed = (String) text, named = (String) key;
+        if (!RemoteKeys.valid(typed, named)) return;
+        MnetAccessibilityService svc = accessibility();
+        if (svc != null) svc.type(typed == null || typed.isEmpty() ? null : typed, named == null || named.isEmpty() ? null : named);
     }
 
     @Override
@@ -1752,11 +1854,15 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             if(!running||control.current()==null)return;
             try{
                 org.json.JSONObject state=new org.json.JSONObject(stateJson);
-                String session=state.optString("session"),request=state.optString("request"),mode=state.optString("state");
-                long revision=state.optLong("revision");
+                String session=state.optString("session"),request=state.optString("request");
                 if(session.isEmpty()||request.isEmpty())return;
                 org.json.JSONObject current=currentWireControl();
-                if(!session.equals(current.optString("session"))||!request.equals(current.optString("request"))||revision!=current.optLong("revision"))return;
+                // Only about the request the engine holds now, and as the engine says it now: its
+                // revision may have moved on since it told this (what the phone takes changed,
+                // RefreshControlInputs, or the request was answered or taken back).
+                if(!session.equals(current.optString("session"))||!request.equals(current.optString("request")))return;
+                String mode=current.optString("state");
+                long revision=current.optLong("revision");
                 if(session.equals(wireSession)&&revision<=wireRevision)return;
                 if("allowed".equals(mode)){
                     // Control the engine gave by itself: the person here allowed it earlier in
@@ -1821,6 +1927,13 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
         }catch(RuntimeException unavailable){}
     }
 
+    // What control includes, in the same words wherever it is given.
+    static final String CONTROL_INCLUDES="tap, swipe, type and use Back, Home, Recents and the notification shade";
+    // What allowing control lets a viewer do, as the question and its notification say it.
+    static String controlWords(String who){
+        return who+" will be able to "+CONTROL_INCLUDES+" on this phone for this session. You can stop at any time. Viewing continues if you decline.";
+    }
+
     private static final int CONTROL_NOTIF_ID = 4;
     // Like a viewing request: the notification only opens the hosting page,
     // where the person answers. Nothing here can allow control.
@@ -1830,6 +1943,7 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
             Notification.Builder builder=VpnPlatform.notification(this,REQUEST_CHANNEL,"Viewing requests",true)
                     .setContentTitle("Control request")
                     .setContentText(who+" wants to control your screen. Open Mnet to allow or decline.")
+                    .setStyle(new Notification.BigTextStyle().bigText(who+" wants to control your screen. "+controlWords(who)+" Open Mnet to allow or decline."))
                     .setSmallIcon(R.drawable.mnet_notification)
                     .setAutoCancel(true)
                     .setContentIntent(openHostingPage());
@@ -1858,6 +1972,36 @@ public class HostSessionService extends Service implements HostCallbacks, mobile
     @Override
     public void onFile(String name, long size) {
         log("received file: " + name + " (" + size + " bytes)");
+    }
+
+    // What this phone takes from a viewer with control, for the viewer to offer
+    // (HostCallbacks.ControlInputs): touch, and Back, Home, Recents and the notification shade, while
+    // Mnet's Accessibility service is connected; typing too from Android 13, once
+    // Android has given the service its input method. On the engine's threads.
+    @Override
+    public String controlInputs() {
+        MnetAccessibilityService svc = MnetAccessibilityService.instance();
+        if (svc == null) return "";
+        return Build.VERSION.SDK_INT >= 33 && svc.typingReady() ? "touch,nav,text" : "touch,nav";
+    }
+
+    // Mnet's Accessibility service connected or went, or Android gave it its
+    // input method: a viewer with control hears what this phone takes now. On the
+    // engine worker, never on the main thread.
+    static void inputsChanged() {
+        HostSessionService host = currentHost;
+        if (host == null) return;
+        engine(() -> {
+            Node engine;
+            synchronized (host.hostLifecycle) {
+                engine = host.running ? host.node : null;
+            }
+            if (engine == null) return;
+            try {
+                engine.refreshControlInputs();
+            } catch (Exception gone) {
+            }
+        });
     }
 
     @Override

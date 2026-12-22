@@ -47,6 +47,10 @@ When a teammate shares their phone's screen, ask to see it; they allow it on the
 A new look with dark mode, and Settings for switching Mnet off or signing out.
 This is a test release.
 
+## For the release with full remote control
+
+Not part of the version 17 text above, whose claims are about version 17. When the listing is next updated for the release that brings full remote control, the paragraph "See a screen, with permission" says what control is, after "control is asked for separately": "With control, a teammate can tap, swipe, long-press and pinch on your phone, use Back, Home, Recents and the notification shade, and type into the field that is open (Android 13 or later). Any finger they hold down is let go the moment you take control back; on Android 7, where a gesture plays once they lift, one already playing finishes within two seconds." Count the description again against Play's 4000 characters, and check each claim against that release as built.
+
 ## Before using this text
 
 - Screenshots must come from version 17: Welcome, Home with a team, the device sheet, the request to see a screen, and Settings. The layout pictures come from `sh scripts/render-android-layouts.sh`, and the [layouts guide](android-ui-layouts.md) describes the emulator screenshots. Do not show real names, addresses or keys.

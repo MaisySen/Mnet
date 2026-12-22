@@ -76,7 +76,7 @@ func FuzzDesktopPointerQueueBoundAndWithdrawal(f *testing.F) {
 				replace := a.Kind == "input" && a.Input.Action == "move" && len(want) > 0
 				if replace {
 					last := want[len(want)-1]
-					replace = last.Kind == "input" && last.Input.Action == "move" && last.Grant == a.Grant
+					replace = last.Kind == "input" && last.Input.Action == "move" && last.Grant.Same(a.Grant)
 				}
 				if replace {
 					want[len(want)-1] = a
