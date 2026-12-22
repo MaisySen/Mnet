@@ -55,6 +55,18 @@ func TestPageKnowsTheNamesOfKeys(t *testing.T) {
 	for i := 1; i <= 12; i++ { // KEYS makes these with a loop
 		sent["f"+strconv.Itoa(i)] = true
 	}
+	// The signs of shortcuts, each by its own name.
+	_, table, _ = strings.Cut(read("input.js"), "const SIGNS = {")
+	table, _, _ = strings.Cut(table, "};")
+	signs := map[string]rune{}
+	for _, m := range regexp.MustCompile(`'(\\?.)': '([a-z]+)'`).FindAllStringSubmatch(table, -1) {
+		signs[m[2]] = rune(m[1][len(m[1])-1])
+	}
+	for _, name := range session.ShortcutKeys() {
+		if signs[name] != session.KeySign(name) {
+			t.Errorf("SIGNS: %s is %q, want %q", name, signs[name], session.KeySign(name))
+		}
+	}
 	menu := regexp.MustCompile(`data-key="([^"]*)"(?: data-mods="([^"]*)")?>([^<]+)<`).FindAllStringSubmatch(read("index.html"), -1)
 	var labels []string
 	for _, m := range menu {
@@ -143,6 +155,9 @@ func TestWebInputIsCheckedAgainstTheHost(t *testing.T) {
 		{whole, `{"kind":"key","key":"left","action":"up"}`, session.InputEvent{Kind: "key", Key: "left", Action: "up"}},
 		{whole, `{"kind":"key","key":"s","mods":["ctrl","shift"]}`, session.InputEvent{Kind: "key", Key: "s", Mods: session.ModCtrl | session.ModShift}},
 		{whole, `{"kind":"key","text":"a"}`, session.InputEvent{Kind: "key", Text: "a"}},
+		{whole, `{"kind":"key","key":"plus","mods":["ctrl"]}`, session.InputEvent{Kind: "key", Key: "plus", Mods: session.ModCtrl}},
+		{whole, `{"kind":"pointer","action":"down","x":1,"y":2,"button":"left","mods":["ctrl"],"fw":10,"fh":20}`, session.InputEvent{Kind: "pointer", Action: "down", X: 1, Y: 2, Button: "left", FW: 10, FH: 20, Mods: session.ModCtrl}},
+		{whole, `{"kind":"pointer","action":"scroll","x":1,"y":2,"dy":-1,"mods":["ctrl","alt","shift"],"fw":10,"fh":20}`, session.InputEvent{Kind: "pointer", Action: "scroll", X: 1, Y: 2, DY: -1, FW: 10, FH: 20, Mods: session.ModCtrl | session.ModAlt | session.ModShift}},
 		{bare, `{"kind":"key","key":"enter"}`, session.InputEvent{Kind: "key", Key: "enter"}},
 		{scoped, `{"kind":"pointer","action":"click","x":1,"y":2,"button":"right"}`, session.InputEvent{Kind: "pointer", Action: "click", X: 1, Y: 2, Button: "right"}},
 	} {
@@ -181,6 +196,13 @@ func TestWebInputIsCheckedAgainstTheHost(t *testing.T) {
 		{whole, `{"kind":"key","text":"a","mods":["ctrl"]}`},
 		{whole, `{"kind":"key","text":"a","action":"down"}`},
 		{whole, `{"kind":"key","text":"a","key":"enter"}`},
+		{whole, `{"kind":"pointer","action":"move","x":1,"y":2,"mods":["ctrl"],"fw":10,"fh":20}`},
+		{whole, `{"kind":"pointer","action":"up","x":1,"y":2,"button":"left","mods":["ctrl"],"fw":10,"fh":20}`},
+		{whole, `{"kind":"pointer","action":"down","x":1,"y":2,"button":"left","mods":["meta"],"fw":10,"fh":20}`},
+		// A plain click there would not be what the person did.
+		{computer, `{"kind":"pointer","action":"down","x":1,"y":2,"button":"left","mods":["ctrl"],"fw":10,"fh":20}`},
+		{phone, `{"kind":"pointer","action":"scroll","x":1,"y":2,"dy":1,"mods":["shift"],"fw":10,"fh":20}`},
+		{scoped, `{"kind":"pointer","action":"click","x":1,"y":2,"button":"left","mods":["shift"]}`},
 		{bare, `{"kind":"key","text":"a"}`},
 		{scoped, `{"kind":"key","key":"left"}`},
 		{computer, `{"kind":"nav","key":"back"}`},
@@ -202,14 +224,17 @@ func TestWebReleaseLetsGoOfWhatIsHeld(t *testing.T) {
 	down := session.InputEvent{Kind: "pointer", Action: "down", X: 5, Y: 6, Button: "left", FW: 10, FH: 20}
 	right := down
 	right.Button = "right"
+	whole := webAbilitiesFor(webAllowed("", "touch", "text", "keys"))
+	ctrl, ctrlRight := down, right
+	ctrl.Mods, ctrlRight.Mods = session.ModCtrl, session.ModCtrl
 	for _, c := range []struct {
 		can  *webAbilities
 		held session.InputEvent
 		want string
-	}{{phone, down, "cancel"}, {computer, down, "cancel"}, {computer, right, "up"}, {plain, down, "up"}} {
+	}{{phone, down, "cancel"}, {computer, down, "cancel"}, {computer, right, "up"}, {plain, down, "up"}, {whole, ctrl, "cancel"}, {whole, ctrlRight, "up"}} {
 		got := c.can.release(c.held)
 		want := c.held
-		want.Action = c.want
+		want.Action, want.Mods = c.want, 0
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("held %+v: %+v, want %s", c.held, got, c.want)
 		}

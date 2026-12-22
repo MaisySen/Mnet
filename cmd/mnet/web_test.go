@@ -905,6 +905,19 @@ func TestAnotherKeyLeavesTheButtonDown(t *testing.T) {
 	webHears(t, h, "down: down:up up:up down:end up:end")
 }
 
+// The modifiers of a drag go with its button, which is let go in the host's
+// name when the page does not: a lift with modifiers would be refused.
+func TestDragWithAModifierIsReleased(t *testing.T) {
+	for _, button := range []string{"left", "right"} {
+		h, _, p := webKeyboard(t, context.Background(), time.Minute)
+		p.input(map[string]any{"kind": "pointer", "action": "down", "x": 1, "y": 2, "button": button, "mods": []string{"ctrl"}, "fw": 64, "fh": 48})
+		webHears(t, h, "down:ctrl+")
+		p.c.Close()
+		want := map[string]string{"left": "down:ctrl+ cancel:", "right": "down:ctrl+ up:"}[button]
+		webHears(t, h, want)
+	}
+}
+
 func TestHeldKeyIsReleased(t *testing.T) {
 	for _, c := range []struct {
 		name   string

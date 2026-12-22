@@ -30,7 +30,8 @@ type webAbilities struct {
 	Keys    bool `json:"keys,omitempty"`  // Enter and Backspace by name, not as characters
 	Tab     bool `json:"tab,omitempty"`
 	Nav     bool `json:"nav,omitempty"` // Back, Home, Recents and Notifications
-	// Shortcuts: the whole keyboard (session.ControlInputKeys).
+	// Shortcuts: the whole keyboard, and modifiers with the mouse
+	// (session.ControlInputKeys).
 	Shortcuts bool `json:"shortcuts,omitempty"`
 }
 
@@ -85,7 +86,8 @@ type webInput struct {
 	DY     int    `json:"dy"`
 	Text   string `json:"text"`
 	Key    string `json:"key"`
-	// Mods and Repeat are for keys: a repeat may be dropped, as a move may.
+	// Mods are for keys and for a pointer's down, click and scroll. Repeat is for
+	// keys: a repeat may be dropped, as a move may.
 	Mods   session.KeyMods `json:"mods"`
 	Repeat bool            `json:"repeat"`
 	FW     int             `json:"fw"`
@@ -125,7 +127,10 @@ func (in webInput) event(can *webAbilities) (session.InputEvent, bool) {
 }
 
 func (in webInput) pointer(can *webAbilities) (session.InputEvent, bool) {
-	ev := session.InputEvent{Kind: "pointer", Action: in.Action, X: in.X, Y: in.Y, Button: in.Button}
+	ev := session.InputEvent{Kind: "pointer", Action: in.Action, X: in.X, Y: in.Y, Button: in.Button, Mods: in.Mods}
+	if in.Mods != 0 && !can.Shortcuts || session.CheckMods(ev) != nil {
+		return ev, false
+	}
 	if can.Size {
 		ev.FW, ev.FH = in.FW, in.FH
 		if in.FW < 1 || in.FH < 1 || in.X >= in.FW || in.Y >= in.FH {
@@ -172,8 +177,9 @@ func (in webInput) pointer(can *webAbilities) (session.InputEvent, bool) {
 }
 
 // release is the event that lets go of what down pressed, a button or a key.
+// A button's modifiers go with it, without being named.
 func (can *webAbilities) release(down session.InputEvent) session.InputEvent {
-	down.Action = "up"
+	down.Action, down.Mods = "up", 0
 	if can.Cancel && down.Button == "left" {
 		down.Action = "cancel"
 	}

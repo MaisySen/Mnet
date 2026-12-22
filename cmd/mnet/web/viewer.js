@@ -1,7 +1,7 @@
 // The page of `mnet session web`: it shows the units the server sends, and
 // sends back what the person does. The rules for input are in input.js, the
 // decoder is in screen.js; the other end of the socket is web_bridge.go.
-import {fit, Pointer, Keyboard, hint, typed} from './input.js';
+import {fit, mouse, Pointer, Keyboard, hint, typed} from './input.js';
 import {Screen, WATCH_MS} from './screen.js';
 
 const $ = id => document.getElementById(id);
@@ -161,15 +161,16 @@ function wake() {
   const at = pointer.nextAt;
   if (at !== Infinity) timer = setTimeout(() => { pointer.tick(performance.now()); wake(); }, Math.max(0, at - performance.now()));
 }
-const buttons = ['left', 'middle', 'right'];
 const at = e => [e.clientX - box.left, e.clientY - box.top];
 let held = null; // the pointer that is down
 
 keys.addEventListener('pointerdown', e => {
-  if (!control.can || !e.isPrimary || !buttons[e.button]) return;
+  const {button, mods} = mouse(e, control.can, mac);
+  if (!control.can || !e.isPrimary || !button) return;
   e.preventDefault();
+  keyboard.pointed();
   keys.focus({preventScroll: true});
-  if (pointer.down(buttons[e.button], ...at(e), performance.now())) {
+  if (pointer.down(button, ...at(e), performance.now(), mods)) {
     held = e.pointerId;
     keys.setPointerCapture(held); // so that a drag goes on past the edge
   }
@@ -191,9 +192,11 @@ keys.addEventListener('pointercancel', letGo);
 keys.addEventListener('lostpointercapture', () => { if (held !== null) letGo(); });
 for (const kind of ['mousedown', 'contextmenu', 'dragstart', 'auxclick']) keys.addEventListener(kind, e => { if (control.can) e.preventDefault(); });
 keys.addEventListener('wheel', e => {
-  if (!control.can || e.ctrlKey) return; // Ctrl and the wheel is this browser's zoom
+  // Ctrl and the wheel is this browser's zoom, unless the other computer takes it.
+  if (!control.can || e.ctrlKey && !control.can.shortcuts) return;
   e.preventDefault();
-  pointer.wheel(e.deltaX, e.deltaY, e.deltaMode, ...at(e), performance.now());
+  keyboard.pointed();
+  pointer.wheel(e.deltaX, e.deltaY, e.deltaMode, ...at(e), performance.now(), mouse(e, control.can, mac).mods);
   wake();
 }, {passive: false});
 

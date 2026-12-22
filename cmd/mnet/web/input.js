@@ -37,6 +37,22 @@ export function toPicture(geo, px, py) {
   };
 }
 
+// The button of a mouse event and the modifiers that go with it, for a device
+// that takes them. A Mac's Cmd is Ctrl there, and its Control+click is a right
+// click and no more. The Windows key never goes with the mouse, and AltGr is no
+// Ctrl and Alt.
+export function mouse(e, can, mac) {
+  const button = ['left', 'middle', 'right'][e.button];
+  if (!can?.shortcuts) return {button, mods: []};
+  const altgr = altGr(e, mac), right = mac && e.ctrlKey && e.type !== 'wheel' && button !== 'middle';
+  const ctrl = e.ctrlKey && !altgr && !right || mac && e.metaKey;
+  return {button: right ? 'right' : button, mods: [ctrl && 'ctrl', e.altKey && !altgr && 'alt', e.shiftKey && 'shift'].filter(Boolean)};
+}
+
+// AltGr is Ctrl and Alt together on Windows, and types characters. A Mac has
+// none, though Firefox there says so of each Option.
+const altGr = (e, mac) => !mac && !!e.getModifierState?.('AltGraph');
+
 const sameGeo = (a, b) => a === b || !!a && !!b && ['x', 'y', 'w', 'h', 'picW', 'picH'].every(k => a[k] === b[k]);
 
 // The mouse, or one finger or pen, on the picture. The caller gives the time
@@ -58,6 +74,7 @@ export class Pointer {
     this.next = null; // the newest point, held back until its turn
     this.sentAt = -Infinity;
     this.wheelX = this.wheelY = 0;
+    this.wheelMods = '';
     this.scrolls = 0;
     this.scrolledAt = -Infinity;
   }
@@ -79,27 +96,30 @@ export class Pointer {
 
   get ready() { return !!this.can && !!this.geo; }
 
-  event(action, at, button, move = false) {
+  // mods are the modifiers of a press or a click. A drag has them until its
+  // button lifts, without another word.
+  event(action, at, button, move = false, mods = []) {
     const e = {kind: 'pointer', action, x: at.x, y: at.y};
     if (button) e.button = button;
+    if (mods.length) e.mods = mods;
     if (this.can.size) { e.fw = this.geo.picW; e.fh = this.geo.picH; }
     this.send(e, move);
   }
 
   // False when it starts nothing.
-  down(button, px, py, t) {
+  down(button, px, py, t, mods = []) {
     if (!this.ready || this.held || !this.can.press || button !== 'left' && !this.can.right) return false;
     const at = toPicture(this.geo, px, py);
     if (!at?.inside) return false;
     this.next = null;
-    this.held = {button, at, px, py, live: false, moved: false};
+    this.held = {button, at, px, py, live: false, moved: false, mods: this.can.shortcuts ? mods : []};
     if (this.can.press === 'live') this.press(t);
     return true;
   }
 
   press(t) {
     this.held.live = true;
-    this.event('down', this.held.at, this.held.button);
+    this.event('down', this.held.at, this.held.button, false, this.held.mods);
     this.at = this.held.at;
     this.sentAt = t;
   }
@@ -145,7 +165,7 @@ export class Pointer {
       this.event('up', at, held.button);
       this.at = at;
     } else if (!held.moved) {
-      this.event('click', held.at, held.button);
+      this.event('click', held.at, held.button, false, held.mods);
       this.at = held.at;
     }
   }
@@ -160,10 +180,16 @@ export class Pointer {
 
   // A turn of the wheel, or two fingers on a touchpad. mode is WheelEvent's:
   // 0 pixels, 1 lines (three a notch), 2 pages.
-  wheel(dx, dy, mode, px, py, t) {
+  wheel(dx, dy, mode, px, py, t, mods = []) {
     if (!this.ready || !this.can.wheel || this.held) return;
     const at = toPicture(this.geo, px, py), by = mode === 1 ? NOTCH / 3 : mode === 2 ? NOTCH * 5 : 1;
     if (!at?.inside) return;
+    if (!this.can.shortcuts) mods = [];
+    // Many browsers turn the wheel sideways with Shift. The other device does
+    // that itself.
+    if (mods.includes('shift') && !dy) [dx, dy] = [0, dx];
+    if (this.wheelMods !== mods.join()) this.wheelX = this.wheelY = 0;
+    this.wheelMods = mods.join();
     // Turned round: what was left of the other way does not count.
     if (dy * this.wheelY < 0) this.wheelY = 0;
     if (dx * this.wheelX < 0) this.wheelX = 0;
@@ -183,7 +209,7 @@ export class Pointer {
     }
     if (this.can.steps > 1) {
       const most = v => Math.min(Math.max(v, -this.can.steps), this.can.steps);
-      if (x || y) this.scroll(at, most(x), most(y));
+      if (x || y) this.scroll(at, most(x), most(y), mods);
       return;
     }
     for (let n = Math.min(Math.abs(y), 5); n > 0; n--) this.scroll(at, 0, Math.sign(y));
@@ -199,12 +225,13 @@ export class Pointer {
 
   // y is above 0 for content that moves up, as the wheel turned towards the
   // person does; can.wheel is the sign the device has for that.
-  scroll(at, x, y) {
+  scroll(at, x, y, mods = []) {
     const e = {kind: 'pointer', action: 'scroll'};
     if (this.can.wheelAt) { e.x = at.x; e.y = at.y; }
     if (this.can.size) { e.fw = this.geo.picW; e.fh = this.geo.picH; }
     if (x) e.dx = x;
     if (y) e.dy = y * this.can.wheel;
+    if (mods.length) e.mods = mods;
     this.send(e, false);
   }
 
@@ -282,7 +309,7 @@ export const KEYS = {
   ...Object.fromEntries(Array.from({length: 12}, (_, i) => ['F' + (i + 1), 'f' + (i + 1)])),
 };
 
-// The letter, digit or space of a shortcut, or '' for any other sign.
+// The letter, digit or space of a shortcut, or '' for anything else.
 function letter(e) {
   if (e.key === ' ') return 'space';
   if (e.key.length !== 1) return '';
@@ -292,6 +319,26 @@ function letter(e) {
   // letters. Then the place of the key says which one it is.
   const [, digit] = /^Digit(\d)$/.exec(e.code) || [], [, place] = /^Key([A-Z])$/.exec(e.code) || [];
   return digit || (place && c > '\x7f' ? place.toLowerCase() : '');
+}
+
+// Signs that go by name in a shortcut, and where a US keyboard has them: alone,
+// and with Shift.
+const SIGNS = {
+  '+': 'plus', '-': 'minus', '=': 'equals', ',': 'comma', '.': 'period', '/': 'slash', '\\': 'backslash',
+  ';': 'semicolon', '\'': 'quote', '[': 'bracketleft', ']': 'bracketright', '`': 'backquote',
+};
+const PLACES = {
+  Minus: '-_', Equal: '=+', Comma: ',<', Period: '.>', Slash: '/?', Backslash: '\\|',
+  Semicolon: ';:', Quote: '\'"', BracketLeft: '[{', BracketRight: ']}', Backquote: '`~',
+};
+
+// The sign of a shortcut, or null. The other computer finds it on its own
+// keyboard, and presses Shift if it is needed there. own says that the
+// modifiers held here did not make the sign, and count.
+function sign(e) {
+  const [alone, shifted] = PLACES[e.code] || '';
+  if (Object.hasOwn(SIGNS, e.key)) return {key: SIGNS[e.key], own: e.key === alone || e.code.startsWith('Numpad')};
+  return e.key === shifted ? {key: SIGNS[alone], own: true} : null;
 }
 
 const MODIFIERS = ['Control', 'Alt', 'Shift', 'Meta', 'AltGraph'];
@@ -326,6 +373,9 @@ export class Keyboard {
     if (held) this.send({kind: 'key', key: held.key, action: 'up'}, false);
   }
 
+  // The mouse was used: the modifiers were for that.
+  pointed() { this.leaving = false; }
+
   // The person looks elsewhere: nothing stays down.
   cancel() {
     this.lift();
@@ -342,8 +392,7 @@ export class Keyboard {
       return 'take';
     }
     if (composing(e)) return null;
-    // AltGr is Ctrl and Alt together on Windows, and types characters.
-    const altgr = e.getModifierState?.('AltGraph');
+    const altgr = altGr(e, this.mac);
     if (MODIFIERS.includes(e.key)) {
       this.lift();
       const down = (name, flag) => flag || e.code.startsWith(name);
@@ -353,16 +402,26 @@ export class Keyboard {
     this.leaving = false;
     const id = e.code || e.key, elsewhere = e.repeat && id !== this.last;
     if (!e.repeat) this.last = id;
-    const ctrl = e.ctrlKey && !altgr || this.mac && e.metaKey, alt = e.altKey && !altgr, meta = !this.mac && e.metaKey;
+    const ctrl = e.ctrlKey && !altgr || this.mac && e.metaKey, meta = !this.mac && e.metaKey;
+    let alt = e.altKey && !altgr, shift = e.shiftKey;
     let key = Object.hasOwn(KEYS, e.key) ? KEYS[e.key] : '';
     // On a Mac, Option types characters as AltGr does.
-    if (!key && (ctrl || meta || alt && !this.mac)) key = letter(e);
+    if (!key && (ctrl || meta || alt && !this.mac)) {
+      const found = sign(e);
+      // A digit's key without Shift is the digit, whatever is written on it.
+      if (found && (shift || !e.code.startsWith('Digit') || alt && this.mac)) {
+        key = found.key;
+        if (!found.own) [shift, alt] = [false, alt && !this.mac];
+      } else {
+        key = letter(e);
+      }
+    }
     if (!key) {
       this.lift();
       return null;
     }
     if (elsewhere) return 'take'; // it may have pressed a button of this page
-    const mods = [ctrl && 'ctrl', alt && 'alt', e.shiftKey && 'shift', meta && 'meta'].filter(Boolean);
+    const mods = [ctrl && 'ctrl', alt && 'alt', shift && 'shift', meta && 'meta'].filter(Boolean);
     if (mods.length) {
       this.lift();
       this.send({kind: 'key', key, mods, ...e.repeat && {repeat: true}}, e.repeat);

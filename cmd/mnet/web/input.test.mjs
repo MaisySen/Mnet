@@ -6,7 +6,7 @@ import {readFileSync} from 'node:fs';
 // A copy with a module's name: .js files are modules in a browser because the
 // page says so, and Node 20 asks for more than that.
 const source = readFileSync(new URL('./input.js', import.meta.url), 'utf8');
-const {fit, toPicture, Pointer, Keyboard, KEYS, hint, typed, pressed, codecOf, MOVE_MS, HELD_MS, MOST_TEXT} =
+const {fit, toPicture, Pointer, Keyboard, KEYS, hint, mouse, typed, pressed, codecOf, MOVE_MS, HELD_MS, MOST_TEXT} =
   await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
 
 const phone = {press: 'live', cancel: true, size: true, wheel: -1, wheelAt: true, steps: 1, every: 320, text: true, keys: true, nav: true};
@@ -229,6 +229,91 @@ test('a phone gets one swipe at a time, and few wait', () => {
   assert.deepEqual(take(), [], 'never under a finger');
 });
 
+test('modifiers go with a press, a click and the wheel, and with nothing else', () => {
+  const {p, take} = pointer(whole);
+  p.down('left', 10, 10, 0, ['ctrl']);
+  p.move(40, 10, 50);
+  p.up(50, 10, 100);
+  p.down('left', 10, 10, 200);
+  p.up(10, 10, 210);
+  p.down('right', 10, 10, 300, ['shift']);
+  p.cancel();
+  p.wheel(0, 100, 0, 10, 10, 400, ['ctrl']);
+  p.wheel(0, 100, 0, 10, 10, 401);
+  assert.deepEqual(take().map(e => e.action + (e.mods ? ' ' + e.mods.join('+') : '')),
+    ['down ctrl', 'move', 'up', 'down', 'up', 'down shift', 'up', 'scroll ctrl', 'scroll']);
+  p.down('left', 10, 10, 500, []);
+  assert.ok(!('mods' in take()[0]), 'none is left out');
+  const clicks = pointer({...whole, press: 'click'});
+  clicks.p.down('left', 10, 10, 0, ['ctrl', 'shift']);
+  clicks.p.up(10, 10, 10);
+  assert.deepEqual(clicks.take().map(e => [e.action, e.mods]), [['click', ['ctrl', 'shift']]]);
+});
+
+test('a device without shortcuts hears of no modifier with the mouse', () => {
+  for (const can of [phone, computer, plain, scoped]) {
+    const {p, take} = pointer(can);
+    p.down('left', 10, 10, 0, ['ctrl']);
+    p.up(10, 10, 10);
+    p.wheel(0, 100, 0, 10, 10, 1000, ['shift']);
+    const sent = take();
+    assert.ok(sent.length >= 2 && sent.every(e => !('mods' in e)));
+  }
+});
+
+test('the wheel with modifiers: what is left of a turn does not carry over, and Shift turns it', () => {
+  const {p, take} = pointer(whole);
+  const turns = () => take().map(e => [e.dx || 0, e.dy || 0, ...e.mods || []]);
+  p.wheel(0, 60, 0, 10, 10, 0);
+  p.wheel(0, 60, 0, 10, 10, 1, ['ctrl']);
+  assert.deepEqual(turns(), []);
+  p.wheel(0, 60, 0, 10, 10, 2, ['ctrl']);
+  assert.deepEqual(turns(), [[0, 1, 'ctrl']]);
+  // Browsers turn the wheel sideways themselves with Shift, or do not.
+  p.wheel(100, 0, 0, 10, 10, 3, ['shift']);
+  p.wheel(0, 100, 0, 10, 10, 4, ['shift']);
+  p.wheel(-100, 0, 0, 10, 10, 5, ['ctrl', 'shift']);
+  p.wheel(100, 0, 0, 10, 10, 6);
+  p.wheel(100, 0, 0, 10, 10, 7, ['ctrl']);
+  assert.deepEqual(turns(), [[0, 1, 'shift'], [0, 1, 'shift'], [0, -1, 'ctrl', 'shift'], [1, 0], [1, 0, 'ctrl']]);
+  // Where Shift is not told of, the wheel stays as the browser says it.
+  const old = pointer(computer);
+  old.p.wheel(100, 0, 0, 10, 10, 0, ['shift']);
+  assert.deepEqual(old.take().map(e => [e.dx, e.dy]), [[1, undefined]]);
+});
+
+// A mouse event: the button and the modifiers, as in board.
+const event = (button, mods, altgr = mods.includes('g')) => ({button, ctrlKey: mods.includes('c'), altKey: mods.includes('a'), shiftKey: mods.includes('s'), metaKey: mods.includes('m'),
+  getModifierState: m => m === 'AltGraph' && altgr});
+
+test('the button and the modifiers of a mouse event', () => {
+  for (const [button, mods, mac, want] of [
+    [0, '', false, ['left']],
+    [1, 'c', false, ['middle', 'ctrl']],
+    [2, 'cas', false, ['right', 'ctrl', 'alt', 'shift']],
+    [0, 'm', false, ['left']], // the Windows key is never held there
+    [0, 'cag', false, ['left']], // AltGr is no Ctrl and Alt
+    [0, 'cags', false, ['left', 'shift']],
+    [3, 'c', false, [undefined, 'ctrl']],
+    [0, 'm', true, ['left', 'ctrl']],
+    [0, 'ms', true, ['left', 'ctrl', 'shift']],
+    [0, 'a', true, ['left', 'alt']],
+    [0, 'c', true, ['right']], // the right click of a Mac
+    [2, 'c', true, ['right']], // as Firefox says it
+    [0, 'cm', true, ['right', 'ctrl']],
+    [0, 'cs', true, ['right', 'shift']],
+    [1, 'c', true, ['middle', 'ctrl']],
+    [2, 'm', true, ['right', 'ctrl']],
+  ]) {
+    const got = mouse(event(button, mods, mac ? mods.includes('a') : undefined), whole, mac);
+    assert.deepEqual([got.button, ...got.mods], want, `${button} ${mods} ${mac}`);
+  }
+  // The wheel has no button, and keeps its Control: a pinch is said so too.
+  const wheel = {...event(0, 'c'), button: 0, type: 'wheel'};
+  assert.deepEqual(mouse(wheel, whole, true).mods, ['ctrl']);
+  for (const can of [computer, phone, null]) assert.deepEqual(mouse(event(0, 'c'), can, true), {button: 'left', mods: []}, 'as before');
+});
+
 test('typed text goes in the form the device takes', () => {
   assert.deepEqual(typed('h\u00e9llo\r\n\u{1F600}\n', phone), [{kind: 'key', text: 'h\u00e9llo'}, {kind: 'key', key: 'enter'}, {kind: 'key', text: '\u{1F600}'}, {kind: 'key', key: 'enter'}]);
   assert.deepEqual(typed('a\nb', characters), [{kind: 'key', text: 'a'}, {kind: 'key', text: '\n'}, {kind: 'key', text: 'b'}]);
@@ -255,13 +340,14 @@ test('keys: what is sent, what leaves the picture and what stays with the browse
 });
 
 // A keyboard and what it sends. down and up take KeyboardEvent.key, its code
-// and the modifiers that are down: c, a, s, m, and g for AltGr.
+// and the modifiers that are down: c, a, s, m, and g for AltGr. Firefox on a
+// Mac calls Option AltGr as well, always.
 function board(can = whole, mac = false) {
   const out = [];
   const k = new Keyboard((e, late) => out.push(late ? {...e, late} : e), mac);
   k.allow(can);
   const event = (key, code, mods, more) => ({key, code, ctrlKey: mods.includes('c'), altKey: mods.includes('a'), shiftKey: mods.includes('s'), metaKey: mods.includes('m'),
-    getModifierState: m => m === 'AltGraph' && mods.includes('g'), repeat: false, isComposing: false, keyCode: 0, ...more});
+    getModifierState: m => m === 'AltGraph' && (mods.includes('g') || mac && mods.includes('a')), repeat: false, isComposing: false, keyCode: 0, ...more});
   return {k, take: () => out.splice(0), down: (key, code = key, mods = '', more = {}) => k.down(event(key, code, mods, more)), up: (key, code = key, mods = '') => k.up(event(key, code, mods, {})),
     again: (key, code = key, mods = '') => k.down(event(key, code, mods, {repeat: true}))};
 }
@@ -303,8 +389,57 @@ test('a shortcut is found on keyboards of other languages', () => {
   down('!', 'Digit1', 'cs'); down('&', 'Digit1', 'c'); // French
   down('7', 'Numpad7', 'c');
   assert.deepEqual(take(), [press('z', 'ctrl'), press('z', 'ctrl'), press('1', 'ctrl', 'shift'), press('1', 'ctrl'), press('7', 'ctrl')]);
-  for (const [key, code] of [[',', 'KeyM'], ['+', 'Equal'], ['-', 'Minus'], ['F13', 'F13'], ['CapsLock', 'CapsLock'], ['Unidentified', 'KeyA'], ['constructor', '']]) assert.equal(down(key, code, 'c'), null, key);
+  for (const [key, code] of [['*', 'BracketRight'], ['\u00fc', 'BracketLeft'], ['\u00f6', 'Semicolon'], ['#', 'Backslash'], ['F13', 'F13'], ['CapsLock', 'CapsLock'], ['Unidentified', 'KeyA'], ['constructor', '']]) assert.equal(down(key, code, 'c'), null, key);
   assert.deepEqual(take(), []);
+});
+
+test('a shortcut with a sign goes by its name, wherever the sign is', () => {
+  const {down, again, take} = board();
+  const names = {'-': 'minus', '=': 'equals', ',': 'comma', '.': 'period', '/': 'slash', '\\': 'backslash', ';': 'semicolon', "'": 'quote', '[': 'bracketleft', ']': 'bracketright', '`': 'backquote'};
+  const places = ['Minus', 'Equal', 'Comma', 'Period', 'Slash', 'Backslash', 'Semicolon', 'Quote', 'BracketLeft', 'BracketRight', 'Backquote'];
+  Object.entries(names).forEach(([sign, name], i) => {
+    assert.equal(down(sign, places[i], 'c'), 'take', sign);
+    assert.deepEqual(take(), [press(name, 'ctrl')]);
+    assert.equal(down(sign, places[i]), null, 'typed');
+  });
+  // With Shift, US keyboards make another sign, and it is the first that counts.
+  ['_', '+', '<', '>', '?', '|', ':', '"', '{', '}', '~'].forEach((sign, i) => {
+    down(sign, places[i], 'cs');
+    assert.deepEqual(take(), [sign === '+' ? press('plus', 'ctrl') : press(Object.values(names)[i], 'ctrl', 'shift')], sign);
+    assert.equal(down(sign, places[i], 's'), null, 'typed');
+  });
+  for (const [key, code, mods, want] of [
+    ['+', 'BracketRight', 'c', press('plus', 'ctrl')], // German: no Shift there
+    ['-', 'Slash', 'c', press('minus', 'ctrl')],
+    ['/', 'Digit7', 'cs', press('slash', 'ctrl')], // the Shift made the sign
+    ['=', 'Digit0', 'cs', press('equals', 'ctrl')],
+    [';', 'Comma', 'cs', press('semicolon', 'ctrl')],
+    ['-', 'Digit6', 'c', press('6', 'ctrl')], // French: Windows takes it for the digit too
+    ['+', 'NumpadAdd', 'c', press('plus', 'ctrl')],
+    ['-', 'NumpadSubtract', 'cs', press('minus', 'ctrl', 'shift')],
+    ['-', 'Minus', 'cs', press('minus', 'ctrl', 'shift')], // some systems leave the Shift out of the sign
+    ['.', 'Period', 'm', press('period', 'meta')],
+    ['/', 'Slash', 'a', press('slash', 'alt')],
+  ]) {
+    assert.equal(down(key, code, mods), 'take', key);
+    assert.deepEqual(take(), [want], key + ' at ' + code);
+  }
+  again(',', 'Comma', 'c');
+  down(',', 'Comma', 'c'); again(',', 'Comma', 'c');
+  assert.deepEqual(take(), [press('comma', 'ctrl'), {...press('comma', 'ctrl'), repeat: true, late: true}]);
+  assert.equal(down('\\', 'Minus', 'cag'), null, 'AltGr types');
+  assert.equal(down('>', 'IntlBackslash', 'cs'), null, 'a sign without a name');
+});
+
+test('on a Mac, Cmd goes with signs, and Option that makes one is no Alt', () => {
+  const {down, take} = board(whole, true);
+  down('-', 'Minus', 'm'); down('+', 'Equal', 'ms'); down('[', 'BracketLeft', 'm');
+  assert.deepEqual(take(), [press('minus', 'ctrl'), press('plus', 'ctrl'), press('bracketleft', 'ctrl')]);
+  down('[', 'Digit5', 'ma'); // a German Mac
+  assert.deepEqual(take(), [press('bracketleft', 'ctrl')]);
+  assert.equal(down('[', 'Digit5', 'a'), null, 'typed');
+  down('-', 'Minus', 'ca');
+  assert.deepEqual(take(), [press('minus', 'ctrl', 'alt')]);
 });
 
 test('on a Mac, Cmd is Ctrl there and Option types', () => {
@@ -314,7 +449,12 @@ test('on a Mac, Cmd is Ctrl there and Option types', () => {
   assert.equal(down('@', 'KeyL', 'a'), null);
   assert.equal(down('1', 'Digit1', 'a'), null);
   down('\u0192', 'KeyF', 'am');
-  assert.deepEqual(take(), [press('f', 'ctrl', 'alt')]);
+  down('\u0192', 'KeyF', 'ca');
+  assert.deepEqual(take(), [press('f', 'ctrl', 'alt'), press('f', 'ctrl', 'alt')]);
+  // Control, Option and Shift leave the picture on a Mac as well.
+  const b = board(whole, true);
+  b.down('Control', 'ControlLeft', 'c'); b.down('Alt', 'AltLeft', 'ca'); b.down('Shift', 'ShiftLeft', 'cas');
+  assert.equal(b.up('Shift', 'ShiftLeft', 'ca'), 'leave');
 });
 
 test('Ctrl, Alt and Shift together leave the picture, and Esc does not', () => {
@@ -342,6 +482,13 @@ test('Ctrl, Alt and Shift together leave the picture, and Esc does not', () => {
   down('Shift', 'ShiftLeft', 'casg');
   assert.equal(up('Shift', 'ShiftLeft', 'cag'), null, 'AltGr');
   assert.deepEqual(take(), [press('s', 'ctrl', 'alt', 'shift')]);
+});
+
+test('a click or the wheel with Ctrl, Alt and Shift does not leave the picture', () => {
+  const {k, down, up} = board();
+  down('Control', 'ControlLeft', 'c'); down('Alt', 'AltLeft', 'ca'); down('Shift', 'ShiftLeft', 'cas');
+  k.pointed();
+  assert.equal(up('Shift', 'ShiftLeft', 'ca'), null);
 });
 
 test('Alt alone does not open the menu of this browser', () => {
