@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -158,7 +159,7 @@ func runSessionHostWithUI(owner *sessionHostOwner, d *daemon.Daemon, stateDir st
 	host := &sessionHost{
 		owner: owner, peers: func() []daemon.SessionPeer { return daemon.SessionViewers(d.SessionPeers(), ui != nil) }, trusted: d.Trusted, stateDir: stateDir, autoAccept: autoAccept, allow: allow, recordDir: recordDir, ui: ui,
 		audit: &sessionLogger{path: filepath.Join(stateDir, "sessions.jsonl")}, helloBudget: 15 * time.Second,
-		injector: newInjector, paths: d.PeerStatuses,
+		injector: newInjector, safety: newAttendedSafety, paths: d.PeerStatuses,
 	}
 	defer owner.Close()
 	var stopVideo func()
@@ -212,9 +213,12 @@ type sessionHost struct {
 	ui          attendedUI
 	audit       *sessionLogger
 	helloBudget time.Duration
-	capturer    func(string) (session.Capturer, error)
-	injector    func() (session.Injector, error)
-	quota       *session.ReceiveQuota // shared by every session's file reception
+	// capturer opens a session's capture. What it runs for the session ends
+	// with the context, whatever the session still waits for.
+	capturer func(context.Context, string) (session.Capturer, error)
+	injector func() (session.Injector, error)
+	safety   func() (attendedSafety, error)
+	quota    *session.ReceiveQuota // shared by every session's file reception
 	// paths is daemon.PeerStatuses, for whether a viewer is reached directly.
 	paths func() []daemon.PeerStatus
 
@@ -465,7 +469,7 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 	}
 	var safety attendedSafety
 	if ui != nil {
-		safety, err = newAttendedSafety()
+		safety, err = s.safety()
 		if err != nil {
 			log.Printf("mnetd: attended host: %v", err)
 			m.Close()
@@ -473,7 +477,15 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 			return
 		}
 	}
-	cap, capErr := s.capturer(s.stateDir)
+	// Starting video can take many seconds, all of them inside
+	// ServeHostWithOptions: this is what ends it when the viewer leaves, its
+	// access ends or the owner stops the session meanwhile.
+	sessionCtx, endSession := context.WithCancel(owner.ctx)
+	go func() {
+		<-m.Closed()
+		endSession()
+	}()
+	cap, capErr := s.capturer(sessionCtx, s.stateDir)
 	if capErr != nil {
 		if safety != nil {
 			if err := safety.Close(); err != nil {

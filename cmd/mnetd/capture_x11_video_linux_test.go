@@ -5,6 +5,8 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -17,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -66,13 +69,13 @@ func newTestVideo(t *testing.T) (*x11Video, *videoLog) {
 }
 
 func (v *x11Video) sessionFor(w, h int) *x11SessionVideo {
-	return &x11SessionVideo{host: v, w: w, h: h}
+	return &x11SessionVideo{host: v, ctx: context.Background(), w: w, h: h}
 }
 
 func waitProbe(t *testing.T, v *x11Video, w, h int) {
 	t.Helper()
 	select {
-	case <-v.begin(w, h):
+	case <-v.begin(w, h).over:
 	case <-time.After(20 * time.Second):
 		t.Fatal("the probe did not end")
 	}
@@ -154,14 +157,21 @@ type screenWithVideo struct {
 	*x11SessionVideo
 }
 
+// withoutX opens a session's screen without an X server, with video by v.
+func (v *x11Video) withoutX(picture listenerFixtureScreen) func(context.Context, string) (session.Capturer, error) {
+	return func(ctx context.Context, _ string) (session.Capturer, error) {
+		s := v.sessionFor(2560, 1440)
+		s.ctx = ctx
+		return screenWithVideo{picture, s}, nil
+	}
+}
+
 // hostWithVideo is the production host loop on loopback whose sessions share v.
 func hostWithVideo(t *testing.T, v *x11Video) net.Addr {
 	t.Helper()
 	picture := newRateFixtureVideo(t).listenerFixtureScreen
 	_, addr := startListenerFixtureWith(t, 3*time.Second, nil, func(h *sessionHost) {
-		h.capturer = func(string) (session.Capturer, error) {
-			return screenWithVideo{picture, v.sessionFor(2560, 1440)}, nil
-		}
+		h.capturer = v.withoutX(picture)
 	})
 	return addr
 }
@@ -226,19 +236,119 @@ func TestX11VideoFallsBackWithoutFFmpeg(t *testing.T) {
 	}
 }
 
+// ffmpeg can be installed, or a busy computer calm down, while mnetd runs.
+func TestX11VideoProbesAgainAfterAFailure(t *testing.T) {
+	v, said := newTestVideo(t)
+	var ahead atomic.Int64
+	v.now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
+	start := func() (*x11SessionVideo, error) {
+		s := v.sessionFor(2560, 1440)
+		from := time.Now()
+		_, _, err := s.StartVideo("h264", 2_000_000)
+		if took := time.Since(from); err != nil && took > time.Second {
+			t.Errorf("a session waited %v for no video", took)
+		}
+		return s, err
+	}
+	probing := func(want bool, when string) {
+		t.Helper()
+		if _, err := start(); err == nil || errors.Is(err, errVideoProbing) != want {
+			t.Fatalf("%s: %v, want a probe %v", when, err, want)
+		}
+	}
+	onlyFFmpeg(t, "")
+	probing(true, "the first session")
+	waitProbe(t, v, 2560, 1440)
+	probing(false, "at once")
+	ahead.Add(int64(probeAgain - time.Minute))
+	probing(false, "before it is time")
+	ahead.Add(int64(2 * time.Minute))
+	probing(true, "after a while")
+	waitProbe(t, v, 2560, 1440)
+	probing(false, "failed again")
+	if lines := said.about(""); len(lines) != 1 {
+		t.Errorf("the same reason twice says %q", lines)
+	}
+
+	// Another reason, whose text differs in what varies between runs.
+	dir := t.TempDir()
+	count := filepath.Join(dir, "count")
+	onlyFFmpeg(t, `echo run >> '`+count+`'
+case "$*" in *-encoders*) echo ' V....D libx264 x'; exit 0;; esac
+echo "[libx264 @ 0x55d$$] busy after $$ ms" >&2; exit 1`)
+	runs := func() int {
+		b, _ := os.ReadFile(count)
+		return strings.Count(string(b), "run")
+	}
+	for i := 1; i <= 2; i++ {
+		ahead.Add(int64(probeAgain + time.Second))
+		// Many at once begin one probe.
+		var all sync.WaitGroup
+		for range 8 {
+			all.Add(1)
+			go func() { defer all.Done(); start() }()
+		}
+		all.Wait()
+		waitProbe(t, v, 2560, 1440)
+		if n := runs(); n != 2*i { // the list and one trial
+			t.Fatalf("ffmpeg ran %d times for %d probes", n, i)
+		}
+	}
+	if lines := said.about(""); len(lines) != 2 || !strings.Contains(lines[1], "busy") {
+		t.Errorf("said %q, want two lines, the second about busy", lines)
+	}
+
+	// ffmpeg is there now.
+	fakeFFmpeg(t)
+	ahead.Add(int64(probeAgain + time.Second))
+	probing(true, "ffmpeg installed")
+	waitProbe(t, v, 2560, 1440)
+	s, err := start()
+	if err != nil {
+		t.Fatal("no video after ffmpeg was installed:", err)
+	}
+	s.StopVideo()
+	// What works is kept.
+	ahead.Add(int64(probeAgain + time.Second))
+	if s, err = start(); err != nil {
+		t.Fatal("a probe that worked was made again:", err)
+	}
+	s.StopVideo()
+}
+
+// The choice alone, where there is no X server to try it on.
+func TestVideoIsOffWhenAskedOrRecording(t *testing.T) {
+	t.Setenv("DISPLAY", noDisplay)
+	for _, c := range []struct {
+		value, wayland string
+		recording      bool
+		video          bool
+	}{
+		{"off", "", false, false}, {"off", "", true, false}, {"", "", true, false}, {"", "wayland-0", false, false},
+		{"", "", false, true}, {"on", "", false, true}, {"0", "", false, true}, {"OFF", "", false, true},
+	} {
+		t.Setenv("MNET_VIDEO", c.value)
+		t.Setenv("WAYLAND_DISPLAY", c.wayland)
+		v := hostVideo(context.Background(), c.recording)
+		if (v != nil) != c.video {
+			t.Errorf("MNET_VIDEO=%q, Wayland %q, recording %v: video %v, want %v", c.value, c.wayland, c.recording, v != nil, c.video)
+		}
+	}
+}
+
 func TestX11VideoOff(t *testing.T) {
+	startXvfb(t, 640, 480)
 	for _, c := range []struct {
 		value     string
 		recording bool
 		video     bool
 	}{{"off", false, false}, {"", true, false}, {"", false, true}, {"on", false, true}, {"0", false, true}} {
 		t.Run(fmt.Sprintf("%q recording %v", c.value, c.recording), func(t *testing.T) {
-			startXvfb(t, 640, 480)
 			record := fakeFFmpeg(t)
 			t.Setenv("MNET_VIDEO", c.value)
 			open, stop := hostCapturer(context.Background(), c.recording)
 			defer stop()
-			capture, err := open(t.TempDir())
+			capture, err := open(context.Background(), t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -267,7 +377,7 @@ func TestX11VideoProbeDoesNotDelayASession(t *testing.T) {
 	v, said := newTestVideo(t)
 	started := filepath.Join(t.TempDir(), "started")
 	onlyFFmpeg(t, "echo > '"+started+"'\nexec /bin/sleep 60")
-	probed := v.begin(2560, 1440)
+	probed := v.begin(2560, 1440).over
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 		if _, err := os.Stat(started); err == nil {
 			break
@@ -510,7 +620,7 @@ func startXvfb(t *testing.T, w, h int) *xgb.Conn {
 		_ = cmd.Process.Signal(syscall.SIGTERM)
 		_ = cmd.Wait()
 	})
-	_ = read.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = read.SetReadDeadline(time.Now().Add(45 * time.Second)) // a busy computer has taken more than 10
 	number, err := bufio.NewReader(read).ReadString('\n')
 	if err != nil {
 		t.Fatalf("Xvfb did not start: %v", err)
@@ -591,6 +701,10 @@ func TestX11AttendedPointerMapsFromTheVideoSize(t *testing.T) {
 							if err != nil {
 								t.Errorf("%s, %s: ended the session: %v", what, c.what, err)
 							}
+							ev.Action = "up"
+							if err := p.InjectAuthorized(ev, live); err != nil {
+								t.Errorf("%s, %s: its release ended the session: %v", what, c.what, err)
+							}
 							continue
 						}
 						if err == nil {
@@ -668,8 +782,8 @@ func TestX11VideoEndToEnd(t *testing.T) {
 			defer v.Close()
 			v.prepare()
 			waitProbe(t, v, 2560, 1440)
-			if v.err != nil {
-				t.Skipf("this ffmpeg makes no video: %v", v.err)
+			if err := v.begin(2560, 1440).err; err != nil {
+				t.Skipf("this ffmpeg makes no video: %v", err)
 			}
 			opts, pictures, units := frames()
 			click := session.InputEvent{Kind: "pointer", Action: "click", Button: "left", X: 1501, Y: 811, FW: 1920, FH: 1080}
@@ -702,7 +816,7 @@ func TestX11VideoEndToEnd(t *testing.T) {
 					t.Fatal(err)
 				}
 				viewer = session.ConnectViewerWithOptions(m, opts)
-				capture, err := v.capturer(t.TempDir())
+				capture, err := v.capturer(context.Background(), t.TempDir())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -755,6 +869,166 @@ func TestX11VideoEndToEnd(t *testing.T) {
 			noFFmpegLeft(t)
 			if lines := said.about("H.264"); !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, "1920x1080") }) || len(said.about("no H.264")) != 0 {
 				t.Errorf("said %q", lines)
+			}
+		})
+	}
+}
+
+// answeringInput is an attended injector whose input process takes every
+// command, or refuses a release of what it did not press, as the real one.
+func answeringInput(t *testing.T) (*attendedProcessInjector, func() []string) {
+	t.Helper()
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &attendedProcessInjector{writer: write, replies: make(chan attendedProcessReply, 1), exit: make(chan struct{}), terminal: make(chan struct{}), held: map[string]bool{}, dropped: map[string]bool{}}
+	var mu sync.Mutex
+	var got []string
+	over := make(chan struct{})
+	go func() {
+		defer close(over)
+		held := map[string]bool{}
+		for in := json.NewDecoder(read); ; {
+			var c attendedProcessCommand
+			if in.Decode(&c) != nil {
+				return
+			}
+			ok := true
+			switch c.Event.Action {
+			case "down":
+				ok = !held[c.Event.Button]
+				held[c.Event.Button] = true
+			case "up":
+				ok = held[c.Event.Button]
+				held[c.Event.Button] = false
+			}
+			mu.Lock()
+			got = append(got, c.Event.Action+" "+c.Event.Button)
+			mu.Unlock()
+			p.replies <- attendedProcessReply{Kind: "input", ID: c.ID, OK: ok}
+		}
+	}()
+	t.Cleanup(func() { p.retire(); <-over; read.Close() })
+	return p, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), got...)
+	}
+}
+
+// A press made on another picture is dropped to keep the grant. So must its
+// release be, which the input process would take for the end of the grant.
+func TestAttendedDropsTheReleaseOfADroppedPress(t *testing.T) {
+	const w, h = 1920, 1080
+	press := func(action, button string, fw, fh int) session.InputEvent {
+		return session.InputEvent{Kind: "pointer", Action: action, Button: button, X: 5, Y: 5, FW: fw, FH: fh}
+	}
+	for _, c := range []struct {
+		name   string
+		events []session.InputEvent
+		want   []string
+	}{
+		{"the pair", []session.InputEvent{press("down", "left", 1280, 720), press("up", "left", 1280, 720)}, nil},
+		{"released on the video", []session.InputEvent{press("down", "left", 1280, 720), press("up", "left", w, h)}, nil},
+		{"moved between", []session.InputEvent{press("down", "left", 1280, 720), press("move", "", w, h), press("up", "left", w, h)}, []string{"move "}},
+		{"another button", []session.InputEvent{press("down", "left", 1280, 720), press("down", "right", w, h), press("up", "right", w, h), press("up", "left", w, h)}, []string{"down right", "up right"}},
+		{"pressed again on the video", []session.InputEvent{press("down", "left", 1280, 720), press("up", "left", w, h), press("down", "left", w, h), press("up", "left", w, h)}, []string{"down left", "up left"}},
+		{"its release never came", []session.InputEvent{press("down", "left", 1280, 720), press("down", "left", w, h), press("up", "left", w, h)}, []string{"down left", "up left"}},
+		// The button that is really held must be let go.
+		{"held already", []session.InputEvent{press("down", "left", w, h), press("down", "left", 1280, 720), press("up", "left", w, h)}, []string{"down left", "up left"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p, got := answeringInput(t)
+			p.SetVideoSize(func() (int, int) { return w, h })
+			for _, ev := range c.events {
+				if err := p.InjectAuthorized(ev, func() bool { return true }); err != nil {
+					t.Fatalf("%s %s ended the session: %v", ev.Action, ev.Button, err)
+				}
+			}
+			if !slices.Equal(got(), c.want) {
+				t.Errorf("the input process got %q, want %q", got(), c.want)
+			}
+		})
+	}
+}
+
+// fixtureSafety is the attended owner's emergency stop.
+type fixtureSafety struct{ stopped chan struct{} }
+
+func (s *fixtureSafety) Stopped() <-chan struct{} { return s.stopped }
+func (s *fixtureSafety) Close() error             { return nil }
+
+// A start waits up to 12 s for ffmpeg's first picture. A session that ends
+// meanwhile must not keep ffmpeg reading the screen, nor its place.
+func TestX11SessionThatEndsWhileVideoStarts(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		attended bool
+		end      func(viewer *session.Mux, window localPromptCall, safety *fixtureSafety, allowed *atomic.Bool)
+	}{
+		{"headless, the viewer leaves", false, func(m *session.Mux, _ localPromptCall, _ *fixtureSafety, _ *atomic.Bool) { m.Close() }},
+		{"attended, the viewer leaves", true, func(m *session.Mux, _ localPromptCall, _ *fixtureSafety, _ *atomic.Bool) { m.Close() }},
+		{"attended, End in the window", true, func(_ *session.Mux, w localPromptCall, _ *fixtureSafety, _ *atomic.Bool) { w.answer <- "end" }},
+		{"attended, the emergency stop", true, func(_ *session.Mux, _ localPromptCall, s *fixtureSafety, _ *atomic.Bool) { close(s.stopped) }},
+		{"attended, access withdrawn", true, func(_ *session.Mux, _ localPromptCall, _ *fixtureSafety, a *atomic.Bool) { a.Store(false) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			v, said := newTestVideo(t)
+			fakeFFmpeg(t, "SILENT", "1")
+			waitProbe(t, v, 2560, 1440)
+			picture := newRateFixtureVideo(t).listenerFixtureScreen
+			safety := &fixtureSafety{make(chan struct{})}
+			var allowed atomic.Bool
+			allowed.Store(true)
+			var ui attendedUI
+			prompts := &fixtureAttendedUI{make(chan localPromptCall, 8)}
+			if c.attended {
+				ui = prompts
+			}
+			host, addr := startListenerFixtureWith(t, 3*time.Second, ui, func(h *sessionHost) {
+				h.capturer = v.withoutX(picture)
+				h.safety = func() (attendedSafety, error) { return safety, nil }
+				peers := h.peers
+				h.peers = func() []daemon.SessionPeer {
+					if !allowed.Load() {
+						return nil
+					}
+					return peers()
+				}
+			})
+			if c.attended {
+				go func() { (<-prompts.calls).answer <- "allow" }()
+			}
+			viewer, _ := dialVideoViewer(t, addr, session.ViewerOptions{})
+			var window localPromptCall
+			if c.attended {
+				window = takePrompt(t, prompts, "active") // shown while video still starts
+			}
+			for deadline := time.Now().Add(5 * time.Second); len(ffmpegs(t)) != 1; time.Sleep(5 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("video did not begin to start")
+				}
+			}
+			taken := func() bool {
+				host.mu.Lock()
+				defer host.mu.Unlock()
+				return host.sessions > 0 || host.attendedBusy.Load()
+			}
+			if !taken() {
+				t.Fatal("no place is taken: the test shows nothing")
+			}
+			from := time.Now()
+			c.end(viewer, window, safety, &allowed)
+			for len(ffmpegs(t)) != 0 || taken() {
+				if time.Since(from) > 1500*time.Millisecond {
+					t.Fatalf("after %v: ffmpeg %v, place taken: %v", time.Since(from), ffmpegs(t), taken())
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			t.Logf("ffmpeg gone and the place free after %v", time.Since(from))
+			if lines := said.about(""); len(lines) != 0 {
+				t.Errorf("a session that ended says %q", lines)
 			}
 		})
 	}

@@ -35,6 +35,8 @@ type fakeVideo struct {
 	// strict, when set, fails its test on any call after StopVideo and on a
 	// StopVideo that comes while NextVideo runs.
 	strict *testing.T
+	// onStop, when set, is called at the beginning of StopVideo.
+	onStop func()
 
 	mu        sync.Mutex
 	stop      chan struct{}
@@ -202,6 +204,9 @@ func (f *fakeVideo) RequestKeyFrame() {
 }
 
 func (f *fakeVideo) StopVideo() {
+	if f.onStop != nil {
+		f.onStop()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.afterStop("StopVideo")
@@ -799,6 +804,37 @@ func TestVideoSourceErrorEndsScreen(t *testing.T) {
 		t.Fatalf("StopVideo called %d times, want 1", c.stops)
 	}
 	stoppedFor(t, src)
+}
+
+// closedWatch notes when the host closes its connection.
+type closedWatch struct {
+	net.Conn
+	closed atomic.Bool
+}
+
+func (c *closedWatch) Close() error {
+	c.closed.Store(true)
+	return c.Conn.Close()
+}
+
+// Once the source has stopped, a position would be taken for one in a picture:
+// the connection it could come on is closed before that.
+func TestVideoFailureClosesTheConnectionBeforeTheSource(t *testing.T) {
+	src := newFakeVideo(t)
+	src.failAfter = 5
+	hostConn, viewerConn := net.Pipe()
+	watch := &closedWatch{Conn: hostConn}
+	first := make(chan bool, 1)
+	src.onStop = func() { first <- watch.closed.Load() }
+	startVideoSession(t, watch, viewerConn, src, HostOptions{}, []string{"h264"}, ViewerOptions{OnVideo: func(ScreenFrame) {}})
+	select {
+	case closed := <-first:
+		if !closed {
+			t.Error("the video stopped while the viewer could still send input")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the video never stopped")
+	}
 }
 
 // A still (the screen-off notice) goes as a picture. A recorder attached once

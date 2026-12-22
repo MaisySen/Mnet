@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"image"
 	"image/jpeg"
@@ -38,9 +39,12 @@ func startListenerFixtureWith(t *testing.T, helloBudget time.Duration, ui attend
 	dir := t.TempDir()
 	peers := []daemon.SessionPeer{{Name: "viewer", IPv4: "127.0.0.1", PublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}}
 	host := &sessionHost{
-		owner: newSessionHostOwner(), nodeName: "host", peers: func() []daemon.SessionPeer { return peers },
+		safety: newAttendedSafety,
+		owner:  newSessionHostOwner(), nodeName: "host", peers: func() []daemon.SessionPeer { return peers },
 		stateDir: dir, autoAccept: ui == nil, ui: ui, audit: &sessionLogger{path: filepath.Join(dir, "sessions.jsonl")}, helloBudget: helloBudget,
-		capturer: func(string) (session.Capturer, error) { return listenerFixtureScreen{encoded.Bytes()}, nil },
+		capturer: func(context.Context, string) (session.Capturer, error) {
+			return listenerFixtureScreen{encoded.Bytes()}, nil
+		},
 		injector: func() (session.Injector, error) { return nil, errors.New("fixture has no input") },
 	}
 	if configure != nil {
