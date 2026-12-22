@@ -57,7 +57,7 @@ func (v *xDesktopView) toolKeyRelease(key uint32) (bool, error) {
 			if target == "end" {
 				return true, nil
 			}
-			if grant != v.pointerGrant {
+			if !grant.Same(v.pointerGrant) {
 				return false, nil
 			}
 			return false, v.queuePointer(desktopPointerAction{Kind: target, Grant: grant})

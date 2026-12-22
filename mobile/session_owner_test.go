@@ -51,6 +51,7 @@ func (c *ownerCallbacks) AcceptSession(string) bool     { close(c.entered); <-c.
 func (c *ownerCallbacks) OnChat(string)                 {}
 func (c *ownerCallbacks) OnFile(string, int64)          {}
 func (c *ownerCallbacks) OnSessionEnd()                 { c.ends.Add(1) }
+func (c *ownerCallbacks) ControlInputs() string         { return "" }
 
 func TestSessionLateConsentCannotReviveStoppedHost(t *testing.T) {
 	owner, other := &Node{}, &Node{}

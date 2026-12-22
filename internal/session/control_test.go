@@ -258,7 +258,7 @@ func TestControlRejectsUnsolicitedAndReplayedStatus(t *testing.T) {
 		}
 	}
 	time.Sleep(20 * time.Millisecond)
-	if vc.Snapshot() != initial || vc.BindInput(&InputEvent{}) == nil {
+	if !vc.Snapshot().Same(initial) || vc.BindInput(&InputEvent{}) == nil {
 		t.Fatal("foreign/stale status changed gate")
 	}
 }

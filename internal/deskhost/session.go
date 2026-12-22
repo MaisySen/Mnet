@@ -323,7 +323,7 @@ func (v *viewerSession) askLoop() {
 // decide asks about one control request, and reports whether it allowed it.
 func (v *viewerSession) decide(st session.ControlStatus) bool {
 	s, key := v.srv, v.a.key
-	current := func() bool { return v.gate.Snapshot() == st && v.mayControl() }
+	current := func() bool { return v.gate.Snapshot().Same(st) && v.mayControl() }
 	if left := s.controlRest.left(key, s.now()); left > 0 {
 		s.logf("control declined for %s: not asking about it for another %s", v.a.label, left.Round(time.Second))
 		return false

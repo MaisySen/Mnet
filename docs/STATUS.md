@@ -1,5 +1,27 @@
 # Mnet project status
 
+## Full control of a shared phone, 22 December 2026
+
+Source on `claude/realtime-control` (built on pull requests 15 and 16), not released. New Android and TestFlight builds are needed to try it.
+
+**Changed.**
+- A viewer with control of an Android phone now touches it live: fingers go down, move and lift as they do on the viewer, up to ten at once. On Android 7 the phone plays the whole gesture after the last finger lifts.
+- Both viewers have Back, Home, Recents and Notifications buttons, and a keyboard when the phone is on Android 13 or later.
+- A phone says what it takes (`touch`, `nav`, `text`). A host that says nothing gets taps as before, and older viewers keep their tap and scroll.
+- Held fingers let go without a tap when control ends, the viewer goes away, the picture turns or nothing is heard from them.
+- The question that allows control now says what it allows: tap, swipe, type and use Back, Home, Recents and the notification shade. Always allow says the same when Control is chosen.
+- An Always allow with Control given before this version covers all of that without a new question. A phone that has one says so once on Home after the update, with a way to its page, until the card is closed.
+- Details are in the [session layer](session-layer.md#input-v2-full-control-of-a-shared-phone-22-december-2026).
+
+**Tested.**
+- Go: unit and end-to-end tests, also under the race detector on Linux.
+- Android: the framework suite (1112 cases) passes, and the APK builds.
+- iPhone: the hosted workflow compiled the app, ran its touch tests, signed the build and took simulator pictures.
+
+**Not established.**
+- No real phone has been driven by this. That covers live strokes and multi-finger gestures from both viewers, whether SwiftUI's own gestures leave a live swipe alone, real soft keyboards, composition for Chinese, Japanese and Korean typing, VoiceOver and TalkBack, and the live relay.
+- The Android layout pictures were not rendered locally.
+
 ## Screen video from the phone's hardware encoder, 19 December 2026
 
 Source on `claude/realtime-video` (built on `claude/realtime-screen`, pull request 15), not released. A new Android build and a new TestFlight build are needed to try it; the 0.11.0 apps keep getting JPEG pictures.

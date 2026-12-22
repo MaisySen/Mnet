@@ -81,7 +81,10 @@ final class SharingStore {
             }
             String e = error, view = json;
             main.post(() -> {
-                if (view != null) lastView = view;
+                if (view != null) {
+                    lastView = view;
+                    HomeCards.controlNoticeFor(app, view());
+                }
                 publish();
                 if (done != null) done.done(e);
             });

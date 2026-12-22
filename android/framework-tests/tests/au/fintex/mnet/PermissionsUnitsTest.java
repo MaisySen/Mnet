@@ -79,7 +79,7 @@ public class PermissionsUnitsTest {
   assertEquals("Bidur's PC shows this phone in its list. It can't open it.",SharingView.levelLine("device","Bidur's PC","see"));
   assertEquals("Sam can see that this phone is there. They can't open it.",SharingView.levelLine("person","Sam","see"));
   assertEquals("Sam can watch this phone's screen.",SharingView.levelLine("person","Sam","view"));
-  assertEquals("Your devices can watch, tap and scroll on this phone.",SharingView.levelLine("mine","My devices","control"));
+  assertEquals("Your devices can watch and control this phone.",SharingView.levelLine("mine","My devices","control"));
  }
 
  @Test public void whenNobodyIsThereSaysWhatIsOn()throws Exception{

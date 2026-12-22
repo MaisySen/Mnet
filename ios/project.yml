@@ -25,6 +25,8 @@ targets:
       - path: Pages.swift
       - path: Viewer.swift
       - path: ViewerFlow.swift
+      - path: TouchForwarder.swift
+      - path: ControlOverlay.swift
       - path: VideoRenderer.swift
       - path: H264Stream.swift
       - path: Access.swift

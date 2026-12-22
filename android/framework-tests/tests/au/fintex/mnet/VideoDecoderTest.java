@@ -649,6 +649,46 @@ public class VideoDecoderTest {
         }
     }
 
+    // Live touch on the video, for a phone that takes it: through the video's own size,
+    // which each event carries, never the picture area's.
+    @Test public void liveTouchUsesVideoSize() throws Exception {
+        FakeVideos videos = new FakeVideos();
+        ViewerActivity.videos = videos;
+        mobile.SessionViewer viewer = new mobile.SessionViewer();
+        viewer.inputs = "touch,nav";
+        Session s = open(viewer, null);
+        try {
+            SurfaceView video = (SurfaceView) Pages.field(s.activity, "video");
+            s.callbacks.get().onVideo(key(sps(720, 1600)), true);
+            Pages.idle();
+            created(video, surface());
+            videos.codecs.await(1).formatChanged(MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 720, 1600));
+            until(() -> frameWidth(s.activity) == 720, "the frame takes the video's size");
+            s.controls.get().onControl("{\"state\":\"allowed\"}");
+            Pages.idle();
+            Page page = new Page(s);
+            page.layout();
+            float perX = video.getWidth() / 720f, perY = video.getHeight() / 1600f;
+            long now = android.os.SystemClock.uptimeMillis();
+            for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+                MotionEvent e = MotionEvent.obtain(now, now, action, 700.5f * perX, 1580.5f * perY, 0);
+                video.dispatchTouchEvent(e);
+                e.recycle();
+            }
+            await(() -> s.viewer.input.size() == 2, "down and up sent");
+            String[] actions = {"down", "up"};
+            for (int i = 0; i < 2; i++) {
+                org.json.JSONObject sent = new org.json.JSONObject(s.viewer.input.get(i));
+                assertEquals(actions[i], sent.getString("action"));
+                near(new int[]{700, 1580}, new int[]{sent.getInt("x"), sent.getInt("y")});
+                assertEquals(720, sent.getInt("fw"));
+                assertEquals(1600, sent.getInt("fh"));
+            }
+        } finally {
+            s.close();
+        }
+    }
+
     // A still letterboxed in the picture's area maps taps through its own size; a keyframe
     // before the decoder has said the video's size sends none, rather than map them by the still's.
     @Test public void aKeyframeBeforeItsSizeSendsNoTaps() throws Exception {

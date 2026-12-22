@@ -106,6 +106,7 @@ public class AlwaysActivity extends Activity {
         android.text.SpannableStringBuilder words = new android.text.SpannableStringBuilder(name);
         words.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD), 0, name.length(), 0);
         words.append(" can ").append("control".equals(level) ? "view and control" : "view").append(" this phone without asking, even when nobody is there.");
+        if ("control".equals(level)) words.append(" ").append(name).append(" will be able to ").append(HostSessionService.CONTROL_INCLUDES).append(".");
         says.setText(words);
         says.setId(R.id.always_says);
         says.setTextSize(17);

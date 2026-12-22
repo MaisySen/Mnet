@@ -114,6 +114,30 @@ class AppWiring(unittest.TestCase):
         self.assertIn('build/check-pictures "build/pages/', pictures_step)
         self.assertIn('.modifier(PictureReady())', read('Pages.swift'))
 
+    def test_input_goes_out_on_one_queue(self):
+        # Taps, fingers, buttons and typing go out in order, off the main
+        # thread, on the viewer's one input queue (TouchForwarder.swift).
+        viewer = read('Viewer.swift')
+        self.assertEqual(1, viewer.count('sendInputJSON('))
+        send = viewer.split('private func sendInput(', 1)[1].split('\n    }\n', 1)[0]
+        self.assertIn('input.send(json, move: move)', send)
+        self.assertIn('sendInputJSON(event)', send)
+        self.assertIn('DispatchQueue(label: "au.fintex.mnet.input"', read('TouchForwarder.swift'))
+
+    def test_fingers_let_go_before_the_session_goes(self):
+        # A finger down on the other phone is let go while there is still a
+        # session to tell, whichever way viewing stops.
+        viewer = read('Viewer.swift')
+        release = viewer.split('case .release:', 1)[1].split('case .close:', 1)[0]
+        self.assertLess(release.index('liftFingers()'), release.index('session = nil'))
+        close = viewer.split('private func closeAll()', 1)[1].split('\n    }\n', 1)[0]
+        self.assertLess(close.index('liftFingers()'), close.index('session = nil'))
+        sent = viewer.split('private func send(_ event: ViewerEvent)', 1)[1].split('\n    }\n', 1)[0]
+        self.assertLess(sent.index('settleOffer()'), sent.index('perform(effect)'))
+        overlay = read('ControlOverlay.swift')
+        for leaving in ['func touchesCancelled', 'static func dismantleUIView(_ surface', 'func willMove(toWindow']:
+            self.assertIn('letGo()', overlay.split(leaving, 1)[1].split('\n    }\n', 1)[0], leaving)
+
     def test_sharing_calls_stay_off_the_main_thread(self):
         store = read('SharingStore.swift')
         self.assertEqual(1, store.count('MobileNewSharing('))

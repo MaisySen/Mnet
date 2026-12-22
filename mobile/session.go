@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -51,6 +52,10 @@ type HostCallbacks interface {
 	OnFile(name string, size int64)
 	// OnSessionEnd fires when the session closes.
 	OnSessionEnd()
+	// ControlInputs says which kinds of input this phone takes right now,
+	// comma separated from touch, nav and text ("" for none). It is asked
+	// when a viewer is served and again at each control decision.
+	ControlInputs() string
 	// SetQuality asks for a JPEG quality, 35 to 90, for the pictures that
 	// follow. It goes down while the link or the relay's allowance holds
 	// pictures back, so that more of them get through.
@@ -123,6 +128,7 @@ type SessionViewer struct {
 type sessionHostRun struct {
 	cb            HostCallbacks
 	control       *session.HostControl
+	controlInputs func() // asks the app which input it takes and tells the viewer
 	controlAccess *activeSessionAccess
 	controlCB     ControlCallbacks
 	owner         *Node
@@ -291,11 +297,35 @@ func (n *Node) DecideSessionControl(sessionID, request string, allow bool) error
 		_ = c.Decide(sessionID, request, false)
 		return errors.New("This device is shared for viewing only.")
 	}
+	sessMu.Lock()
+	inputs := r.controlInputs
+	sessMu.Unlock()
+	if inputs != nil {
+		inputs()
+	}
 	if err := c.Decide(sessionID, request, true); err != nil {
 		return err
 	}
 	hosted.controls()
 	return nil
+}
+
+// RefreshControlInputs asks the app again which input it takes
+// (HostCallbacks.ControlInputs) and tells the connected viewer, for when that
+// changes by itself: Mnet's Accessibility service connects or goes, or Android
+// gives it its input method. Nothing happens while no viewer is connected; the
+// next one is asked when it is served.
+func (n *Node) RefreshControlInputs() {
+	sessMu.Lock()
+	r := hosting
+	var inputs func()
+	if r != nil && r.owner == n && !r.stopped {
+		inputs = r.controlInputs
+	}
+	sessMu.Unlock()
+	if inputs != nil {
+		inputs()
+	}
 }
 func (n *Node) PauseSessionControl(sessionID, request string) error {
 	c, err := n.hostControlFor(sessionID, request)
@@ -598,6 +628,16 @@ func (v *SessionViewer) ControlStatus() string {
 	}
 	b, _ := json.Marshal(v.control.Snapshot())
 	return string(b)
+}
+
+// ControlInputs lists, comma separated, the kinds of input the sharing phone
+// said it takes: touch, nav, text. "" when it said none (an older phone) or
+// when there is no control channel.
+func (v *SessionViewer) ControlInputs() string {
+	if v.control == nil {
+		return ""
+	}
+	return strings.Join(v.control.Snapshot().Inputs, ",")
 }
 
 // SendInputJSON sends one input event, JSON-encoded session.InputEvent.
