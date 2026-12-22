@@ -294,7 +294,7 @@ What you can do depends on what is shared:
 
 - **A Windows computer, or a Linux X11 computer with or without a person at it:** the mouse with every button, dragging, the wheel, typing, every key and most shortcuts. Click the picture first. With a person at a Linux computer, typing is limited to [what its keyboard layout has](#controlling-a-linux-computer).
 - **A phone:** one finger, its Back, Home, Recents and Notifications buttons, and typing from Android 13.
-- **A device with an older Mnet:** clicks and scrolling, no typing. A Linux computer without a person takes dragging too.
+- **A device with an older Mnet:** a phone, or a Linux computer with a person at it, takes clicks and scrolling, no typing and no dragging. A Linux computer without a person can only be watched: it offers the browser no control until it has the new Mnet.
 
 For the first kind:
 
