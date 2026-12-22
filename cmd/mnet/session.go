@@ -25,18 +25,20 @@ import (
 // mnet session browse | view <peer> | point <peer>   native Linux X11 viewer
 // mnet session connect <peer> [--save-frames DIR] [--send-file PATH]
 // mnet session send <peer> <file>
+// mnet session host                share this computer's screen (Windows)
 // mnet session log                 hosted-session audit on this node
 //
 // The CLI viewer: chat in the terminal, screen frames optionally
 // written to disk, file push. Input injection from a terminal is
 // chat and files; the interactive viewer lives in the app.
 func runSession(args []string) {
-	if len(args) < 1 || (args[0] != "log" && args[0] != "browse" && len(args) < 2) {
+	if len(args) < 1 || (args[0] != "log" && args[0] != "browse" && args[0] != "host" && len(args) < 2) {
 		fatal("usage: mnet session browse\n" +
 			"       mnet session view <peer>\n" +
 			"       mnet session point <peer>\n" +
 			"       mnet session connect <peer> [--save-frames DIR] [--send-file PATH]\n" +
 			"       mnet session send <peer> <file>\n" +
+			"       mnet session host  (Windows only)\n" +
 			"       mnet session log")
 	}
 	switch args[0] {
@@ -79,6 +81,8 @@ func runSession(args []string) {
 			return
 		}
 		sessionConnectSend(args[1], args[2])
+	case "host":
+		sessionHost(args[1:])
 	case "log":
 		if len(args) != 1 {
 			fatal("usage: mnet session log")

@@ -179,6 +179,9 @@ func dnsFailureCategory(detail string) string {
 	}
 }
 
+// WindowsService is the name mnetd is registered under as a Windows service.
+const WindowsService = "mnetd"
+
 // SocketPath is where the local API listens.
 func SocketPath(stateDir string) (network, addr string) {
 	if runtime.GOOS == "windows" {

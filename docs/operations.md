@@ -15,6 +15,7 @@ Development only. These setup examples are not production certification. Check [
 | Set up read-only member sign-in | [OIDC setup](#sso-login-oidc), [account flow](#account-http-flow), [explicit grants](#operator-membership-management-verified-source) |
 | Inspect explicit account grants | [Private operator inspection](#operator-membership-inspection) |
 | Understand routes or network limits | [Subnet/exit scope](#exit-nodes-and-subnet-routes), [ingress limits](#reverse-proxies-and-admission-limits) |
+| Share a Windows computer's screen | [Sharing a Windows computer](#sharing-a-windows-computer) |
 | Use Android hosting/control safely | [Current Android session limits](#android-session-operation-and-recovery), [framework coverage](../android/framework-tests/README.md) |
 | Check test methods and historical results | [Native/kernel validation](native-platform-validation.md), [release history](RELEASES.md) |
 
@@ -194,6 +195,25 @@ A join whose answer is lost on the way back no longer locks the device out. The 
 **When the network changes.** Moving between Wi-Fi and mobile data, or between two networks, used to be noticed only when a timeout ran out: the control connection could sit dead for about 70 seconds and the relay for about 100. The daemon now treats a change of the machine's addresses as a signal. Two seconds after the last change it abandons the waiting map request, closes the relay connection and the idle connections to the server, and all three dial again. One line is logged per change. Linux listens to the kernel and compares addresses, so a Wi-Fi scan does not count. macOS and Windows compare the address list every five seconds, which misses a move that ends with the same addresses. Android tells the engine itself (see [Android](#android)). A start that is still retrying, and the first join, are not woken by a change.
 
 Measured on Linux with the real kernel interface on 2026-12-12: a device's address was changed (so its old connection to the server was dead) and another device was removed on the server at the same moment. The new build showed the removal 2.0 seconds after the address change. The build before this change had still not shown it after 200 seconds, when the check gave up. The macOS and Windows poller was tested on Linux with a supplied address list, not on those systems.
+
+## Sharing a Windows computer
+
+New source adds `mnet session host`, which shares a Windows computer's screen, and its mouse and keyboard when the person there allows that too. **It has not been tried on a real desktop with a real viewer.** Its tests use stand-ins for the screen, input, encoder and dialogs.
+
+It runs in the signed-in person's session, because the mnetd service has no desktop to see. It is Windows only: on Linux it points to the [attended X11 host](desktop-attended-host.md) of mnetd, and elsewhere it says it is not supported.
+
+1. Install and start mnetd as a service and join the network, as described under [Nodes](#nodes).
+2. In an ordinary window, not an Administrator one, name the service's state directory: `mnet --state C:\MnetState session host`. Keep that window open.
+3. On another device of the network, connect to this computer. A dialog here asks whether that device may see the screen, for 45 seconds. When it asks for control, a second dialog asks whether it may use the whole mouse and keyboard, for 30 seconds. Only Yes allows anything: No is the default, and no answer, or a Yes within a second of the dialog appearing, does not count. Declining control leaves the viewing on.
+4. Type a letter in the window, then Enter: `r` takes control back, `e` ends the viewer's session, `q` stops sharing. Ctrl+C, closing the window, signing out and shutting down stop it as well, and let go of keys and buttons that the viewer held down.
+
+What to know:
+
+- **Firewall.** Viewers connect to TCP port 5909 on this computer's mesh address. Windows Firewall blocks that until mnet.exe is allowed: answer its question when it appears, or run as Administrator, with the real path, `New-NetFirewallRule -DisplayName "Mnet screen sharing" -Direction Inbound -Program "C:\Mnet\mnet.exe" -Protocol TCP -LocalPort 5909 -Action Allow`. Mnet does not change the firewall itself.
+- **Video.** With an `ffmpeg` on the PATH that can make H.264, viewers that can play it get video. Otherwise the screen goes as pictures. A viewer reached through the relay, or by an unknown path, is held to the relay's allowance.
+- **The secure desktop.** UAC prompts and the lock screen cannot be seen or used by the viewer: the picture stays as it was and input is dropped until they are gone. Windows also refuses the viewer's input in programs that run as Administrator.
+- **One viewer at a time**, and the primary monitor only. When that monitor changes size, sharing starts again by itself and the viewer has to ask again. After a no, or `e`, the same viewer has to wait 5 seconds, longer each time, before it can ask again.
+- **The daemon is checked.** Before it sends anything to the local API, the command makes sure that the program which answers there is the process of the `mnetd` service, since another program could name anybody as an approved device. It refuses to share otherwise. `--allow-unverified-daemon` skips this for engineering runs of mnetd outside the service, and prints a warning.
 
 ## Android session operation and recovery
 

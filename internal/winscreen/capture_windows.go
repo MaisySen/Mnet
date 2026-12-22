@@ -291,6 +291,20 @@ func NewCapturer() (*Capturer, error) {
 // capturer's life.
 func (c *Capturer) Geometry() (int, int) { return c.frameW, c.frameH }
 
+// Screen is the size in pixels of the primary monitor that the capturer was
+// made for, which its pictures may be smaller than.
+func (c *Capturer) Screen() (int, int) { return c.screenW, c.screenH }
+
+// Check returns ErrScreenChanged once the primary monitor's size is no longer
+// that, without taking a picture. A size that cannot be read is no change.
+func (c *Capturer) Check() error {
+	s, err := currentScreen()
+	if err != nil || s.w == c.screenW && s.h == c.screenH {
+		return nil
+	}
+	return fmt.Errorf("%w: %dx%d, was %dx%d", ErrScreenChanged, s.w, s.h, c.screenW, c.screenH)
+}
+
 // SetQuality sets the JPEG quality, held to 20 to 90.
 func (c *Capturer) SetQuality(q int) {
 	c.quality.Store(int32(min(max(q, 20), 90)))

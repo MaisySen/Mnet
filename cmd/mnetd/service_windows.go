@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"fintex.au/mnet/internal/daemon"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/eventlog"
 	"golang.org/x/sys/windows/svc/mgr"
@@ -26,7 +27,7 @@ import (
 // validation remain pending.
 
 const (
-	serviceName = "mnetd"
+	serviceName = daemon.WindowsService
 	serviceDesc = "Mnet mesh node daemon. Joins this machine to its Mnet network and serves the local mnet CLI."
 )
 

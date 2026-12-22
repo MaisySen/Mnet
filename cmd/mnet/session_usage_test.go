@@ -64,7 +64,7 @@ func TestSessionCommandLineIsCheckedBeforeAnyConnection(t *testing.T) {
 	if err == nil {
 		t.Fatalf("bare `mnet session` succeeded: %q", output)
 	}
-	for _, line := range []string{"mnet session browse", "mnet session view <peer>", "mnet session point <peer>", "mnet session connect <peer>", "mnet session send <peer> <file>", "mnet session log"} {
+	for _, line := range []string{"mnet session browse", "mnet session view <peer>", "mnet session point <peer>", "mnet session connect <peer>", "mnet session send <peer> <file>", "mnet session host", "mnet session log"} {
 		if !strings.Contains(output, line) {
 			t.Errorf("session usage omits %q: %q", line, output)
 		}
@@ -73,6 +73,8 @@ func TestSessionCommandLineIsCheckedBeforeAnyConnection(t *testing.T) {
 	for _, c := range []struct{ args, want string }{
 		{"session send laptop " + filepath.Join(dir, "sessions.jsonl") + " extra", "usage: mnet session send <peer> <file>"},
 		{"session log extra", "usage: mnet session log"},
+		{"session host", "Windows"}, // and nothing is shared here
+		{"session host laptop", "usage: mnet session host"},
 		{"session connect laptop --send-file " + missing, "absent.bin"},
 		{"session send laptop " + missing, "absent.bin"},
 		{"session connect laptop --send-file " + filepath.Join(dir, "folder"), "not a regular file"},

@@ -1,0 +1,358 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os/exec"
+	"time"
+
+	"fintex.au/mnet/internal/daemon"
+	"fintex.au/mnet/internal/deskhost"
+	"fintex.au/mnet/internal/ffvideo"
+	"fintex.au/mnet/internal/session"
+)
+
+// mnet session host shares this computer's screen, and its mouse and keyboard
+// when the person here allows that too, from their signed-in session. The
+// daemon runs as a service, which has no desktop. This file is the part that
+// needs no particular system; host_windows.go has the screen, the dialogs and
+// the check that the local API really is the daemon's.
+
+const hostUsage = "usage: mnet session host [--allow-unverified-daemon] (Windows only)"
+
+const (
+	// hostEvery is how often the daemon is asked how viewers are reached,
+	// and an idle host looks whether the screen changed size.
+	hostEvery = 2 * time.Second
+	// hostRetryFirst is the wait after a failure, doubled up to hostRetryMost.
+	// hostGiveUp failures in a row end the command; one after hostWorked of
+	// hosting is the first of a new row.
+	hostRetryFirst = time.Second
+	hostRetryMost  = 30 * time.Second
+	hostGiveUp     = 8
+	hostWorked     = time.Minute
+	// hostSettle is the wait after the screen changed size.
+	hostSettle = 250 * time.Millisecond
+	// hostStopWait bounds the wait for hosting to end once it was told to.
+	// The encoder may take 12 s; what the viewer holds is let go before that.
+	hostStopWait = 15 * time.Second
+)
+
+type hostOptions struct {
+	// allowUnverified takes whatever program answers as the local API for
+	// the daemon.
+	allowUnverified bool
+}
+
+func parseHostOptions(args []string) (hostOptions, error) {
+	var o hostOptions
+	for _, a := range args {
+		if a != "--allow-unverified-daemon" || o.allowUnverified {
+			return hostOptions{}, errors.New(hostUsage)
+		}
+		o.allowUnverified = true
+	}
+	return o, nil
+}
+
+func sessionHost(args []string) {
+	o, err := parseHostOptions(args)
+	must(err)
+	must(runSessionHost(o))
+}
+
+// hostDevices are the screen and input of one run of deskhost.Serve, which
+// closes them.
+type hostDevices struct {
+	capturer session.Capturer
+	injector session.Injector
+	// video makes the encoder; nil for none.
+	video func() (*ffvideo.Source, error)
+	// check reports, without taking a picture, that the screen is no longer
+	// the one these were made for.
+	check func() error
+}
+
+func (d hostDevices) close() {
+	for _, v := range []any{d.injector, d.capturer} {
+		if c, ok := v.(io.Closer); ok {
+			c.Close()
+		}
+	}
+}
+
+// host is the command, with what the system provides as fields.
+type host struct {
+	api      *hostAPI
+	out      *hostOutput
+	approver *hostApprover
+	controls *hostControls
+	paths    *hostPaths
+
+	devices      func() (hostDevices, error)
+	serve        func(context.Context, deskhost.Options) error
+	addressInUse func(error) bool
+	// screenChanged asks for new devices, and secureDesktop is what a capture
+	// gives while the secure desktop is in front.
+	screenChanged, secureDesktop error
+
+	now      func() time.Time
+	sleep    func(context.Context, time.Duration) bool
+	every    time.Duration
+	stopWait time.Duration
+
+	videoNote string // the last thing said about video
+}
+
+func newHost(api *hostAPI, out *hostOutput, box func(ctx context.Context, title, text string) int) *host {
+	h := &host{api: api, out: out, paths: &hostPaths{}, serve: deskhost.Serve,
+		now: time.Now, sleep: sessionConnectPause, every: hostEvery, stopWait: hostStopWait}
+	h.controls = &hostControls{say: out.line}
+	h.approver = &hostApprover{box: box, now: time.Now, show: h.show}
+	return h
+}
+
+// run hosts until ctx ends or q is typed. It returns after Serve has, so that
+// whatever a viewer held down is let go before the program ends.
+func (h *host) run(ctx context.Context, stdin io.Reader) error {
+	defer h.out.flush(time.Second)
+	// Also the check of the daemon, before this program does anything else.
+	if _, err := h.meshStatus(ctx); err != nil {
+		return err
+	}
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	defer h.approver.close()
+	go h.readKeys(stdin, stop)
+	done := make(chan error, 1)
+	go func() { done <- h.loop(ctx) }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+	}
+	h.out.line("Stopping.")
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(h.stopWait):
+		return errors.New("sharing did not stop in time; a key or mouse button may still be held down: press and release it here")
+	}
+}
+
+func (h *host) readKeys(stdin io.Reader, quit func()) {
+	sc := bufio.NewScanner(stdin)
+	for sc.Scan() {
+		h.controls.key(sc.Text(), quit)
+	}
+	h.out.line("No more keys can be read here. Ctrl+C, or closing this window, stops sharing.")
+}
+
+// meshStatus is the daemon's status while this computer is on the mesh.
+func (h *host) meshStatus(ctx context.Context) (*daemon.Status, error) {
+	st, err := h.api.status(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if st.Status != "up" || st.IPv4 == "" || st.NodeName == "" {
+		return nil, fmt.Errorf("this computer is not connected to its Mnet network (status: %s); see mnet status, and mnet up", sessionTerminalText(st.Status, 32))
+	}
+	return st, nil
+}
+
+// loop hosts again after what ends deskhost.Serve early, until ctx ends or it
+// goes wrong too often.
+func (h *host) loop(ctx context.Context) error {
+	failures, wait, waiting := 0, hostRetryFirst, false
+	for {
+		began := h.now()
+		err := h.attempt(ctx)
+		if ctx.Err() != nil {
+			return nil
+		}
+		switch {
+		case errors.Is(err, h.screenChanged):
+			h.out.line("The screen changed size: starting again. A viewer that was connected has to ask again.")
+			if !h.sleep(ctx, hostSettle) {
+				return nil
+			}
+			continue
+		case errors.Is(err, h.secureDesktop):
+			// No devices can be made at the lock screen. That passes.
+			if !waiting {
+				h.out.line("Waiting for this computer to be unlocked.")
+			}
+			waiting = true
+			if !h.sleep(ctx, h.every) {
+				return nil
+			}
+			continue
+		case h.addressInUse(err):
+			return errors.New("something else on this computer already hosts sessions on its mesh address (another mnet session host, or mnetd with -session-host); stop it first")
+		}
+		waiting = false
+		if h.now().Sub(began) >= hostWorked {
+			failures, wait = 0, hostRetryFirst
+		}
+		if failures++; failures >= hostGiveUp {
+			return fmt.Errorf("sharing failed %d times in a row, giving up: %w", failures, err)
+		}
+		h.out.line(fmt.Sprintf("Sharing stopped: %v. Trying again in %s.", err, wait))
+		if !h.sleep(ctx, wait) {
+			return nil
+		}
+		wait = min(2*wait, hostRetryMost)
+	}
+}
+
+var errMeshMoved = errors.New("this computer's place on the mesh changed, or mnetd stopped answering")
+
+// attempt makes the devices and serves with them once. Its error is why that
+// ended, never nil unless ctx did.
+func (h *host) attempt(parent context.Context) error {
+	st, err := h.meshStatus(parent)
+	if err != nil {
+		return err
+	}
+	h.paths.take(st, nil)
+	dev, video, err := h.makeDevices(parent)
+	if err != nil {
+		return err
+	}
+	ctx, stop := context.WithCancelCause(parent)
+	watched := make(chan struct{})
+	go func() { defer close(watched); h.watch(ctx, st, dev, stop) }()
+	defer func() { stop(nil); <-watched }()
+	h.out.line(fmt.Sprintf("Ready: devices on your network can ask to see this screen, as %s (%s). You are asked about each one here.", sessionTerminalText(st.NodeName, 64), st.IPv4))
+	h.out.line("Keep this window open. Type q and Enter, or press Ctrl+C, to stop sharing.")
+	err = h.serve(ctx, deskhost.Options{
+		MeshIP: st.IPv4, NodeName: st.NodeName,
+		Peers: h.api.peers, ConfirmedFor: h.api.confirmedFor, ScreenRate: h.paths.rate,
+		Started:  h.controls.started,
+		Capturer: dev.capturer, Injector: dev.injector, Video: video,
+		Approver: h.approver, Log: h.out.log(), PauseErrors: []error{h.secureDesktop},
+	})
+	if err == nil {
+		err = context.Cause(ctx)
+	}
+	if err == nil {
+		err = errors.New("hosting ended by itself")
+	}
+	return err
+}
+
+// makeDevices does not wait for them once ctx ends: trying encoders can take
+// half a minute.
+func (h *host) makeDevices(ctx context.Context) (hostDevices, session.VideoSource, error) {
+	type made struct {
+		dev   hostDevices
+		video session.VideoSource
+		note  string
+		err   error
+	}
+	c := make(chan made, 1)
+	go func() {
+		var m made
+		if m.dev, m.err = h.devices(); m.err == nil && m.dev.video != nil {
+			m.video, m.note = hostVideo(m.dev.video)
+		}
+		c <- m
+	}()
+	select {
+	case m := <-c:
+		if m.note != "" && m.note != h.videoNote {
+			h.videoNote = m.note
+			h.out.line(m.note)
+		}
+		return m.dev, m.video, m.err
+	case <-ctx.Done():
+		go func() {
+			if m := <-c; m.err == nil {
+				m.dev.close()
+			}
+		}()
+		return hostDevices{}, nil, ctx.Err()
+	}
+}
+
+// hostVideo is the encoder that source gives, or nil, which must be the interface's
+// own nil and not a nil *ffvideo.Source in it, and a line that says why.
+func hostVideo(source func() (*ffvideo.Source, error)) (session.VideoSource, string) {
+	src, err := source()
+	switch {
+	case err == nil && src != nil:
+		return src, ""
+	case err == nil || errors.Is(err, exec.ErrNotFound):
+		return nil, "The screen goes as pictures. Installing ffmpeg gives smoother video."
+	}
+	return nil, "The screen goes as pictures: ffmpeg cannot make H.264 video here (" + sessionTerminalText(err.Error(), 300) + "). Installing an ffmpeg that can gives smoother video."
+}
+
+// watch asks the daemon, while one attempt hosts, how the viewers are
+// reached, and ends the attempt when this computer's place on the mesh
+// changes. While nobody is connected it also ends it when the screen changes
+// size: the first capture would find that out only after a viewer was let in.
+func (h *host) watch(ctx context.Context, on *daemon.Status, dev hostDevices, stop context.CancelCauseFunc) {
+	tick := time.NewTicker(h.every)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		h.paths.take(h.api.status(ctx))
+		if ctx.Err() != nil {
+			return
+		}
+		if h.paths.moved(on.IPv4, on.NodeName) {
+			stop(errMeshMoved)
+			return
+		}
+		if dev.check != nil && h.approver.idle() {
+			if err := dev.check(); err != nil {
+				stop(err)
+				return
+			}
+		}
+	}
+}
+
+const hostKeys = "  Type a letter, then Enter: r takes control back, e ends its session, q stops sharing."
+
+// show says what state the host is in. It is deskhost's Tell, so it only
+// queues lines.
+func (h *host) show(state, viewer string) {
+	name := "The viewer"
+	if viewer != "" {
+		name = `"` + viewer + `"`
+	}
+	switch state {
+	case deskhost.StateAskingView:
+		h.out.line("A device asks to see this screen: answer in the dialog.")
+	case deskhost.StateViewing:
+		h.out.line(name + " sees this screen and cannot use the mouse or keyboard.")
+		h.out.line(hostKeys)
+	case deskhost.StateAskingControl:
+		h.out.line(name + " asks to use the mouse and keyboard: answer in the dialog.")
+	case deskhost.StateControlling:
+		h.out.line(name + " uses this computer's mouse and keyboard.")
+		h.out.line(hostKeys)
+	case deskhost.StateSecureDesktop:
+		h.out.line("Windows shows its secure desktop or the lock screen. " + name + " does not see it and cannot use it.")
+	case deskhost.StateSharing:
+		h.out.line("The screen is shared again.")
+	case deskhost.StateEnded:
+		h.controls.ended()
+		h.out.line("Nobody sees this screen now.")
+	}
+}
+
+// connEnds are a connection's two addresses, this end first.
+func connEnds(c net.Conn) (client, server addrPort) {
+	return addrPortOf(c.LocalAddr()), addrPortOf(c.RemoteAddr())
+}

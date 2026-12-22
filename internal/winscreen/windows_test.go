@@ -381,3 +381,25 @@ func BenchmarkCapture(b *testing.B) {
 		}
 	}
 }
+
+func TestCheckNoticesAnotherSize(t *testing.T) {
+	real := currentScreen
+	defer func() { currentScreen = real }()
+	c := &Capturer{screenW: 2560, screenH: 1440, frameW: 1920, frameH: 1080}
+	if w, h := c.Screen(); w != 2560 || h != 1440 {
+		t.Fatalf("screen %dx%d", w, h)
+	}
+	now, fail := screen{w: 2560, h: 1440}, error(nil)
+	currentScreen = func() (screen, error) { return now, fail }
+	if err := c.Check(); err != nil {
+		t.Fatal(err)
+	}
+	now.h = 1600
+	if err := c.Check(); !errors.Is(err, ErrScreenChanged) {
+		t.Fatalf("another size gives %v", err)
+	}
+	fail = errors.New("no monitor")
+	if err := c.Check(); err != nil {
+		t.Fatalf("an unknown size gives %v", err)
+	}
+}

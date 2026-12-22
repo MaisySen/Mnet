@@ -216,6 +216,8 @@ const usageText = `mnet - the Mnet command line
   mnet session point <peer> (attended Linux X11, explicit pointer request; no keyboard/dragging)
   mnet session connect <peer> [--save-frames DIR] [--send-file PATH]
   mnet session send <peer> <file>
+  mnet session host         (Windows only: share this computer's screen; asks here before each
+                            device sees it, and again before it may use the mouse and keyboard)
   mnet version
 
 Global flag: --state DIR (default: user config dir /mnet)

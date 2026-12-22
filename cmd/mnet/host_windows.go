@@ -1,0 +1,363 @@
+package main
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"os/signal"
+	"runtime"
+	"sync"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"fintex.au/mnet/internal/daemon"
+	"fintex.au/mnet/internal/ffvideo"
+	"fintex.au/mnet/internal/winscreen"
+	"golang.org/x/sys/windows"
+)
+
+var (
+	hostUser32   = windows.NewLazySystemDLL("user32.dll")
+	hostKernel32 = windows.NewLazySystemDLL("kernel32.dll")
+	hostIphlpapi = windows.NewLazySystemDLL("iphlpapi.dll")
+
+	procMessageBoxTimeoutW  = hostUser32.NewProc("MessageBoxTimeoutW")
+	procEnumThreadWindows   = hostUser32.NewProc("EnumThreadWindows")
+	procPostMessageW        = hostUser32.NewProc("PostMessageW")
+	procRegisterClassExW    = hostUser32.NewProc("RegisterClassExW")
+	procUnregisterClassW    = hostUser32.NewProc("UnregisterClassW")
+	procCreateWindowExW     = hostUser32.NewProc("CreateWindowExW")
+	procDestroyWindow       = hostUser32.NewProc("DestroyWindow")
+	procDefWindowProcW      = hostUser32.NewProc("DefWindowProcW")
+	procGetMessageW         = hostUser32.NewProc("GetMessageW")
+	procDispatchMessageW    = hostUser32.NewProc("DispatchMessageW")
+	procPostQuitMessage     = hostUser32.NewProc("PostQuitMessage")
+	procGetModuleHandleW    = hostKernel32.NewProc("GetModuleHandleW")
+	procGetExtendedTCPTable = hostIphlpapi.NewProc("GetExtendedTcpTable")
+)
+
+func runSessionHost(o hostOptions) error {
+	// Before anything can make a window.
+	winscreen.SetDPIAware()
+	if err := procMessageBoxTimeoutW.Find(); err != nil {
+		return errors.New("this Windows has no dialog that ends by itself, so nobody could be asked safely: not sharing")
+	}
+	verify := verifyDaemon
+	if o.allowUnverified {
+		verify = nil
+		fmt.Fprintln(os.Stderr, "WARNING: --allow-unverified-daemon: whichever program answers as Mnet's local API on this computer decides who counts as an approved device. Use this for engineering runs only.")
+	}
+	if windows.GetCurrentProcessToken().IsElevated() {
+		fmt.Fprintln(os.Stderr, "WARNING: this window runs as Administrator, so a viewer you give control can also use administrator windows. Run it from an ordinary window instead.")
+	}
+	h := newHost(newHostAPI(stateDir, dialDaemon(stateDir), verify), newHostOutput(os.Stdout, os.Stderr), messageBox)
+	h.devices = windowsDevices
+	h.screenChanged, h.secureDesktop = winscreen.ErrScreenChanged, winscreen.ErrSecureDesktop
+	h.addressInUse = addressInUse
+	// Ctrl+C is the first; closing the console window is the second, after
+	// which Windows gives five seconds.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ended := make(chan struct{})
+	defer close(ended)
+	closeWindow, err := watchSessionEnd(stop, ended)
+	if err != nil {
+		return fmt.Errorf("cannot hear when you sign out, so held keys could stay down: not sharing: %w", err)
+	}
+	defer closeWindow()
+	return h.run(ctx, os.Stdin)
+}
+
+// addressInUse reports a listener that failed because another program has the
+// address, WSAEACCES when that one took it for itself alone.
+func addressInUse(err error) bool {
+	return errors.Is(err, windows.WSAEADDRINUSE) || errors.Is(err, windows.WSAEACCES)
+}
+
+func windowsDevices() (hostDevices, error) {
+	capturer, err := winscreen.NewCapturer()
+	if err != nil {
+		return hostDevices{}, err
+	}
+	injector, err := winscreen.NewInjector(capturer.Geometry())
+	if err != nil {
+		capturer.Close()
+		return hostDevices{}, err
+	}
+	w, h := capturer.Screen()
+	return hostDevices{
+		capturer: capturer, injector: injector, check: capturer.Check,
+		video: func() (*ffvideo.Source, error) {
+			return ffvideo.New(ffvideo.Options{Platform: "windows", ScreenW: w, ScreenH: h})
+		},
+	}, nil
+}
+
+// verifyDaemon reports whether the mnetd service is at the other end of c.
+// An ordinary user may ask both questions it takes.
+func verifyDaemon(c net.Conn) error {
+	service, err := servicePID(daemon.WindowsService)
+	if err != nil {
+		return fmt.Errorf("%w (%v)", errNoDaemonService, err)
+	}
+	rows, err := tcpTable()
+	if err != nil {
+		return fmt.Errorf("%w (%v)", errOtherDaemon, err)
+	}
+	client, server := connEnds(c)
+	return checkDaemonConn(client, server, rows, service)
+}
+
+// servicePID is the process of a service that is running, never 0.
+func servicePID(name string) (uint32, error) {
+	manager, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return 0, err
+	}
+	defer windows.CloseServiceHandle(manager)
+	name16, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return 0, err
+	}
+	service, err := windows.OpenService(manager, name16, windows.SERVICE_QUERY_STATUS)
+	if err != nil {
+		return 0, err
+	}
+	defer windows.CloseServiceHandle(service)
+	var st windows.SERVICE_STATUS_PROCESS
+	var need uint32
+	if err := windows.QueryServiceStatusEx(service, windows.SC_STATUS_PROCESS_INFO, (*byte)(unsafe.Pointer(&st)), uint32(unsafe.Sizeof(st)), &need); err != nil {
+		return 0, err
+	}
+	if st.ProcessId == 0 || st.CurrentState == windows.SERVICE_STOPPED {
+		return 0, errors.New("the service is stopped")
+	}
+	return st.ProcessId, nil
+}
+
+// tcpTable is the system's IPv4 TCP sockets with their processes.
+func tcpTable() ([]tcpRow, error) {
+	const (
+		afInet       = 2
+		ownerPIDAll  = 5  // TCP_TABLE_OWNER_PID_ALL
+		rowSize      = 24 // MIB_TCPROW_OWNER_PID: six DWORDs
+		stateListens = 2  // MIB_TCP_STATE_LISTEN
+	)
+	if err := procGetExtendedTCPTable.Find(); err != nil {
+		return nil, err
+	}
+	buf := make([]byte, 64<<10)
+	for range 5 {
+		size := uint32(len(buf))
+		r, _, _ := procGetExtendedTCPTable.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)), 0, afInet, ownerPIDAll, 0)
+		if syscall.Errno(r) == windows.ERROR_INSUFFICIENT_BUFFER {
+			buf = make([]byte, int(size)+100*rowSize) // more may open meanwhile
+			continue
+		}
+		if r != 0 {
+			return nil, syscall.Errno(r)
+		}
+		n := int(binary.LittleEndian.Uint32(buf))
+		if n > (len(buf)-4)/rowSize {
+			return nil, errors.New("the TCP table is cut off")
+		}
+		rows := make([]tcpRow, 0, n)
+		for i := range n {
+			b := buf[4+i*rowSize:]
+			// Addresses, and the low 16 bits of the ports, are in network
+			// byte order.
+			end := func(at int) addrPort {
+				return netip.AddrPortFrom(netip.AddrFrom4([4]byte(b[at:at+4])), binary.BigEndian.Uint16(b[at+4:]))
+			}
+			rows = append(rows, tcpRow{
+				listening: binary.LittleEndian.Uint32(b) == stateListens,
+				local:     end(4), remote: end(12), pid: binary.LittleEndian.Uint32(b[20:]),
+			})
+		}
+		return rows, nil
+	}
+	return nil, errors.New("the TCP table keeps growing")
+}
+
+const (
+	mbYesNo         = 0x00000004
+	mbIconQuestion  = 0x00000020
+	mbDefaultNo     = 0x00000100 // MB_DEFBUTTON2
+	mbSetForeground = 0x00010000
+	mbTopmost       = 0x00040000
+
+	idNo      = 7
+	wmCommand = 0x0111
+	// dialogClass is the window class of every message box.
+	dialogClass = "#32770"
+)
+
+// messageBox asks a yes or no question on top of everything else and returns
+// the button's code, or another number for no answer. It ends with ctx.
+func messageBox(ctx context.Context, title, text string) int {
+	title16, err := windows.UTF16PtrFromString(title)
+	if err != nil {
+		return 0
+	}
+	text16, err := windows.UTF16PtrFromString(text)
+	if err != nil {
+		return 0
+	}
+	deadline, ok := ctx.Deadline()
+	left := time.Until(deadline).Milliseconds()
+	if !ok || left <= 0 || ctx.Err() != nil {
+		return 0
+	}
+	thread, answer := make(chan uint32, 1), make(chan int, 1)
+	go func() {
+		// Never unlocked: the thread, and what is left in its message
+		// queue, ends with the dialog.
+		runtime.LockOSThread()
+		thread <- windows.GetCurrentThreadId()
+		r, _, _ := procMessageBoxTimeoutW.Call(0, uintptr(unsafe.Pointer(text16)), uintptr(unsafe.Pointer(title16)),
+			mbYesNo|mbIconQuestion|mbDefaultNo|mbSetForeground|mbTopmost, 0, uintptr(uint32(left)))
+		answer <- int(int32(r))
+	}()
+	id := <-thread
+	select {
+	case code := <-answer:
+		return code
+	case <-ctx.Done():
+	}
+	// Again until it is gone: the dialog may not have been made yet.
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		answerNo(id)
+		select {
+		case <-answer:
+			return 0
+		case <-tick.C:
+		}
+	}
+}
+
+// answerNo presses No in the message box that a thread shows.
+func answerNo(thread uint32) {
+	procEnumThreadWindows.Call(uintptr(thread), pressNo(), 0)
+}
+
+// pressNo is made once: Go never frees a callback.
+var pressNo = sync.OnceValue(func() uintptr {
+	return windows.NewCallback(func(window windows.HWND, _ uintptr) uintptr {
+		var class [32]uint16
+		if n, err := windows.GetClassName(window, &class[0], int32(len(class))); err == nil && windows.UTF16ToString(class[:n]) == dialogClass {
+			procPostMessageW.Call(uintptr(window), wmCommand, idNo, 0)
+		}
+		return 1 // go on
+	})
+})
+
+const (
+	wmDestroy         = 0x0002
+	wmClose           = 0x0010
+	wmQueryEndSession = 0x0011
+	wmEndSession      = 0x0016
+
+	// sessionEndWait is how long signing out is held up. Windows ends a
+	// program that takes five seconds.
+	sessionEndWait = 4 * time.Second
+)
+
+type windowClass struct {
+	size, style             uint32
+	proc                    uintptr
+	classExtra, windowExtra int32
+	instance, icon, cursor  uintptr
+	background, menu        uintptr
+	className               *uint16
+	iconSmall               uintptr
+}
+
+type windowMessage struct {
+	window         uintptr
+	message        uint32
+	wParam, lParam uintptr
+	time           uint32
+	x, y           int32
+	private        uint32
+}
+
+// watchSessionEnd calls stop when the person signs out or the computer shuts
+// down, and holds that up until ended closes. Windows tells a console program
+// that uses user32, as this one does, through a window only: one is made here
+// that is never shown. closeWindow takes it away.
+func watchSessionEnd(stop func(), ended <-chan struct{}) (closeWindow func(), err error) {
+	window, err := newSessionEndWindow(func() {
+		stop()
+		select {
+		case <-ended:
+		case <-time.After(sessionEndWait):
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return func() { procPostMessageW.Call(window, wmClose, 0, 0) }, nil
+}
+
+func newSessionEndWindow(ending func()) (uintptr, error) {
+	type made struct {
+		window uintptr
+		err    error
+	}
+	result := make(chan made, 1)
+	go func() {
+		// A window belongs to the thread that made it, which ends with it.
+		runtime.LockOSThread()
+		name := windows.StringToUTF16Ptr(fmt.Sprintf("MnetSessionHost%d", windows.GetCurrentThreadId()))
+		instance, _, _ := procGetModuleHandleW.Call(0)
+		proc := windows.NewCallback(func(window uintptr, message uint32, wParam, lParam uintptr) uintptr {
+			switch message {
+			case wmQueryEndSession:
+				return 1
+			case wmEndSession:
+				if wParam != 0 {
+					ending()
+				}
+				return 0
+			case wmClose:
+				procDestroyWindow.Call(window)
+				return 0
+			case wmDestroy:
+				procPostQuitMessage.Call(0)
+				return 0
+			}
+			r, _, _ := procDefWindowProcW.Call(window, uintptr(message), wParam, lParam)
+			return r
+		})
+		class := windowClass{proc: proc, instance: instance, className: name}
+		class.size = uint32(unsafe.Sizeof(class))
+		if r, _, err := procRegisterClassExW.Call(uintptr(unsafe.Pointer(&class))); r == 0 {
+			result <- made{err: err}
+			return
+		}
+		defer procUnregisterClassW.Call(uintptr(unsafe.Pointer(name)), instance)
+		window, _, err := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(name)), 0, 0, 0, 0, 0, 0, 0, instance, 0)
+		if window == 0 {
+			result <- made{err: err}
+			return
+		}
+		result <- made{window: window}
+		var m windowMessage
+		for {
+			// 0 is WM_QUIT and -1 a failure.
+			if r, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0); int32(r) <= 0 {
+				return
+			}
+			procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
+		}
+	}()
+	m := <-result
+	return m.window, m.err
+}
