@@ -36,12 +36,12 @@ type evidenceSource struct {
 	running *lookup
 }
 
-// evidence returns an answer of Peers, or errNoEvidence after staleAfter, or
-// the end of ctx. With fresh, the answer was asked for after this call began.
+// evidence returns an answer of Peers no older than staleAfter, or
+// errNoEvidence, or the end of ctx. With fresh, the answer was asked for
+// after this call began: it then waits for the call under way first, and
+// takes up to twice staleAfter, a whole one for its own call.
 func (s *server) evidence(ctx context.Context, fresh bool) (evidence, error) {
 	src := &s.source
-	limit := time.NewTimer(staleAfter)
-	defer limit.Stop()
 	after := uint64(0)
 	src.mu.Lock()
 	if fresh {
@@ -58,16 +58,32 @@ func (s *server) evidence(ctx context.Context, fresh bool) (evidence, error) {
 			go s.look(l)
 		}
 		src.mu.Unlock()
-		select {
-		case <-l.done:
-			if l.ev.n > after {
-				return l.ev, l.ev.err
-			}
-		case <-limit.C:
-			return evidence{}, errNoEvidence
-		case <-ctx.Done():
-			return evidence{}, ctx.Err()
+		if err := s.await(ctx, l); err != nil {
+			return evidence{}, err
 		}
+		if l.ev.n > after {
+			return l.ev, l.ev.err
+		}
+	}
+}
+
+// await waits for l until it is staleAfter old, counted from its own start,
+// however late the caller came to it. An answer that came later than that is
+// not one.
+func (s *server) await(ctx context.Context, l *lookup) error {
+	left := func() time.Duration { return staleAfter - time.Duration(s.since()-l.ev.at) }
+	limit := time.NewTimer(max(left(), 0))
+	defer limit.Stop()
+	select {
+	case <-l.done:
+		if left() < 0 {
+			return errNoEvidence
+		}
+		return nil
+	case <-limit.C:
+		return errNoEvidence
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 

@@ -457,7 +457,8 @@ type fakeVideo struct {
 	startErr, err error         // StartVideo's, and NextVideo's once set
 	block         chan struct{} // holds StartVideo until it closes
 	blocked       bool
-	width         int // 64 when 0
+	width         int  // 64 when 0
+	noKey         bool // the units are deltas only
 	bitrates      []int
 }
 
@@ -497,7 +498,7 @@ func (v *fakeVideo) NextVideo(wait time.Duration) (session.VideoUnit, error) {
 	}
 	v.nexts++
 	v.seq++
-	key := v.seq == 1
+	key := v.seq == 1 && !v.noKey
 	if v.keyIn > 0 {
 		if v.keyIn--; v.keyIn == 0 {
 			key = true

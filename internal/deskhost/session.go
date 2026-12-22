@@ -33,6 +33,7 @@ type viewerSession struct {
 	seen  uint64        // the newest evidence taken in
 	doubt time.Duration // since when the server has been silent too long; 0 while not
 
+	ending   sync.Once // End notes its rest once
 	offerMu  sync.Mutex
 	requests chan session.ControlStatus // the newest control request
 	nudge    chan struct{}              // the watcher should tell the state
@@ -114,6 +115,13 @@ func (s *server) screenRate(viewer net.Addr) func() int {
 // End is Session's.
 func (v *viewerSession) End() {
 	v.stopInput()
+	v.ending.Do(func() {
+		if v.ctx.Err() == nil {
+			// Noted before the slot is free, so the viewer cannot ask again
+			// at once.
+			v.srv.viewRest.declined(v.a.key, v.srv.now())
+		}
+	})
 	v.mux.Close()
 }
 
@@ -325,18 +333,17 @@ func (v *viewerSession) decide(st session.ControlStatus) bool {
 	v.asking.Store(true)
 	v.tell()
 	s.logf("%s asks to control the mouse and keyboard", v.a.label)
-	yes, counts := s.ask(func() bool { return s.opts.Approver.AskControl(v.a.label, controlWait) }, controlWait, v.ctx.Done(), current)
+	_, counts := s.ask(func() bool { return s.opts.Approver.AskControl(v.a.label, controlWait) }, controlWait, v.ctx.Done(), current)
 	v.asking.Store(false)
-	if yes {
-		s.controlRest.cleared(key)
-	} else {
-		s.controlRest.declined(key, s.now())
-	}
-	// The answer may have outlived a change of the viewer's access.
-	if counts && v.check(true) && v.mayControl() && v.gate.Decide(st.Session, st.Request, true) == nil {
+	// The answer may have outlived the request, or a change of the viewer's
+	// access. RevokeControl may come the moment control is given, and its no
+	// then stands.
+	if before := s.controlRest.last(key); counts && v.check(true) && v.mayControl() && v.gate.Decide(st.Session, st.Request, true) == nil {
+		s.controlRest.clearedSince(key, before)
 		s.logf("%s controls the mouse and keyboard", v.a.label)
 		return true
 	}
+	s.controlRest.declined(key, s.now())
 	s.logf("control not allowed for %s", v.a.label)
 	return false
 }

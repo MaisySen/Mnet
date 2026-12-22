@@ -50,7 +50,8 @@ type Options struct {
 	// GET /localapi/session-peers gives it). It is called for each viewer and
 	// every 125 ms while one is asked about or served, never twice at once.
 	// An error refuses the viewer or ends its session, and so does a call
-	// that takes longer than a second; Serve does not wait for one that hangs.
+	// that takes longer than a second, counted for each call from its own
+	// start; Serve does not wait for one that hangs.
 	Peers func() ([]daemon.SessionPeer, error)
 	// ConfirmedFor is how long ago the control server last answered the
 	// daemon: daemon.ConfirmedFor, or what the daemon.ConfirmedForHeader of
@@ -101,7 +102,8 @@ type Options struct {
 // more input passes and what the viewer held down is let go, or, when the
 // system refuses that, is being tried again.
 type Session interface {
-	// End ends the session.
+	// End ends the session. The viewer may ask to see the screen again after
+	// the wait that follows every no.
 	End()
 	// RevokeControl takes the mouse and keyboard back, or declines the
 	// request that is open. The viewer goes on seeing the screen, and may ask
@@ -982,7 +984,9 @@ func (m *media) probe() error {
 		if m.lost {
 			return m.restart()
 		}
-		m.needKey = true
+		// The secure desktop may have ended also an encoder that was just
+		// started again: once more, then.
+		m.needKey, m.again = true, false
 		m.src.RequestKeyFrame()
 		m.askedAt = time.Now()
 	}

@@ -15,8 +15,8 @@ const (
 )
 
 // cooldown keeps a viewer from asking the person at the computer over and
-// over. A no, no answer in time and a request taken back all count; a yes
-// clears it. Viewing and control have one each, by the viewer's key.
+// over. A no, no answer in time, a request taken back and, for viewing, a
+// session ended at the computer all count; a yes that is applied clears it. Viewing and control have one each, by the viewer's key.
 type cooldown struct {
 	mu sync.Mutex
 	m  map[string]rest
@@ -55,4 +55,20 @@ func (c *cooldown) cleared(key string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.m, key)
+}
+
+// last is what key has to wait for, to hand to clearedSince.
+func (c *cooldown) last(key string) rest {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.m[key]
+}
+
+// clearedSince is cleared, unless a no came after before was read.
+func (c *cooldown) clearedSince(key string, before rest) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m[key] == before {
+		delete(c.m, key)
+	}
 }

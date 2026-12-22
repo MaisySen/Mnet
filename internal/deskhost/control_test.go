@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"fintex.au/mnet/internal/daemon"
 	"fintex.au/mnet/internal/session"
 )
 
@@ -480,6 +481,7 @@ func TestLocalControls(t *testing.T) {
 	ap.waitState(t, StateEnded)
 
 	// Used late, the controls of a session that is over touch nothing.
+	clock.advance(5 * time.Second)
 	next := r.admit(t, "viewer", "127.0.0.1")
 	second := <-started
 	r.grantControl(t, next)
@@ -702,4 +704,190 @@ func TestInjectorWithoutReleaseAll(t *testing.T) {
 	ap.waitState(t, StateEnded)
 	inj.refuse.Store(false)
 	waitFor(t, "the refused ups", func() bool { return len(inj.got()) == 2*maxHeld+1 })
+}
+
+// Every call to Peers has the whole second, also one that has to wait for the
+// call before it, and no answer is older than that when it is used.
+func TestEachCallToPeersHasItsOwnSecond(t *testing.T) {
+	leakCheck(t)
+	opts := defaultOptions(newPeers(), newApprover(t), &fakeCapturer{}, &fakeInjector{})
+	var took atomic.Int64
+	took.Store(int64(700 * time.Millisecond))
+	opts.Peers = func() ([]daemon.SessionPeer, error) {
+		time.Sleep(time.Duration(took.Load()))
+		return []daemon.SessionPeer{viewerPeer()}, nil
+	}
+	s := newServer(opts)
+	first := make(chan error, 1)
+	go func() {
+		_, err := s.evidence(t.Context(), false)
+		first <- err
+	}()
+	waitFor(t, "the first call", func() bool {
+		s.source.mu.Lock()
+		defer s.source.mu.Unlock()
+		return s.source.running != nil
+	})
+	began := s.since()
+	ev, err := s.evidence(t.Context(), true)
+	if err != nil {
+		t.Fatalf("a fresh check beside a running one: %v", err)
+	}
+	if ev.at < began {
+		t.Fatal("fresh evidence was asked for before the check began")
+	}
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+
+	// Who joins a call late does not take its answer for a fresh one.
+	took.Store(int64(1300 * time.Millisecond))
+	go func() {
+		_, err := s.evidence(t.Context(), false)
+		first <- err
+	}()
+	time.Sleep(600 * time.Millisecond)
+	if ev, err := s.evidence(t.Context(), false); err == nil {
+		t.Fatalf("trusted evidence %v old", time.Duration(s.since()-ev.at))
+	}
+	if err := <-first; !errors.Is(err, errNoEvidence) {
+		t.Fatalf("a call that took too long gave %v", err)
+	}
+	waitFor(t, "the last call to end", func() bool {
+		s.source.mu.Lock()
+		defer s.source.mu.Unlock()
+		return s.source.running == nil
+	})
+}
+
+// A yes to a request that was gone by then is no yes: what kept the viewer
+// waiting before goes on doubling.
+func TestYesToARequestThatIsGoneIsADecline(t *testing.T) {
+	leakCheck(t)
+	ap, clock := newApprover(t), newClock()
+	sessions := make(chan Session, 1)
+	opts := defaultOptions(newPeers(viewerPeer()), ap, &fakeCapturer{}, &fakeInjector{})
+	opts.Started = func(s Session) { sessions <- s }
+	r := startHost(t, opts, func(s *server) { s.now = clock.now })
+	vw := r.admit(t, "viewer", "127.0.0.1")
+	host := <-sessions
+	waitControlState(t, vw, "available")
+	left := func() time.Duration { return r.srv.controlRest.left(viewerKey, clock.now()) }
+	ask := func() {
+		t.Helper()
+		if err := vw.ctl.Request(); err != nil {
+			t.Fatal(err)
+		}
+		ap.nextControl(t)
+	}
+	ask()
+	ap.controlYes <- false
+	waitControlState(t, vw, "declined")
+	clock.advance(5 * time.Second)
+	for i, gone := range []func(){host.RevokeControl, func() { vw.ctl.Withdraw() }} {
+		want := []time.Duration{10 * time.Second, 20 * time.Second}[i]
+		ap.beforeControlAnswer = func() {
+			gone()
+			waitFor(t, "the request to go", func() bool { return host.(*viewerSession).gate.Snapshot().State != "pending" })
+		}
+		ask()
+		ap.controlYes <- true
+		waitFor(t, "a rest", func() bool { return left() > 0 })
+		if got := left(); got != want {
+			t.Fatalf("round %d: rests %v, want %v", i, got, want)
+		}
+		clock.advance(want)
+	}
+	// One that counts clears it.
+	ap.beforeControlAnswer = nil
+	ask()
+	ap.controlYes <- true
+	waitControlState(t, vw, "allowed")
+	waitFor(t, "the clean slate", func() bool { return r.srv.controlRest.last(viewerKey) == rest{} })
+}
+
+// Control taken back in the moment after it was given still makes the viewer
+// wait: the yes does not clear a no that came after it.
+func TestYesDoesNotClearALaterNo(t *testing.T) {
+	c := newCooldown()
+	c.declined("a", 0)
+	before := c.last("a")
+	c.declined("a", 5*time.Second)
+	c.clearedSince("a", before)
+	if got := c.left("a", 5*time.Second); got != 10*time.Second {
+		t.Fatalf("rests %v, want 10s", got)
+	}
+	c.clearedSince("a", c.last("a"))
+	if got := c.left("a", 5*time.Second); got != 0 {
+		t.Fatalf("rests %v after a yes", got)
+	}
+}
+
+func TestEndedViewerHasToWait(t *testing.T) {
+	leakCheck(t)
+	ap, clock := newApprover(t), newClock()
+	sessions := make(chan Session, 4)
+	opts := defaultOptions(newPeers(viewerPeer()), ap, &fakeCapturer{}, &fakeInjector{})
+	opts.Started = func(s Session) { sessions <- s }
+	r := startHost(t, opts, func(s *server) { s.now = clock.now })
+	vw := r.admit(t, "viewer", "127.0.0.1")
+	host := <-sessions
+	for range 3 {
+		host.End() // counts once
+	}
+	waitClosed(t, vw, 2*time.Second)
+	ap.waitState(t, StateEnded)
+	r.refusedFor(t, "viewer", "127.0.0.1", "try again")
+	ap.noQuestion(t, 50*time.Millisecond)
+	clock.advance(5 * time.Second)
+
+	// The controls of a session that ended by itself note nothing.
+	next := r.admit(t, "viewer", "127.0.0.1")
+	host = <-sessions
+	next.m.Close()
+	ap.waitState(t, StateEnded)
+	host.End()
+	r.admit(t, "viewer", "127.0.0.1")
+}
+
+// The secure desktop comes a second time before the encoder that was started
+// after the first has given its key, and ends that encoder too.
+func TestSecondSecureDesktopBeforeTheFirstKey(t *testing.T) {
+	cap, video := &fakeCapturer{}, &fakeVideo{}
+	m := newMedia(cap, video, &videoOwner{}, []error{errSecureFake})
+	vs := m.screen().(session.VideoSource)
+	if _, _, err := vs.StartVideo("h264", 1_000_000); err != nil {
+		t.Fatal(err)
+	}
+	next := func(what string) session.VideoUnit {
+		t.Helper()
+		u, err := vs.NextVideo(20 * time.Millisecond)
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		return u
+	}
+	next("the start")
+	die := errors.New("ffmpeg ended")
+	cap.setErr(errSecureFake)
+	video.set(func() { video.err = die })
+	next("the first time in front")
+	cap.setErr(nil)
+	video.set(func() { video.err = nil })
+	m.probedAt = time.Time{}
+	video.set(func() { video.noKey = true })
+	next("the restart, no key yet")
+	if !m.needKey || !m.again {
+		t.Fatal("the encoder was not started again")
+	}
+	cap.setErr(errSecureFake)
+	m.probedAt = time.Time{}
+	next("the second time in front")
+	cap.setErr(nil)
+	m.probedAt = time.Time{}
+	video.set(func() { video.err = die })
+	next("the encoder's end, seen after the pause")
+	if starts, _, _, _ := video.counts(); starts != 3 {
+		t.Fatalf("%d starts, want 3", starts)
+	}
 }
