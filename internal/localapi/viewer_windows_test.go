@@ -94,6 +94,115 @@ func TestViewerTokenFileReadableByInteractiveUsers(t *testing.T) {
 	}
 }
 
+// Beside a Windows service a person's own program is denied the full
+// capability by its DACL. Where Windows says so depends on the folder: one
+// that is private too hides even the file's attributes, one the person may
+// list gives them away and refuses the open. Both use the viewer capability,
+// for the two reads only. Anything else that keeps the full one away fails
+// closed, for the same person.
+func TestTransportFallsBackOnlyWhenWindowsDeniesTheFullToken(t *testing.T) {
+	if !tokenHasEnabledGroup(t, "S-1-5-4") {
+		t.Skip("this process is not in an interactive logon, so it cannot stand for one")
+	}
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	admins, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := func(t *testing.T, listable bool) (string, *Capabilities) {
+		t.Helper()
+		dir := t.TempDir() + `\state`
+		c := prepared(t, dir)
+		if listable {
+			sd, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;" + user.User.Sid.String() + ")(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;FR;;;IU)")
+			if err != nil {
+				t.Fatal(err)
+			}
+			acl, _, err := sd.DACL()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir, c
+	}
+	for _, folder := range []struct {
+		name     string
+		listable bool
+	}{{"private folder", false}, {"folder the person may list", true}} {
+		t.Run("denied in a "+folder.name, func(t *testing.T) {
+			dir, c := state(t, folder.listable)
+			defer impersonate(t, user.User.Sid, admins)()
+			_, lstatErr := os.Lstat(tokenPath(dir))
+			f, openErr := os.Open(tokenPath(dir))
+			if openErr == nil {
+				f.Close()
+			}
+			if folder.listable && lstatErr != nil || !folder.listable && !errors.Is(lstatErr, windows.ERROR_ACCESS_DENIED) || !errors.Is(openErr, windows.ERROR_ACCESS_DENIED) {
+				t.Fatalf("not the denial this case is about: Lstat %v, Open %v", lstatErr, openErr)
+			}
+			if _, err := ReadToken(dir); err == nil || strings.Contains(err.Error(), dir) {
+				t.Fatalf("denied full capability read, or its path named: %v", err)
+			}
+			transport, sent := recorded(dir)
+			for _, target := range []string{"http://mnetd/localapi/status", "http://127.0.0.1:47373/localapi/session-peers"} {
+				if err := try(transport, "GET", target); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(*sent) != 2 || (*sent)[0] != c.Viewer() || (*sent)[1] != c.Viewer() {
+				t.Fatal("reads did not use the viewer capability")
+			}
+			*sent = nil
+			for _, r := range [][2]string{{"POST", "http://mnetd/localapi/down"}, {"POST", "http://mnetd/localapi/up"}, {"POST", "http://mnetd/localapi/leave"}, {"GET", "http://mnetd/localapi/up"}, {"HEAD", "http://mnetd/localapi/status"}, {"GET", "http://mnetd/localapi/status/../down"}} {
+				err := try(transport, r[0], r[1])
+				if !errors.Is(err, ErrNeedsAdministrator) || err.Error() != "this needs an administrator: run the command elevated" {
+					t.Fatalf("%s %s with only the viewer capability: %v", r[0], r[1], err)
+				}
+			}
+			if err := try(transport, "GET", "http://untrusted.example/localapi/status"); err == nil {
+				t.Fatal("unapproved destination accepted")
+			}
+			if len(*sent) != 0 {
+				t.Fatal("a request the viewer capability cannot make was sent anyway")
+			}
+		})
+		t.Run("missing in a "+folder.name, func(t *testing.T) {
+			dir, c := state(t, folder.listable)
+			if err := os.Remove(tokenPath(dir)); err != nil {
+				t.Fatal(err)
+			}
+			defer impersonate(t, user.User.Sid, admins)()
+			failsClosed(t, dir, c.Full(), ErrCredential)
+		})
+	}
+	t.Run("no viewer capability either", func(t *testing.T) {
+		dir := t.TempDir() + `\state`
+		if _, err := Prepare(dir); err != nil {
+			t.Fatal(err)
+		}
+		defer impersonate(t, user.User.Sid, admins)()
+		transport, sent := recorded(dir)
+		if err := try(transport, "GET", "http://mnetd/localapi/status"); err != ErrCredential || len(*sent) != 0 {
+			t.Fatal("no capability:", err)
+		}
+	})
+}
+
+// A full capability another program holds with no sharing is busy, not
+// denied: whoever may read it is not quietly given less.
+func TestTransportFailsClosedWhileTheFullTokenIsHeld(t *testing.T) {
+	dir := t.TempDir() + `\state`
+	c := prepared(t, dir)
+	pin(t, tokenPath(dir), 0)
+	failsClosed(t, dir, c.Full(), ErrCredential)
+}
+
 // A program in the session may hold the viewer file open as it likes: with
 // no sharing at all, or with a plain open, which does not share delete. That
 // must never stop the full capability, nor a rotation of it, nor bring an

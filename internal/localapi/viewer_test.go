@@ -304,79 +304,96 @@ func TestViewerScopeIsDecidedBeforeTheHandler(t *testing.T) {
 	}
 }
 
-// A program that can read only the viewer capability uses it for the two
-// reads, and is told, before anything is sent, that the rest needs an
-// administrator. The full capability is preferred whenever it is readable,
-// and a damaged one is reported as damaged, not as a lack of rights.
-func TestTransportFallsBackToViewerTokenForReadsOnly(t *testing.T) {
+// recorded is a transport whose base answers everything and keeps the
+// capability each request was sent with.
+func recorded(dir string) (transport Transport, sent *[]string) {
+	sent = new([]string)
+	return Transport{StateDir: dir, Base: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		*sent = append(*sent, r.Header.Get(TokenHeader))
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}")), Header: make(http.Header)}, nil
+	})}, sent
+}
+
+func try(transport Transport, method, target string) error {
+	r, _ := http.NewRequest(method, target, strings.NewReader("{}"))
+	resp, err := transport.RoundTrip(r)
+	if err == nil {
+		resp.Body.Close()
+	}
+	return err
+}
+
+// failsClosed checks that nothing at all is sent, though the viewer
+// capability can be read, and that the refusal names no path or capability.
+func failsClosed(t *testing.T, dir, full string, want error) {
+	t.Helper()
+	viewer, err := ReadViewerToken(dir)
+	if err != nil {
+		t.Fatal("the viewer capability cannot be read: the check proves nothing", err)
+	}
+	transport, sent := recorded(dir)
+	for _, tc := range [][2]string{{"GET", "http://mnetd/localapi/status"}, {"GET", "http://127.0.0.1:47373/localapi/session-peers"}, {"POST", "http://mnetd/localapi/down"}} {
+		if err := try(transport, tc[0], tc[1]); err != want {
+			t.Fatalf("%s %s: %v, want %v", tc[0], tc[1], err, want)
+		}
+	}
+	if len(*sent) != 0 {
+		t.Fatal("a request was sent with a capability")
+	}
+	if _, err := ReadToken(dir); err == nil || strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), full) || strings.Contains(err.Error(), viewer) {
+		t.Fatalf("the reader accepted the file, or its error names a path or a capability: %v", err)
+	}
+}
+
+// The full capability is used whenever it can be read. One that is damaged,
+// missing or not a plain file is a broken setup, not a lack of rights: it is
+// reported, and never made up for with the read-only capability.
+func TestTransportPrefersTheFullTokenAndFailsClosed(t *testing.T) {
 	dir := t.TempDir()
 	c := prepared(t, dir)
-	var sent []string
-	base := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		sent = append(sent, r.Header.Get(TokenHeader))
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}")), Header: make(http.Header)}, nil
-	})
-	transport := Transport{StateDir: dir, Base: base}
-	do := func(method, target string) error {
-		r, _ := http.NewRequest(method, target, strings.NewReader("{}"))
-		resp, err := transport.RoundTrip(r)
-		if err == nil {
-			resp.Body.Close()
-		}
-		return err
-	}
-	if err := do("POST", "http://mnetd/localapi/down"); err != nil || len(sent) != 1 || sent[0] != c.Full() {
-		t.Fatal("full capability not preferred", err, len(sent))
-	}
-
-	// A full capability that is there and readable but damaged.
-	if err := os.WriteFile(tokenPath(dir), []byte("damaged"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	sent = nil
-	for _, tc := range [][2]string{{"GET", "http://mnetd/localapi/status"}, {"POST", "http://mnetd/localapi/down"}} {
-		if err := do(tc[0], tc[1]); !errors.Is(err, ErrDamagedCredential) || errors.Is(err, ErrNeedsAdministrator) {
-			t.Fatalf("%s %s with a damaged full capability: %v", tc[0], tc[1], err)
-		}
-	}
-	if len(sent) != 0 {
-		t.Fatal("a damaged full capability fell back to the viewer one")
-	}
-
-	// As a person whose account cannot open the full capability.
-	if err := os.Remove(tokenPath(dir)); err != nil {
-		t.Fatal(err)
-	}
-	for _, target := range []string{"http://mnetd/localapi/status", "http://127.0.0.1:47373/localapi/session-peers"} {
-		if err := do("GET", target); err != nil {
+	transport, sent := recorded(dir)
+	for _, tc := range [][2]string{{"POST", "http://mnetd/localapi/down"}, {"GET", "http://mnetd/localapi/status"}} {
+		if err := try(transport, tc[0], tc[1]); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(sent) != 2 || sent[0] != c.Viewer() || sent[1] != c.Viewer() {
-		t.Fatal("reads did not fall back to the viewer capability")
-	}
-	sent = nil
-	for _, tc := range [][2]string{{"POST", "http://mnetd/localapi/down"}, {"POST", "http://mnetd/localapi/up"}, {"POST", "http://mnetd/localapi/leave"}, {"GET", "http://mnetd/localapi/up"}, {"HEAD", "http://mnetd/localapi/status"}, {"GET", "http://mnetd/localapi/status/../down"}} {
-		err := do(tc[0], tc[1])
-		if !errors.Is(err, ErrNeedsAdministrator) || err.Error() != "this needs an administrator: run the command elevated" {
-			t.Fatalf("%s %s with only the viewer capability: %v", tc[0], tc[1], err)
-		}
-	}
-	if len(sent) != 0 {
-		t.Fatal("a request the viewer capability cannot make was sent anyway")
-	}
-	r, _ := http.NewRequest("GET", "http://untrusted.example/localapi/status", nil)
-	if _, err := transport.RoundTrip(r); err == nil || len(sent) != 0 {
-		t.Fatal("viewer capability sent to an unapproved destination")
+	if len(*sent) != 2 || (*sent)[0] != c.Full() || (*sent)[1] != c.Full() {
+		t.Fatal("full capability not preferred")
 	}
 
-	// Neither capability readable: the existing setup error.
-	if err := os.Remove(viewerTokenPath(dir)); err != nil {
-		t.Fatal(err)
+	path := tokenPath(dir)
+	replace := func(t *testing.T, put func() error) {
+		t.Helper()
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := put(); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := do("GET", "http://mnetd/localapi/status"); !errors.Is(err, ErrCredential) || len(sent) != 0 {
-		t.Fatal("no capability:", err)
-	}
+	t.Run("damaged", func(t *testing.T) {
+		replace(t, func() error { return os.WriteFile(path, []byte("damaged"), 0600) })
+		failsClosed(t, dir, c.Full(), ErrDamagedCredential)
+	})
+	t.Run("missing", func(t *testing.T) {
+		replace(t, func() error { return nil })
+		failsClosed(t, dir, c.Full(), ErrCredential)
+	})
+	t.Run("directory", func(t *testing.T) {
+		replace(t, func() error { return os.Mkdir(path, 0700) })
+		failsClosed(t, dir, c.Full(), ErrCredential)
+	})
+	t.Run("link", func(t *testing.T) {
+		target := filepath.Join(dir, "target")
+		if err := os.WriteFile(target, []byte(c.Full()), 0600); err != nil {
+			t.Fatal(err)
+		}
+		replace(t, func() error { return nil })
+		if err := os.Symlink(target, path); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		failsClosed(t, dir, c.Full(), ErrCredential)
+	})
 }
 
 // The retry logs what kind of failure keeps the viewer capability away, once
