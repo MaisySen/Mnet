@@ -252,7 +252,7 @@ func messageBox(ctx context.Context, title, text string) (code int, read bool) {
 		case <-tick.C:
 		}
 		if ctx.Err() == nil {
-			r.look(dialogShows(id) && winscreen.OnInputDesktop(), sinceInput(), time.Now())
+			r.look(dialogShows(id), winscreen.OnInputDesktop(), sinceInput(), time.Now())
 			continue
 		}
 		// Again until it is gone: the dialog may not have been made yet.

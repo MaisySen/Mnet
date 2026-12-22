@@ -26,7 +26,7 @@ type mouseLog struct {
 	mu     sync.Mutex
 	lines  []string
 	down   map[string]bool
-	refuse string // the action it fails
+	refuse string // the action it fails, "key" for one typed whole, "key down"
 	half   bool   // but its press goes through
 	syncs  int
 }
@@ -36,7 +36,11 @@ func (l *mouseLog) ScrollsFine() bool { return true }
 func (l *mouseLog) Inject(ev session.InputEvent) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.refuse != "" && ev.Action == l.refuse {
+	action := ev.Action
+	if ev.Kind == "key" {
+		action = strings.TrimSpace("key " + ev.Action)
+	}
+	if l.refuse != "" && action == l.refuse {
 		if l.half {
 			l.down = map[string]bool{ev.Button: true}
 		}
@@ -185,6 +189,21 @@ func (d directInput) send(t *testing.T, event string) {
 	}
 }
 
+func (d directInput) play(t *testing.T, clock *fakeClock, events []string) {
+	t.Helper()
+	for _, e := range events {
+		if wait, isTime := strings.CutPrefix(e, "+"); isTime {
+			pause, err := time.ParseDuration(wait)
+			if err != nil {
+				t.Fatal(err)
+			}
+			clock.advance(pause)
+			continue
+		}
+		d.send(t, e)
+	}
+}
+
 func TestComputerSaysWhatInputItTakes(t *testing.T) {
 	_, vw, _, _ := controlled(t, nil)
 	if got := vw.ctl.Snapshot().Inputs; !slices.Equal(got, []string{"touch", "text"}) {
@@ -194,6 +213,9 @@ func TestComputerSaysWhatInputItTakes(t *testing.T) {
 
 // after is a time that passes between two events of a row.
 func after(d time.Duration) string { return "+" + d.String() }
+
+// landed is how long a finger that has moved waits for a second one.
+const landed = "+80ms"
 
 // play sends a row's events, and lets its times pass once what came before
 // has arrived.
@@ -281,13 +303,16 @@ func TestViewersEventsAsMouseAndKeyboard(t *testing.T) {
 		{"drag", row(finger("down", 0, 100, 100), finger("move", 0, 110, 100), finger("move", 0, 150, 120), finger("move", 0, 300, 400), finger("move", 0, 101, 101), finger("up", 0, 105, 104)),
 			row("pointer down left 100,100", "pointer move left 150,120", "pointer move left 300,400", "pointer move left 101,101", "pointer up left 105,104")},
 		{"flick, its moves dropped on the way", row(finger("down", 0, 100, 100), finger("up", 0, 900, 100)), row("pointer down left 100,100", "pointer up left 900,100")},
+		{"flick there and back", row(finger("down", 0, 100, 100), finger("move", 0, 300, 100), finger("up", 0, 100, 100)),
+			row("pointer down left 100,100", "pointer move left 300,100", "pointer up left 100,100")},
+		{"flick cancelled", row(finger("down", 0, 100, 100), finger("move", 0, 300, 100), finger("cancel", 0, 300, 100)), nil},
 		{"tap where a drag ended, and where it began", row(finger("down", 0, 100, 100), finger("up", 0, 900, 100), finger("down", 0, 905, 100), finger("up", 0, 905, 100), finger("down", 0, 105, 100), finger("up", 0, 105, 100)),
 			row("pointer down left 100,100", "pointer up left 900,100", "pointer click left 905,100", "pointer click left 105,100")},
 		{"drag held still", row(finger("down", 0, 100, 100), finger("move", 0, 200, 100), still(200, 100), still(200, 100), finger("up", 0, 200, 100)),
 			row("pointer down left 100,100", "pointer move left 200,100", "pointer up left 200,100")},
 		{"tap cancelled", row(finger("down", 0, 100, 100), finger("cancel", 0, 100, 100), finger("move", 0, 400, 100), finger("up", 0, 400, 100)), nil},
 		{"long press cancelled", row(finger("down", 0, 100, 100), still(100, 100), finger("cancel", 0, 100, 100)), nil},
-		{"drag cancelled", row(finger("down", 0, 100, 100), finger("move", 0, 300, 100), finger("cancel", 0, 300, 100), finger("move", 0, 400, 100)),
+		{"drag cancelled", row(finger("down", 0, 100, 100), landed, finger("move", 0, 300, 100), finger("cancel", 0, 300, 100), finger("move", 0, 400, 100)),
 			row("pointer down left 100,100", "pointer move left 300,100", "let go")},
 		// Down 90 pixels is a notch on this picture: 12 in its height of 1080.
 		{"two fingers up", row(two, both(900, 540, 1100, 540), both(900, 510, 1100, 510), up2(900, 510, 1100, 510)),
@@ -309,6 +334,10 @@ func TestViewersEventsAsMouseAndKeyboard(t *testing.T) {
 		{"pinch", row(two, both(850, 600, 1150, 600), both(700, 600, 1300, 600), both(900, 600, 1100, 600), finger("up", 1, 1100, 600), finger("up", 0, 900, 600)), nil},
 		{"pinch about a middle that moves", row(two, both(800, 555, 1200, 555), both(700, 510, 1300, 510), up2(700, 510, 1300, 510)),
 			row("pointer move 1000,600", "pointer scroll 1000,600 by 0,60 fine", "pointer scroll 1000,600 by 0,60 fine")},
+		// No two fingers land at once. The first may be on its way already.
+		{"the second finger lands while the first moves", row(finger("down", 0, 900, 600), after(20*time.Millisecond), finger("move", 0, 900, 580), after(20*time.Millisecond), finger("move", 0, 900, 550), after(39*time.Millisecond), finger("down", 1, 1100, 550), both(900, 460, 1100, 460), up2(900, 460, 1100, 460)),
+			row("pointer move 1000,550", "pointer scroll 1000,550 by 0,120 fine")},
+		{"the second finger lands while the first moves, and both tap", row(finger("down", 0, 900, 600), finger("move", 0, 900, 550), finger("down", 1, 1100, 550), up2(900, 550, 1100, 550)), nil},
 		{"the second finger lands late", row(finger("down", 0, 900, 600), still(900, 600), still(905, 600), finger("down", 1, 1095, 600), both(905, 510, 1095, 510), up2(905, 510, 1095, 510)),
 			row("pointer move 1000,600", "pointer scroll 1000,600 by 0,120 fine")},
 		{"the first finger up first, the other goes on", row(two, both(900, 510, 1100, 510), finger("up", 0, 900, 510), finger("move", 1, 1100, 100), finger("move", 1, 1100, 50), after(time.Second), finger("up", 1, 1100, 50)),
@@ -322,22 +351,22 @@ func TestViewersEventsAsMouseAndKeyboard(t *testing.T) {
 		{"two fingers cancelled", row(two, both(900, 510, 1100, 510), finger("move", 0, 900, 300), finger("cancel", 0, 900, 300), finger("cancel", 1, 1100, 510)),
 			row("pointer move 1000,600", "pointer scroll 1000,600 by 0,120 fine")},
 		{"a tap after all that", row(finger("down", 0, 50, 60), finger("up", 0, 50, 60)), row("pointer click left 50,60")},
-		{"a finger that lands after a drag began", row(finger("down", 0, 500, 500), finger("move", 0, 450, 500), finger("down", 1, 900, 500), finger("move", 1, 900, 300), finger("up", 1, 900, 300), finger("move", 0, 400, 500), finger("up", 0, 400, 500)),
+		{"a finger that lands after a drag began", row(finger("down", 0, 500, 500), landed, finger("move", 0, 450, 500), finger("down", 1, 900, 500), finger("move", 1, 900, 300), finger("up", 1, 900, 300), finger("move", 0, 400, 500), finger("up", 0, 400, 500)),
 			row("pointer down left 500,500", "pointer move left 450,500", "pointer move left 400,500", "pointer up left 400,500")},
-		{"it rests while the first taps again", row(finger("down", 0, 500, 500), finger("move", 0, 450, 500), finger("down", 1, 900, 500), finger("up", 0, 450, 500), finger("down", 0, 100, 100), finger("move", 1, 901, 500), finger("up", 1, 901, 500), finger("up", 0, 100, 100)),
+		{"it rests while the first taps again", row(finger("down", 0, 500, 500), landed, finger("move", 0, 450, 500), finger("down", 1, 900, 500), finger("up", 0, 450, 500), finger("down", 0, 100, 100), finger("move", 1, 901, 500), finger("up", 1, 901, 500), finger("up", 0, 100, 100)),
 			row("pointer down left 500,500", "pointer move left 450,500", "pointer up left 450,500", "pointer click left 100,100")},
 		{"finger down twice", row(finger("down", 0, 100, 100), finger("down", 0, 300, 100), finger("up", 0, 300, 100)),
 			row("pointer down left 100,100", "pointer move left 300,100", "pointer up left 300,100")},
 		{"made against another picture", row(fingerOn("down", 0, 100, 100, 1080, 1920), fingerOn("move", 0, 200, 100, 1080, 1920), fingerOn("up", 0, 200, 100, 1080, 1920)), nil},
 		{"half a picture size", row(fingerOn("down", 0, 100, 100, 1920, 0), fingerOn("up", 0, 100, 100, 0, 1080)), nil},
 		{"tap that ends on another picture", row(finger("down", 0, 100, 100), fingerOn("move", 0, 900, 900, 1080, 1920), fingerOn("up", 0, 100, 100, 1080, 1920)), nil},
-		{"drag that ends on another picture", row(finger("down", 0, 100, 100), finger("move", 0, 300, 100), fingerOn("move", 0, 900, 900, 1080, 1920), fingerOn("up", 0, 900, 900, 1080, 1920)),
+		{"drag that ends on another picture", row(finger("down", 0, 100, 100), landed, finger("move", 0, 300, 100), fingerOn("move", 0, 900, 900, 1080, 1920), fingerOn("up", 0, 900, 900, 1080, 1920)),
 			row("pointer down left 100,100", "pointer move left 300,100", "let go")},
-		{"drag cancelled on another picture", row(finger("down", 0, 100, 100), finger("move", 0, 300, 100), fingerOn("cancel", 0, 900, 900, 1080, 1920)),
+		{"drag cancelled on another picture", row(finger("down", 0, 100, 100), landed, finger("move", 0, 300, 100), fingerOn("cancel", 0, 900, 900, 1080, 1920)),
 			row("pointer down left 100,100", "pointer move left 300,100", "let go")},
 		{"scroll that ends on another picture", row(two, fingerOn("move", 0, 1, 1, 1080, 1920), fingerOn("up", 0, 1, 1, 1080, 1920), fingerOn("up", 1, 1, 1, 1080, 1920), finger("down", 0, 10, 20), finger("up", 0, 10, 20)),
 			row("pointer click left 10,20")},
-		{"the other finger's up against another picture", row(finger("down", 0, 100, 100), finger("move", 0, 300, 100), finger("down", 1, 500, 100), fingerOn("up", 1, 500, 100, 1080, 1920), finger("up", 0, 300, 100)),
+		{"the other finger's up against another picture", row(finger("down", 0, 100, 100), landed, finger("move", 0, 300, 100), finger("down", 1, 500, 100), fingerOn("up", 1, 500, 100, 1080, 1920), finger("up", 0, 300, 100)),
 			row("pointer down left 100,100", "pointer move left 300,100", "pointer up left 300,100")},
 		{"typing", row(`{"kind":"key","text":"héllo 😀"}`, `{"key":"enter","kind":"key"}`, `{"kind":"key","key":"backspace"}`, `{"kind":"key","text":"a\nb"}`),
 			row(`key "héllo 😀"`, "key enter", "key backspace", `key "a\nb"`)},
@@ -384,7 +413,8 @@ var states = []struct {
 }{
 	{name: "waiting", events: row(finger("down", 0, 100, 100)), rest: row(finger("move", 0, 100, 100), finger("up", 0, 100, 100))},
 	{name: "waiting, about to move", events: row(finger("down", 0, 100, 100)), rest: row(finger("move", 0, 400, 100), finger("up", 0, 400, 100))},
-	{name: "dragging", events: row(finger("down", 0, 100, 100), finger("move", 0, 300, 100)), rest: row(finger("move", 0, 400, 100), finger("up", 0, 400, 100)),
+	{name: "moved, about to drag", events: row(finger("down", 0, 100, 100), after(30*time.Millisecond), finger("move", 0, 300, 100)), rest: row(finger("move", 0, 400, 100), finger("up", 0, 400, 100))},
+	{name: "dragging", events: row(finger("down", 0, 100, 100), landed, finger("move", 0, 300, 100)), rest: row(finger("move", 0, 400, 100), finger("up", 0, 400, 100)),
 		before: row("pointer down left 100,100", "pointer move left 300,100"), letGo: row("let go")},
 	{name: "scrolling", events: row(finger("down", 0, 900, 600), finger("down", 1, 1100, 600), both(900, 510, 1100, 510)), rest: row(both(900, 300, 1100, 300), finger("up", 0, 900, 300), finger("up", 1, 1100, 300)),
 		before: row("pointer move 1000,600", "pointer scroll 1000,600 by 0,120 fine")},
@@ -406,7 +436,7 @@ func ended(t *testing.T, vw *viewer, log *mouseLog, name string, letGo, rest []s
 func TestSilentFingersAreForgotten(t *testing.T) {
 	_, vw, log, clock := controlled(t, nil)
 	for _, c := range states {
-		sendJSON(t, vw, c.events...)
+		play(t, vw, log, clock, c.events)
 		if got := log.take(t, vw); !slices.Equal(got, c.before) {
 			t.Fatalf("%s: %q, want %q", c.name, got, c.before)
 		}
@@ -433,12 +463,9 @@ func TestLiftAfterSilenceClicksNothing(t *testing.T) {
 	h := &hands{inj: log, now: clock.now}
 	in := allowedInput(t, h, func() bool { return true })
 	for _, c := range states {
-		for n, e := range append(slices.Clone(c.events), c.rest...) {
-			if n == len(c.events) {
-				clock.advance(fingers.Silence)
-			}
-			in.send(t, e)
-		}
+		in.play(t, clock, c.events)
+		clock.advance(fingers.Silence)
+		in.play(t, clock, c.rest)
 		if got, want := log.got(), append(slices.Clone(c.before), c.letGo...); !slices.Equal(got, want) {
 			t.Errorf("%s: %q, want %q", c.name, got, want)
 		}
@@ -450,7 +477,7 @@ func TestLiftAfterSilenceClicksNothing(t *testing.T) {
 func TestRevokeInEachState(t *testing.T) {
 	r, vw, log, clock := controlled(t, nil)
 	for _, c := range states {
-		sendJSON(t, vw, c.events...)
+		play(t, vw, log, clock, c.events)
 		if got := log.take(t, vw); !slices.Equal(got, c.before) {
 			t.Fatalf("%s: %q, want %q", c.name, got, c.before)
 		}
@@ -482,10 +509,35 @@ func TestControlEndingInTheMiddle(t *testing.T) {
 	h := &hands{inj: log, now: clock.now}
 	asked := 0
 	in := allowedInput(t, h, func() bool { asked++; return asked < 3 })
-	in.send(t, finger("down", 0, 100, 100)) // asked once
-	in.send(t, finger("move", 0, 300, 100)) // twice: for the press, and again for the move
+	in.play(t, clock, row(finger("down", 0, 100, 100), landed)) // asked once
+	in.send(t, finger("move", 0, 300, 100))                     // twice: for the press, and again for the move
 	if got, want := log.got(), row("pointer down left 100,100", "let go"); !slices.Equal(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// A finger that has moved is a drag only once no second one has come for a
+// while. All it did until then follows, from where it landed.
+func TestDragWaitsForASecondFinger(t *testing.T) {
+	_, vw, log, clock := controlled(t, nil)
+	play(t, vw, log, clock, row(finger("down", 0, 100, 100), after(30*time.Millisecond), finger("move", 0, 130, 100), after(30*time.Millisecond), finger("move", 0, 170, 110), after(19*time.Millisecond), finger("move", 0, 200, 110)))
+	if got := log.take(t, vw); len(got) != 0 {
+		t.Fatalf("before 80 ms: %q", got)
+	}
+	play(t, vw, log, clock, row(after(time.Millisecond), finger("move", 0, 210, 110)))
+	if got, want := log.take(t, vw), row("pointer down left 100,100", "pointer move left 130,100", "pointer move left 170,110", "pointer move left 200,110", "pointer move left 210,110"); !slices.Equal(got, want) {
+		t.Fatalf("at 80 ms: %q, want %q", got, want)
+	}
+	sendJSON(t, vw, finger("move", 0, 220, 110), finger("up", 0, 220, 110))
+	if got, want := log.take(t, vw), row("pointer move left 220,110", "pointer up left 220,110"); !slices.Equal(got, want) {
+		t.Fatalf("after it: %q, want %q", got, want)
+	}
+
+	// One that stops dead before that says so again within a second.
+	clock.advance(time.Second)
+	play(t, vw, log, clock, row(finger("down", 0, 100, 100), after(30*time.Millisecond), finger("move", 0, 200, 100), after(time.Second), finger("move", 0, 200, 100)))
+	if got, want := log.take(t, vw), row("pointer down left 100,100", "pointer move left 200,100"); !slices.Equal(got, want) {
+		t.Fatalf("at rest: %q, want %q", got, want)
 	}
 }
 
@@ -532,9 +584,9 @@ func TestOlderViewersHeldButtonStays(t *testing.T) {
 // The viewer gives control back and gets it again at once, so no time passes
 // that could have made the host forget the fingers.
 func TestControlGivenBackInEachState(t *testing.T) {
-	r, vw, log, _ := controlled(t, nil)
+	r, vw, log, clock := controlled(t, nil)
 	for _, c := range states {
-		sendJSON(t, vw, c.events...)
+		play(t, vw, log, clock, c.events)
 		log.take(t, vw)
 		if err := vw.ctl.Withdraw(); err != nil {
 			t.Fatal(err)
@@ -570,11 +622,11 @@ func TestNothingPassesAShutGate(t *testing.T) {
 // has gone does nothing.
 func TestSecureDesktopInEachState(t *testing.T) {
 	cap := &fakeCapturer{}
-	r, vw, log, _ := controlled(t, func(o *Options) {
+	r, vw, log, clock := controlled(t, func(o *Options) {
 		o.Capturer, o.PauseErrors = hdCapturer{cap}, []error{errSecureFake}
 	})
 	for _, c := range states {
-		sendJSON(t, vw, c.events...)
+		play(t, vw, log, clock, c.events)
 		log.take(t, vw)
 		cap.setErr(errSecureFake)
 		r.ap.waitState(t, StateSecureDesktop)
@@ -586,10 +638,10 @@ func TestSecureDesktopInEachState(t *testing.T) {
 
 // Windows refuses input while an elevated window is in front.
 func TestRefusedInput(t *testing.T) {
-	_, vw, log, _ := controlled(t, nil)
+	_, vw, log, clock := controlled(t, nil)
 	refuse := func(action string) { log.mu.Lock(); log.refuse = action; log.mu.Unlock() }
 	refuse("down")
-	sendJSON(t, vw, finger("down", 0, 100, 100), finger("move", 0, 300, 100), finger("move", 0, 400, 100), finger("up", 0, 400, 100))
+	play(t, vw, log, clock, row(finger("down", 0, 100, 100), landed, finger("move", 0, 300, 100), finger("move", 0, 400, 100), finger("up", 0, 400, 100)))
 	if got := log.take(t, vw); len(got) != 0 {
 		t.Fatalf("a press that was refused did %q", got)
 	}
@@ -605,10 +657,67 @@ func TestRefusedInput(t *testing.T) {
 			t.Fatalf("got %q, want %q", got, c.want)
 		}
 	}
+	// A flick comes all at once. Its lift must not be lost with a move.
+	refuse("move")
+	sendJSON(t, vw, finger("down", 0, 100, 100), finger("move", 0, 300, 100), finger("up", 0, 300, 100))
+	waitFor(t, "the button to be let go", func() bool { return slices.Contains(log.got(), "let go") })
+	refuse("")
+	log.take(t, vw)
+	// A drag whose move is refused goes on.
+	play(t, vw, log, clock, row(finger("down", 0, 100, 100), landed))
+	refuse("move")
+	sendJSON(t, vw, finger("move", 0, 300, 100))
+	log.arrived(t, vw)
+	refuse("")
+	sendJSON(t, vw, finger("move", 0, 400, 100), finger("up", 0, 400, 100))
+	if got, want := log.take(t, vw), row("pointer down left 100,100", "pointer move left 400,100", "pointer up left 400,100"); !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
 	// Windows may take the press of a click and refuse its lift.
 	log.mu.Lock()
 	log.refuse, log.half = "click", true
 	log.mu.Unlock()
 	sendJSON(t, vw, finger("down", 0, 100, 100), finger("up", 0, 100, 100))
 	waitFor(t, "the button to be let go", func() bool { return slices.Contains(log.got(), "let go") })
+}
+
+// A key that is refused says nothing about a finger that holds the button.
+func TestRefusedKeyDuringADrag(t *testing.T) {
+	_, vw, log, clock := controlled(t, nil)
+	for _, c := range []struct {
+		name string
+		end  func()
+		want string
+	}{
+		{"lifted", func() { sendJSON(t, vw, finger("up", 0, 400, 100)) }, "pointer up left 400,100"},
+		{"silent", func() { clock.advance(fingers.Silence) }, "let go"},
+	} {
+		play(t, vw, log, clock, row(finger("down", 0, 100, 100), landed, finger("move", 0, 300, 100)))
+		log.take(t, vw)
+		log.mu.Lock()
+		log.refuse = "key down"
+		log.mu.Unlock()
+		sendJSON(t, vw, `{"kind":"key","action":"down","key":"a"}`)
+		log.take(t, vw)
+		c.end()
+		waitFor(t, c.name+": the button to be let go", func() bool { return slices.Equal(log.got(), []string{c.want}) })
+		log.take(t, vw)
+		clock.advance(time.Second)
+	}
+}
+
+// Windows may take only the first part of what is typed too, and leave a key
+// down that no viewer will lift.
+func TestHalfTypedIsLetGo(t *testing.T) {
+	_, vw, log, _ := controlled(t, nil)
+	for _, e := range []string{`{"kind":"key","text":"a"}`, `{"kind":"key","key":"enter"}`} {
+		log.mu.Lock()
+		log.refuse, log.half = "key", true
+		log.mu.Unlock()
+		sendJSON(t, vw, e)
+		waitFor(t, e+" to be let go", func() bool { return slices.Contains(log.got(), "let go") })
+		log.mu.Lock()
+		log.refuse, log.half, log.lines = "", false, nil
+		log.mu.Unlock()
+	}
 }

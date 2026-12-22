@@ -32,20 +32,25 @@ type questionBox func(ctx context.Context, title, text string) (code int, read b
 
 // reading finds out whether a question has been read: whether it was visible,
 // with the computer unlocked, for hostReadTime in which nobody touched the
-// keyboard or the mouse. Once that has been so it stays so while the question
-// can be seen. The way to the OK button and the click on it are input too, so
-// asking for quiet right before the answer would refuse everybody.
+// keyboard or the mouse. Once that has been so it stays so until the computer
+// is locked, also when the question has gone: its answer comes a little later.
+// The way to the OK button and the click on it are input too, so asking for
+// quiet right before the answer would refuse everybody.
 type reading struct {
-	quiet time.Time // since when it shows and nothing was touched; zero while it does not show
+	quiet time.Time // since when it shows and nothing was touched; zero before it shows
 	done  bool
 }
 
-// look takes in, at now, whether the question can be read and how long ago
-// the keyboard or the mouse was last used.
-func (r *reading) look(readable bool, idle time.Duration, now time.Time) {
-	if !readable {
+// look takes in, at now, whether the question shows, whether this session's
+// own desktop is in front, and how long ago the keyboard or the mouse was last
+// used.
+func (r *reading) look(shows, unlocked bool, idle time.Duration, now time.Time) {
+	if !unlocked {
 		*r = reading{}
 		return
+	}
+	if !shows {
+		return // not yet, or chosen already
 	}
 	if r.quiet.IsZero() {
 		r.quiet = now

@@ -533,8 +533,9 @@ func TestOKBeforeReadingIsAskedAgain(t *testing.T) {
 
 // askedAt is a question that shows from 0 on, looked at every 50 ms as
 // messageBox does, until OK is chosen at ok. inputs are when the keyboard or
-// the mouse was last used, and hidden says when the question does not show.
-func askedAt(ok time.Duration, inputs []time.Duration, hidden func(time.Duration) bool) bool {
+// the mouse was last used, and locked says when another desktop is in front.
+// The answer comes a little after the box has gone, with a look in between.
+func askedAt(ok time.Duration, inputs []time.Duration, locked func(time.Duration) bool) bool {
 	const step = 50 * time.Millisecond
 	start := time.Unix(1000, 0)
 	var r reading
@@ -545,8 +546,9 @@ func askedAt(ok time.Duration, inputs []time.Duration, hidden func(time.Duration
 				last = max(last, at)
 			}
 		}
-		r.look(hidden == nil || !hidden(now), now-last, start.Add(now))
+		r.look(true, locked == nil || !locked(now), now-last, start.Add(now))
 	}
+	r.look(false, true, 0, start.Add(ok))
 	return r.done
 }
 
@@ -568,7 +570,7 @@ func TestOKCountsOnlyAfterAQuietSecond(t *testing.T) {
 		name   string
 		ok     time.Duration
 		inputs []time.Duration // the choice of OK is one more
-		hidden func(time.Duration) bool
+		locked func(time.Duration) bool
 		want   bool
 	}{
 		{"typing goes on into the dialog", 3 * s, every(0, 3*s, 180*ms), nil, false},
@@ -585,9 +587,27 @@ func TestOKCountsOnlyAfterAQuietSecond(t *testing.T) {
 		{"read, locked, and unlocked just before", 20 * s, nil, between(10*s, 19500*ms), false},
 		{"unlocked, then read", 20 * s, nil, between(0, 18*s), true},
 	} {
-		if got := askedAt(c.ok, append(c.inputs, c.ok), c.hidden); got != c.want {
+		if got := askedAt(c.ok, append(c.inputs, c.ok), c.locked); got != c.want {
 			t.Errorf("%s: OK counts %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// Only a box that shows can be read, and the lock screen undoes it also after
+// the box has gone.
+func TestLooksWithoutTheBox(t *testing.T) {
+	at := func(s int) time.Time { return time.Unix(int64(1000+s), 0) }
+	var r reading
+	r.look(false, true, time.Hour, at(0))
+	r.look(false, true, time.Hour, at(5))
+	if r.look(true, true, time.Hour, at(6)); r.done {
+		t.Fatal("read before it showed")
+	}
+	if r.look(true, true, time.Hour, at(7)); !r.done {
+		t.Fatal("not read in a quiet second")
+	}
+	if r.look(false, false, time.Hour, at(8)); r.done {
+		t.Fatal("still read behind the lock screen")
 	}
 }
 
