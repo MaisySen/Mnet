@@ -201,7 +201,7 @@ Measured on Linux with the real kernel interface on 2026-12-12: a device's addre
 
 ## Sharing a Windows computer
 
-`mnet session host` shares a Windows computer's screen, and its mouse and keyboard when the person there allows that too. **Nobody has used it with a real phone or a second computer yet.** Its parts ran on the desktop of a Windows computer at GitHub, where a test took the place of the viewer and of the person.
+`mnet session host` shares a Windows computer's screen, and its mouse and keyboard when the person there allows that too. **Nobody has used it with a real phone or a second computer yet.** Its parts ran, one by one, on the desktop of a Windows computer at GitHub, where a test took the place of the viewer and of the person.
 
 It runs in the signed-in person's session, because the mnetd service has no desktop to see. It is for Windows only: on Linux it points to the [attended host](#controlling-a-linux-computer) of mnetd, and elsewhere it says it is not supported.
 
@@ -225,10 +225,18 @@ What to know:
 
 ## Controlling a Linux computer
 
-A Linux computer on X11 can be viewed and controlled in both of mnetd's host modes. Start the one daemon of that computer with one of these:
+A Linux computer on X11 can be viewed and controlled in both of mnetd's host modes. Start the one daemon of that computer with its usual `-state` and one of these:
 
 - `-session-host -session-attended -session-allow PEER`: a person at the computer answers a question about viewing and another about control. An Allow in the first second of a question does not count, and the question is asked again. It needs the person's own desktop and Zenity; see the [attended host](desktop-attended-host.md).
 - `-session-host -session-auto-accept`: nobody is asked. Every allowed viewer gets the mouse and the keyboard as soon as it asks. Use it only for a computer without a person, with `-session-allow`, in a network joined with an invite; in a workspace network it admits nobody.
+
+**Name the devices** that may connect with `-session-allow`, with commas between them. Without it every device of the network may ask, and with `-session-auto-accept` every one gets in.
+
+mnetd also needs the `DISPLAY` and `XAUTHORITY` of the desktop that is shared, and `sudo` often drops them. Stop the mnetd that runs already, then start it from a terminal on that desktop, for example:
+
+```sh
+sudo env DISPLAY="$DISPLAY" XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}" mnetd -state /var/lib/mnet -up -session-host -session-attended -session-allow PEER
+```
 
 What each viewer can do:
 
@@ -253,7 +261,12 @@ Tested with stand-in viewers against a private X server that shows nothing, not 
 
 ## Using a shared computer from a phone
 
-Open the computer in the Mnet app and ask to see its screen, then ask for control. This needs an app with live touch; an older one only clicks. With control allowed:
+Open the computer in the Mnet app and ask to see its screen, then ask for control. Two things have to be right first:
+
+- **The same network.** A computer joins with an [invite link](#invite-links) only, and the network of a Multies workspace takes no invites. So a phone that joined with **Continue with Multies** does not see the computer. Sign out there (**Settings**, then **Sign out**), which takes it out of the workspace's network, and join with an invite link to the computer's network. To go back, sign out again and continue with Multies.
+- **A new app.** Touch and typing need an app built from this source. The published one only clicks.
+
+With control allowed:
 
 - tap to click, tap twice to double-click;
 - drag to drag, or to select;
@@ -265,7 +278,7 @@ No real phone has done this yet, so how it feels is open.
 
 ## Viewing a screen in a browser
 
-`mnet session web NAME` shows the screen of the device NAME, a phone or a computer, in the browser of the computer where you run it. It works on Windows, macOS and Linux. That computer must be on the same network, with mnetd running.
+`mnet session web NAME` shows the screen of the device NAME, a phone or a computer, in the browser of the computer where you run it. It works on Windows, macOS and Linux. That computer must be on the same network as NAME, with mnetd running. A computer joins with an [invite link](#invite-links) only, so it does not see a phone that joined through Multies: see [the same network](#using-a-shared-computer-from-a-phone).
 
 - **On Windows**, in an ordinary window: `mnet --state C:\MnetState session web NAME`.
 - **On Linux and macOS**, as the account that runs mnetd, usually with `sudo`: `sudo mnet --state /var/lib/mnet session web NAME --no-open`. A browser often does not start as root, so `--no-open` only prints the page's address. Open it yourself in your own browser.
@@ -273,7 +286,7 @@ No real phone has done this yet, so how it feels is open.
 The address works once, within a minute, and only on that computer. Do not pass it on. Closing the page ends the session. To come back, run the command again.
 
 - **Ask for control** in the bar at the top asks the other side. The same button then says **Stop control**. **Full screen** and **End** are beside it.
-- **Video.** The browser has to play H.264. If it cannot, the page says so; add `--no-video` to the command to get pictures instead.
+- **Video.** A browser that says it cannot play H.264 gets pictures, without a message. If it says it can and then fails again and again, the session ends and the page says so: run the command again with `--no-video` to get pictures.
 
 What you can do depends on what is shared:
 
@@ -306,35 +319,54 @@ The viewer has to play video as well: the browser viewer and the phone apps with
 
 ## Trying the Windows host, step by step
 
-You need a Windows computer that may be used for a test, with this repository and Go on it, and a second device on the same Mnet network: a phone with the newest app, or another computer for the [browser viewer](#viewing-a-screen-in-a-browser). `mnet session connect` only views, so it does not do for control. Have nothing important open.
+You need a Windows computer that may be used for a test, with this repository and Go on it, and a second device. Have nothing important open. The second device is one of these:
+
+- another computer with `mnet` and `mnetd` built from this source (a Windows one by steps 1 to 5 below), for the [browser viewer](#viewing-a-screen-in-a-browser). `mnet session connect` only views, so it does not do for control;
+- a phone with an app built from this source. The published app only clicks.
+
+Both devices must join the same network with an [invite link](#invite-links) each. The network of a Multies workspace takes no invites, so a phone that joined with **Continue with Multies** has to [sign out and join with an invite link](#using-a-shared-computer-from-a-phone) first.
 
 **Set up.** In PowerShell as Administrator, in the folder of the repository:
 
-1. `New-Item -ItemType Directory -Force C:\Mnet`
+1. Make a folder that only administrators can change. The service runs with the highest rights from there, and in a plain new folder on `C:\` every signed-in account could replace the program:
+
+   ```powershell
+   New-Item -ItemType Directory C:\Mnet
+   icacls C:\Mnet /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX"
+   Test-Path C:\MnetState
+   ```
+
+   If the first command says that the folder exists already, or the last one says `True`, find out what is in that folder and remove it before you go on. Do not make `C:\MnetState` yourself. It will hold this computer's keys, and mnetd makes it closed to other accounts.
 2. `go build -o C:\Mnet\mnet.exe ./cmd/mnet`, then `go build -o C:\Mnet\mnetd.exe ./cmd/mnetd`
-3. Put the 64-bit (amd64) `wintun.dll` from wintun.net in `C:\Mnet`.
+3. Copy the 64-bit (amd64) `wintun.dll` from wintun.net into `C:\Mnet`. Copy it and do not move it: a moved file can keep the permissions of its old folder.
 4. Join once. Run `C:\Mnet\mnetd.exe -state C:\MnetState` and leave it running. In a second Administrator window run `C:\Mnet\mnet.exe --state C:\MnetState up "INVITE-LINK"`. When it says Connected, press Ctrl+C in the first window.
 5. `C:\Mnet\mnetd.exe -state C:\MnetState -service install`, then `sc.exe start mnetd`
 6. `New-NetFirewallRule -DisplayName "Mnet screen sharing" -Direction Inbound -Program "C:\Mnet\mnet.exe" -Protocol TCP -LocalPort 5909 -Action Allow`
-7. For video, [install ffmpeg](#smoother-video-installing-ffmpeg).
+7. For video, [install ffmpeg](#smoother-video-installing-ffmpeg), in an ordinary window.
 
-**Share.** In an ordinary window, not an Administrator one:
+**Share.** In a new ordinary window, not an Administrator one:
 
-8. `C:\Mnet\mnet.exe --state C:\MnetState status` should begin with `status:  up`.
+8. `C:\Mnet\mnet.exe --state C:\MnetState status` should begin with `status:  up`. Just after step 5 that can take a moment.
 9. `C:\Mnet\mnet.exe --state C:\MnetState session host` should say Ready.
 
-**Check.** Each refusal makes the other device wait longer before it can ask again: 5 seconds, then 10, then 20. An OK that counts ends that.
+**Check.** Each refusal makes the other device wait longer before it can ask again: 5 seconds, then 10, then 20. An OK that counts ends that. For an OK that counts, leave the mouse and the keyboard alone for more than a second before you press it. With the browser viewer, connecting again means running its command again.
 
 10. Connect from the other device. The box should be in front, with Cancel chosen. Press Cancel: the other device is refused, and until the wait is over it is refused without a question.
 11. After the wait connect again and do nothing for 45 seconds. The box should close by itself, and the other device is refused.
 12. After the wait connect again, and give up on the other device while the box is open. The box should close within a second.
-13. After the wait connect again. Leave the mouse and the keyboard alone for more than a second, then press OK. The screen should appear there. Ask for control and press Cancel: the picture should go on. After the wait ask again, press OK as before, and try the mouse, the keyboard and a phone's fingers.
+13. After the wait connect again and press OK. The screen should appear there. Ask for control and press Cancel: the picture should go on. After the wait ask again, press OK, and try the mouse and the keyboard, or a phone's fingers.
 14. Type `r` and Enter: control ends and the picture stays. Type `e` and Enter: the session ends.
-15. After the wait connect once more and press OK. Open something that asks for an administrator, then lock the screen. The picture should stand still, and go on afterwards.
-16. Hold a key or a button on the other device and press Ctrl+C in the window here. Nothing should stay pressed. Do it again by closing the window.
-17. Change the display resolution, once with nobody connected and once with somebody. The window should say that the screen changed size, and be Ready again.
+15. After the wait connect again and press OK. Open something that asks for an administrator: the picture should stand still until you have answered. Then lock the screen and unlock it: the same.
+16. Ask for control and press OK. Click the title bar of this window here, then hold an arrow key on the other device. While it is held, press Ctrl+C here. Sharing stops, and nothing should stay pressed: the cursor in another window should not move by itself. A phone has no key to hold: drag over the empty desktop instead, leave the finger there, and come back to this window with Alt+Tab before you press Ctrl+C.
+17. Start sharing again as in step 9, connect, and allow viewing and control. Hold the key or the finger as before, and close this window with Alt+F4 instead of Ctrl+C. Again nothing should stay pressed.
+18. Open an ordinary window and start sharing again. Change the display resolution: the window should say that the screen changed size, and be Ready again. Connect, press OK, and change the resolution back: the session ends, and the window should be Ready again.
 
-**Undo.** As Administrator: `sc.exe stop mnetd`, `C:\Mnet\mnetd.exe -service remove`, and `Remove-NetFirewallRule -DisplayName "Mnet screen sharing"`.
+**Undo.** Stop sharing with `q` and Enter. Then, in the Administrator window, in the folder of the repository:
+
+1. `C:\Mnet\mnet.exe --state C:\MnetState leave` takes this computer out of the network.
+2. `sc.exe stop mnetd`, then `C:\Mnet\mnetd.exe -service remove`
+3. `Remove-NetFirewallRule -DisplayName "Mnet screen sharing"`
+4. `Remove-Item -Recurse -Force C:\Mnet, C:\MnetState` deletes the programs and this computer's keys. If Windows says that a file is in use, wait a moment and run it again.
 
 ## Android session operation and recovery
 

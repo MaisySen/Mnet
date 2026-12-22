@@ -209,7 +209,7 @@ The mnetd service has no desktop to see, so `mnet session host` runs as an ordin
 
 - **Capture:** `ddagrab`, else `gdigrab`, on Windows; `x11grab` on Linux X11. At most 1920 pixels on the long side and 60 pictures a second. `ddagrab` takes the first output of the first graphics card, which on a computer with several monitors may not be the primary one.
 - **Encoder:** the first that works in a trial, of `h264_nvenc`, `h264_qsv`, `h264_amf`, `h264_mf` (hardware only) and `libx264` on Windows, and of `h264_nvenc` and `libx264` on Linux. A keyframe comes every 2 seconds.
-- **When it is tried:** on Windows once, before the host says Ready, for up to 30 seconds; after installing ffmpeg, start the command again. On Linux in the background when hosting starts: sessions before the answer go as pictures, and when the trial failed 5 minutes ago or more, the next session has it tried again.
+- **When it is tried:** on Windows each time sharing starts, also after a change of the screen's size, before the host says Ready and for up to 30 seconds; after installing ffmpeg, start the command again. On Linux in the background when hosting starts: sessions before the answer go as pictures, and when the trial failed 5 minutes ago or more, the next session has it tried again.
 - **Bitrate:** ffmpeg cannot change it while it runs. A change of 30% or more starts a second ffmpeg, at most every 5 seconds, which takes over at its first keyframe. When the graphics card runs only one encoder, the old one stops first.
 - **Keyframes on request:** ffmpeg is started again only when no keyframe came in the last 2 seconds.
 - **On Linux** version 4.4 or later is needed, `MNET_VIDEO=off` in mnetd's environment keeps every session in pictures, and a host that records uses pictures too. The log names the capture and the encoder, or says once for each reason why there is no video.
@@ -273,20 +273,21 @@ An X11 host of mnetd takes fingers and keys by the rules above, with these diffe
 - **Who can reach the page.** It is served on 127.0.0.1 only, to requests made to that address and from the page itself, and only with a one-use token from the address. The token stands after the `#`, which browsers send to nobody. It is good for a minute; when somebody uses it a second time, the session ends. The page never sees the daemon's token or the grant.
 - **One page, one session.** Closing the page ends the session. Nothing connects again by itself, since that would ask the person there again.
 - **Video** is decoded by the browser (WebCodecs), pictures are JPEG. The page confirms each unit when its decoder has taken it. When the page falls behind, what waits is dropped and a keyframe is asked for. A decoder that fails again and again ends the session, and the page says to use `--no-video`.
-- **Input** follows what the host lists. A computer that lists `touch`, `text` and `keys` gets every button, drags, the wheel, typed text, keys and shortcuts. A phone gets one finger, its four buttons and text. An older host, or a pointer-only grant, gets whole clicks and single wheel steps.
+- **Input** follows what the host lists. A computer that lists `touch`, `text` and `keys` gets every button, drags, the wheel, typed text, keys and shortcuts. A phone gets one finger, its four buttons and text. A pointer-only grant gets whole clicks and single wheel steps. An older host gets the same, and a press that drags goes as `down`, `move` and `up`.
 - **An attended Linux host** is asked for the pointer alone, although it could allow more. The page then says that only the pointer works there.
 - **Keys:** a key alone is held for as long as the person holds it, a shortcut goes whole, and characters go as text. The page's **Keys** button sends the ones a browser keeps for itself. Ctrl+Alt+Shift, let go together, leaves the picture.
 - **Letting go.** The page repeats a held button every second. When the page says nothing of a held button or key for 3 seconds, loses the focus or gets another grant, what is held is let go. While the link stands still, moves and repeats are dropped, not played back later.
 
 ### Tested
 
-- **On the desktop of GitHub's Windows runner**, one monitor and no graphics card: capture, video with `gdigrab` and `libx264` at about 33 pictures a second, mouse, wheel, drags, Unicode text, a phone's tap, long press and two-finger scroll sent as events, every named key, shortcuts with letters and signs, Ctrl+click, Shift+drag, letting go, and the question answered with mouse and keyboard.
+- **On the desktop of GitHub's Windows runner**, one monitor and no graphics card, the parts of the host one by one: capture, video of its 1024x768 screen with `gdigrab` and `libx264` at about 32 pictures a second, mouse, wheel, drags, Unicode text, a phone's tap, long press and two-finger scroll sent as events, every named key, shortcuts with letters and signs, Ctrl+click, Shift+drag, letting go, and the question answered with mouse and keyboard.
 - **Under Xvfb in WSL**, a private X server that shows nothing: the same input on both Linux modes with stand-in viewers, video with ffmpeg 4.4.2 and `libx264`, and what is let go when either side ends or is killed.
 - **In headless Chrome 159** against a stand-in host on the same computer: video at 1920x1080, clicks, typing, shortcuts, a change of size and recovery. The page's rules for input and decoding have tests that run in Node.
 - The numbers are in [STATUS](STATUS.md).
 
 ### Not tested
 
+- `mnet session host` as a whole: against the real mnetd service, over a real Mnet connection and through Windows Firewall. Only its parts ran, one by one.
 - A real phone, a second computer or a person with any of this, and a real Linux desktop.
 - UAC prompts and the lock screen, several monitors, scaled displays, two people signed in to one computer, and the live relay.
 - `h264_nvenc` and `h264_amf`. `h264_qsv` ran on one PC with an Intel graphics card.

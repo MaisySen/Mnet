@@ -2,7 +2,7 @@
 
 ## Computers share their screen, and a viewer in the browser, 23 December 2026
 
-Source on `claude/realtime-computers` ([pull request 19](https://github.com/MaisySen/Mnet/pull/19), built on `claude/realtime-control`), not released. To try it, build `mnet` and `mnetd` from this source; the steps are in [operations](operations.md#trying-the-windows-host-step-by-step).
+Source on `claude/realtime-computers` ([pull request 19](https://github.com/MaisySen/Mnet/pull/19), built on `claude/realtime-control`), not released. To try it, build `mnet` and `mnetd` from this source; a new phone app is needed for touch and typing. The steps are in [operations](operations.md#trying-the-windows-host-step-by-step).
 
 **Changed.**
 - **Windows computers can share their screen.** `mnet session host` runs in the signed-in person's session, asks there before a device sees the screen, and again before it uses the mouse and keyboard. Cancel is the default, and an OK in the first second does not count.
@@ -16,7 +16,7 @@ Source on `claude/realtime-computers` ([pull request 19](https://github.com/Mais
 - Details are in the [session layer](session-layer.md#computers-as-hosts-and-the-browser-viewer-23-december-2026).
 
 **Tested.**
-- **GitHub's Windows runner, on its own desktop** (one monitor, no graphics card), with a test in the place of the viewer and the person: capture; video with `gdigrab` and `libx264` at about 33 pictures a second, the first one after 204 ms; mouse, wheel, drags and Unicode text; a phone's tap, long press and two-finger scroll, sent as events; every named key, shortcuts, Ctrl+click, Shift+drag and signs; letting go; and the question, answered with mouse and keyboard. The speed is from an earlier run, [51002987738](https://github.com/MaisySen/Mnet/actions/runs/51002987738), in which three checks of the question failed; they are fixed. All five hosted jobs, macOS included, pass in [51153450447](https://github.com/MaisySen/Mnet/actions/runs/51153450447) at `85c2fdc7`.
+- **GitHub's Windows runner, on its own desktop** (one monitor, no graphics card), with a test in the place of the viewer and the person, the parts of the host, one by one: capture; video with `gdigrab` and `libx264`; mouse, wheel, drags and Unicode text; a phone's tap, long press and two-finger scroll, sent as events; every named key, shortcuts, Ctrl+click, Shift+drag and signs; letting go; and the question, answered with mouse and keyboard. All of this and all five hosted jobs, macOS included, pass in [51153450447](https://github.com/MaisySen/Mnet/actions/runs/51153450447) at `85c2fdc7`. The video, of that runner's 1024x768 screen, ran there at about 32 pictures a second, the first one after 184 ms. An earlier run, [51002987738](https://github.com/MaisySen/Mnet/actions/runs/51002987738), measured about 33 and 204 ms on the same size. In that run the Windows, macOS and session-validation jobs failed, on Windows in three checks of the question; all are fixed.
 - The final hosted run, with the last Linux work:
 
 HOSTED-RUN-FINAL
@@ -29,6 +29,7 @@ HOSTED-RUN-FINAL
 
 **Not established.**
 - **No real phone, no second computer and no person has driven any of this**, and nothing ran on a real Linux desktop. How the finger rules feel is open.
+- **`mnet session host` has not run as a whole:** not against the real mnetd service, over a real Mnet connection or through Windows Firewall. Only its parts ran, one by one.
 - **On Windows:** UAC prompts and the lock screen, several monitors, scaled displays, and two people signed in to one computer.
 - **Encoders:** NVIDIA's and AMD's have not run. Intel's ran on the one PC above.
 - **The browser:** Safari and Firefox, and Chrome on macOS and Linux.
