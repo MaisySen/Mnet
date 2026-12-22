@@ -641,7 +641,7 @@ func TestRefusedInput(t *testing.T) {
 	_, vw, log, clock := controlled(t, nil)
 	refuse := func(action string) { log.mu.Lock(); log.refuse = action; log.mu.Unlock() }
 	refuse("down")
-	sendJSON(t, vw, finger("down", 0, 100, 100), finger("move", 0, 300, 100), finger("move", 0, 400, 100), finger("up", 0, 400, 100))
+	play(t, vw, log, clock, row(finger("down", 0, 100, 100), landed, finger("move", 0, 300, 100), finger("move", 0, 400, 100), finger("up", 0, 400, 100)))
 	if got := log.take(t, vw); len(got) != 0 {
 		t.Fatalf("a press that was refused did %q", got)
 	}

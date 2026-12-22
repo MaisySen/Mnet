@@ -151,16 +151,24 @@ func TestSmallRules(t *testing.T) {
 			ev("down", "left", 0, 50), low(ev("move", "left", 0, 50), 61), low(ev("up", "left", 0, 50), 61),
 		}, []string{"down left 50", "move left 50", "up left 50"}},
 		{"a whole click during a drag", []session.InputEvent{
-			ev("down", "left", 0, 50), ev("move", "left", 0, 90), ev("click", "left", 0, 90), ev("up", "left", 0, 95),
+			ev("down", "left", 0, 50), ev("move", "left", 0, 90), ev("move", "left", 0, 90), ev("click", "left", 0, 90), ev("up", "left", 0, 95),
 		}, []string{"down left 50", "move left 90", "up left 95"}},
+		{"a drag is no first tap", []session.InputEvent{
+			ev("down", "left", 0, 50), ev("up", "left", 0, 50),
+			ev("down", "left", 0, 52), ev("move", "left", 0, 90), ev("up", "left", 0, 95),
+			ev("down", "left", 0, 55), ev("up", "left", 0, 55),
+		}, []string{"click left 50", "down left 50", "move left 90", "up left 95", "click left 55"}},
+		{"a finger that names no button", []session.InputEvent{
+			ev("down", "", 0, 50), ev("down", "", 0, 50), ev("down", "", 0, 90), ev("move", "", 0, 95), ev("up", "", 0, 99),
+		}, []string{"down left 50", "move left 90", "move left 95", "up left 99"}},
 		{"nothing is there to call off", []session.InputEvent{
 			ev("cancel", "left", 0, 50), bare(ev("cancel", "left", 0, 50)),
 		}, nil},
 	} {
 		r := New(1000, 500, true)
 		var got []string
-		for _, e := range c.do {
-			out, letGo := r.Take(e, time.Second)
+		for n, e := range c.do {
+			out, letGo := r.Take(e, time.Second+time.Duration(n)*50*time.Millisecond)
 			if letGo {
 				got = append(got, "let go")
 			}

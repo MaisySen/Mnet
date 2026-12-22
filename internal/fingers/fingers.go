@@ -108,7 +108,7 @@ func New(w, h int, fine bool) Reader { return Reader{w: w, h: h, fine: fine} }
 
 // Forget drops what the viewer is doing: for when its input was let go, or
 // refused. What a finger still does then is nothing, until it lands again.
-func (r *Reader) Forget() { r.state, r.tapped, r.pair, r.moves = idle, false, nil, nil }
+func (r *Reader) Forget() { r.state, r.tapped, r.pair = idle, false, nil }
 
 // Silent reports whether a finger is down and its viewer has said nothing for
 // too long. The host then lets go and calls Forget. An older viewer says
