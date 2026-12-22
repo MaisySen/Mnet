@@ -304,6 +304,8 @@ test('the button and the modifiers of a mouse event', () => {
     [0, 'cs', true, ['right', 'shift']],
     [1, 'c', true, ['middle', 'ctrl']],
     [2, 'm', true, ['right', 'ctrl']],
+    [3, 'c', true, [undefined, 'ctrl']], // back and forward are no click
+    [4, 'c', true, [undefined, 'ctrl']],
   ]) {
     const got = mouse(event(button, mods, mac ? mods.includes('a') : undefined), whole, mac);
     assert.deepEqual([got.button, ...got.mods], want, `${button} ${mods} ${mac}`);

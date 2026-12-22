@@ -44,7 +44,7 @@ export function toPicture(geo, px, py) {
 export function mouse(e, can, mac) {
   const button = ['left', 'middle', 'right'][e.button];
   if (!can?.shortcuts) return {button, mods: []};
-  const altgr = altGr(e, mac), right = mac && e.ctrlKey && e.type !== 'wheel' && button !== 'middle';
+  const altgr = altGr(e, mac), right = mac && e.ctrlKey && e.type !== 'wheel' && !!button && button !== 'middle';
   const ctrl = e.ctrlKey && !altgr && !right || mac && e.metaKey;
   return {button: right ? 'right' : button, mods: [ctrl && 'ctrl', e.altKey && !altgr && 'alt', e.shiftKey && 'shift'].filter(Boolean)};
 }
