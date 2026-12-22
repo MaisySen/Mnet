@@ -499,3 +499,48 @@ func TestKeepViewerStopsWithItsContext(t *testing.T) {
 		t.Fatal("KeepViewer did not stop while waiting")
 	}
 }
+
+// A try that finds its context over, for example after a file operation that
+// blocked across the daemon's stop, changes nothing on disk any more.
+func TestViewerRefreshWritesNothingOnceStopped(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tc := range []struct {
+		name    string
+		prepare func(path string) error
+	}{
+		{"none yet", os.Remove},
+		{"another daemon's value", func(path string) error { return os.WriteFile(path, []byte(strings.Repeat("a", 128)), 0600) }},
+		{"this daemon's value", func(string) error { return nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			c := prepared(t, dir)
+			if err := tc.prepare(viewerTokenPath(dir)); err != nil {
+				t.Fatal(err)
+			}
+			look := func() string {
+				entries, err := os.ReadDir(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var seen strings.Builder
+				for _, e := range entries {
+					b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+					if err != nil {
+						t.Fatal(err)
+					}
+					fmt.Fprintf(&seen, "%s=%s\n", e.Name(), b)
+				}
+				return seen.String()
+			}
+			before := look()
+			if err := c.refreshContext(ctx); !errors.Is(err, context.Canceled) || c.Viewer() != "" {
+				t.Fatalf("a try after the stop: %v", err)
+			}
+			if after := look(); after != before {
+				t.Fatalf("a try after the stop wrote: %q became %q", before, after)
+			}
+		})
+	}
+}

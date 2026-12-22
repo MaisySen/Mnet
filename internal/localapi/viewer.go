@@ -77,7 +77,13 @@ func ReadViewerToken(dir string) (string, error) {
 // read under the private DACL and the session may read it only once it has
 // been found to be the right value.
 func (c *Capabilities) RefreshViewer() error {
-	value, err := c.refreshViewer()
+	return c.refreshContext(context.Background())
+}
+
+// refreshContext is RefreshViewer that changes no file once ctx is over. A
+// file operation under way is not interrupted.
+func (c *Capabilities) refreshContext(ctx context.Context) error {
+	value, err := c.refreshViewer(ctx)
 	if err != nil {
 		c.viewer.Store(nil)
 		return fmt.Errorf("local API viewer token %s: %w", viewerTokenPath(c.dir), err)
@@ -126,7 +132,7 @@ func viewerFailure(err error) string {
 	return err.Error()
 }
 
-func (c *Capabilities) refreshViewer() (string, error) {
+func (c *Capabilities) refreshViewer(ctx context.Context) (string, error) {
 	path := viewerTokenPath(c.dir)
 	info, err := os.Lstat(path)
 	if os.IsNotExist(err) {
@@ -134,6 +140,9 @@ func (c *Capabilities) refreshViewer() (string, error) {
 		value, err := newViewer(c.full)
 		if err != nil {
 			return "", viewerFail(viewerCreate, err)
+		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
 		}
 		err = privatefs.WriteNewInteractiveReadable(path, []byte(value))
 		if err == nil {
@@ -151,10 +160,17 @@ func (c *Capabilities) refreshViewer() (string, error) {
 	if !info.Mode().IsRegular() {
 		return "", viewerFail(viewerNotRegular, nil)
 	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
 	if err := privatefs.ProtectFile(path); err != nil {
 		return "", viewerFail(viewerUnprotected, err)
 	}
 	data, err := readTokenFile(path, viewerSize)
+	if ctx.Err() != nil {
+		// The file stays private; the next start looks at it again.
+		return "", ctx.Err()
+	}
 	switch {
 	case err == nil && viewerMatches(c.full, string(data)):
 		if err := privatefs.ProtectInteractiveReadable(path); err != nil {
@@ -181,12 +197,13 @@ func (c *Capabilities) refreshViewer() (string, error) {
 // read-only capability is available, until ctx ends. It runs in the
 // caller's goroutine, so start it with go: a file operation may block, for
 // example on a handle a program in the session holds, and nothing may wait
-// for it. It logs each new category of failure and a recovery, not each
+// for it without a bound. Once ctx has ended it begins no further change to
+// the file. It logs each new category of failure and a recovery, not each
 // repeat of a failure.
 func (c *Capabilities) KeepViewer(ctx context.Context, interval time.Duration, logf func(format string, args ...any)) {
 	refresh := c.refresh
 	if refresh == nil {
-		refresh = c.RefreshViewer
+		refresh = func() error { return c.refreshContext(ctx) }
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
