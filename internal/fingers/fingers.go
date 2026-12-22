@@ -7,7 +7,8 @@
 // it is:
 //   - lifted soon where it landed: a left click, two of them on one spot when
 //     a second tap comes soon and close;
-//   - moved away: the left button goes down where it landed and drags;
+//   - moved away: the left button goes down where it landed and drags, once
+//     no second finger has come for a moment;
 //   - lifted where it landed after half a second or more: a right click;
 //   - joined by a second finger: the two turn the wheel, and the content
 //     follows them. Nothing is clicked until both are up.
@@ -30,6 +31,13 @@ const (
 	Silence = 2 * time.Second
 	// Hold is how long a finger rests for a right click.
 	Hold = 500 * time.Millisecond
+	// secondFinger is how long after a finger landed it does not drag yet: two
+	// that scroll never land at once, and the first may be on its way before
+	// the second lands. What it did follows with its next event, which comes at
+	// the latest when its viewer says again where it is, or lifts it.
+	secondFinger = 80 * time.Millisecond
+	// keptMoves is how many moves wait for that, more than a phone sends in it.
+	keptMoves = 16
 	// doubleTap is how soon after a tap another makes a double click: Windows'
 	// default. Its clicks must be within 2 pixels, which no finger hits.
 	doubleTap = 500 * time.Millisecond
@@ -75,6 +83,7 @@ type Reader struct {
 	first  finger
 	landed point
 	since  time.Duration
+	moves  []point // since it moved away, while it waits
 	button string
 	live   bool // it is heard of each second
 
@@ -99,7 +108,7 @@ func New(w, h int, fine bool) Reader { return Reader{w: w, h: h, fine: fine} }
 
 // Forget drops what the viewer is doing: for when its input was let go, or
 // refused. What a finger still does then is nothing, until it lands again.
-func (r *Reader) Forget() { r.state, r.tapped, r.pair = idle, false, nil }
+func (r *Reader) Forget() { r.state, r.tapped, r.pair, r.moves = idle, false, nil, nil }
 
 // Silent reports whether a finger is down and its viewer has said nothing for
 // too long. The host then lets go and calls Forget. An older viewer says
@@ -149,6 +158,7 @@ func (r *Reader) begin(ev session.InputEvent, id int, live bool, now time.Durati
 	switch at := (point{ev.X, ev.Y}); ev.Action {
 	case "down":
 		r.first, r.landed, r.since, r.button, r.live = finger{id, at}, at, now, ev.Button, live
+		r.moves = nil
 		if ev.Button != "left" && ev.Button != "" {
 			r.mouse = r.mouse || live
 		}
@@ -189,26 +199,50 @@ func (r *Reader) wait(ev session.InputEvent, id int, gone bool, now time.Duratio
 	switch ev.Action {
 	case "down", "move": // down again without an up: the finger is where it says
 		r.first.at = at
-		if r.near(at, r.landed) {
+		if len(r.moves) == 0 && r.near(at, r.landed) {
 			return nil
 		}
-		down := mouse("down", "left", r.spot(now))
-		r.state, r.button, r.tapped = pressed, "left", false
-		return []session.InputEvent{down, mouse("move", "left", at)}
+		r.keep(at)
+		if now-r.since < secondFinger {
+			return nil
+		}
+		return r.drag(now)
 	case "up":
+		if len(r.moves) > 0 || !r.near(at, r.landed) { // moves can be dropped on the way
+			out := r.drag(now)
+			r.state = idle
+			return append(out, mouse("up", "left", at))
+		}
 		spot := r.spot(now)
 		r.state = idle
-		switch {
-		case !r.near(at, r.landed): // its moves were dropped on the way
-			r.tapped = false
-			return []session.InputEvent{mouse("down", "left", spot), mouse("up", "left", at)}
-		case now-r.since >= Hold:
+		if now-r.since >= Hold {
 			return pass(mouse("click", "right", r.landed))
 		}
 		r.tapped, r.tapAt, r.tap = true, now, spot
 		return pass(mouse("click", "left", spot))
 	}
 	return nil
+}
+
+// keep keeps a move until it is known to be a drag's.
+func (r *Reader) keep(at point) {
+	switch n := len(r.moves); {
+	case n > 0 && r.moves[n-1] == at: // the word that it is still there
+	case n == keptMoves:
+		r.moves[n-1] = at
+	default:
+		r.moves = append(r.moves, at)
+	}
+}
+
+// drag presses where the finger landed, and follows it to where it is.
+func (r *Reader) drag(now time.Duration) []session.InputEvent {
+	out := pass(mouse("down", "left", r.spot(now)))
+	for _, at := range r.moves {
+		out = append(out, mouse("move", "left", at))
+	}
+	r.state, r.button, r.tapped, r.moves = pressed, "left", false, nil
+	return out
 }
 
 // spot is where the first finger presses: where it landed, or where the tap

@@ -164,12 +164,12 @@ Live events also carry `button` `left`. The limits are ten fingers, and 1,000 UT
 **What a Windows computer takes.** `mnet session host` lists `touch` and `text`, never `nav`, which it drops.
 - Fingers work one mouse. A finger does nothing when it lands, since the computer cannot know yet what it will be:
   - **Tap** (lifts within half a second): a left click where it landed. A second tap close by and within half a second lands on the same spot, as a double click must.
-  - **Drag** (moves away, at once or after a rest): the left button goes down where the finger landed, and follows it until it lifts.
+  - **Drag** (moves away, at once or after a rest): the left button goes down where the finger landed, and follows it until it lifts. It goes down 80 ms after the finger landed at the earliest, since a second finger may be on its way; what the finger did until then is made up for.
   - **Long press** (rests for half a second or more, then lifts): a right click. It comes when the finger lifts, not before.
   - **Two fingers**: they scroll, up and down or sideways, and the content follows them. Nothing is clicked until both are up, even when they never move.
 - A finger may roll by a hundredth of the picture's long side and still count as resting.
 - Two fingers scroll by the movement of the middle between them, so a pinch scrolls little or nothing. There is no zoom. A swipe over the picture's height is 12 wheel notches, about a screenful, in steps smaller than a notch. A scroll keeps the way it set out in. One finger can lift and land again, and the two go on. A third finger does nothing.
-- A second finger that lands after a drag began does nothing.
+- A second finger that lands after the button went down does nothing.
 - A `cancel` before the button is down clicks nothing. During a drag it lets the button go where the mouse is, and that can still click: Windows cannot call a press off.
 - An event against a picture of another size is dropped. An `up` against one counts as a `cancel`. An event without `fw` and `fh` is taken as before.
 - When nothing at all is heard for 2 seconds while a finger is down, the finger is forgotten: a held button is let go, and what was still waiting never clicks. That does not apply to a viewer that sends no `fw`, `fh` or `id`, which says nothing while its button is held still.

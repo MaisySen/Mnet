@@ -129,9 +129,16 @@ func (i *input) Inject(ev session.InputEvent) error {
 		if err := h.injectLocked(in); err != nil {
 			switch in.Action {
 			case "down":
-				i.fingers.Forget() // nothing is down
-			case "up", "click":
+				if in.Kind == "pointer" {
+					i.fingers.Forget() // nothing is down
+				}
+			case "up", "click", "": // typed text has no action
 				h.owed = true // it may be down still, and the viewer will not lift it again
+			default:
+				// A flick comes whole, and what is left of it is dropped.
+				if todo[len(todo)-1].Action == "up" {
+					h.owed = true
+				}
 			}
 			return err
 		}

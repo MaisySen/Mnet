@@ -92,6 +92,24 @@ func TestStrangeNumbers(t *testing.T) {
 	}
 }
 
+// A viewer chooses how many moves it sends. What waits for a second finger
+// stays short, and ends where the finger is.
+func TestFewMovesAreKept(t *testing.T) {
+	r := New(1000, 500, true)
+	ev := session.InputEvent{Kind: "pointer", Action: "down", Button: "left", X: 1, Y: 50, FW: 1000, FH: 500}
+	r.Take(ev, 0)
+	for ev.Action = "move"; ev.X < 900; ev.X++ {
+		if out, _ := r.Take(ev, time.Millisecond); len(out) != 0 {
+			t.Fatalf("too soon: %+v", out)
+		}
+	}
+	ev.Action = "up"
+	out, _ := r.Take(ev, 2*time.Millisecond)
+	if n := len(out); n < 3 || n > 40 || out[0].Action != "down" || out[0].X != 1 || out[n-2].X != 899 || out[n-1].Action != "up" || out[n-1].X != 900 {
+		t.Fatalf("got %+v", out)
+	}
+}
+
 // Small rules that no phone's stream of today shows.
 func TestSmallRules(t *testing.T) {
 	ev := func(action, button string, id, x int) session.InputEvent {
