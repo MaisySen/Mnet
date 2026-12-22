@@ -260,6 +260,12 @@ test('the codec comes from the parameter set', () => {
   assert.equal(codecOf(new Uint8Array(0)), null);
 });
 
+test('a key the input method took does nothing', () => {
+  // Safari ends the composition first, so only the old code number tells.
+  for (const key of ['Enter', 'Backspace', 'Escape', 'Tab']) assert.equal(pressed({key, isComposing: false, keyCode: 229}, phone), null);
+  assert.deepEqual(pressed({key: 'Enter', keyCode: 13}, phone), [{kind: 'key', key: 'enter'}]);
+});
+
 test('a point belongs to the pixel it is in, not to the nearest corner', () => {
   const geo = fit(100, 100, 100, 100);
   assert.deepEqual(toPicture(geo, 10.9, 20.1), {x: 10, y: 20, inside: true});

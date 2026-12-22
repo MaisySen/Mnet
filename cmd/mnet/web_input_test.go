@@ -11,12 +11,18 @@ import (
 )
 
 // The page's own rules for the pointer, the wheel and keys, in Node.
-func TestWebPageInput(t *testing.T) {
+func TestWebPageInput(t *testing.T) { webNodeTest(t, "web/input.test.mjs") }
+
+// What the page does with units, stills and a decoder that fails.
+func TestWebPageScreen(t *testing.T) { webNodeTest(t, "web/screen.test.mjs") }
+
+func webNodeTest(t *testing.T, file string) {
+	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("Node is not installed")
 	}
-	if out, err := exec.Command(node, "--test", "web/input.test.mjs").CombinedOutput(); err != nil {
+	if out, err := exec.Command(node, "--test", file).CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 }

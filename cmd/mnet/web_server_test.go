@@ -92,7 +92,7 @@ func TestTokenOnlyInFragment(t *testing.T) {
 		t.Fatalf("token %q", token)
 	}
 	// Nothing that is served without the token says it.
-	for _, path := range []string{"/", "/viewer.js", "/input.js", "/viewer.css", "/ws", "/favicon.ico", "/web/"} {
+	for _, path := range []string{"/", "/viewer.js", "/screen.js", "/input.js", "/viewer.css", "/ws", "/favicon.ico", "/web/"} {
 		resp, body := webGet(t, s, "GET", path, "")
 		if strings.Contains(body, token) {
 			t.Fatalf("%s gives the token away", path)
@@ -113,7 +113,7 @@ func TestTokenOnlyInFragment(t *testing.T) {
 
 func TestWebPagesAreStrict(t *testing.T) {
 	s := startWebServer(t)
-	for path, kind := range map[string]string{"/": "text/html; charset=utf-8", "/viewer.js": "text/javascript; charset=utf-8", "/input.js": "text/javascript; charset=utf-8", "/viewer.css": "text/css; charset=utf-8"} {
+	for path, kind := range map[string]string{"/": "text/html; charset=utf-8", "/viewer.js": "text/javascript; charset=utf-8", "/screen.js": "text/javascript; charset=utf-8", "/input.js": "text/javascript; charset=utf-8", "/viewer.css": "text/css; charset=utf-8"} {
 		resp, body := webGet(t, s, "GET", path, "")
 		if resp.StatusCode != 200 || body == "" || resp.Header.Get("Content-Type") != kind {
 			t.Fatalf("%s: %s %q, %d bytes", path, resp.Status, resp.Header.Get("Content-Type"), len(body))

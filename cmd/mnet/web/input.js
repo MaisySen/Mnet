@@ -258,7 +258,9 @@ export function typed(text, can) {
 // or null to leave it to the browser, which turns letters into typed text and
 // keeps its own shortcuts.
 export function pressed(e, can) {
-  if (e.isComposing || e.key === 'Process' || e.key === 'Dead') return null;
+  // 229 is a key that an input method took. Safari ends the composition before
+  // the Enter that accepts it, and says it in no other way.
+  if (e.isComposing || e.keyCode === 229 || e.key === 'Process' || e.key === 'Dead') return null;
   if (e.key === 'Escape') return 'leave';
   if (!can?.text) return null;
   // AltGr is Ctrl and Alt together on Windows, and types characters.

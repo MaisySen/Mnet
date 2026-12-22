@@ -7,9 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
@@ -79,7 +77,7 @@ func sessionWeb(args []string) {
 		fatal(err.Error())
 		return
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP) // the last: the terminal was closed
 	defer cancel()
 	w := &webRun{selector: o.peer, out: os.Stdout, noVideo: o.noVideo, openWait: webOpenWait, firstScreen: webFirstScreen,
 		prepare: func(ctx context.Context) (*cliSessionAuthorization, string, error) {
@@ -89,7 +87,7 @@ func sessionWeb(args []string) {
 			}
 			return access, name, err
 		},
-		dial: dialSessionTryAuthorizedContext, open: openBrowser}
+		dial: dialSessionTryAuthorizedContext, open: newWebOpener().open}
 	if o.noOpen {
 		w.open = nil
 	}
@@ -109,7 +107,9 @@ type webRun struct {
 	silent      time.Duration // webSilent unless a test says otherwise
 	prepare     func(context.Context) (*cliSessionAuthorization, string, error)
 	dial        func(context.Context, *cliSessionAuthorization, string) (*session.Mux, error)
-	open        func(page string) error // nil leaves it to the person
+	// open starts the browser; nil leaves it to the person. What it needed for
+	// that is gone after tidy.
+	open func(page string) (tidy func(), err error)
 }
 
 // run returns nil when the session ended because somebody wanted it to.
@@ -128,22 +128,23 @@ func (w *webRun) run(ctx context.Context) error {
 	defer server.Close()
 	fmt.Fprintf(w.out, "The page for %s:\n  %s\nIt works once, on this computer, within %s. Closing it ends the session.\n",
 		sessionTerminalText(access.peer.Name, 64), server.URL(), webWait(w.openWait))
-	switch {
-	case w.open == nil:
+	tidy := func() {}
+	if w.open == nil {
 		fmt.Fprintln(w.out, "Open it in your browser.")
-	case w.open(server.URL()) != nil:
-		fmt.Fprintln(w.out, "No browser could be opened. Open it yourself.")
-	default:
-		fmt.Fprintln(w.out, "It is opening in your browser.")
+	} else if tidy, err = w.open(server.URL()); err != nil {
+		fmt.Fprintln(w.out, "No browser could be opened. Open the address yourself.")
+	} else {
+		fmt.Fprintln(w.out, "It is opening in your browser. If it does not, open the address yourself.")
 	}
 	conn, err := server.wait(ctx)
+	tidy()
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil
 		}
 		return err
 	}
-	text, failed := w.show(ctx, conn, access, name)
+	text, failed := w.show(ctx, conn, access, name, server.again)
 	if failed {
 		return errors.New(text)
 	}
@@ -162,7 +163,7 @@ func webWait(d time.Duration) string {
 
 // show runs the session on the page. text is why it ended, as the page and the
 // terminal say it; "" when the person closed or ended the page.
-func (w *webRun) show(ctx context.Context, conn *websocket.Conn, access *cliSessionAuthorization, name string) (text string, failed bool) {
+func (w *webRun) show(ctx context.Context, conn *websocket.Conn, access *cliSessionAuthorization, name string, again <-chan struct{}) (text string, failed bool) {
 	peer := sessionTerminalText(access.peer.Name, 64)
 	bridge := newWebBridge(conn, func() bool { return !access.denied.Load() }, w.silent)
 	// The connection closes with the context it was dialed under. It has to
@@ -197,6 +198,8 @@ func (w *webRun) show(ctx context.Context, conn *websocket.Conn, access *cliSess
 		return "The page did not start. Run the command again.", true
 	case <-ctx.Done():
 		return webStopped, false
+	case <-again:
+		return webUsedTwice, true
 	case <-bridge.over:
 		return w.pageEnded(bridge.why, peer)
 	}
@@ -215,6 +218,8 @@ func (w *webRun) show(ctx context.Context, conn *websocket.Conn, access *cliSess
 		select {
 		case <-ctx.Done():
 			return webStopped, false
+		case <-again:
+			return webUsedTwice, true
 		case <-bridge.over:
 			return w.pageEnded(bridge.why, peer)
 		case r := <-dialed:
@@ -239,12 +244,20 @@ func (w *webRun) show(ctx context.Context, conn *websocket.Conn, access *cliSess
 			case mux.PeerEnded():
 				return peer + " ended the session.", false
 			}
-			return "The connection to " + peer + " was lost. Run the command again to go on.", true
+			return webLost(peer), true
 		}
 	}
 }
 
 const webStopped = "Mnet was stopped on this computer, so the session is over."
+
+// webUsedTwice: only one page was meant to have the address, and it is not
+// known which of the two this one is.
+const webUsedTwice = "The page's address was opened a second time, so the session was ended. If that was not you, someone else may have seen the address. Run the command again."
+
+func webLost(peer string) string {
+	return "The connection to " + peer + " was lost. Run the command again to go on."
+}
 
 func webDenied(peer string) string {
 	return "This computer may no longer view " + peer + ", or could not check that it may. The session is over."
@@ -255,6 +268,8 @@ func (w *webRun) pageEnded(why error, peer string) (text string, failed bool) {
 	switch {
 	case errors.Is(why, errWebNoDecode):
 		return "This browser cannot show the video from " + peer + ". To see pictures instead, run: mnet session web " + sessionTerminalText(w.selector, 64) + " --no-video", true
+	case errors.Is(why, errWebStuck):
+		return webLost(peer), true
 	case errors.Is(why, errWebProtocol):
 		return "The page stopped working. Run the command again.", true
 	}
@@ -288,28 +303,4 @@ func webDialEnding(err error, denied bool, peer string) string {
 func connectionRefused(err error) bool {
 	const windowsRefused = syscall.Errno(10061) // WSAECONNREFUSED
 	return errors.Is(err, syscall.ECONNREFUSED) || runtime.GOOS == "windows" && errors.Is(err, windowsRefused)
-}
-
-// browserCommand opens page in the person's browser. See webServer for what
-// the address on a command line gives away.
-func browserCommand(system, page string) []string {
-	switch system {
-	case "windows":
-		// By its full path, so that no program of that name elsewhere runs.
-		// Not cmd /c start, which would read the address as a command.
-		return []string{filepath.Join(os.Getenv("SystemRoot"), "System32", "rundll32.exe"), "url.dll,FileProtocolHandler", page}
-	case "darwin":
-		return []string{"/usr/bin/open", page}
-	}
-	return []string{"xdg-open", page}
-}
-
-func openBrowser(page string) error {
-	args := browserCommand(runtime.GOOS, page)
-	cmd := exec.Command(args[0], args[1:]...)
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	go cmd.Wait() // it may last as long as the browser
-	return nil
 }

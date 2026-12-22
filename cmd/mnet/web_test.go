@@ -33,6 +33,7 @@ type webHost struct {
 	units   chan session.VideoUnit
 	keys    atomic.Int32 // keyframes asked for
 	noVideo bool
+	via     string // where to dial instead, for a link of its own
 	answer  func(session.Hello) (bool, string)
 
 	mu     sync.Mutex
@@ -166,7 +167,11 @@ func startWebRun(t *testing.T, ctx context.Context, h *webHost, change func(*web
 		dial: func(ctx context.Context, a *cliSessionAuthorization, name string) (*session.Mux, error) {
 			r.dials.Add(1)
 			var d net.Dialer
-			conn, err := d.DialContext(ctx, "tcp4", h.ln.Addr().String())
+			address := h.via
+			if address == "" {
+				address = h.ln.Addr().String()
+			}
+			conn, err := d.DialContext(ctx, "tcp4", address)
 			if err != nil {
 				return nil, err
 			}
@@ -177,7 +182,7 @@ func startWebRun(t *testing.T, ctx context.Context, h *webHost, change func(*web
 			go a.watch(m)
 			return m, nil
 		},
-		open: func(u string) error { r.url <- u; return nil },
+		open: func(u string) (func(), error) { r.url <- u; return func() {}, nil },
 	}
 	if change != nil {
 		change(r.run)
@@ -561,11 +566,159 @@ func TestPointerScopeHostIsAskedForThePointerOnly(t *testing.T) {
 	webEventually(t, "the host took control back", func() bool { return h.control.Snapshot().State == "declined" })
 }
 
+// webLink passes one connection on to h, and can stop doing so for a while
+// with nobody told, as a bad network does.
+type webLink struct{ hold sync.RWMutex }
+
+func startWebLink(t *testing.T, h *webHost) *webLink {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.via = ln.Addr().String()
+	l := &webLink{}
+	pass := func(to, from net.Conn) {
+		defer to.Close()
+		b := make([]byte, 32<<10)
+		for {
+			n, err := from.Read(b)
+			if err != nil {
+				return
+			}
+			l.hold.RLock()
+			_, err = to.Write(b[:n])
+			l.hold.RUnlock()
+			if err != nil {
+				return
+			}
+		}
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		near, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		far, err := net.Dial("tcp4", h.ln.Addr().String())
+		if err != nil {
+			near.Close()
+			return
+		}
+		go pass(near, far)
+		pass(far, near)
+	}()
+	return l
+}
+
+// What the pointer did while the link stood still is not played back when it
+// goes on: that would move things long after the person did.
+func TestMovesAreDroppedWhileTheLinkStandsStill(t *testing.T) {
+	control := session.NewHostControl(nil)
+	control.SetInputs([]string{"touch", "text"})
+	h := startWebHost(t, control)
+	link := startWebLink(t, h)
+	go h.serve()
+	r := startWebRun(t, context.Background(), h, func(w *webRun) { w.silent = time.Minute })
+	p := r.page(t, true)
+	p.state("available")
+	p.say(map[string]any{"t": "control", "on": true})
+	webControl(t, h, true)
+	p.state("allowed")
+	pointer := func(action string, x int) {
+		p.input(map[string]any{"kind": "pointer", "action": action, "x": x, "y": 2, "button": "left", "fw": 64, "fh": 48})
+	}
+	pointer("down", 1)
+	webEventually(t, "the press arrived", func() bool { return len(h.injected()) == 1 })
+
+	const moves = 400
+	link.hold.Lock()
+	for n := range moves {
+		pointer("move", 2+n%60)
+		time.Sleep(5 * time.Millisecond)
+	}
+	pointer("up", 63)
+	p.input(map[string]any{"kind": "key", "text": "a"})
+	time.Sleep(100 * time.Millisecond)
+	link.hold.Unlock()
+
+	// The button and the typing are not moves: they arrive, in order.
+	webEventually(t, "the rest arrived", func() bool { got := h.injected(); return got[len(got)-1].Kind == "key" })
+	got := h.injected()
+	if up := got[len(got)-2]; up.Action != "up" || up.X != 63 {
+		t.Fatalf("before the key came %+v", up)
+	}
+	if late := len(got) - 3; late < 1 || late > moves/2 {
+		t.Fatalf("%d of %d moves were played back", late, moves)
+	}
+	// And moves go through again, now that the link does.
+	webEventually(t, "a new move arrived", func() bool {
+		p.input(map[string]any{"kind": "pointer", "action": "move", "x": 33, "y": 33, "fw": 64, "fh": 48})
+		got := h.injected()
+		return got[len(got)-1].X == 33
+	})
+}
+
+// Reading the page never waits for the session: only so is it noticed that
+// the page is gone.
+func TestPageIsReadWhileInputWaits(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		then func(*websocket.Conn)
+		want error
+	}{
+		{"the page goes", func(c *websocket.Conn) { c.Close() }, errWebPageGone},
+		{"more than can wait", func(c *websocket.Conn) {
+			for range webTodoMost {
+				_ = c.WriteJSON(map[string]any{"t": "input", "e": map[string]any{"kind": "key", "text": "a"}})
+			}
+		}, errWebStuck},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := startWebServer(t)
+			page, _, err := webConnect(s, s.origin, "", webProtocol, webToken(t, s))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer page.Close()
+			conn, err := s.wait(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := newWebBridge(conn, func() bool { return true }, 0)
+			b.mu.Lock() // the goroutine that sends input stands still
+			_ = page.WriteJSON(map[string]any{"t": "hello"})
+			for range webTodoMost {
+				_ = page.WriteJSON(map[string]any{"t": "input", "e": map[string]any{"kind": "key", "text": "a"}})
+			}
+			c.then(page)
+			select {
+			case <-b.over:
+			case <-time.After(5 * time.Second):
+				t.Error("not noticed")
+			}
+			b.mu.Unlock()
+			b.close("")
+			b.join()
+			if b.why != c.want {
+				t.Errorf("ended with %v, want %v", b.why, c.want)
+			}
+		})
+	}
+}
+
 func webHolding(t *testing.T, silent time.Duration) (*webHost, *webTestRun, *webTestPage) {
 	return webHoldingUntil(t, context.Background(), silent)
 }
 
 func webHoldingUntil(t *testing.T, ctx context.Context, silent time.Duration) (*webHost, *webTestRun, *webTestPage) {
+	h, r, p := webPressing(t, ctx, silent)
+	p.input(map[string]any{"kind": "pointer", "action": "move", "x": 7, "y": 8, "button": "left", "fw": 64, "fh": 48})
+	webEventually(t, "the move arrived", func() bool { return len(h.injected()) == 2 })
+	return h, r, p
+}
+
+func webPressing(t *testing.T, ctx context.Context, silent time.Duration) (*webHost, *webTestRun, *webTestPage) {
 	t.Helper()
 	control := session.NewHostControl(nil)
 	control.SetInputs([]string{"touch", "text"})
@@ -578,8 +731,7 @@ func webHoldingUntil(t *testing.T, ctx context.Context, silent time.Duration) (*
 	webControl(t, h, true)
 	p.state("allowed")
 	p.input(map[string]any{"kind": "pointer", "action": "down", "x": 1, "y": 2, "button": "left", "fw": 64, "fh": 48})
-	p.input(map[string]any{"kind": "pointer", "action": "move", "x": 7, "y": 8, "button": "left", "fw": 64, "fh": 48})
-	webEventually(t, "the press arrived", func() bool { return len(h.injected()) == 2 })
+	webEventually(t, "the press arrived", func() bool { return len(h.injected()) >= 1 })
 	return h, r, p
 }
 
@@ -610,12 +762,17 @@ func TestHeldButtonIsReleasedWhenTheCommandIsStopped(t *testing.T) {
 }
 
 func TestHeldButtonIsReleasedWhenThePageFallsSilent(t *testing.T) {
-	h, _, p := webHolding(t, 50*time.Millisecond)
-	webEventually(t, "the button was let go", func() bool { return webReleased(h) })
+	// One word and then nothing: however slow this computer is, the release
+	// comes after it and nothing has to come in between in time.
+	h, _, p := webPressing(t, context.Background(), 50*time.Millisecond)
+	webEventually(t, "the button was let go", func() bool {
+		got := h.injected()
+		return len(got) == 2 && got[1] == session.InputEvent{Kind: "pointer", Action: "cancel", X: 1, Y: 2, Button: "left", FW: 64, FH: 48}
+	})
 	// A late word of the same press must not press again.
 	p.input(map[string]any{"kind": "pointer", "action": "move", "x": 9, "y": 9, "button": "left", "fw": 64, "fh": 48})
 	p.input(map[string]any{"kind": "key", "text": "a"})
-	webEventually(t, "the key arrived", func() bool { return len(h.injected()) == 4 })
+	webEventually(t, "the key arrived", func() bool { got := h.injected(); return len(got) == 3 && got[2].Kind == "key" })
 }
 
 // The host may say its status again under a new revision while a button is
@@ -811,12 +968,17 @@ func TestPageThatNeverComes(t *testing.T) {
 // The address is printed whether or not a browser opens, and the terminal says
 // so when none does.
 func TestAddressIsAlwaysPrinted(t *testing.T) {
-	for name, open := range map[string]func(string) error{"opens": func(string) error { return nil }, "fails": func(string) error { return errors.New("no browser") }, "not asked": nil} {
+	for name, open := range map[string]func(string) (func(), error){
+		"opens":     func(string) (func(), error) { return func() {}, nil },
+		"fails":     func(string) (func(), error) { return func() {}, errors.New("no browser") },
+		"not asked": nil,
+	} {
 		t.Run(name, func(t *testing.T) {
 			h := startWebHost(t, nil)
 			r := startWebRun(t, context.Background(), h, func(w *webRun) { w.open = open })
-			webEventually(t, "the address", func() bool {
-				return strings.Contains(r.out.String(), "http://127.0.0.1:") && strings.Contains(r.out.String(), "/#")
+			webEventually(t, "the address, and the way out", func() bool {
+				said := r.out.String()
+				return strings.Contains(said, "http://127.0.0.1:") && strings.Contains(said, "/#") && (open == nil || strings.Contains(said, "open the address yourself") || strings.Contains(said, "Open the address yourself"))
 			})
 		})
 	}
@@ -840,18 +1002,6 @@ func TestWebOptions(t *testing.T) {
 		}
 		if err != nil && !strings.Contains(err.Error(), "usage: mnet session web") {
 			t.Errorf("%q: %v", args, err)
-		}
-	}
-}
-
-// Never run here: that would open the person's browser.
-func TestBrowserCommand(t *testing.T) {
-	const page = "http://127.0.0.1:1/#abc"
-	t.Setenv("SystemRoot", `C:\Windows`)
-	for system, want := range map[string]string{"windows": "rundll32.exe url.dll,FileProtocolHandler " + page, "darwin": "/usr/bin/open " + page, "linux": "xdg-open " + page} {
-		got := browserCommand(system, page)
-		if line := strings.Join(got, " "); !strings.HasSuffix(line, want) || got[len(got)-1] != page {
-			t.Errorf("%s: %q", system, line)
 		}
 	}
 }

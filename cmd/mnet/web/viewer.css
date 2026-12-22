@@ -30,7 +30,6 @@ button.main:hover { background: var(--accent-hover); }
 button.stop { color: var(--danger); }
 :focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
 #stage { position: relative; flex: 1 1 auto; min-height: 0; overflow: hidden; background: var(--back); }
-#stage:fullscreen { background: #000; }
 #picture { position: absolute; display: block; visibility: hidden; }
 #picture.shown { visibility: visible; }
 /* Over the picture: it takes the pointer, and typing from any keyboard or

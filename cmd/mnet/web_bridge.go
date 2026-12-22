@@ -23,9 +23,14 @@ const (
 )
 
 const (
-	// webMovesMost is how many events may wait for the session before moves
-	// are dropped; the next one says where the pointer is. Nothing else ever
-	// is: when webTodoMost wait, the page has to.
+	// webMoveLate is how much longer than usual the host may take to answer
+	// before moves are dropped: played back when the link goes on, they would
+	// move things long after the person did. The next move says where the
+	// pointer is. Nothing else is ever dropped.
+	webMoveLate = 500 * time.Millisecond
+	// Input that waits for the goroutine that sends it: from webMovesMost on
+	// without moves, and with webTodoMost the session is over, since reading
+	// the page must never wait.
 	webMovesMost = 32
 	webTodoMost  = 256
 	// webSilent is how long the page may say nothing of a button it holds. It
@@ -38,6 +43,7 @@ const (
 var (
 	errWebPageGone = errors.New("the page was closed")
 	errWebNoDecode = errors.New("the browser cannot decode the video")
+	errWebStuck    = errors.New("the session takes no input any more")
 	errWebProtocol = errors.New("the page said something it never says")
 )
 
@@ -93,6 +99,7 @@ type webBridge struct {
 	heldCan *webAbilities
 	heldRev uint64
 	heard   time.Time
+	near    time.Duration // the shortest answer of the host so far
 }
 
 func newWebBridge(conn *websocket.Conn, allowed func() bool, silent time.Duration) *webBridge {
@@ -247,7 +254,8 @@ func (b *webBridge) read() {
 			}
 			select {
 			case b.todo <- r:
-			case <-b.over:
+			default:
+				b.end(errWebStuck)
 				return
 			}
 		case "nodecode":
@@ -416,10 +424,14 @@ func (b *webBridge) input(r webRequest) {
 	if ev.Kind == "pointer" && ev.Button != "" && ev.Action != "down" && ev.Action != "click" && b.held == nil {
 		return // of a press that was let go already
 	}
+	b.heard = time.Now()
+	if late := b.late(viewer); late && ev.Action == "move" {
+		return
+	}
 	if viewer.SendInputFor(grant, ev) != nil {
 		return // the grant ended a moment ago, or the session did
 	}
-	switch b.heard = time.Now(); ev.Action {
+	switch ev.Action {
 	case "down":
 		b.held, b.heldCan, b.heldRev = &ev, can, rev
 	case "up", "cancel":
@@ -429,6 +441,15 @@ func (b *webBridge) input(r webRequest) {
 			b.held.X, b.held.Y, b.held.FW, b.held.FH = ev.X, ev.Y, ev.FW, ev.FH
 		}
 	}
+}
+
+// late reports whether the link has stood still for a while. Each call also
+// asks the host for the next sign of life.
+func (b *webBridge) late(viewer *session.Viewer) bool {
+	if rtt := viewer.Mux.RTT(); rtt > 0 && (b.near == 0 || rtt < b.near) {
+		b.near = rtt
+	}
+	return viewer.Mux.Lag() > b.near+webMoveLate
 }
 
 // letGo releases the button that is down. Under a grant that ended it does

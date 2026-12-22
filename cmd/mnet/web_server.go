@@ -17,7 +17,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-//go:embed web/index.html web/viewer.css web/viewer.js web/input.js
+//go:embed web/index.html web/viewer.css web/viewer.js web/screen.js web/input.js
 var webFiles embed.FS
 
 // webPages is all the server gives out. The kinds are named here because
@@ -27,6 +27,7 @@ var webPages = map[string]struct{ file, kind string }{
 	"/":           {"web/index.html", "text/html; charset=utf-8"},
 	"/viewer.css": {"web/viewer.css", "text/css; charset=utf-8"},
 	"/viewer.js":  {"web/viewer.js", "text/javascript; charset=utf-8"},
+	"/screen.js":  {"web/screen.js", "text/javascript; charset=utf-8"},
 	"/input.js":   {"web/input.js", "text/javascript; charset=utf-8"},
 }
 
@@ -50,13 +51,12 @@ var errWebNotOpened = errors.New("the page was not opened in time; run the comma
 // which browsers send to no one, and the page removes it from the address
 // bar at once.
 //
-// What remains: the browser is started with the address on its command line,
-// which other programs of the same person can read. One of them could use the
-// token before the page does. It works once and for a short time, so what was
-// read afterwards is worthless; the page that comes second is refused and
-// says so. A program that runs as the same person can already read the local
-// daemon capability and look at the browser itself, so this gives it nothing
-// new.
+// The token stays off command lines that other accounts can read, see
+// webOpener. What remains is a program of the same person, or an
+// administrator, who can read the browser's memory and files anyway. The
+// token works once and for a short time, so what is read afterwards is
+// worthless, and when somebody comes with it a second time the session ends:
+// one of the two pages is not the person's.
 type webServer struct {
 	addr, origin string
 	token        string
@@ -65,8 +65,12 @@ type webServer struct {
 	page         chan *websocket.Conn
 	timeUp       time.Time
 
-	mu   sync.Mutex
-	used bool
+	again chan struct{} // closed when the token was used and somebody tries it again
+
+	mu    sync.Mutex
+	used  bool // or no longer good
+	given bool // to a page
+	twice sync.Once
 }
 
 // newWebServer starts serving. The token is worth something for openWait.
@@ -80,7 +84,7 @@ func newWebServer(openWait time.Duration) (*webServer, error) {
 		return nil, err
 	}
 	s := &webServer{addr: ln.Addr().String(), origin: "http://" + ln.Addr().String(), token: hex.EncodeToString(b[:]),
-		ln: ln, page: make(chan *websocket.Conn, 1), timeUp: time.Now().Add(openWait)}
+		ln: ln, page: make(chan *websocket.Conn, 1), again: make(chan struct{}), timeUp: time.Now().Add(openWait)}
 	s.srv = &http.Server{Handler: s, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 16 << 10,
 		ErrorLog: log.New(io.Discard, "", 0)}
 	go s.srv.Serve(ln)
@@ -150,10 +154,13 @@ func (s *webServer) take(offered []string) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.given {
+		s.twice.Do(func() { close(s.again) })
+	}
 	if s.used || !time.Now().Before(s.timeUp) {
 		return false
 	}
-	s.used = true
+	s.used, s.given = true, true
 	return true
 }
 
