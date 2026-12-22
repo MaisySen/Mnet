@@ -1,0 +1,152 @@
+package deskhost
+
+import (
+	"errors"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"fintex.au/mnet/internal/session"
+)
+
+var errTooManyHeld = errors.New("deskhost: too many keys and buttons held down")
+
+// releaser is an injector that lets go of what it holds itself.
+type releaser interface{ ReleaseAll() error }
+
+// hands is the computer's injector, shared by the sessions that follow each
+// other. It knows whose input may be held down, and goes on letting go until
+// the system takes it. Nothing is pressed while a release is owed, so a
+// release never lets go of what a later session holds.
+type hands struct {
+	inj session.Injector
+
+	mu    sync.Mutex
+	owner *input                        // whose input may be held
+	dirty bool                          // something may be held
+	owed  bool                          // it should have been let go already
+	held  map[string]session.InputEvent // for an injector that is no releaser
+}
+
+func (h *hands) letGoLocked() error {
+	if !h.dirty {
+		h.owed = false
+		return nil
+	}
+	h.owed = true
+	if r, ok := h.inj.(releaser); ok {
+		if err := r.ReleaseAll(); err != nil {
+			return err
+		}
+	} else {
+		var errs []error
+		for k, ev := range h.held {
+			ev.Action = "up"
+			if err := h.inj.Inject(ev); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			delete(h.held, k)
+		}
+		if len(errs) > 0 {
+			return errors.Join(errs...)
+		}
+	}
+	h.dirty, h.owed = false, false
+	return nil
+}
+
+// retry tries owed releases again until quit closes.
+func (h *hands) retry(quit <-chan struct{}) {
+	tick := time.NewTicker(releaseAgain)
+	defer tick.Stop()
+	for {
+		select {
+		case <-quit:
+			return
+		case <-tick.C:
+		}
+		h.mu.Lock()
+		if h.owed {
+			_ = h.letGoLocked() // refused: again at the next tick
+		}
+		h.mu.Unlock()
+	}
+}
+
+// last lets go once more, before the injector is closed.
+func (h *hands) last() error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.letGoLocked()
+}
+
+// input is a session's view of the injector. Every event is checked again
+// under the lock that release takes, so nothing is pressed after a release
+// that control's end brought.
+type input struct {
+	hands *hands
+	gate  *session.HostControl
+	may   func() bool
+	shut  atomic.Bool
+}
+
+func (i *input) Inject(ev session.InputEvent) error {
+	h := i.hands
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if i.shut.Load() || !i.gate.InputAllowed(ev) || !i.may() {
+		return nil // dropped, never kept for later
+	}
+	if h.owed || h.owner != i {
+		if err := h.letGoLocked(); err != nil {
+			return err
+		}
+		h.owner = i
+	}
+	if _, ok := h.inj.(releaser); ok {
+		h.dirty = true
+		return h.inj.Inject(ev)
+	}
+	k := ev.Kind + "\x00" + ev.Button + "\x00" + ev.Text
+	switch ev.Action {
+	case "down":
+		if _, held := h.held[k]; !held && len(h.held) >= maxHeld {
+			return errTooManyHeld
+		}
+		if h.held == nil {
+			h.held = map[string]session.InputEvent{}
+		}
+		h.held[k], h.dirty = ev, true
+	case "up":
+		err := h.inj.Inject(ev)
+		if err == nil {
+			delete(h.held, k)
+		}
+		return err
+	}
+	return h.inj.Inject(ev)
+}
+
+// release lets go of everything this session's viewer holds down.
+func (i *input) release() {
+	h := i.hands
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.owner == i {
+		_ = h.letGoLocked() // refused: retry goes on
+	}
+}
+
+// end lets go of everything, and lets nothing more through. The injector
+// itself stays open for the next session.
+func (i *input) end() {
+	i.shut.Store(true)
+	i.release()
+}
+
+// Close is how the session layer ends input.
+func (i *input) Close() error {
+	i.end()
+	return nil
+}

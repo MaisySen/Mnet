@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -78,6 +79,9 @@ type peerList struct {
 	mu    sync.Mutex
 	peers []daemon.SessionPeer
 	err   error
+	// hang, when set, holds every call until it closes.
+	hang             chan struct{}
+	calls, most, now int // calls made, most at once, under way
 }
 
 func newPeers(peers ...daemon.SessionPeer) *peerList { return &peerList{peers: peers} }
@@ -94,9 +98,31 @@ func (p *peerList) fail(err error) {
 	p.mu.Unlock()
 }
 
-func (p *peerList) get() ([]daemon.SessionPeer, error) {
+func (p *peerList) hangOn(c chan struct{}) {
+	p.mu.Lock()
+	p.hang = c
+	p.mu.Unlock()
+}
+
+func (p *peerList) mostAtOnce() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.most
+}
+
+func (p *peerList) get() ([]daemon.SessionPeer, error) {
+	p.mu.Lock()
+	p.calls++
+	p.now++
+	p.most = max(p.most, p.now)
+	hang := p.hang
+	p.mu.Unlock()
+	if hang != nil {
+		<-hang
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.now--
 	return append([]daemon.SessionPeer(nil), p.peers...), p.err
 }
 
@@ -116,6 +142,8 @@ type fakeApprover struct {
 	told                  []string
 	beforeViewAnswer      func()
 	beforeControlQuestion func()
+	beforeControlAnswer   func()
+	onTell                func(string)
 }
 
 func newApprover(t *testing.T) *fakeApprover {
@@ -148,6 +176,9 @@ func (a *fakeApprover) AskControl(peer string, timeout time.Duration) bool {
 	a.controls <- question{peer, timeout}
 	select {
 	case yes := <-a.controlYes:
+		if a.beforeControlAnswer != nil {
+			a.beforeControlAnswer()
+		}
 		return yes
 	case <-a.released:
 		return false
@@ -162,6 +193,18 @@ func (a *fakeApprover) Tell(state string) {
 	case a.states <- state:
 	default:
 	}
+	if a.onTell != nil {
+		a.onTell(state)
+	}
+}
+
+func (a *fakeApprover) lastTold() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.told) == 0 {
+		return ""
+	}
+	return a.told[len(a.told)-1]
 }
 
 func (a *fakeApprover) toldStates() []string {
@@ -251,13 +294,16 @@ func testJPEG() []byte {
 	return jpegData
 }
 
-// fakeCapturer gives the same picture each time, and fails after Close as a
-// real one does.
+// fakeCapturer says changed as winscreen does: when the screen is not the one
+// it returned last, to whomever that was. The screen changes with every
+// capture unless it is still. It fails after Close as a real one does.
 type fakeCapturer struct {
 	mu     sync.Mutex
 	err    error
 	closed bool
 	calls  int
+	still  bool
+	taken  bool
 }
 
 func (c *fakeCapturer) Capture() ([]byte, bool, error) {
@@ -270,7 +316,9 @@ func (c *fakeCapturer) Capture() ([]byte, bool, error) {
 	if c.err != nil {
 		return nil, false, c.err
 	}
-	return testJPEG(), true, nil
+	changed := !c.taken || !c.still
+	c.taken = true
+	return testJPEG(), changed, nil
 }
 
 func (c *fakeCapturer) Geometry() (int, int) { return 64, 48 }
@@ -342,15 +390,49 @@ func (r *recordedInput) isClosed() bool {
 type fakeInjector struct {
 	recordedInput
 	releases int
+	refuse   error           // what ReleaseAll fails with
+	down     map[string]bool // what is held
 }
 
-func (i *fakeInjector) Inject(ev session.InputEvent) error { return i.record(ev) }
+func (i *fakeInjector) Inject(ev session.InputEvent) error {
+	if err := i.record(ev); err != nil {
+		return err
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	switch ev.Action {
+	case "down":
+		if i.down == nil {
+			i.down = map[string]bool{}
+		}
+		i.down[ev.Button+ev.Text] = true
+	case "up":
+		delete(i.down, ev.Button+ev.Text)
+	}
+	return nil
+}
 
 func (i *fakeInjector) ReleaseAll() error {
 	i.mu.Lock()
+	defer i.mu.Unlock()
 	i.releases++
-	i.mu.Unlock()
+	if i.refuse != nil {
+		return i.refuse
+	}
+	i.down = nil
 	return nil
+}
+
+func (i *fakeInjector) setRefuse(err error) {
+	i.mu.Lock()
+	i.refuse = err
+	i.mu.Unlock()
+}
+
+func (i *fakeInjector) holds() int {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return len(i.down)
 }
 
 func (i *fakeInjector) released() int {
@@ -371,7 +453,15 @@ type fakeVideo struct {
 	running                    bool
 	starts, stops, nexts, asks int
 	seq, keyIn                 int
+
+	startErr, err error         // StartVideo's, and NextVideo's once set
+	block         chan struct{} // holds StartVideo until it closes
+	blocked       bool
+	width         int // 64 when 0
+	bitrates      []int
 }
+
+func (v *fakeVideo) set(f func()) { v.mu.Lock(); f(); v.mu.Unlock() }
 
 func (v *fakeVideo) StartVideo(codec string, bitrate int) (int, int, error) {
 	v.mu.Lock()
@@ -380,14 +470,28 @@ func (v *fakeVideo) StartVideo(codec string, bitrate int) (int, int, error) {
 		return 0, 0, fmt.Errorf("codec %q", codec)
 	}
 	v.starts++
+	v.bitrates = append(v.bitrates, bitrate)
+	if v.block != nil {
+		block := v.block
+		v.blocked = true
+		v.mu.Unlock()
+		<-block
+		v.mu.Lock()
+	}
+	if v.startErr != nil {
+		return 0, 0, v.startErr
+	}
 	v.running, v.seq, v.keyIn = true, 0, 0
-	return 64, 48, nil
+	return max(v.width, 64), 48, nil
 }
 
 func (v *fakeVideo) NextVideo(wait time.Duration) (session.VideoUnit, error) {
 	time.Sleep(min(wait, 10*time.Millisecond))
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if v.err != nil {
+		return session.VideoUnit{}, v.err
+	}
 	if !v.running {
 		return session.VideoUnit{}, errors.New("fake video not running")
 	}
@@ -431,7 +535,13 @@ func (v *fakeVideo) counts() (starts, stops, nexts, asks int) {
 }
 
 // fakeClock hands out timers that fire only when the test says so.
-type fakeClock struct{ timers chan *fakeTimer }
+type fakeClock struct {
+	timers chan *fakeTimer
+	at     atomic.Int64
+}
+
+func (c *fakeClock) now() time.Duration      { return time.Duration(c.at.Load()) }
+func (c *fakeClock) advance(d time.Duration) { c.at.Add(int64(d)) }
 
 type fakeTimer struct {
 	d time.Duration
@@ -472,7 +582,8 @@ type rig struct {
 }
 
 func defaultOptions(peers *peerList, ap *fakeApprover, cap *fakeCapturer, inj session.Injector) Options {
-	return Options{MeshIP: "127.0.0.1", NodeName: "desk", Peers: peers.get, Capturer: cap, Injector: inj, Approver: ap}
+	return Options{MeshIP: "127.0.0.1", NodeName: "desk", Peers: peers.get, Capturer: cap, Injector: inj, Approver: ap,
+		ConfirmedFor: func() time.Duration { return 0 }}
 }
 
 func startHost(t *testing.T, opts Options, tweak func(*server)) *rig {
@@ -780,7 +891,7 @@ func TestViewApprovalTimesOutAt45s(t *testing.T) {
 	peers := newPeers(viewerPeer())
 	ap := newApprover(t)
 	clock := newClock()
-	r := startHost(t, defaultOptions(peers, ap, &fakeCapturer{}, &fakeInjector{}), func(s *server) { s.timer = clock.timer })
+	r := startHost(t, defaultOptions(peers, ap, &fakeCapturer{}, &fakeInjector{}), func(s *server) { s.timer, s.now = clock.timer, clock.now })
 
 	c := r.dial("viewer", "127.0.0.1")
 	if q := ap.nextView(t); q.timeout != 45*time.Second {
@@ -803,7 +914,8 @@ func TestViewApprovalTimesOutAt45s(t *testing.T) {
 	ap.viewYes <- true
 	ap.noQuestion(t, 100*time.Millisecond)
 
-	// The question is closed: the next viewer is asked.
+	// The question is closed: after a rest, the next viewer is asked.
+	clock.advance(5 * time.Second)
 	c = r.dial("viewer", "127.0.0.1")
 	ap.nextView(t)
 	clock.next(t)
@@ -817,8 +929,8 @@ func TestControlNeedsItsOwnApproval(t *testing.T) {
 	leakCheck(t)
 	peers := newPeers(viewerPeer())
 	ap := newApprover(t)
-	inj := &fakeInjector{}
-	r := startHost(t, defaultOptions(peers, ap, &fakeCapturer{}, inj), nil)
+	inj, clock := &fakeInjector{}, newClock()
+	r := startHost(t, defaultOptions(peers, ap, &fakeCapturer{}, inj), func(s *server) { s.now = clock.now })
 	vw := r.admit(t, "viewer", "127.0.0.1")
 
 	// Viewing allows no input, whatever the viewer sends.
@@ -853,7 +965,8 @@ func TestControlNeedsItsOwnApproval(t *testing.T) {
 	drain(vw.frames)
 	nextFrame(t, vw)
 
-	// A new request asks again; yes gives the mouse and keyboard.
+	// After a rest, a new request asks again; yes gives the mouse and keyboard.
+	clock.advance(5 * time.Second)
 	r.grantControl(t, vw)
 	click := session.InputEvent{Kind: "pointer", Action: "click", Button: "left", X: 7, Y: 9}
 	typed := session.InputEvent{Kind: "key", Text: "hi"}

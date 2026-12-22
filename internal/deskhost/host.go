@@ -28,6 +28,7 @@ import (
 	"unicode/utf8"
 
 	"fintex.au/mnet/internal/access"
+	"fintex.au/mnet/internal/bootclock"
 	"fintex.au/mnet/internal/daemon"
 	"fintex.au/mnet/internal/netmap"
 	"fintex.au/mnet/internal/session"
@@ -47,10 +48,29 @@ type Options struct {
 	NodeName string
 	// Peers returns the daemon's session evidence (daemon.SessionPeers, as
 	// GET /localapi/session-peers gives it). It is called for each viewer and
-	// every 125 ms while one is asked about or served, so it must return
-	// quickly; a session's end waits for a call in progress. An error refuses
-	// the viewer or ends its session.
+	// every 125 ms while one is asked about or served, never twice at once.
+	// An error refuses the viewer or ends its session, and so does a call
+	// that takes longer than a second; Serve does not wait for one that hangs.
 	Peers func() ([]daemon.SessionPeer, error)
+	// ConfirmedFor is how long ago the control server last answered the
+	// daemon: daemon.ConfirmedFor, or what the daemon.ConfirmedForHeader of
+	// the evidence said plus the time since it came. It is called right after
+	// a Peers that worked, on the same goroutine. A viewer of a workspace may
+	// go on for daemon.AttendedConfirmLimit without an answer, counted from
+	// its admission if that was later. Nil, or a negative value for "not
+	// known", gives no answer to go by: with nil, viewers of a workspace are
+	// refused.
+	ConfirmedFor func() time.Duration
+	// ScreenRate gives, for a viewer's address, the function that says how
+	// many bytes a second its screen may take now, 0 for no limit: the
+	// relay's allowance while the viewer is reached through it. That function
+	// is asked before every picture and must not block. Nil, or a nil
+	// function, holds every viewer to session.RelayedScreenBytesPerSecond.
+	ScreenRate func(viewer net.Addr) func() int
+	// Started, when set, is called once for each viewer admitted, before it
+	// sees anything, with the controls for the person at this computer. It
+	// must not block.
+	Started func(Session)
 	// Capturer takes the pictures and says the screen's size.
 	Capturer session.Capturer
 	// Injector applies the viewer's mouse and keyboard once control is
@@ -74,16 +94,34 @@ type Options struct {
 	PauseErrors []error
 }
 
+// Session is what the person at this computer can do about a viewer's
+// session. Both may be called from any goroutine, also from Tell and Started,
+// any number of times, and also when the session is over: they then do
+// nothing. They do not wait for the viewer or for Tell. When they return, no
+// more input passes and what the viewer held down is let go, or, when the
+// system refuses that, is being tried again.
+type Session interface {
+	// End ends the session.
+	End()
+	// RevokeControl takes the mouse and keyboard back, or declines the
+	// request that is open. The viewer goes on seeing the screen, and may ask
+	// again after the wait that follows every no.
+	RevokeControl()
+}
+
 const (
 	// viewWait and controlWait bound the two local questions.
 	viewWait    = 45 * time.Second
 	controlWait = 30 * time.Second
 	// checkEvery is how often a viewer's access is checked again.
 	checkEvery = 125 * time.Millisecond
-	// staleAfter: a session whose last good check is older than this is
-	// refused as if the check had failed. Peers that hang do not keep a
-	// session alive.
-	staleAfter = 2 * time.Second
+	// staleAfter bounds a call to Peers, and the age of the evidence a
+	// session goes by, counted from when it was asked for: Peers that hang
+	// do not keep a session alive.
+	staleAfter = time.Second
+	// releaseAgain is how often a release that the system refused is tried
+	// again, as Windows refuses while the secure desktop is in front.
+	releaseAgain = 200 * time.Millisecond
 	// helloWait bounds a connection that has not identified itself, and
 	// replyWait the answer once a person has decided.
 	helloWait = 15 * time.Second
@@ -113,11 +151,14 @@ const (
 	reasonBusy       = "another viewer is connected to this computer; try again later"
 	reasonDeclined   = "viewing was not allowed at this computer"
 	reasonStopped    = "host stopped"
+	reasonResting    = "viewing was not allowed here a moment ago; try again later"
+	reasonSilent     = "this computer cannot confirm that you are still allowed"
 )
 
 var (
 	errSessionOver = errors.New("deskhost: session over")
 	errNotOwner    = errors.New("deskhost: the encoder belongs to a newer session")
+	errVideoSize   = errors.New("deskhost: the video came back at another size")
 )
 
 // listen is net.Listen, replaced in tests.
@@ -169,6 +210,12 @@ type server struct {
 	// call returns, which may be after the host stopped waiting for it.
 	asking chan struct{}
 	video  videoOwner
+	// now is a clock that also counts sleep where it can; replaced in tests.
+	now    func() time.Duration
+	source evidenceSource
+	hands  *hands // nil without an injector
+	// Rests after a question that got no yes.
+	viewRest, controlRest *cooldown
 
 	mu           sync.Mutex
 	opening      map[string]int // connections not yet answered, by source
@@ -194,14 +241,19 @@ func newServer(opts Options) *server {
 	if w == nil {
 		w = io.Discard
 	}
-	return &server{
-		opts: opts, log: log.New(w, "", log.LstdFlags), epoch: time.Now(),
+	s := &server{
+		opts: opts, log: log.New(w, "", log.LstdFlags), epoch: time.Now(), now: bootclock.Running,
 		timer: func(d time.Duration) (<-chan time.Time, func() bool) {
 			t := time.NewTimer(d)
 			return t.C, t.Stop
 		},
 		asking: make(chan struct{}, 1), opening: map[string]int{},
+		viewRest: newCooldown(), controlRest: newCooldown(),
 	}
+	if opts.Injector != nil {
+		s.hands = &hands{inj: opts.Injector}
+	}
+	return s
 }
 
 func (s *server) logf(format string, args ...any) { s.log.Printf("deskhost: "+format, args...) }
@@ -218,6 +270,17 @@ func (s *server) serve(parent context.Context, ln net.Listener) error {
 	s.mu.Unlock()
 	stop := context.AfterFunc(ctx, func() { ln.Close() })
 	defer stop()
+	if s.hands != nil {
+		quit, retried := make(chan struct{}), make(chan struct{})
+		go func() { defer close(retried); s.hands.retry(quit) }()
+		defer func() {
+			close(quit)
+			<-retried
+			if err := s.hands.last(); err != nil {
+				s.logf("a key or button may still be held down: %v", err)
+			}
+		}()
+	}
 	s.logf("listening on %s", ln.Addr())
 	var acceptErr error
 	for {
@@ -344,16 +407,22 @@ func (s *server) claim() uint64 {
 	return s.slot
 }
 
-// tell tells the Approver state for the viewer in slot id, if it still has
-// the slot and the state is new.
-func (s *server) tell(id uint64, state string) {
+// tell tells the Approver what state returns for the viewer in slot id, if
+// it still has the slot and the state is new. state is asked under the lock:
+// whoever changes something tells after the change, so the last state told is
+// always the true one. "" tells nothing.
+func (s *server) tell(id uint64, state func() string) {
 	s.tellMu.Lock()
 	defer s.tellMu.Unlock()
-	if id == 0 || s.slot != id || s.told == state {
+	if id == 0 || s.slot != id {
 		return
 	}
-	s.told, s.toldSlot = state, true
-	s.opts.Approver.Tell(state)
+	now := state()
+	if now == "" || s.told == now {
+		return
+	}
+	s.told, s.toldSlot = now, true
+	s.opts.Approver.Tell(now)
 }
 
 // free gives the slot back, telling that the viewer's time is over when
@@ -374,8 +443,9 @@ func (s *server) free(id uint64) {
 // ask makes one Approver call, for which the caller took s.asking; the call
 // gives it back when it returns. It waits for the answer until timeout,
 // until gone closes, or until current says the question is moot, and is
-// then no, whatever the call answers later.
-func (s *server) ask(call func() bool, timeout time.Duration, gone <-chan struct{}, current func() bool) bool {
+// then no, whatever the call answers later. current must not block; it is
+// asked again once the answer is yes, and says whether that still counts.
+func (s *server) ask(call func() bool, timeout time.Duration, gone <-chan struct{}, current func() bool) (yes, counts bool) {
 	answer := make(chan bool, 1)
 	go func() {
 		defer func() { <-s.asking }()
@@ -388,14 +458,14 @@ func (s *server) ask(call func() bool, timeout time.Duration, gone <-chan struct
 	for {
 		select {
 		case yes := <-answer:
-			return yes && current()
+			return yes, yes && current()
 		case <-expired:
-			return false
+			return false, false
 		case <-gone:
-			return false
+			return false, false
 		case <-tick.C:
 			if !current() {
-				return false
+				return false, false
 			}
 		}
 	}
@@ -433,6 +503,7 @@ type admission struct {
 	label       string
 	hello       session.Hello
 	sourceLabel string
+	admitted    time.Duration // when viewing was allowed, by server.now
 }
 
 // handle runs one connection from its hello to the end of its session.
@@ -476,25 +547,35 @@ func (s *server) handle(ctx context.Context, conn net.Conn, source string) {
 // admit decides about one viewer's hello. The slot it takes stays taken
 // when it admits, for the session to give back.
 func (s *server) admit(ctx context.Context, conn net.Conn, h session.Hello, from net.Addr) (*admission, string) {
-	peers, err := s.opts.Peers()
+	ev, err := s.evidence(ctx, true)
 	if err != nil {
 		s.logf("refused %q from %s: no session evidence: %v", clean(h.NodeName), sourceOf(from), err)
 		return nil, reasonIdentity
 	}
-	name, key, ok := daemon.MatchSessionPeer(peers, h.NodeName, from)
+	name, key, ok := daemon.MatchSessionPeer(ev.peers, h.NodeName, from)
 	if !ok {
 		s.logf("refused %q from %s: identity check failed", clean(h.NodeName), sourceOf(from))
 		return nil, reasonIdentity
 	}
-	peer := peerWithKey(peers, key)
+	peer := peerWithKey(ev.peers, key)
 	a := &admission{peer: peer, name: name, key: key, source: from, label: peerLabel(peer), hello: h, sourceLabel: sourceOf(from)}
 	if peer.Theirs() < access.View {
 		s.logf("refused %s (%s): its access does not include viewing", a.label, a.sourceLabel)
 		return nil, reasonNotAllowed
 	}
+	if peer.Workspace && s.opts.ConfirmedFor == nil {
+		s.logf("refused %s (%s): nothing says when the control server last answered", a.label, a.sourceLabel)
+		return nil, reasonSilent
+	}
 	if a.id = s.claim(); a.id == 0 {
 		s.logf("refused %s (%s): another viewer is connected", a.label, a.sourceLabel)
 		return nil, reasonBusy
+	}
+	// Looked at with the slot held: a no is noted before the slot is free.
+	if left := s.viewRest.left(key, s.now()); left > 0 {
+		s.free(a.id)
+		s.logf("refused %s (%s): not asking about it for another %s", a.label, a.sourceLabel, left.Round(time.Second))
+		return nil, reasonResting
 	}
 	select {
 	case s.asking <- struct{}{}:
@@ -504,7 +585,7 @@ func (s *server) admit(ctx context.Context, conn net.Conn, h session.Hello, from
 		s.logf("refused %s (%s): a question about another viewer is still open", a.label, a.sourceLabel)
 		return nil, reasonBusy
 	}
-	s.tell(a.id, StateAskingView)
+	s.tell(a.id, func() string { return StateAskingView })
 	s.logf("%s (%s) asks to see the screen", a.label, a.sourceLabel)
 	if !s.askView(ctx, conn, a) {
 		s.logf("viewing not allowed for %s", a.label)
@@ -512,13 +593,13 @@ func (s *server) admit(ctx context.Context, conn net.Conn, h session.Hello, from
 		return nil, reasonDeclined
 	}
 	// The answer may have outlived a change of the map.
-	now, ok := s.current(a)
+	now, _, ok := s.current(ctx, a, true)
 	if !ok {
 		s.logf("refused %s: its access changed while it was asked about", a.label)
 		s.free(a.id)
 		return nil, reasonNotAllowed
 	}
-	a.peer = now
+	a.peer, a.admitted = now, s.now()
 	if conn.SetDeadline(time.Now().Add(replyWait)) != nil {
 		s.free(a.id)
 		return nil, reasonStopped
@@ -535,9 +616,36 @@ func (s *server) askView(ctx context.Context, conn net.Conn, a *admission) bool 
 		return false
 	}
 	gone, unwatch := watchHello(ctx, conn)
-	still := func() bool { _, ok := s.current(a); return ok }
-	yes := s.ask(func() bool { return s.opts.Approver.AskView(a.label, viewWait) }, viewWait, gone, still)
-	return unwatch() == nil && yes
+	// The access is looked at beside the question, which so never waits for
+	// Peers.
+	looking, stop := context.WithCancel(ctx)
+	looked := make(chan struct{})
+	var lost atomic.Bool
+	go func() {
+		defer close(looked)
+		tick := time.NewTicker(checkEvery)
+		defer tick.Stop()
+		for {
+			if _, _, ok := s.current(looking, a, false); !ok && looking.Err() == nil {
+				lost.Store(true)
+				return
+			}
+			select {
+			case <-looking.Done():
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+	yes, counts := s.ask(func() bool { return s.opts.Approver.AskView(a.label, viewWait) }, viewWait, gone, func() bool { return !lost.Load() })
+	stop()
+	<-looked
+	if yes {
+		s.viewRest.cleared(a.key)
+	} else {
+		s.viewRest.declined(a.key, s.now())
+	}
+	return unwatch() == nil && counts
 }
 
 // watchHello reads the connection while its viewer waits for the answer.
@@ -579,17 +687,17 @@ func watchHello(ctx context.Context, conn net.Conn) (gone <-chan struct{}, unwat
 
 // current reports whether the admitted viewer is still the one the evidence
 // names, from the same device and owner, and may still view.
-func (s *server) current(a *admission) (daemon.SessionPeer, bool) {
-	peers, err := s.opts.Peers()
+func (s *server) current(ctx context.Context, a *admission, fresh bool) (daemon.SessionPeer, evidence, bool) {
+	ev, err := s.evidence(ctx, fresh)
 	if err != nil {
-		return daemon.SessionPeer{}, false
+		return daemon.SessionPeer{}, ev, false
 	}
-	name, key, ok := daemon.MatchSessionPeer(peers, a.name, a.source)
+	name, key, ok := daemon.MatchSessionPeer(ev.peers, a.name, a.source)
 	if !ok || name != a.name || key != a.key {
-		return daemon.SessionPeer{}, false
+		return daemon.SessionPeer{}, ev, false
 	}
-	now := peerWithKey(peers, key)
-	return now, now.Workspace == a.peer.Workspace && now.OwnerID == a.peer.OwnerID && now.DeviceID == a.peer.DeviceID && now.Theirs() >= access.View
+	now := peerWithKey(ev.peers, key)
+	return now, ev, now.Workspace == a.peer.Workspace && now.OwnerID == a.peer.OwnerID && now.DeviceID == a.peer.DeviceID && now.Theirs() >= access.View
 }
 
 // peerWithKey is the peer that holds key, as it is now; nobody, with no
@@ -601,321 +709,6 @@ func peerWithKey(peers []daemon.SessionPeer, key string) daemon.SessionPeer {
 		}
 	}
 	return daemon.SessionPeer{Workspace: true}
-}
-
-// viewerSession is one admitted viewer's session.
-type viewerSession struct {
-	srv   *server
-	a     *admission
-	mux   *session.Mux
-	conn  net.Conn
-	gate  *session.HostControl
-	in    *input // nil without an injector
-	media *media
-
-	level   atomic.Int32 // the viewer's access, as last checked
-	denied  atomic.Bool  // its access ended: for good
-	checked atomic.Int64 // srv.since() at the last good check
-
-	offerMu  sync.Mutex
-	requests chan session.ControlStatus // the newest control request
-	done     chan struct{}
-	wg       sync.WaitGroup
-}
-
-func (s *server) run(ctx context.Context, a *admission, m *session.Mux, conn net.Conn) {
-	defer s.free(a.id)
-	v := &viewerSession{srv: s, a: a, mux: m, conn: conn, requests: make(chan session.ControlStatus, 1), done: make(chan struct{})}
-	v.level.Store(int32(a.peer.Theirs()))
-	v.checked.Store(s.since())
-	// Every session has a gate, also without control: without one the
-	// session layer passes input on unchecked.
-	v.gate = session.NewHostControl(v.onRequest)
-	v.media = newMedia(s.opts.Capturer, s.opts.Video, &s.video, s.opts.PauseErrors)
-	v.media.onPause, v.media.onResume = v.paused, v.resumed
-	var inj session.Injector
-	if s.opts.Injector != nil {
-		v.in = newInput(s.opts.Injector, v.gate, v.mayInput)
-		inj = v.in
-	}
-	stop := context.AfterFunc(ctx, func() { m.Close() })
-	defer stop()
-	started := time.Now()
-	if v.check() {
-		v.wg.Add(2)
-		go v.watch()
-		go v.askLoop()
-		s.tell(a.id, StateViewing)
-		negotiate := a.hello.ControlV1 && v.in != nil && a.peer.Theirs() >= access.Control
-		h := session.ServeHostWithOptions(m, v.media.screen(), inj, hostFPS, session.HostOptions{
-			Control: v.gate, NegotiateControl: negotiate, Authorized: v.authorized,
-		})
-		how := "pictures"
-		if v.media.videoRunning() {
-			how = "h264 video"
-		}
-		s.logf("%s sees the screen, as %s", a.label, how)
-		<-m.Closed()
-		h.Stop()
-	} else {
-		m.Close()
-	}
-	close(v.done)
-	v.wg.Wait()
-	if v.in != nil {
-		v.in.Close()
-	}
-	s.logf("session with %s ended after %s", a.label, time.Since(started).Round(time.Second))
-	if err := v.media.failure(); err != nil {
-		s.fail(err)
-	}
-}
-
-// check asks the evidence whether the viewer may still view, and ends the
-// session for good when it may not.
-func (v *viewerSession) check() bool {
-	if v.denied.Load() {
-		return false
-	}
-	now, ok := v.srv.current(v.a)
-	if !ok {
-		v.deny()
-		return false
-	}
-	v.level.Store(int32(now.Theirs()))
-	v.checked.Store(v.srv.since())
-	return !v.denied.Load()
-}
-
-// deny ends the session at once: the viewer is cut off rather than sent what
-// still waits, and what it holds is let go.
-func (v *viewerSession) deny() {
-	if !v.denied.CompareAndSwap(false, true) {
-		return
-	}
-	v.srv.logf("%s lost its access: ending the session", v.a.label)
-	session.CutOff(v.conn)
-	v.mux.Close()
-	if v.in != nil {
-		v.in.release()
-	}
-}
-
-// authorized is the session layer's check, asked before every picture and
-// event. It only reads what the watcher found, which must be recent.
-func (v *viewerSession) authorized() bool {
-	return !v.denied.Load() && v.srv.since()-v.checked.Load() <= int64(staleAfter)
-}
-
-func (v *viewerSession) mayInput() bool {
-	return v.authorized() && access.Level(v.level.Load()) >= access.Control && !v.media.paused.Load()
-}
-
-// watch checks the viewer's access every 125 ms, takes control away from a
-// viewer whose access no longer includes it, and lets go of input whenever
-// control is not on.
-func (v *viewerSession) watch() {
-	defer v.wg.Done()
-	tick := time.NewTicker(checkEvery)
-	defer tick.Stop()
-	for {
-		if v.in != nil {
-			st := v.gate.Snapshot()
-			if st.State != "allowed" || v.media.paused.Load() {
-				v.in.release()
-			}
-		}
-		select {
-		case <-v.done:
-			return
-		case <-v.mux.Closed():
-			return
-		case <-tick.C:
-		}
-		if !v.check() {
-			return
-		}
-		if st := v.gate.Snapshot(); access.Level(v.level.Load()) < access.Control {
-			switch st.State {
-			case "allowed", "pending", "paused":
-				if v.gate.Revoke(st.Session, st.Request) == nil {
-					v.srv.logf("control taken from %s: its access is now %s", v.a.label, access.Level(v.level.Load()))
-					if v.in != nil {
-						v.in.release()
-					}
-					v.tell(StateViewing)
-				}
-			}
-		}
-	}
-}
-
-// tell tells state while the session runs.
-func (v *viewerSession) tell(state string) {
-	select {
-	case <-v.done:
-	default:
-		v.srv.tell(v.a.id, state)
-	}
-}
-
-// onRequest hears the viewer's control requests, on the control stream's
-// goroutine: the question is asked elsewhere, so the stream reads on.
-func (v *viewerSession) onRequest(st session.ControlStatus) {
-	if st.State == "pending" {
-		v.offerMu.Lock()
-		select {
-		case <-v.requests:
-		default:
-		}
-		v.requests <- st
-		v.offerMu.Unlock()
-		return
-	}
-	// The viewer withdrew its request, or gave control back.
-	if v.in != nil {
-		v.in.release()
-	}
-	v.tell(StateViewing)
-}
-
-// askLoop asks about the viewer's control requests one at a time, the
-// newest first.
-func (v *viewerSession) askLoop() {
-	defer v.wg.Done()
-	for {
-		select {
-		case <-v.done:
-			return
-		case st := <-v.requests:
-			v.decide(st)
-		}
-	}
-}
-
-func (v *viewerSession) decide(st session.ControlStatus) {
-	s := v.srv
-	current := func() bool {
-		return v.gate.Snapshot() == st && v.authorized() && access.Level(v.level.Load()) >= access.Control
-	}
-	no := func() {
-		_ = v.gate.Decide(st.Session, st.Request, false) // fails for a request that is gone already
-		v.tell(StateViewing)
-	}
-	if !current() || !s.waitQuestion(v.done, current) {
-		no()
-		return
-	}
-	v.tell(StateAskingControl)
-	s.logf("%s asks to control the mouse and keyboard", v.a.label)
-	yes := s.ask(func() bool { return s.opts.Approver.AskControl(v.a.label, controlWait) }, controlWait, v.done, current)
-	if yes && v.gate.Decide(st.Session, st.Request, true) == nil {
-		s.logf("%s controls the mouse and keyboard", v.a.label)
-		v.tell(StateControlling)
-		return
-	}
-	s.logf("control not allowed for %s", v.a.label)
-	no()
-}
-
-// paused and resumed hear of the secure desktop.
-func (v *viewerSession) paused() {
-	if v.in != nil {
-		v.in.release()
-	}
-	v.srv.logf("the secure desktop is in front: no pictures or input until it goes")
-	v.tell(StateSecureDesktop)
-}
-
-func (v *viewerSession) resumed() {
-	if v.in != nil {
-		v.in.release() // what Windows refused to let go during the pause
-	}
-	v.srv.logf("the secure desktop is gone: sharing again")
-	v.tell(StateSharing)
-}
-
-// releaser is an injector that lets go of what it holds itself.
-type releaser interface{ ReleaseAll() error }
-
-// input is a session's view of the injector. Every event is checked again
-// under the lock that release takes, so nothing is pressed after a release
-// that control's end brought.
-type input struct {
-	inj  session.Injector
-	gate *session.HostControl
-	may  func() bool
-
-	mu    sync.Mutex
-	shut  bool
-	dirty bool                          // something may be held
-	held  map[string]session.InputEvent // for an injector that is no releaser
-}
-
-func newInput(inj session.Injector, gate *session.HostControl, may func() bool) *input {
-	// Dirty at first: an earlier session's release that the system refused
-	// is tried again.
-	return &input{inj: inj, gate: gate, may: may, dirty: true}
-}
-
-func (i *input) Inject(ev session.InputEvent) error {
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	if i.shut || !i.gate.InputAllowed(ev) || !i.may() {
-		return nil // dropped, never kept for later
-	}
-	i.dirty = true
-	if _, ok := i.inj.(releaser); !ok {
-		k := ev.Kind + "\x00" + ev.Button + "\x00" + ev.Text
-		switch ev.Action {
-		case "down":
-			if _, held := i.held[k]; held || len(i.held) < maxHeld {
-				if i.held == nil {
-					i.held = map[string]session.InputEvent{}
-				}
-				i.held[k] = ev
-			}
-		case "up":
-			delete(i.held, k)
-		}
-	}
-	return i.inj.Inject(ev)
-}
-
-// release lets go of everything the viewer holds down.
-func (i *input) release() {
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	i.releaseLocked()
-}
-
-func (i *input) releaseLocked() {
-	if !i.dirty {
-		return
-	}
-	if r, ok := i.inj.(releaser); ok {
-		if r.ReleaseAll() == nil {
-			i.dirty = false
-		}
-		// Otherwise what was refused stays held, for the next look.
-		return
-	}
-	for k, ev := range i.held {
-		ev.Action = "up"
-		_ = i.inj.Inject(ev)
-		delete(i.held, k)
-	}
-	i.dirty = false
-}
-
-// Close ends the session's input: everything is let go, and nothing more
-// passes. The injector itself stays open for the next session.
-func (i *input) Close() error {
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	i.shut = true
-	i.releaseLocked()
-	return nil
 }
 
 // videoOwner is the session whose encoder the video source runs now: the
@@ -940,15 +733,25 @@ type media struct {
 	mu     sync.Mutex
 	closed bool
 	failed error // the first capture failure
+	// news: a change of the screen that this session has not been given.
+	// The capturer says only what changed since its last picture, and that
+	// one may have gone to an earlier session or to a probe.
+	news bool
 
 	// Video, under owner.mu.
 	probedAt time.Time // the last look at the screen
 	askedAt  time.Time // the last keyframe asked for after a pause
 	needKey  bool      // units are dropped until a key, after a pause
+	codec    string
+	bitrate  int // the one last asked for
+	width    int // the size the viewer was told
+	height   int
+	lost     bool // the encoder ended on the secure desktop: start it again after
+	again    bool // it was started again, and has given no key yet
 }
 
 func newMedia(cap session.Capturer, src session.VideoSource, owner *videoOwner, pauseErrs []error) *media {
-	return &media{cap: cap, src: src, owner: owner, pauseErrs: pauseErrs}
+	return &media{cap: cap, src: src, owner: owner, pauseErrs: pauseErrs, news: true}
 }
 
 // screen is the session's capturer: one that can also encode video only
@@ -984,9 +787,20 @@ func (m *media) pausing(err error) bool {
 	return false
 }
 
+// fail notes why the screen cannot go on.
+func (m *media) fail(err error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.failed == nil {
+		m.failed = err
+	}
+	return err
+}
+
 // capture takes a picture. While the secure desktop is in front it gives
-// none, so the session goes on and the viewer keeps the last one.
-func (m *media) capture() ([]byte, bool, error) {
+// none, so the session goes on and the viewer keeps the last one. A probe
+// only looks: what changed then is still told with the next picture.
+func (m *media) capture(probe bool) ([]byte, bool, error) {
 	m.mu.Lock()
 	closed := m.closed
 	m.mu.Unlock()
@@ -1001,15 +815,16 @@ func (m *media) capture() ([]byte, bool, error) {
 			}
 			return nil, false, nil
 		}
-		m.mu.Lock()
-		if m.failed == nil {
-			m.failed = err
-		}
-		m.mu.Unlock()
-		return nil, false, err
+		return nil, false, m.fail(err)
 	}
 	if m.paused.CompareAndSwap(true, false) && m.onResume != nil {
 		m.onResume()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(img) > 0 {
+		changed = changed || m.news
+		m.news = changed && probe
 	}
 	return img, changed, nil
 }
@@ -1018,7 +833,7 @@ func (m *media) capture() ([]byte, bool, error) {
 // Close only ends the session's use of it.
 type screen struct{ m *media }
 
-func (s *screen) Capture() ([]byte, bool, error) { return s.m.capture() }
+func (s *screen) Capture() ([]byte, bool, error) { return s.m.capture(false) }
 func (s *screen) Geometry() (int, int)           { return s.m.cap.Geometry() }
 
 func (s *screen) SetQuality(q int) {
@@ -1055,7 +870,8 @@ func (v *videoScreen) StartVideo(codec string, bitrate int) (int, int, error) {
 		return 0, 0, err
 	}
 	m.owner.cur = m
-	m.probedAt, m.needKey = time.Time{}, false
+	m.probedAt, m.needKey, m.lost, m.again = time.Time{}, false, false, false
+	m.codec, m.bitrate, m.width, m.height = codec, bitrate, w, h
 	return w, h, nil
 }
 
@@ -1074,10 +890,13 @@ func (v *videoScreen) NextVideo(wait time.Duration) (session.VideoUnit, error) {
 	if err := m.probe(); err != nil {
 		return session.VideoUnit{}, err
 	}
-	for {
+	for !m.lost {
 		u, err := m.src.NextVideo(max(time.Until(deadline), 0))
-		if err != nil || len(u.Data) == 0 && len(u.Still) == 0 {
-			return u, err
+		if err != nil {
+			return session.VideoUnit{}, m.sourceEnded(err)
+		}
+		if len(u.Data) == 0 && len(u.Still) == 0 {
+			return u, nil
 		}
 		switch {
 		case m.paused.Load():
@@ -1089,14 +908,59 @@ func (v *videoScreen) NextVideo(wait time.Duration) (session.VideoUnit, error) {
 			}
 		default:
 			if u.Key {
-				m.needKey = false
+				m.needKey, m.again = false, false
 			}
 			return u, nil
 		}
 		if time.Until(deadline) <= 0 {
-			return session.VideoUnit{}, nil
+			break
 		}
 	}
+	return session.VideoUnit{}, nil
+}
+
+// sourceEnded decides what the encoder's end means: ffmpeg's capture can end
+// when the secure desktop comes in front, or the screen changes size, before
+// a probe has seen either. On the secure desktop the session pauses, and the
+// encoder starts again after it. nil goes on. Under owner.mu.
+func (m *media) sourceEnded(ended error) error {
+	// It may also have ended during a pause that a probe has just seen end.
+	was := m.paused.Load() || m.needKey && !m.again
+	m.probedAt = time.Now()
+	if _, _, err := m.capture(true); err != nil {
+		return err
+	}
+	if !was && !m.paused.Load() {
+		return ended
+	}
+	m.src.StopVideo()
+	m.lost = true
+	if m.paused.Load() {
+		return nil
+	}
+	return m.restart()
+}
+
+// restart starts the encoder again after the secure desktop. The viewer was
+// told the video's size once, so another size ends the screen as a changed
+// monitor does. Under owner.mu.
+func (m *media) restart() error {
+	w, h, err := m.src.StartVideo(m.codec, m.bitrate)
+	if err != nil {
+		if _, _, cerr := m.capture(true); cerr != nil {
+			return cerr
+		}
+		if m.paused.Load() {
+			return nil // in front again: after it, once more
+		}
+		return err
+	}
+	if w != m.width || h != m.height {
+		m.src.StopVideo()
+		return m.fail(fmt.Errorf("%w: %dx%d, was %dx%d", errVideoSize, w, h, m.width, m.height))
+	}
+	m.lost, m.needKey, m.again, m.askedAt = false, true, true, time.Now()
+	return nil
 }
 
 // probe looks at the screen now and then while video goes: only a capture
@@ -1111,10 +975,13 @@ func (m *media) probe() error {
 	}
 	m.probedAt = time.Now()
 	was := m.paused.Load()
-	if _, _, err := m.capture(); err != nil {
+	if _, _, err := m.capture(true); err != nil {
 		return err
 	}
 	if was && !m.paused.Load() {
+		if m.lost {
+			return m.restart()
+		}
 		m.needKey = true
 		m.src.RequestKeyFrame()
 		m.askedAt = time.Now()
@@ -1127,7 +994,10 @@ func (v *videoScreen) SetBitrate(bitrate int) {
 	m.owner.mu.Lock()
 	defer m.owner.mu.Unlock()
 	if m.owner.cur == m {
-		m.src.SetBitrate(bitrate)
+		m.bitrate = bitrate
+		if !m.lost {
+			m.src.SetBitrate(bitrate)
+		}
 	}
 }
 
@@ -1135,7 +1005,7 @@ func (v *videoScreen) RequestKeyFrame() {
 	m := v.m
 	m.owner.mu.Lock()
 	defer m.owner.mu.Unlock()
-	if m.owner.cur == m {
+	if m.owner.cur == m && !m.lost {
 		m.src.RequestKeyFrame()
 	}
 }
@@ -1147,7 +1017,9 @@ func (v *videoScreen) StopVideo() {
 	m.owner.mu.Lock()
 	defer m.owner.mu.Unlock()
 	if m.owner.cur == m {
-		m.src.StopVideo()
+		if !m.lost {
+			m.src.StopVideo()
+		}
 		m.owner.cur = nil
 	}
 }

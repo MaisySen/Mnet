@@ -3,9 +3,11 @@ package daemon
 import (
 	"encoding/base64"
 	"encoding/json"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 
@@ -127,6 +129,14 @@ func MatchSessionPeer(peers []SessionPeer, claim string, from net.Addr) (string,
 	return result, key, result != "" && sourceMatches == 1 && nameMatches == 1 && validKey
 }
 
+// ConfirmedForHeader carries, with the session evidence, how long ago the
+// control server last answered (ConfirmedFor), in whole seconds, rounded up.
+// It is left out when the server has answered nothing since the daemon
+// started; a reader must take that, and an older daemon that never sends it,
+// as silence without end. A host outside the daemon needs it to hold a
+// workspace session to AttendedConfirmLimit as Trusted does.
+const ConfirmedForHeader = "X-Mnet-Confirmed-For"
+
 // serveSessionPeers is registered only behind the local daemon capability.
 // Full peer keys remain outside ordinary display Status and public control APIs.
 func (d *Daemon) serveSessionPeers(w http.ResponseWriter, r *http.Request) {
@@ -136,5 +146,8 @@ func (d *Daemon) serveSessionPeers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if age := d.ConfirmedFor(); age < math.MaxInt64 {
+		w.Header().Set(ConfirmedForHeader, strconv.FormatInt(int64((max(age, 0)+time.Second-1)/time.Second), 10))
+	}
 	_ = json.NewEncoder(w).Encode(d.SessionPeers())
 }

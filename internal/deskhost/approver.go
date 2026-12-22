@@ -46,8 +46,8 @@ const (
 	// new picture, so the viewer keeps the last one, and its input is
 	// dropped, not kept for later.
 	StateSecureDesktop = "secure-desktop"
-	// StateSharing: pictures go again after the secure desktop. Viewing or
-	// control is as it was before.
+	// StateSharing: pictures go again after the secure desktop. The
+	// state the session is in then is told right after it.
 	StateSharing = "sharing"
 	// StateEnded: the session is over, or the question about a viewer ended
 	// without one.
