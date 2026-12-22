@@ -242,7 +242,7 @@ func TestX11ProgramSeesAPhonesFingers(t *testing.T) {
 				send(`{"kind":"key","text":"a😀"}`, `{"kind":"key","text":"b"}`)
 				program.sees("text without a key for it, then other text", "key b")
 			}
-			send(at("down", 0, 200, 150), at("move", 0, 300, 150))
+			send(at("down", 0, 200, 150), passes(100*time.Millisecond), at("move", 0, 300, 150))
 			program.sees("a drag begins", "move to 400,300", "press 1 at 400,300", "move held to 600,300")
 			send(`{"kind":"key","key":"enter","action":"down"}`)
 			program.sees("a key is held", "key Return")

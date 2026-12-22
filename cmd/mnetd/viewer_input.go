@@ -83,6 +83,10 @@ func (h *hand) use(ev session.InputEvent, now time.Duration, allowed func() bool
 			return h.letGo() // control ended between the two
 		}
 		if err := h.do(in, inject); err != nil {
+			// A flick comes whole, and what is left of it is dropped.
+			if n > 0 && todo[len(todo)-1].Action == "up" {
+				h.owed = true
+			}
 			return err
 		}
 	}
@@ -91,7 +95,7 @@ func (h *hand) use(ev session.InputEvent, now time.Duration, allowed func() bool
 
 func (h *hand) do(ev session.InputEvent, inject func(session.InputEvent) error) error {
 	err := inject(ev)
-	if err != nil && ev.Action == "down" {
+	if err != nil && ev.Action == "down" && ev.Kind == "pointer" {
 		h.fingers.Forget() // nothing is down
 	}
 	if errors.As(err, new(inputRefused)) {

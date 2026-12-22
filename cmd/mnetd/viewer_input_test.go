@@ -324,6 +324,9 @@ func eachHost(t *testing.T, test func(t *testing.T, open func(*testing.T) *input
 	t.Run("headless", func(t *testing.T) { test(t, controlledHeadless) })
 }
 
+// landed is how long a finger that has moved waits for a second one.
+const landed = "+80ms"
+
 // The streams are those of the phones' viewers, the browser viewer and the
 // older viewers. What each gesture is, is internal/fingers' and tested whole
 // in internal/deskhost; here it must reach this host's injector, once, with
@@ -346,8 +349,10 @@ func TestViewersFingersAsMouseAndKeyboard(t *testing.T) {
 		{"long press, then a drag", stream(finger("down", 0, 100, 100), passes(time.Second), finger("move", 0, 100, 100), finger("move", 0, 140, 100), finger("up", 0, 300, 100)),
 			stream("pointer down left 100,100", "pointer move left 140,100", "pointer up left 300,100")},
 		{"flick, its moves dropped on the way", stream(finger("down", 0, 100, 100), finger("up", 0, 900, 100)), stream("pointer down left 100,100", "pointer up left 900,100")},
+		{"the second finger lands while the first moves", stream(finger("down", 0, 900, 600), finger("move", 0, 900, 550), finger("down", 1, 1100, 550), bothFingers(900, 460, 1100, 460), lift(900, 460, 1100, 460)),
+			stream("pointer move 1000,550", "pointer scroll 1000,550 by 0,1")},
 		{"tap cancelled", stream(finger("down", 0, 100, 100), finger("cancel", 0, 100, 100), finger("up", 0, 100, 100)), nil},
-		{"drag cancelled", stream(finger("down", 0, 100, 100), finger("move", 0, 300, 100), finger("cancel", 0, 300, 100), finger("move", 0, 400, 100)),
+		{"drag cancelled", stream(finger("down", 0, 100, 100), landed, finger("move", 0, 300, 100), finger("cancel", 0, 300, 100), finger("move", 0, 400, 100)),
 			stream("pointer down left 100,100", "pointer move left 300,100", "let go")},
 		{"two fingers up", stream(two, bothFingers(900, 510, 1100, 510), bothFingers(900, 330, 1100, 330), lift(900, 330, 1100, 330)),
 			stream("pointer move 1000,600", "pointer scroll 1000,600 by 0,1", "pointer scroll 1000,600 by 0,2")},
@@ -357,7 +362,7 @@ func TestViewersFingersAsMouseAndKeyboard(t *testing.T) {
 		{"two fingers tap", stream(two, lift(900, 600, 1100, 600)), nil},
 		{"pinch", stream(two, bothFingers(850, 600, 1150, 600), bothFingers(700, 600, 1300, 600), lift(700, 600, 1300, 600)), nil},
 		{"made against another picture", stream(fingerOn("down", 0, 100, 100, 1080, 1920), fingerOn("move", 0, 200, 100, 1080, 1920), fingerOn("up", 0, 200, 100, 1080, 1920)), nil},
-		{"drag that ends on another picture", stream(finger("down", 0, 100, 100), finger("move", 0, 300, 100), fingerOn("up", 0, 900, 900, 1080, 1920)),
+		{"drag that ends on another picture", stream(finger("down", 0, 100, 100), landed, finger("move", 0, 300, 100), fingerOn("up", 0, 900, 900, 1080, 1920)),
 			stream("pointer down left 100,100", "pointer move left 300,100", "let go")},
 		{"typing", stream(`{"kind":"key","text":"héllo 😀"}`, `{"key":"enter","kind":"key"}`, `{"kind":"key","key":"backspace"}`, `{"kind":"key","text":"a\nb"}`),
 			stream(`key "héllo 😀"`, "key enter", "key backspace", `key "a\nb"`)},
@@ -568,7 +573,7 @@ func (r *inputRig) allow(level access.Level) {
 // picture goes on. It can come back, as nobody at the host said no.
 func TestHeadlessControlEndsWithItsAccess(t *testing.T) {
 	r := controlledHeadless(t)
-	r.send(finger("down", 0, 100, 100), finger("move", 0, 300, 100))
+	r.send(finger("down", 0, 100, 100), landed, finger("move", 0, 300, 100))
 	eventually(t, "the drag", func() bool { return len(r.log.got()) == 2 })
 	grant := r.vc.Snapshot()
 	r.allow(access.View)
@@ -646,7 +651,7 @@ func TestHeldInputIsLetGo(t *testing.T) {
 			events []string
 			want   []string
 		}{
-			{"a drag", stream(finger("down", 0, 100, 100), finger("move", 0, 300, 100)), stream("pointer down left 100,100", "pointer move left 300,100", "let go")},
+			{"a drag", stream(finger("down", 0, 100, 100), landed, finger("move", 0, 300, 100)), stream("pointer down left 100,100", "pointer move left 300,100", "let go")},
 			{"a key", stream(`{"kind":"key","action":"down","key":"enter"}`), stream("key down enter", "let go")},
 		} {
 			for _, c := range ends {
@@ -687,6 +692,7 @@ func TestSilentFingerNeverClicks(t *testing.T) {
 	eachHost(t, func(t *testing.T, open func(*testing.T) *inputRig) {
 		r := open(t)
 		r.send(finger("down", 0, 100, 100), passes(fingers.Silence), finger("up", 0, 100, 100))
+		r.send(finger("down", 0, 100, 100), finger("move", 0, 300, 100), passes(fingers.Silence), finger("up", 0, 300, 100))
 		if got := r.log.take(t, r.v); len(got) != 0 {
 			t.Fatalf("injected %q", got)
 		}
@@ -708,7 +714,7 @@ func TestRefusedReleaseIsOwed(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := controlledHeadless(t)
-			r.send(finger("down", 0, 100, 100), finger("move", 0, 300, 100))
+			r.send(finger("down", 0, 100, 100), landed, finger("move", 0, 300, 100))
 			eventually(t, "the drag", func() bool { return len(r.log.got()) == 2 })
 			end(r)
 			eventually(t, "more than one try", func() bool { r.log.mu.Lock(); defer r.log.mu.Unlock(); return r.log.tries > 3 })
@@ -743,7 +749,7 @@ func TestViewerThatGoesHoldsNothingWhileCaptureEnds(t *testing.T) {
 	ended := sync.OnceFunc(func() { close(until) })
 	t.Cleanup(ended) // before the host's, which waits for it
 	waitAttended(t, r.vc, "allowed")
-	r.send(finger("down", 0, 100, 100), finger("move", 0, 300, 100))
+	r.send(finger("down", 0, 100, 100), landed, finger("move", 0, 300, 100))
 	eventually(t, "the drag", func() bool { return len(r.log.got()) == 2 })
 	r.v.Mux.Close()
 	eventually(t, "the release", func() bool { return slices.Equal(r.log.got()[2:], []string{"let go"}) })
@@ -761,11 +767,50 @@ func TestRefusedPressIsForgotten(t *testing.T) {
 	r := controlledHeadless(t)
 	r.log.soft = true
 	r.log.fail("down")
-	r.send(finger("down", 0, 100, 100), finger("move", 0, 300, 100), finger("move", 0, 400, 100), finger("up", 0, 400, 100))
+	r.send(finger("down", 0, 100, 100), landed, finger("move", 0, 300, 100), finger("move", 0, 400, 100), finger("up", 0, 400, 100))
 	r.send(finger("down", 0, 50, 50), finger("up", 0, 50, 50))
 	if got := r.log.take(t, r.v); !slices.Equal(got, stream("pointer click left 50,50")) {
 		t.Fatalf("injected %q", got)
 	}
+}
+
+// A refused key is no reason to drop what a finger drags.
+func TestRefusedKeyLeavesTheDrag(t *testing.T) {
+	eachHost(t, func(t *testing.T, open func(*testing.T) *inputRig) {
+		r := open(t)
+		r.send(finger("down", 0, 100, 100), landed, finger("move", 0, 300, 100))
+		r.log.arrived(t, r.v)
+		r.log.soft = true
+		r.log.fail("down")
+		r.send(`{"kind":"key","action":"down","key":"enter"}`, finger("move", 0, 400, 100), finger("up", 0, 400, 100))
+		if got, want := r.log.take(t, r.v), stream("pointer down left 100,100", "pointer move left 300,100", "pointer move left 400,100", "pointer up left 400,100"); !slices.Equal(got, want) {
+			t.Fatalf("injected %q, want %q", got, want)
+		}
+	})
+}
+
+// A flick comes whole: its press, its moves and its release at once. When one
+// of its moves is refused the rest is dropped, and its button is let go.
+func TestRefusedMoveOfAFlickHoldsNothing(t *testing.T) {
+	eachHost(t, func(t *testing.T, open func(*testing.T) *inputRig) {
+		for _, soft := range []bool{true, false} {
+			r := open(t)
+			r.log.soft = soft
+			r.log.fail("move")
+			r.send(finger("down", 0, 100, 100), finger("move", 0, 300, 100), finger("up", 0, 400, 100))
+			want := stream("pointer down left 100,100", "let go")
+			eventually(t, "the release", func() bool { return slices.Equal(r.log.got(), want) })
+			if !soft && r.ui != nil {
+				eventually(t, "the end", r.ended) // the injector failed
+				continue
+			}
+			r.log.take(t, r.v)
+			r.send(finger("down", 0, 50, 50), finger("up", 0, 50, 50))
+			if got := r.log.take(t, r.v); !slices.Equal(got, stream("pointer click left 50,50")) {
+				t.Fatalf("afterwards %q", got)
+			}
+		}
+	})
 }
 
 // On an attended host a refused release ends the grant's own injector, whose
@@ -783,7 +828,7 @@ func TestAttendedRefusedReleaseEndsTheInjector(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := controlledAttended(t, false)
-			r.send(finger("down", 0, 100, 100), finger("move", 0, 300, 100))
+			r.send(finger("down", 0, 100, 100), landed, finger("move", 0, 300, 100))
 			eventually(t, "the drag", func() bool { return len(r.log.got()) == 2 })
 			end(r)
 			eventually(t, "the end", r.ended)
@@ -800,7 +845,7 @@ func TestScreenThatChangesSizeTakesNoOldEvents(t *testing.T) {
 	now.Store(size(1920, 1080))
 	r := headlessRig(t, session.Hello{ControlV1: true}, true, hdFixtureScreen{size: now})
 	waitAttended(t, r.vc, "allowed")
-	r.send(finger("down", 0, 100, 100), finger("move", 0, 300, 100))
+	r.send(finger("down", 0, 100, 100), landed, finger("move", 0, 300, 100))
 	eventually(t, "the drag", func() bool { return len(r.log.got()) == 2 })
 	now.Store(size(1080, 1920))
 	r.send(finger("move", 0, 400, 100), finger("up", 0, 400, 100), finger("down", 0, 50, 50), finger("up", 0, 50, 50), fingerOn("down", 0, 60, 60, 1080, 1920), fingerOn("up", 0, 60, 60, 1080, 1920))
@@ -836,20 +881,41 @@ func (e endsAfterPress) Inject(ev session.InputEvent) error {
 }
 
 func TestControlIsAskedForEachPart(t *testing.T) {
-	r := &inputRig{t: t, log: &inputLog{}}
-	client, server := attendedPair(t, true)
-	r.vc = session.NewViewerControl(nil)
-	r.v = session.ConnectViewerWithOptions(client, session.ViewerOptions{Control: r.vc})
-	var may atomic.Bool
-	may.Store(true)
-	in := grantControl(server, endsAfterPress{r.log, func() { may.Store(false) }}, func() (int, int) { return 1920, 1080 }, may.Load)
-	host := session.ServeHost(server, hdFixtureScreen{}, in, 5)
-	defer host.Stop()
-	waitAttended(t, r.vc, "allowed")
-	r.send(finger("down", 0, 100, 100), finger("move", 0, 300, 100))
-	eventually(t, "the release", func() bool { return len(r.log.got()) >= 2 })
-	if got := r.log.got(); !slices.Equal(got, stream("pointer down left 100,100", "let go")) {
-		t.Fatalf("injected %q", got)
+	for name, events := range map[string][]string{
+		"drag":  stream(finger("down", 0, 100, 100), landed, finger("move", 0, 300, 100)),
+		"flick": stream(finger("down", 0, 100, 100), finger("move", 0, 300, 100), finger("move", 0, 400, 100), finger("up", 0, 400, 100)),
+	} {
+		for _, attended := range []bool{false, true} {
+			t.Run(name+map[bool]string{false: ", headless", true: ", attended"}[attended], func(t *testing.T) {
+				client, server := attendedPair(t, true)
+				r := &inputRig{t: t, log: &inputLog{}, vc: session.NewViewerControl(nil)}
+				r.v = session.ConnectViewerWithOptions(client, session.ViewerOptions{Control: r.vc})
+				var may atomic.Bool
+				may.Store(true)
+				inj := endsAfterPress{r.log, func() { may.Store(false) }}
+				if attended {
+					ui := &fixtureAttendedUI{make(chan localPromptCall, 8)}
+					_, done := serveAttendedSession(context.Background(), server, "peer", true, ui, hdFixtureScreen{}, func() (session.Injector, error) { return inj, nil }, may.Load, nil)
+					defer func() { client.Close(); <-done }()
+					takePrompt(t, ui, "active")
+					waitAttended(t, r.vc, "available")
+					if err := r.vc.Request(); err != nil {
+						t.Fatal(err)
+					}
+					takePrompt(t, ui, "control").answer <- "allow"
+				} else {
+					in := grantControl(server, inj, func() (int, int) { return 1920, 1080 }, may.Load)
+					host := session.ServeHost(server, hdFixtureScreen{}, in, 5)
+					defer host.Stop()
+				}
+				waitAttended(t, r.vc, "allowed")
+				r.send(events...)
+				eventually(t, "the release", func() bool { return len(r.log.got()) >= 2 })
+				if got := r.log.got(); !slices.Equal(got, stream("pointer down left 100,100", "let go")) {
+					t.Fatalf("injected %q", got)
+				}
+			})
+		}
 	}
 }
 
