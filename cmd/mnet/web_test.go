@@ -718,7 +718,9 @@ var webPointerAlone = []session.InputEvent{
 // of what it takes. An event that it cannot do ends the session there: text
 // that its keyboard layout does not have, a sideways or an empty scroll, a
 // "cancel", and the release of a button that it let go of itself. Named keys do
-// nothing. So it gets what can neither end the session nor stay held.
+// nothing. So it gets nothing of these, and nothing that can stay held. One
+// case is left that ends the session: a click or a wheel step while the person
+// there holds that same button down.
 func TestAttendedHostOfElevenGetsWhatCannotEndTheSession(t *testing.T) {
 	h := startWebHost(t, session.NewHostControlWithPointerScope(nil))
 	go h.serve()
