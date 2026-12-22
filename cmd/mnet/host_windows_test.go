@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime"
 	"testing"
 	"time"
+	"unsafe"
 
 	"fintex.au/mnet/internal/daemon"
 	"golang.org/x/sys/windows"
@@ -117,6 +119,43 @@ func TestSigningOutStopsTheHostAndWaitsForIt(t *testing.T) {
 	case <-answered:
 	case <-time.After(5 * time.Second):
 		t.Fatal("signing out hangs")
+	}
+}
+
+// A window of the message box's class, never shown, stands in for the dialog:
+// closing a question that is over has to reach it with a No.
+func TestMootDialogIsAnsweredNo(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	window := func(class string) uintptr {
+		w, _, err := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(class))), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+		if w == 0 {
+			t.Fatal(err)
+		}
+		return w
+	}
+	dialog, other := window(dialogClass), window("STATIC")
+	defer procDestroyWindow.Call(dialog)
+	defer procDestroyWindow.Call(other)
+	if windows.IsWindowVisible(windows.HWND(dialog)) || windows.IsWindowVisible(windows.HWND(other)) {
+		t.Fatal("a window shows")
+	}
+	answerNo(windows.GetCurrentThreadId())
+	peek := hostUser32.NewProc("PeekMessageW")
+	const remove = 1
+	answers := 0
+	for {
+		var m windowMessage
+		if r, _, _ := peek.Call(uintptr(unsafe.Pointer(&m)), 0, wmCommand, wmCommand, remove); r == 0 {
+			break
+		}
+		if m.window != dialog || m.wParam != idNo {
+			t.Fatalf("sent %+v", m)
+		}
+		answers++
+	}
+	if answers != 1 {
+		t.Fatalf("the dialog was answered %d times", answers)
 	}
 }
 

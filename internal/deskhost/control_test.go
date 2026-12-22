@@ -747,8 +747,12 @@ func TestEachCallToPeersHasItsOwnSecond(t *testing.T) {
 		first <- err
 	}()
 	time.Sleep(600 * time.Millisecond)
+	joined := time.Now()
 	if ev, err := s.evidence(t.Context(), false); err == nil {
 		t.Fatalf("trusted evidence %v old", time.Duration(s.since()-ev.at))
+	}
+	if took := time.Since(joined); took > 550*time.Millisecond {
+		t.Fatalf("waited %v more for a call that had 400ms left", took)
 	}
 	if err := <-first; !errors.Is(err, errNoEvidence) {
 		t.Fatalf("a call that took too long gave %v", err)
