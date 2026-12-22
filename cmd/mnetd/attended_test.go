@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"image/jpeg"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -755,8 +756,19 @@ func TestAttendedCaptureMismatchRefusesGrantAndJoinsRejectedBackend(t *testing.T
 			if err := vc.Request(); err != nil {
 				t.Fatal(err)
 			}
+			var said bytes.Buffer
+			log.SetOutput(&said)
+			defer log.SetOutput(os.Stderr)
 			control := takePrompt(t, ui, "control")
 			control.answer <- "allow"
+			defer func() { // the person who allowed it has to find out why nothing came of it
+				client.Close()
+				<-done
+				log.SetOutput(os.Stderr)
+				if !strings.Contains(said.String(), "allowed here, but did not start: ") || !strings.Contains(said.String(), "synthetic geometry mismatch") {
+					t.Errorf("the host said %q", said.String())
+				}
+			}()
 			if failClose {
 				select {
 				case <-done:
