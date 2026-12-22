@@ -204,7 +204,7 @@ It runs in the signed-in person's session, because the mnetd service has no desk
 
 1. Install and start mnetd as a service and join the network, as described under [Nodes](#nodes).
 2. In an ordinary window, not an Administrator one, name the service's state directory: `mnet --state C:\MnetState session host`. Keep that window open.
-3. On another device of the network, connect to this computer. A dialog here asks whether that device may see the screen, for 45 seconds. When it asks for control, a second dialog asks whether it may use the whole mouse and keyboard, for 30 seconds. Only OK allows anything. Cancel is the default, and closing the dialog or not answering refuses too. An OK counts only once the dialog has been visible, with the computer unlocked, for a second; before that the question comes again. Refusing control leaves the viewing on.
+3. On another device of the network, connect to this computer. A dialog here asks whether that device may see the screen, for 45 seconds. When it asks for control, a second dialog asks whether it may use the whole mouse and keyboard, for 30 seconds. Only OK allows anything. Cancel is the default, and closing the dialog or not answering refuses too. An OK counts only once the dialog has been visible, with the computer unlocked, for a second in which nobody used the keyboard or the mouse, so that keys meant for another window cannot allow anything. Before that the question comes again and says so. Refusing control leaves the viewing on.
 4. Type a letter in the window, then Enter: `r` takes control back, `e` ends the viewer's session, `q` stops sharing. Ctrl+C, closing the window, signing out and shutting down stop it as well, and let go of keys and buttons that the viewer held down.
 
 What to know:
