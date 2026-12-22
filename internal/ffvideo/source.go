@@ -352,6 +352,16 @@ func trial(ctx context.Context, ffmpeg, encoder string, w, h int, rateOption str
 // then goes as pictures. Each start begins with restarts made beside the
 // running ffmpeg.
 func (s *Source) StartVideo(codec string, bitrate int) (width, height int, err error) {
+	return s.StartVideoContext(s.ctx, codec, bitrate)
+}
+
+// StartVideoContext is StartVideo for a viewer who may leave: the start ends
+// with ctx too. Video that has started does not, only with the Source's own
+// context or StopVideo.
+func (s *Source) StartVideoContext(ctx context.Context, codec string, bitrate int) (width, height int, err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(s.ctx, cancel)()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.stopLocked()
@@ -362,6 +372,10 @@ func (s *Source) StartVideo(codec string, bitrate int) (width, height int, err e
 	if bitrate <= 0 {
 		bitrate = defaultBitrate
 	}
+	if err := ctx.Err(); err != nil {
+		return 0, 0, fmt.Errorf("ffvideo: not started: %w", err)
+	}
+	last := s.capture
 	retrying := false // the first capture again, after a later one took over
 	if s.capture > 0 && s.now().Sub(s.fellBackAt) >= fallbackFor {
 		s.capture, retrying = 0, true
@@ -384,11 +398,12 @@ func (s *Source) StartVideo(codec string, bitrate int) (width, height int, err e
 			errs = append(errs, err)
 			continue
 		}
-		first, err := p.firstKey(s.ctx, wait)
+		first, err := p.firstKey(ctx, wait)
 		if err != nil {
 			p.stop()
 			errs = append(errs, err)
-			if s.ctx.Err() != nil {
+			if ctx.Err() != nil {
+				s.capture = last
 				break // not the capture's fault: another one would not do better
 			}
 			continue

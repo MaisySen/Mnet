@@ -533,8 +533,9 @@ func TestOKBeforeReadingIsAskedAgain(t *testing.T) {
 
 // askedAt is a question that shows from 0 on, looked at every 50 ms as
 // messageBox does, until OK is chosen at ok. inputs are when the keyboard or
-// the mouse was last used, and hidden says when the question does not show.
-func askedAt(ok time.Duration, inputs []time.Duration, hidden func(time.Duration) bool) bool {
+// the mouse was last used, and locked says when another desktop is in front.
+// The answer comes a little after the box has gone, with a look in between.
+func askedAt(ok time.Duration, inputs []time.Duration, locked func(time.Duration) bool) bool {
 	const step = 50 * time.Millisecond
 	start := time.Unix(1000, 0)
 	var r reading
@@ -545,8 +546,9 @@ func askedAt(ok time.Duration, inputs []time.Duration, hidden func(time.Duration
 				last = max(last, at)
 			}
 		}
-		r.look(hidden == nil || !hidden(now), now-last, start.Add(now))
+		r.look(true, locked == nil || !locked(now), now-last, start.Add(now))
 	}
+	r.look(false, true, 0, start.Add(ok))
 	return r.done
 }
 
@@ -568,7 +570,7 @@ func TestOKCountsOnlyAfterAQuietSecond(t *testing.T) {
 		name   string
 		ok     time.Duration
 		inputs []time.Duration // the choice of OK is one more
-		hidden func(time.Duration) bool
+		locked func(time.Duration) bool
 		want   bool
 	}{
 		{"typing goes on into the dialog", 3 * s, every(0, 3*s, 180*ms), nil, false},
@@ -585,9 +587,27 @@ func TestOKCountsOnlyAfterAQuietSecond(t *testing.T) {
 		{"read, locked, and unlocked just before", 20 * s, nil, between(10*s, 19500*ms), false},
 		{"unlocked, then read", 20 * s, nil, between(0, 18*s), true},
 	} {
-		if got := askedAt(c.ok, append(c.inputs, c.ok), c.hidden); got != c.want {
+		if got := askedAt(c.ok, append(c.inputs, c.ok), c.locked); got != c.want {
 			t.Errorf("%s: OK counts %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// Only a box that shows can be read, and the lock screen undoes it also after
+// the box has gone.
+func TestLooksWithoutTheBox(t *testing.T) {
+	at := func(s int) time.Time { return time.Unix(int64(1000+s), 0) }
+	var r reading
+	r.look(false, true, time.Hour, at(0))
+	r.look(false, true, time.Hour, at(5))
+	if r.look(true, true, time.Hour, at(6)); r.done {
+		t.Fatal("read before it showed")
+	}
+	if r.look(true, true, time.Hour, at(7)); !r.done {
+		t.Fatal("not read in a quiet second")
+	}
+	if r.look(false, false, time.Hour, at(8)); r.done {
+		t.Fatal("still read behind the lock screen")
 	}
 }
 
@@ -813,7 +833,7 @@ func TestHostWiresTheOptions(t *testing.T) {
 
 func TestNilVideoStaysUntyped(t *testing.T) {
 	gives := func(src *ffvideo.Source, err error) hostEncoder {
-		return func(string) (*ffvideo.Source, string, error) { return src, "h264_qsv", err }
+		return func(context.Context, string) (*ffvideo.Source, string, error) { return src, "h264_qsv", err }
 	}
 	for name, source := range map[string]hostEncoder{
 		"no ffmpeg":   gives(nil, exec.ErrNotFound),
@@ -821,7 +841,7 @@ func TestNilVideoStaysUntyped(t *testing.T) {
 		"nil, nil":    gives(nil, nil),
 		"error, both": gives(&ffvideo.Source{}, errors.New("late")),
 	} {
-		video, enc, note := hostVideo(source, "")
+		video, enc, note := hostVideo(t.Context(), source, "")
 		if video != nil || enc != "" {
 			t.Errorf("%s: %#v %q", name, video, enc)
 		}
@@ -829,7 +849,7 @@ func TestNilVideoStaysUntyped(t *testing.T) {
 			t.Errorf("%s: %q", name, note)
 		}
 	}
-	if video, enc, note := hostVideo(gives(&ffvideo.Source{}, nil), ""); video == nil || enc != "h264_qsv" || note != "" {
+	if video, enc, note := hostVideo(t.Context(), gives(&ffvideo.Source{}, nil), ""); video == nil || enc != "h264_qsv" || note != "" {
 		t.Errorf("a source that works: %v %q %q", video, enc, note)
 	}
 }
@@ -844,7 +864,7 @@ func TestEncoderThatWorkedIsTriedFirstNextTime(t *testing.T) {
 	made := r.h.devices
 	r.h.devices = func() (hostDevices, error) {
 		dev, err := made()
-		dev.video = func(prefer string) (*ffvideo.Source, string, error) {
+		dev.video = func(_ context.Context, prefer string) (*ffvideo.Source, string, error) {
 			name := works[len(preferred)]
 			preferred = append(preferred, prefer)
 			if name == "" {
@@ -1182,6 +1202,40 @@ func TestStoppingWhileDevicesAreMade(t *testing.T) {
 	within(t, "devices made too late to be closed", func() bool { return r.closed.Load() == 1 })
 	if len(r.served) != 0 {
 		t.Fatal("hosted after the stop")
+	}
+}
+
+// q ends the trying of encoders too, which can take half a minute, and says
+// nothing about an ffmpeg that was only cut short.
+func TestStoppingWhileEncodersAreTried(t *testing.T) {
+	d := newFakeDaemon(t)
+	r := newHostRig(t, d.dir, d.dial, nil)
+	made, ended := r.h.devices, make(chan struct{})
+	typed, keys := io.Pipe()
+	defer keys.Close()
+	r.h.devices = func() (hostDevices, error) {
+		dev, err := made()
+		dev.video = func(ctx context.Context, _ string) (*ffvideo.Source, string, error) {
+			go io.WriteString(keys, "q\n")
+			select {
+			case <-ctx.Done():
+				close(ended)
+			case <-time.After(5 * time.Second):
+			}
+			return nil, "", errors.New("cut short")
+		}
+		return dev, err
+	}
+	if err := r.run(t, t.Context(), typed); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ended:
+	case <-time.After(time.Second):
+		t.Fatal("encoders were tried on after q")
+	}
+	if out := r.stdout.String(); strings.Contains(out, "ffmpeg") {
+		t.Fatalf("said %q", out)
 	}
 }
 

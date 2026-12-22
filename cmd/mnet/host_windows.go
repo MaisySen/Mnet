@@ -97,8 +97,8 @@ func windowsDevices() (hostDevices, error) {
 	w, h := capturer.Screen()
 	return hostDevices{
 		capturer: capturer, injector: injector, check: capturer.Check,
-		video: func(prefer string) (*ffvideo.Source, string, error) {
-			src, err := ffvideo.New(ffvideo.Options{Prefer: prefer, Platform: "windows", ScreenW: w, ScreenH: h})
+		video: func(ctx context.Context, prefer string) (*ffvideo.Source, string, error) {
+			src, err := ffvideo.NewContext(ctx, ffvideo.Options{Prefer: prefer, Platform: "windows", ScreenW: w, ScreenH: h})
 			if err != nil {
 				return nil, "", err
 			}
@@ -252,7 +252,7 @@ func messageBox(ctx context.Context, title, text string) (code int, read bool) {
 		case <-tick.C:
 		}
 		if ctx.Err() == nil {
-			r.look(dialogShows(id) && winscreen.OnInputDesktop(), sinceInput(), time.Now())
+			r.look(dialogShows(id), winscreen.OnInputDesktop(), sinceInput(), time.Now())
 			continue
 		}
 		// Again until it is gone: the dialog may not have been made yet.

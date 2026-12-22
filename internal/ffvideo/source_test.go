@@ -1549,8 +1549,79 @@ func TestContextEndsEverything(t *testing.T) {
 	}
 }
 
+// A session's context ends only its own start. The source goes on: the next
+// start works, and video that runs is not that context's any more.
+func TestStartVideoContext(t *testing.T) {
+	f := newFixture(t, "linux", "SILENT", "1")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	time.AfterFunc(200*time.Millisecond, cancel)
+	start := time.Now()
+	if _, _, err := f.src.StartVideoContext(ctx, "h264", 2_000_000); !errors.Is(err, context.Canceled) {
+		t.Errorf("StartVideoContext: %v", err)
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("the start ended after %v", took)
+	}
+	f.noProcessLeft()
+	f.wantStarted(1)
+	if _, _, err := f.src.StartVideoContext(ctx, "h264", 2_000_000); !errors.Is(err, context.Canceled) {
+		t.Errorf("with a context that is over: %v", err)
+	}
+	f.wantStarted(1)
+
+	setFake(t, "SILENT", "")
+	next, end := context.WithCancel(t.Context())
+	defer end()
+	if _, _, err := f.src.StartVideoContext(next, "h264", 2_000_000); err != nil {
+		t.Fatal(err)
+	}
+	if u := f.unit(); !u.Key {
+		t.Error("no key first")
+	}
+	end()
+	time.Sleep(200 * time.Millisecond)
+	for range 3 {
+		f.unit()
+	}
+}
+
+// A viewer who leaves while the first capture is tried again says nothing
+// about that capture: the next start tries it again, and as briefly.
+func TestStartThatEndsKeepsTheFallback(t *testing.T) {
+	f := newFixture(t, "windows", "FAIL", "ddagrab")
+	if _, _, err := f.src.StartVideo("h264", 2_000_000); err != nil {
+		t.Fatal(err)
+	}
+	f.src.StopVideo()
+	setFake(t, "FAIL", "", "SILENT", "ddagrab")
+	f.clock.Add(fallbackFor)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	time.AfterFunc(200*time.Millisecond, cancel)
+	if _, _, err := f.src.StartVideoContext(ctx, "h264", 2_000_000); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	f.src.retryWait = 400 * time.Millisecond
+	start := time.Now()
+	if _, _, err := f.src.StartVideo("h264", 2_000_000); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("the capture that took over was reached after %v", took)
+	}
+	var tried []string
+	for _, p := range f.started() {
+		tried = append(tried, p.capture)
+	}
+	if want := []string{"ddagrab", "gdigrab", "ddagrab", "ddagrab", "gdigrab"}; !slices.Equal(tried, want) {
+		t.Errorf("tried %q, want %q", tried, want)
+	}
+}
+
 // A launcher's child that holds the output open must not hold up a stop: the
-// start hears of its context itself.
+// start hears of the Source's context itself, also one with
+// a context of its own.
 func TestContextEndsAStartBehindALauncher(t *testing.T) {
 	f := newFixture(t, "linux", "SILENT", "1", "SHIM", "1")
 	t.Cleanup(func() {
@@ -1568,7 +1639,7 @@ func TestContextEndsAStartBehindALauncher(t *testing.T) {
 	f.src.ctx = ctx
 	result := make(chan error, 1)
 	go func() {
-		_, _, err := f.src.StartVideo("h264", 2_000_000)
+		_, _, err := f.src.StartVideoContext(t.Context(), "h264", 2_000_000)
 		result <- err
 	}()
 	for deadline := time.Now().Add(5 * time.Second); len(runs(t, f.rec)) < before+2; time.Sleep(10 * time.Millisecond) {

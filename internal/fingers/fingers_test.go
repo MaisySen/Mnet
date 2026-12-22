@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"slices"
 	"testing"
 	"time"
 
@@ -87,6 +88,96 @@ func TestStrangeNumbers(t *testing.T) {
 					r.Take(session.InputEvent{Kind: "pointer", Action: action, ID: id, X: n, Y: -n, FW: size[0], FH: size[1]}, 0)
 				}
 			}
+		}
+	}
+}
+
+// A viewer chooses how many moves it sends. What waits for a second finger
+// stays short, and ends where the finger is.
+func TestFewMovesAreKept(t *testing.T) {
+	r := New(1000, 500, true)
+	ev := session.InputEvent{Kind: "pointer", Action: "down", Button: "left", X: 1, Y: 50, FW: 1000, FH: 500}
+	r.Take(ev, 0)
+	for ev.Action = "move"; ev.X < 900; ev.X++ {
+		if out, _ := r.Take(ev, time.Millisecond); len(out) != 0 {
+			t.Fatalf("too soon: %+v", out)
+		}
+	}
+	ev.Action = "up"
+	out, _ := r.Take(ev, 2*time.Millisecond)
+	if n := len(out); n < 3 || n > 40 || out[0].Action != "down" || out[0].X != 1 || out[n-2].X != 899 || out[n-1].Action != "up" || out[n-1].X != 900 {
+		t.Fatalf("got %+v", out)
+	}
+}
+
+// Small rules that no phone's stream of today shows.
+func TestSmallRules(t *testing.T) {
+	ev := func(action, button string, id, x int) session.InputEvent {
+		return session.InputEvent{Kind: "pointer", Action: action, Button: button, ID: id, X: x, Y: 50, FW: 1000, FH: 500}
+	}
+	bare := func(ev session.InputEvent) session.InputEvent {
+		ev.FW, ev.FH = 0, 0
+		return ev
+	}
+	low := func(ev session.InputEvent, y int) session.InputEvent {
+		ev.Y = y
+		return ev
+	}
+	for _, c := range []struct {
+		name string
+		do   []session.InputEvent
+		want []string
+	}{
+		{"a finger called off is no first tap", []session.InputEvent{
+			ev("down", "left", 0, 50), ev("up", "left", 0, 50),
+			ev("down", "left", 0, 52), ev("cancel", "left", 0, 52),
+			ev("down", "left", 0, 55), ev("up", "left", 0, 55),
+		}, []string{"click left 50", "click left 55"}},
+		{"a finger with a number and no size waits", []session.InputEvent{
+			bare(ev("down", "left", 1, 50)), bare(ev("up", "left", 1, 50)),
+		}, []string{"click left 50"}},
+		{"a numbered finger that moves is no mouse", []session.InputEvent{
+			ev("move", "", 1, 50), ev("down", "left", 0, 50), ev("up", "left", 0, 50),
+		}, []string{"click left 50"}},
+		{"two fingers are no first tap", []session.InputEvent{
+			ev("down", "left", 0, 50), ev("up", "left", 0, 50),
+			ev("down", "left", 0, 52), ev("down", "left", 1, 300), ev("up", "left", 1, 300), ev("up", "left", 0, 52),
+			ev("down", "left", 0, 55), ev("up", "left", 0, 55),
+		}, []string{"click left 50", "click left 55"}},
+		{"as far as a finger may roll", []session.InputEvent{
+			ev("down", "left", 0, 50), low(ev("move", "left", 0, 60), 60), low(ev("up", "left", 0, 60), 60),
+		}, []string{"click left 50"}},
+		{"down a little further", []session.InputEvent{
+			ev("down", "left", 0, 50), low(ev("move", "left", 0, 50), 61), low(ev("up", "left", 0, 50), 61),
+		}, []string{"down left 50", "move left 50", "up left 50"}},
+		{"a whole click during a drag", []session.InputEvent{
+			ev("down", "left", 0, 50), ev("move", "left", 0, 90), ev("move", "left", 0, 90), ev("click", "left", 0, 90), ev("up", "left", 0, 95),
+		}, []string{"down left 50", "move left 90", "up left 95"}},
+		{"a drag is no first tap", []session.InputEvent{
+			ev("down", "left", 0, 50), ev("up", "left", 0, 50),
+			ev("down", "left", 0, 52), ev("move", "left", 0, 90), ev("up", "left", 0, 95),
+			ev("down", "left", 0, 55), ev("up", "left", 0, 55),
+		}, []string{"click left 50", "down left 50", "move left 90", "up left 95", "click left 55"}},
+		{"a finger that names no button", []session.InputEvent{
+			ev("down", "", 0, 50), ev("down", "", 0, 50), ev("down", "", 0, 90), ev("move", "", 0, 95), ev("up", "", 0, 99),
+		}, []string{"down left 50", "move left 90", "move left 95", "up left 99"}},
+		{"nothing is there to call off", []session.InputEvent{
+			ev("cancel", "left", 0, 50), bare(ev("cancel", "left", 0, 50)),
+		}, nil},
+	} {
+		r := New(1000, 500, true)
+		var got []string
+		for n, e := range c.do {
+			out, letGo := r.Take(e, time.Second+time.Duration(n)*50*time.Millisecond)
+			if letGo {
+				got = append(got, "let go")
+			}
+			for _, o := range out {
+				got = append(got, fmt.Sprintf("%s %s %d", o.Action, o.Button, o.X))
+			}
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}
 }
