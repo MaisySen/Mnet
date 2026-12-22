@@ -28,10 +28,10 @@
 - Repository rules:
   - public repository: no machine paths, user names or other-project names in tracked files;
   - `python scripts/check-source.py` forbids en and em dashes.
-- Environment for implementers (Windows, Git Bash):
-  - Go is under the user's sdk folder: `export PATH="<go>/bin:$PATH"`;
-  - the race detector runs in WSL with `MSYS2_ARG_CONV_EXCL='*' wsl.exe -d Ubuntu-22.04 -- bash <scripts>/rt-race-control.sh <pkgs>`;
-  - Robolectric runs locally with `RUN="au.fintex.mnet.X" sh <scripts>/rt-robo-any.sh`, with `ROOT` and `OUT` set;
+- Environment for implementers:
+  - the Go toolchain is on `PATH`;
+  - the race detector is the race run on Linux, over the packages a task changes;
+  - Robolectric runs in the local Robolectric harness, one test class at a time or all of them;
   - the APK builds with `sh android/build.sh` (JDK 17, `ANDROID_HOME`, `ANDROID_NDK_HOME`); delete `mobile/mnet.aar` first when the exported Go API changes;
   - Swift compiles only in the hosted iOS workflow.
 - Commits: a plain-English subject ending with the trailer `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
