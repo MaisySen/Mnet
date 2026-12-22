@@ -14,16 +14,31 @@ class Picture {
     this.onSize = onSize;
     this.next = null; // {image, width, height}, not drawn yet
     this.width = this.height = 0;
+    this.gone = false;
   }
 
   // Takes the image over and closes it.
   show(image, width, height) {
+    if (this.gone) {
+      image.close();
+      return;
+    }
     this.next?.image.close();
     if (!this.next) requestAnimationFrame(() => this.draw());
     this.next = {image, width, height};
   }
 
+  // Nothing of the other screen stays when the session is over.
+  clear() {
+    this.gone = true;
+    this.next?.image.close();
+    this.next = null;
+    this.width = this.height = canvas.width = canvas.height = 0;
+    canvas.classList.remove('shown');
+  }
+
   draw() {
+    if (!this.next) return;
     const {image, width, height} = this.next;
     this.next = null;
     const resized = width !== this.width || height !== this.height;
@@ -244,7 +259,7 @@ function finish(text) {
   pointer.allow(null);
   screen.drop();
   if (document.fullscreenElement) document.exitFullscreen();
-  canvas.classList.remove('shown');
+  picture.clear();
   for (const id of ['control', 'full', 'end', 'nav']) $(id).hidden = true;
   $('foot').classList.add('empty');
   keys.hidden = true;

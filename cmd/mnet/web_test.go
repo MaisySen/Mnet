@@ -20,6 +20,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"fintex.au/mnet/internal/daemon"
+	"fintex.au/mnet/internal/h264"
 	"fintex.au/mnet/internal/session"
 )
 
@@ -322,6 +323,24 @@ func webEventually(t *testing.T, what string, ok func() bool) {
 
 func webData(n byte, key bool) session.VideoUnit {
 	return session.VideoUnit{Data: append([]byte{0, 0, 0, 1, 0x65}, bytes.Repeat([]byte{n}, 300<<10)...), Key: key}
+}
+
+// A phone's parameter set says nothing of reordering, and Chrome's hardware
+// decoder then holds the last four pictures back.
+func TestKeyframesSayThatNothingIsReordered(t *testing.T) {
+	h := startWebHost(t, nil)
+	go h.serve()
+	r := startWebRun(t, context.Background(), h, nil)
+	p := r.page(t, true)
+	key := []byte("\x00\x00\x00\x01\x67\x64\x00\x32\xac\xb4\x02\x20\x09\x6f\x2e\x80\x00\x00\x00\x01\x68\xce\x38\x80\x00\x00\x00\x01\x65\x88\x84")
+	want := h264.NoReorder(key)
+	if bytes.Equal(want, key) {
+		t.Fatal("nothing to say")
+	}
+	go h.send(session.VideoUnit{Data: key, Key: true})
+	if got := p.until("the key", func(s webSaid) bool { return s.T == "unit" }); !bytes.Equal(got.data, want) {
+		t.Fatalf("got %x", got.data)
+	}
 }
 
 func TestUnitsRelayedInOrder(t *testing.T) {
