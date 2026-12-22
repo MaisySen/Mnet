@@ -53,7 +53,7 @@ func TestLagGrowsUntilTheFarEndAnswers(t *testing.T) {
 	select {
 	case <-pings:
 		t.Fatal("asked again at once")
-	default:
+	case <-time.After(30 * time.Millisecond):
 	}
 	// The answer to something older says nothing of this question.
 	old := binary.BigEndian.AppendUint64(nil, binary.BigEndian.Uint64(ping.Payload)-1)

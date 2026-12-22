@@ -48,9 +48,8 @@ export class Screen {
       this.failed();
       return;
     }
-    if (!this.fed.length) this.untaken = 0;
     this.fed.push(seq);
-    if (!this.owed++) this.unseen = 0;
+    this.owed++;
     this.confirm();
   }
 
