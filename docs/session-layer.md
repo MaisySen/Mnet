@@ -33,7 +33,7 @@ Weighted scheduling favors higher classes while giving bulk traffic progress. Th
 | --- | --- | --- | --- |
 | 0 | control | both | JSON: hello, capabilities, accept/refuse, end |
 | 1 | screen | host to viewer | frame messages (codec, rects) |
-| 2 | input | viewer to host | JSON pointer/key events |
+| 2 | input | viewer to host | JSON pointer, key and nav events |
 | 3 | chat | both | UTF-8 text |
 | 4+ | file | both | offer, accept, chunks, acks |
 
@@ -119,7 +119,7 @@ A phone that shares its screen can send hardware H.264 video instead of JPEG pic
 - A failed encoder ends the screen cleanly, so the viewer's resume makes a new session.
 - Settings, Advanced, **Send screen as video**: on by default. Off, every start of video gives pictures, for a viewer that sees a black screen. It is on the sharing phone only, since the host decides video; it covers iPhone viewers too.
 
-**Rotation.** When the phone turns, the host rebuilds the encoder at the turned size, swaps it in atomically, starts with a keyframe and updates the input geometry, so taps keep landing where they should. A phone that cannot run two hardware encoders at once releases the old one and starts again; during that swap it sends empty units, and if the second start also fails it tries once more at the old size, and then ends the session so a resume makes a fresh one. A tap sent just before a turn may land in the old orientation; fixing that needs the tap to carry the frame size, which belongs to the control project.
+**Rotation.** When the phone turns, the host rebuilds the encoder at the turned size, swaps it in atomically, starts with a keyframe and updates the input geometry, so taps keep landing where they should. A phone that cannot run two hardware encoders at once releases the old one and starts again; during that swap it sends empty units, and if the second start also fails it tries once more at the old size, and then ends the session so a resume makes a fresh one. A tap sent just before a turn may land in the old orientation; live touch now carries the frame size ([Input v2](#input-v2-full-control-of-a-shared-phone-22-december-2026)), a whole click still does not.
 
 **Android viewer (`VideoDecoder`).** A MediaCodec decoder (the one picked for the type, on a phone its hardware decoder) into a `SurfaceView` under the picture, configured from the first keyframe's parameter sets and rebuilt when they change. It refuses sizes beyond the Android viewer's limits and bounds its input buffer from the picture size, so a hostile parameter set cannot ask for a huge buffer. Waiting units are capped in count (120) and in bytes (about 16 MiB); past that it drops until a keyframe and asks for one. Any decoder error, a surface change or a unit that does not fit restarts decoding at the next keyframe and asks for it. The surface is released before a reconnect takes it. When the phone cannot decode a device's video three times in one session (a keyframe that opens no decoder, or a decoder that fails while decoding; a surface going, a full queue or a buffer to enlarge do not count), it asks that device for pictures from its next connection on, for as long as the app runs. The count starts again at 0 in each new session, and the connection that failed is left as it is: it keeps showing what it can and is never dropped or reconnected for this, so the pictures begin only when the next connection is made.
 
@@ -139,9 +139,43 @@ A phone that shares its screen can send hardware H.264 video instead of JPEG pic
 
 New Android source makes session admission view-only, including its auto-accept option. The host can use **Remote control** to approve taps/scrolling separately for that viewer, or revoke input while viewing continues. Session end/hosting stop clears the approval. Each new control dialog and answer rotates a one-use handle, so stale dialogs cannot approve a later viewer or restore control after a newer same-viewer decision. Opening control management pauses remote input before the dialog appears; Keep explicitly resumes, while Revoke/cancel stays off. Android's actual input callback and accessibility-hosting gate enforce that decision. This is a local attended control boundary, not Multies authentication, a viewer-side request/status protocol or cross-platform separate consent. Disposable API34/36 native runs have exercised separate approval, real taps, revoke preserving viewing and stop closing the peer, with inspected revoke screenshots. Same-viewer stale-answer rejection has framework simulation coverage; physical/OEM behavior is unverified. Native DNS reliability still fails intermittently and is tracked separately in STATUS. A gesture already dispatched to Android may finish when control is revoked.
 
-JSON events: {"kind":"pointer","x":..,"y":..,"button":..,"action":..}
-and {"kind":"key","text":..} in host coordinates. Host injection:
-Android accessibility gestures (not text typing); Linux XTEST.
+JSON events, one per DATA message on the input stream: {"kind":"pointer","x":..,"y":..,"button":..,"action":..}
+and {"kind":"key","text":..} in host coordinates. A whole tap is `action` `click`. A scroll is `scroll` with `dy`. Linux hosts inject with XTEST or ydotool. An Android host injects accessibility gestures. Each event also carries `control_session` and `control_request`, and the host applies it only while that exact request is allowed. Input v1 is what older viewers and computer hosts use. Live touch, navigation and typing on a phone are Input v2.
+
+## Input v2: full control of a shared phone (22 December 2026)
+
+**Events.** The same JSON and stream as v1. `protoVersion` stays 1.
+
+| Field | Meaning |
+| --- | --- |
+| `kind` | `pointer`, `key` or `nav` |
+| `action` | pointer: `down`, `move`, `up`, `cancel`, `click`, `scroll` |
+| `id` | the finger, 0 or more; left out when 0 |
+| `x`, `y` | a point in the picture's own pixels; left out when 0 |
+| `fw`, `fh` | the size of the picture the viewer was looking at; both or neither |
+| `dy` | scroll direction |
+| `key` | for `nav`: `back`, `home`, `recents`, `notifications`. For `key`: `enter`, `backspace` |
+| `text` | for `key`: the typed text. An event has `text` or `key`, never both |
+
+Live events also carry `button` `left`. The limits are ten fingers, and 1,000 UTF-16 units of `text` in one event. The viewers split longer text without cutting a character. A line break typed on the iPhone goes as `enter`.
+
+**What a phone takes.** The control status has an `inputs` list: `touch`, `nav`, `text`. An Android host lists `touch` and `nav` while Mnet's Accessibility service is connected, and `text` too from Android 13 once Android has given the service its input method. The list is read when a viewer is served and at each control decision, and again when the service connects or goes (`RefreshControlInputs`); a change is sent as a new status revision. Unknown names are dropped. `SessionViewer.ControlInputs` gives the viewer the list, comma separated.
+
+**Older apps.** An older host sends no `inputs`, so a new viewer sends it only whole clicks, as before. Computer hosts send none either. An older viewer ignores the field and sends what it always did; a new phone still takes its click and its fixed scroll. A pointer-only grant refuses `id`, `key`, `fw`, `fh`, text and button holds.
+
+**Coalescing and timing.** Each viewer sends at most one move every 17 ms for each finger, and the newest point wins. An `up` carries the final point. While 32 events wait to be sent, further moves are dropped; nothing else is. A finger held still is sent again each second. The phone lets every finger go when it has heard nothing about any finger for 2 seconds; it checks twice a second.
+
+**What the phone checks.** Numbers must be whole. A new finger outside the picture is refused; a finger dragged past the edge stays on the edge. An event made against a picture of the other orientation is dropped and that finger lets go. The same shape at another size is scaled into the current picture.
+
+**What each Android version does.**
+- Android 8 and later: live strokes (`continueStroke`). Each part lasts 16 to 50 ms. Android plays one gesture at a time, so while one plays each finger keeps only its newest point. All fingers go in one gesture, so two can pinch.
+- Android 7: no live strokes. The phone keeps each finger's path and sends one whole gesture when the last finger lifts. The gesture is played within two seconds; a longer one is played faster.
+- `back`, `home`, `recents` and `notifications` are Android's global actions, on every supported version.
+- Typing needs Android 13 and an open text field. Text is committed into the field and Backspace is a key press. Enter does the field's own action (search, go, send, next, done), or presses Enter when it has none. The phone does not read what the field holds.
+
+**Letting go and the end of control.** Control ends when the phone revokes or pauses it, opens its control question, ends the session or stops sharing, when the viewer withdraws the request, when its permission no longer covers control, or when the Accessibility service is switched off. Android refusing a gesture ends it too, as does a change of screen size or rotation while pictures (not video) are sent. Held fingers then let go without a tap: the phone cancels them, and the Go host sends `cancel` for every finger still down when control is not allowed, the viewer is away or the connection ends. A `cancel` is never refused, and on the phone it lets go of the whole gesture, so of every finger. Fingers also let go when the video turns, starts or stops, and when Android cancels a gesture because someone touched the phone. On Android 7 a gesture already playing ends within two seconds. The viewers lift their fingers when control ends, when the page goes behind another and when the picture's place on the screen changes.
+
+On the iPhone, fingers on the picture go to the phone while it takes touch; Zoom turns that off, so a pinch moves the picture and a tap goes as a click.
 
 ## Chat v1
 
@@ -205,7 +239,7 @@ The greeting (`Hello`) has a field `user_verified`: the viewer's app confirmed i
 - Android: HostSessionService (MediaProjection capture, consent
   dialog or auto-accept), MnetAccessibilityService (gesture
   injection while hosting), ViewerActivity (frames, touch input,
-  chat) (source implemented; key text injection intentionally out of v1, physical validation pending)
+  chat) (source implemented; live touch, navigation and typing in Input v2, physical validation pending)
 - iOS: viewer only; hosting needs ReplayKit and is parked with the
   Apple account work
 
@@ -276,7 +310,7 @@ session and refuses a second request while one is being answered or served.
 
 Go viewers and recorders reject invalid full JPEGs and failed deltas, discard the composition base and wait for a valid keyframe. Tile rectangles must fit the base and match decoded JPEG header dimensions. These checks bound rectangle work, not all image-decoder or per-session memory. Closing a recorder clears retained base pixels; late frames are ignored.
 
-Android sends one click on a completed stationary release after a decoded frame is available. Drag/multitouch/held-pointer control is not implemented. Host-side validation accepts completed click/fixed scroll events with finite integer coordinates inside capture bounds, preserving Go omitted-zero coordinates. It rejects down/up rather than reinterpreting each as a click. A host display width/height/rotation mismatch disables input until capture is restarted. This is a fail-closed limit, not dynamic rotation support.
+To a phone that does not list `touch`, the Android viewer sends one click on a completed stationary release after a decoded frame is available. Live touch is described in [Input v2](#input-v2-full-control-of-a-shared-phone-22-december-2026). Host-side validation takes whole-number coordinates inside the picture, preserving Go omitted-zero coordinates. While pictures (not video) are sent, a host display width, height or rotation mismatch disables input until capture is restarted. Video turns with the screen instead.
 
 See [current framework coverage](../android/framework-tests/README.md) for source versus fake endpoints and simulated API limits. No physical capture/input or JNI runtime proof is implied.
 
