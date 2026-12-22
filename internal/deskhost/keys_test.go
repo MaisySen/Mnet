@@ -2,6 +2,7 @@ package deskhost
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -164,11 +165,41 @@ func TestModifiersGoWithTheMouse(t *testing.T) {
 		log.refuse, log.half, log.lines = "", false, nil
 		log.mu.Unlock()
 	}
-	// A drag that falls silent.
-	sendJSON(t, vw, with(finger("down", 0, 3, 3), ctrl))
-	log.take(t, vw)
-	clock.advance(fingers.Silence)
-	waitFor(t, "the drag to be let go", func() bool { return slices.Equal(log.got(), row("let go")) })
+	// A drag that falls silent. Older viewers say nothing while a button is held
+	// still, but no such viewer sends modifiers, so theirs is no excuse.
+	plain := func(action, button string, x, y int) string {
+		return fmt.Sprintf(`{"kind":"pointer","x":%d,"y":%d,"button":"%s","action":"%s"}`, x, y, button, action)
+	}
+	for _, c := range []struct {
+		name string
+		down []string
+		want []string
+	}{
+		{"with a picture's size", row(with(finger("down", 0, 3, 3), ctrl)), row("pointer down left ctrl 3,3")},
+		{"without one", row(with(plain("down", "left", 3, 3), ctrl)), row("pointer down left ctrl 3,3")},
+		{"the right button without one", row(with(plain("down", "right", 3, 3), shift)), row("pointer down right shift 3,3")},
+	} {
+		play(t, vw, log, clock, c.down)
+		if got := log.take(t, vw); !slices.Equal(got, c.want) {
+			t.Errorf("%s:\n got %q\nwant %q", c.name, got, c.want)
+		}
+		clock.advance(fingers.Silence - time.Millisecond)
+		time.Sleep(3 * releaseAgain)
+		if got := log.got(); len(got) != 0 {
+			t.Errorf("%s: %q before its time", c.name, got)
+		}
+		clock.advance(time.Millisecond)
+		waitFor(t, "the drag "+c.name+" to be let go", func() bool { return slices.Equal(log.got(), row("let go")) })
+		log.take(t, vw)
+	}
+	// Under an older viewer's button nothing would let go of a modifier, so a
+	// second press with one does nothing.
+	for _, button := range []string{"left", "right"} {
+		play(t, vw, log, clock, row(plain("down", "left", 3, 3), with(plain("down", button, 4, 4), ctrl), plain("up", "left", 5, 5)))
+		if got, want := log.take(t, vw), row("pointer down left 3,3", "pointer up left 5,5"); !slices.Equal(got, want) {
+			t.Errorf("%s with a modifier under a held button:\n got %q\nwant %q", button, got, want)
+		}
+	}
 }
 
 // An injector that cannot let go of all at once gets a lift like any other.

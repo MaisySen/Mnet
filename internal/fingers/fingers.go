@@ -108,7 +108,7 @@ type Reader struct {
 	moves  []point // since it moved away, while it waits
 	button string
 	mods   session.KeyMods // held when it landed
-	live   bool            // it is heard of each second
+	live   bool            // it is heard of each second, or has to be
 
 	// The last tap, for a second one on its spot.
 	tapped bool
@@ -135,7 +135,8 @@ func (r *Reader) Forget() { r.state, r.tapped, r.pair = idle, false, nil }
 
 // Silent reports whether a finger is down and its viewer has said nothing for
 // too long. The host then lets go and calls Forget. An older viewer says
-// nothing while its button is held still, and is never silent.
+// nothing while its button is held still, and is never silent. It has no
+// modifiers either: a press with some is heard of like any other.
 func (r *Reader) Silent(now time.Duration) bool {
 	return r.state != idle && r.live && now-r.heard >= Silence
 }
@@ -191,7 +192,7 @@ func (r *Reader) with(ev session.InputEvent) session.InputEvent {
 func (r *Reader) begin(ev session.InputEvent, id int, live bool, now moment) []session.InputEvent {
 	switch at := (point{ev.X, ev.Y}); ev.Action {
 	case "down":
-		r.first, r.landed, r.since, r.button, r.live = finger{id, at}, at, now, ev.Button, live
+		r.first, r.landed, r.since, r.button, r.live = finger{id, at}, at, now, ev.Button, live || ev.Mods != 0
 		r.moves, r.mods = nil, ev.Mods
 		if ev.Button != "left" && ev.Button != "" {
 			r.mouse = r.mouse || live
@@ -304,6 +305,9 @@ func (r *Reader) press(ev session.InputEvent, id int, gone bool) ([]session.Inpu
 		r.Forget()
 		return nil, true
 	case !r.live:
+		if ev.Action == "down" && ev.Mods != 0 {
+			return nil, false // silence would not let go of them
+		}
 		if ev.Action == "up" && ev.Button == r.button {
 			r.state = idle
 		}
