@@ -9,7 +9,6 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"fintex.au/mnet/internal/h264"
 	"fintex.au/mnet/internal/session"
 )
 
@@ -330,7 +329,6 @@ func (b *webBridge) writeUnit(fr session.ScreenFrame) error {
 		head[0], body = webFrameVideo, fr.Video
 		if fr.Key {
 			head[1] = 1
-			body = h264.NoReorder(body)
 		}
 	}
 	binary.BigEndian.PutUint32(head[2:], fr.Seq)
