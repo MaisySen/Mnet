@@ -333,15 +333,19 @@ Both devices must join the same network with an [invite link](#invite-links) eac
 
    ```powershell
    New-Item -ItemType Directory C:\Mnet
+   icacls C:\Mnet /reset
    icacls C:\Mnet /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX"
+   icacls C:\Mnet
    Test-Path C:\MnetState
    ```
 
-   The last one should say `False`. Do not make `C:\MnetState` yourself: it will hold this computer's keys, and mnetd makes it closed to other accounts.
+   The last `icacls` should list three entries and no other: the system and the administrators with `(F)`, and the users with `(RX)`. If it lists more, do not go on.
 
-   If the last one says `True`, Mnet is probably set up on this computer already, and that folder holds its keys. Do not delete it: use another computer for this test, or take Mnet off first as under **Undo**, with the paths you installed it with.
+   The last line should say `False`. Do not make `C:\MnetState` yourself: it will hold this computer's keys, and mnetd makes it closed to other accounts.
 
-   If the first command says that `C:\Mnet` exists already, find out what is in it, remove it, and run all three lines again. Do not go on without that: `go build` would make the folder again, open to every account.
+   If it says `True`, Mnet is probably set up on this computer already, and that folder holds its keys. Do not delete it: use another computer for this test, or take Mnet off first as under **Undo**, with the paths you installed it with.
+
+   If the first command says that `C:\Mnet` exists already, find out what is in it, remove it, and run all the lines again. Do not go on without that: `go build` would make the folder again, open to every account.
 2. `go build -o C:\Mnet\mnet.exe ./cmd/mnet`, then `go build -o C:\Mnet\mnetd.exe ./cmd/mnetd`
 3. Copy the 64-bit (amd64) `wintun.dll` from wintun.net into `C:\Mnet`. Copy it and do not move it: a moved file can keep the permissions of its old folder.
 4. Join once. Run `C:\Mnet\mnetd.exe -state C:\MnetState` and leave it running. In a second Administrator window run `C:\Mnet\mnet.exe --state C:\MnetState up "INVITE-LINK"`. When it says Connected, press Ctrl+C in the first window.

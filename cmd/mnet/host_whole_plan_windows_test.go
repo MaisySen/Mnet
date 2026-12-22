@@ -42,7 +42,7 @@ func TestWholeHostFollowsTheDocs(t *testing.T) {
 		lines.WriteString(line)
 	}
 	guide = lines.String()
-	for _, command := range []string{docFolder, docRights, docNoState, docDaemon, docJoin, docInstall, docStart, docFirewall, docStatus, docHost, docLeave, docStop, docRemove, docNoFirewall, docDelete} {
+	for _, command := range []string{docFolder, docReset, docRights, docShow, docNoState, docDaemon, docJoin, docInstall, docStart, docFirewall, docStatus, docHost, docLeave, docStop, docRemove, docNoFirewall, docDelete} {
 		_, rest, ok := strings.Cut(guide, "`"+command+"`")
 		if !ok {
 			t.Errorf("the steps do not have this command, or not in this place: %s", command)
@@ -103,24 +103,48 @@ func asWho(t *testing.T, token windows.Token, dir string) (is who, err error) {
 	return is, err
 }
 
-// rights runs icacls for a folder of the test's own. command names it as
+// icacls runs a command for a folder of the test's own. command names it as
 // wholeDir.
-func rights(t *testing.T, command, dir string) {
+func icacls(t *testing.T, command, dir string) string {
 	t.Helper()
 	command = strings.Replace(command, wholeDir, `"`+dir+`"`, 1)
 	cmd := exec.Command(filepath.Join(os.Getenv("SystemRoot"), "System32", "icacls.exe"))
 	// The quotes go on as they are.
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW, CmdLine: command}
-	if out, err := cmd.CombinedOutput(); err != nil {
+	out, err := cmd.CombinedOutput()
+	if err != nil {
 		t.Fatalf("%s: %v\n%s", command, err, out)
 	}
+	return string(out)
 }
 
-func TestOrdinaryWindowAndTheDocumentedRights(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "Mnet")
+// newFolder makes a folder as in a parent that passes no rights on. Windows
+// then gives it the creator's own, which are not inherited, so icacls
+// /inheritance:r leaves them. The runner's temporary folder is like that, and
+// C:\ usually is not.
+func newFolder(t *testing.T) string {
+	t.Helper()
+	parent := filepath.Join(t.TempDir(), "parent")
+	if err := os.Mkdir(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	me := user.User.Sid.String()
+	icacls(t, `icacls `+wholeDir+` /inheritance:r /grant:r "*`+me+`:F"`, parent)
+	dir := filepath.Join(parent, "Mnet")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// Whatever Windows gave it, this one is there.
+	icacls(t, `icacls `+wholeDir+` /grant "*`+me+`:F"`, dir)
+	return dir
+}
+
+func TestOrdinaryWindowAndTheDocumentedRights(t *testing.T) {
+	dir := newFolder(t)
 	var self who
 	if err := self.describeToken(windows.GetCurrentProcessToken()); err != nil {
 		t.Fatal(err)
@@ -143,7 +167,17 @@ func TestOrdinaryWindowAndTheDocumentedRights(t *testing.T) {
 	if !is.CanWrite {
 		t.Error("it cannot write into its own temporary folder, so this test says nothing")
 	}
-	rights(t, docRights, dir)
+	before := icacls(t, docShow, dir)
+	icacls(t, docReset, dir)
+	icacls(t, docRights, dir)
+	shown := icacls(t, docShow, dir)
+	owner, list, err := rightsOf(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if why := documentedRights(list); why != "" {
+		t.Error(why)
+	}
 	after, err := asWho(t, token, dir)
 	if err != nil {
 		t.Fatal(err)
@@ -152,7 +186,7 @@ func TestOrdinaryWindowAndTheDocumentedRights(t *testing.T) {
 		t.Error("with the documented rights it can still write into the folder")
 	}
 	if t.Failed() || self.admin() {
-		t.Logf("this one: %+v\nthat one: %+v", self, is)
+		t.Logf("this one: %+v\nthat one: %+v\nthe folder belonged to %s\nbefore: %s\nafter: %s", self, is, owner, before, shown)
 	}
 }
 
@@ -160,11 +194,9 @@ func TestOrdinaryWindowAndTheDocumentedRights(t *testing.T) {
 // so the same is tried with a group that every program has.
 func TestTokenWithoutAGroupLosesItsRights(t *testing.T) {
 	const authenticated = "S-1-5-11"
-	dir := filepath.Join(t.TempDir(), "group")
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	rights(t, `icacls `+wholeDir+` /inheritance:r /grant:r "*`+authenticated+`:(OI)(CI)F"`, dir)
+	dir := newFolder(t)
+	icacls(t, docReset, dir)
+	icacls(t, `icacls `+wholeDir+` /inheritance:r /grant:r "*`+authenticated+`:(OI)(CI)F"`, dir)
 	for _, c := range []struct {
 		without string
 		want    bool
@@ -186,6 +218,22 @@ func TestTokenWithoutAGroupLosesItsRights(t *testing.T) {
 		}
 		if !strings.Contains(is.Token, "integrity S-1-16-8192,") {
 			t.Errorf("not of medium integrity: %s", is.Token)
+		}
+	}
+}
+
+func TestDocumentedRightsAreAWholeList(t *testing.T) {
+	good := []string{"A;OICI;FA;;;SY", "A;OICI;FA;;;BA", "A;OICI;0x1200a9;;;BU"}
+	if why := documentedRights(good); why != "" {
+		t.Error(why)
+	}
+	if why := documentedRights([]string{"A;ID;FA;;;BA", "A;ID;0x1200a9;;;BU", "A;ID;FA;;;SY"}); why != "" {
+		t.Error("a file in the folder:", why)
+	}
+	for _, bad := range [][]string{nil, good[:2], append(good[:3:3], "A;;FA;;;S-1-5-21-1-2-3-1001"), append(good[:3:3], "A;OICIIO;0x1301bf;;;AU"),
+		{good[0], good[1], "A;OICI;FA;;;BU"}, append(good[:3:3], good[2]), append(good[:3:3], "odd")} {
+		if documentedRights(bad) == "" {
+			t.Errorf("%v passes", bad)
 		}
 	}
 }

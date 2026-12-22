@@ -67,7 +67,9 @@ const (
 // TestWholeHostFollowsTheDocs holds them to that.
 const (
 	docFolder     = `New-Item -ItemType Directory C:\Mnet`
+	docReset      = `icacls C:\Mnet /reset`
 	docRights     = `icacls C:\Mnet /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX"`
+	docShow       = `icacls C:\Mnet`
 	docNoState    = `Test-Path C:\MnetState`
 	docDaemon     = `C:\Mnet\mnetd.exe -state C:\MnetState`
 	docJoin       = `C:\Mnet\mnet.exe --state C:\MnetState up "INVITE-LINK"`
@@ -1132,7 +1134,10 @@ func (w *whole) setUp(files string, c *wholeControl) {
 	}
 	t.Cleanup(w.undo)
 	w.step(docFolder)
+	w.step(docShow) // what a new folder has here
+	w.step(docReset)
 	w.step(docRights)
+	w.step(docShow)
 	if out, err := w.powershell(docNoState); err != nil || out != "False" {
 		t.Fatalf("%s says %q (%v)", docNoState, out, err)
 	}
@@ -1146,6 +1151,20 @@ func (w *whole) setUp(files string, c *wholeControl) {
 		}
 		if err != nil {
 			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{wholeDir, filepath.Join(wholeDir, "mnetd.exe"), filepath.Join(wholeDir, "wintun.dll")} {
+		owner, list, err := rightsOf(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%s belongs to %s and has the rights %v", path, owner, list)
+		if why := documentedRights(list); why != "" {
+			t.Errorf("%s: %s", path, why)
+		}
+		if owner != "BA" && owner != "SY" {
+			// An owner can always change the rights.
+			w.note("UNPROVEN: that %s belongs to the administrators: here it belongs to %s", path, owner)
 		}
 	}
 	w.ordinaryWindow()
@@ -1229,6 +1248,45 @@ func (w *whole) ordinaryWindow() {
 		t.Errorf("an ordinary window's programs can change %s, from which the service runs as SYSTEM", wholeDir)
 	}
 	w.token, w.is = token, is
+}
+
+// rightsOf is who owns a file or folder and its list of rights, as SDDL has
+// them, such as BA and A;OICI;FA;;;SY.
+func rightsOf(path string) (owner string, list []string, err error) {
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return "", nil, fmt.Errorf("the rights of %s: %w", path, err)
+	}
+	head, dacl, ok := strings.Cut(sd.String(), "D:")
+	if !ok {
+		return "", nil, fmt.Errorf("%s has no list of rights: everybody may do everything", path)
+	}
+	_, entries, _ := strings.Cut(dacl, "(")
+	for entry := range strings.SplitSeq(entries, "(") {
+		if entry = strings.TrimSuffix(entry, ")"); entry != "" {
+			list = append(list, entry)
+		}
+	}
+	return strings.TrimPrefix(head, "O:"), list, nil
+}
+
+// documentedRights is what is wrong with a list of rights, "" if it has what
+// docRights gives and nothing else: all for the system and the administrators,
+// and reading and running for the users.
+func documentedRights(list []string) string {
+	want := map[string]string{"SY": "FA", "BA": "FA", "BU": "0x1200a9"}
+	for _, entry := range list {
+		// Kind, inheritance, rights, two for objects, account.
+		p := strings.Split(entry, ";")
+		if len(p) != 6 || p[0] != "A" || want[p[5]] != p[2] || p[2] == "" {
+			return fmt.Sprintf("the right %q does not belong there, of %v", entry, list)
+		}
+		delete(want, p[5])
+	}
+	if len(want) != 0 {
+		return fmt.Sprintf("rights are missing: %v, of %v", want, list)
+	}
+	return ""
 }
 
 // undo takes everything away again, as the documentation does, and looks
