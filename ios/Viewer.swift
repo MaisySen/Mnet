@@ -901,11 +901,21 @@ private struct ViewerScreen: View {
                 // with gesture navigation) goes to the picture under it.
                 .overlay(Rectangle().stroke(model.control == "allowed" && !returning ? Color.green : Color.clear, lineWidth: 2).allowsHitTesting(false))
             if model.offer.any { tools }
-            Text(controlHint).font(.footnote).foregroundStyle(Color.white.opacity(0.75))
-                .multilineTextAlignment(.center).padding(.horizontal, 16)
+            hint
         }
         .foregroundStyle(.white)
         .background(Color.black.ignoresSafeArea())
+    }
+
+    // The line at the foot. Where Zoom is offered, the room its words need is
+    // kept whether it is on or not, so the picture does not change size with it.
+    private var hint: some View {
+        ZStack(alignment: .top) {
+            if model.offer.touch { Text(controlHint(zooming: true)).hidden() }
+            Text(controlHint(zooming: model.zooming))
+        }
+        .font(.footnote).foregroundStyle(Color.white.opacity(0.75))
+        .multilineTextAlignment(.center).padding(.horizontal, 16)
     }
 
     // Under the picture, as on the phone itself, while control is on: Zoom for
@@ -1012,6 +1022,20 @@ private struct ViewerScreen: View {
         .clipped()
         .simultaneousGesture(pinch, including: mask)
         .simultaneousGesture(drag(in: space), including: mask)
+        // One screen, one element: under the touch layer VoiceOver finds that alone.
+        .accessibilityHidden(live)
+        // A pinch or drag that the change cuts off never says it ended: the
+        // next one goes on from what is shown.
+        .onChange(of: live) { _ in
+            zoomed = zoom
+            if zoom == 1 { offset = .zero }
+            moved = offset
+        }
+        // Less room (the keyboard, a turn): the picture is not left out of it.
+        .onChange(of: space) { now in
+            offset = kept(offset, in: now)
+            moved = kept(moved, in: now)
+        }
         .overlay {
             if live, let shown = model.shownSize {
                 // Through the picture as it is shown, zoomed and moved as Zoom left it.
@@ -1044,12 +1068,16 @@ private struct ViewerScreen: View {
         DragGesture(minimumDistance: 12)
             .onChanged { change in
                 guard zoom > 1 else { return }
-                // Never far enough to lose the picture.
-                let x = space.width * (zoom - 1) / 2, y = space.height * (zoom - 1) / 2
-                offset = CGSize(width: min(max(moved.width + change.translation.width, -x), x),
-                                height: min(max(moved.height + change.translation.height, -y), y))
+                offset = kept(CGSize(width: moved.width + change.translation.width,
+                                     height: moved.height + change.translation.height), in: space)
             }
             .onEnded { _ in moved = offset }
+    }
+
+    // An offset in this space that never goes far enough to lose the picture.
+    private func kept(_ offset: CGSize, in space: CGSize) -> CGSize {
+        let x = space.width * (zoom - 1) / 2, y = space.height * (zoom - 1) / 2
+        return CGSize(width: min(max(offset.width, -x), x), height: min(max(offset.height, -y), y))
     }
 
     private var controlLabel: String {
@@ -1063,7 +1091,7 @@ private struct ViewerScreen: View {
         }
     }
 
-    private var controlHint: String {
+    private func controlHint(zooming: Bool) -> String {
         // Control was not given: say who to ask.
         if let text = viewOnly { return text }
         let person = model.device.person
@@ -1075,7 +1103,7 @@ private struct ViewerScreen: View {
         case "allowed":
             var words = "Control is on. \(person) can stop it at any time."
             if model.offer.typingUnavailable { words += " Typing is not available on \(model.device.label)." }
-            if model.zooming { words += " Zoom is on: pinch and drag to look closer; a tap still goes to \(model.device.label)." }
+            if zooming { words += " Zoom is on: pinch and drag to look closer; a tap still goes to \(model.device.label)." }
             return words
         case "paused": return "Control is paused. Viewing continues."
         case "declined": return "Control was declined. Viewing continues."

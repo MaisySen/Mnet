@@ -165,9 +165,9 @@ final class TouchSurface: UIView {
 
 // The keyboard's field, never seen: what the keyboard types goes to the other
 // phone at once (Viewer.swift), Return as Enter and the delete key as
-// Backspace. Nothing typed stays here, so the delete key always has something
-// to delete on the other phone, and nothing typed is kept. It is the first
-// responder while the page is typing.
+// Backspace. Mnet keeps nothing typed here, so the delete key always has
+// something to delete on the other phone. It is the first responder while the
+// page is typing.
 struct KeyInput: UIViewRepresentable {
     let model: ViewerModel
     let typing: Bool
@@ -194,8 +194,9 @@ final class KeyField: UIView, UIKeyInput {
     // The page wants the keyboard.
     private var wanted = false
 
-    // UITextInputTraits: letters go one by one, as typed, with nothing changed
-    // or learnt on the way.
+    // UITextInputTraits: the keyboard is asked to send letters one by one, as
+    // typed, and to correct nothing. These say nothing about what a keyboard
+    // remembers: one from another maker may keep what is typed on it.
     var autocorrectionType = UITextAutocorrectionType.no
     var autocapitalizationType = UITextAutocapitalizationType.none
     var spellCheckingType = UITextSpellCheckingType.no
