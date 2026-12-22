@@ -647,6 +647,10 @@ type viewer struct {
 	ctl    *session.ViewerControl
 	frames chan session.ScreenFrame
 	video  chan session.ScreenFrame
+
+	// The clock that sendJSON tells the time of its events by. Without one it
+	// says no time, as viewers up to 0.11 do.
+	clock *fakeClock
 }
 
 type dialed struct {

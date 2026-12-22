@@ -42,7 +42,7 @@ func TestNothingStaysPressed(t *testing.T) {
 					held = o.Button
 				case o.Action == "up" && held == o.Button && held != "":
 					held = ""
-				case o.Action == "down", o.Action == "up", held != "" && (o.Action == "click" || o.Action == "scroll"), o.ID != 0, o.FW != 0, o.FH != 0:
+				case o.Action == "down", o.Action == "up", held != "" && (o.Action == "click" || o.Action == "scroll"), o.ID != 0, o.FW != 0, o.FH != 0, o.Clock != 0:
 					t.Fatalf("seed %d: %+v while %q is held\n%v", seed, o, held, story)
 				}
 			}
@@ -54,6 +54,12 @@ func TestNothingStaysPressed(t *testing.T) {
 			}
 			if rnd.Intn(12) == 0 {
 				ev.FW, ev.FH = h, w
+			}
+			if seed%3 > 0 { // its times are near the truth, or anything
+				ev.Clock = 1 + now.Milliseconds() + int64(rnd.Intn(1000))
+			}
+			if seed%3 > 1 {
+				ev.Clock = int64(rnd.Uint64())
 			}
 			return ev
 		}
@@ -88,6 +94,89 @@ func TestStrangeNumbers(t *testing.T) {
 					r.Take(session.InputEvent{Kind: "pointer", Action: action, ID: id, X: n, Y: -n, FW: size[0], FH: size[1]}, 0)
 				}
 			}
+		}
+	}
+}
+
+// The network can hold up one of two events. Then the viewer's own times say
+// how long the finger was down, and when it tapped before.
+func TestViewersTimeTellsHowLongAFingerWas(t *testing.T) {
+	const ms = time.Millisecond
+	ev := func(action string, x int, clock int64) session.InputEvent {
+		return session.InputEvent{Kind: "pointer", Action: action, Button: "left", X: x, Y: 50, FW: 1000, FH: 500, Clock: clock}
+	}
+	for _, c := range []struct {
+		name     string
+		apart    time.Duration // as they arrive
+		from, to int64
+		long     bool
+	}{
+		{"the network held the second", 700 * ms, 10, 110, false},
+		{"it held the first", 100 * ms, 10, 710, true},
+		{"it held neither", 700 * ms, 10, 710, true},
+		{"it held neither, and they are close", 100 * ms, 10, 110, false},
+		{"just short of half a second", 700 * ms, 1, 500, false},
+		{"half a second", 100 * ms, 1, 501, true},
+		{"one moment", 700 * ms, 10, 10, false},
+		{"no times", 700 * ms, 0, 0, true},
+		{"no times, close", 100 * ms, 0, 0, false},
+		{"only the first has one", 700 * ms, 10, 0, true},
+		{"only the second has one", 700 * ms, 0, 110, true},
+		{"only the second has one, close", 100 * ms, 0, 710, false},
+		{"backwards", 700 * ms, 111, 110, true},
+		{"backwards, close", 100 * ms, 711, 110, false},
+		{"as late as it can be", 100*ms + Silence, 10, 110, false},
+		{"later", 101*ms + Silence, 10, 110, true},
+		{"as early as it can be", 100 * ms, 10, 2110, true},
+		{"earlier", 100 * ms, 10, 2111, false},
+		{"as large as it goes", 100 * ms, 1, math.MaxInt64, false},
+		{"as large as it goes, slowly", 700 * ms, 1, math.MaxInt64, true},
+		{"below nothing", 700 * ms, -10, 90, true},
+		{"from one end to the other", 100 * ms, math.MinInt64, math.MaxInt64, false},
+	} {
+		// How long the finger rests.
+		r := New(1000, 500, true)
+		r.Take(ev("down", 50, c.from), time.Second)
+		out, _ := r.Take(ev("up", 50, c.to), time.Second+c.apart)
+		want := "left"
+		if c.long {
+			want = "right"
+		}
+		if len(out) != 1 || out[0].Action != "click" || out[0].Button != want || out[0].Clock != 0 {
+			t.Errorf("%s: a rest gives %+v, want a %s click", c.name, out, want)
+		}
+		// How soon after a tap the next one comes, or a drag.
+		for _, end := range []int{55, 300} {
+			r = New(1000, 500, true)
+			r.Take(ev("down", 50, c.from), time.Second)
+			r.Take(ev("up", 50, c.from), time.Second)
+			r.Take(ev("down", 55, c.to), time.Second+c.apart)
+			out, _ = r.Take(ev("up", end, c.to), time.Second+c.apart)
+			spot := 50
+			if c.long {
+				spot = 55
+			}
+			if len(out) == 0 || out[0].X != spot || out[0].Button != "left" || out[0].Clock != 0 {
+				t.Errorf("%s: after a tap at 50, one from 55 to %d gives %+v, want it at %d", c.name, end, out, spot)
+			}
+		}
+	}
+	// Whether a second finger may still come is by arrival, whatever they say.
+	for _, clock := range []int64{0, 1, 1000} {
+		r := New(1000, 500, true)
+		r.Take(ev("down", 50, 1), time.Second)
+		if out, _ := r.Take(ev("move", 300, clock), time.Second+secondFinger-1); len(out) != 0 {
+			t.Errorf("a move at %d: %+v too soon", clock, out)
+		}
+		if out, _ := r.Take(ev("move", 310, clock), time.Second+secondFinger); len(out) != 3 {
+			t.Errorf("a move at %d: %+v, want a drag", clock, out)
+		}
+	}
+	// What goes to an injector has no time.
+	r := New(1000, 500, true)
+	for _, e := range []session.InputEvent{ev("click", 5, 7), ev("scroll", 5, 7), {Kind: "key", Text: "a", Clock: 7}, {Kind: "key", Key: "left", Action: "down", Clock: 7}} {
+		if out, _ := r.Take(e, time.Second); len(out) != 1 || out[0].Clock != 0 {
+			t.Errorf("%+v gives %+v", e, out)
 		}
 	}
 }
