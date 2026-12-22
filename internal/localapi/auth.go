@@ -32,6 +32,12 @@ const needsAdministrator = "this needs an administrator: run the command elevate
 // hold a capability, as opposed to one that could not be opened or read.
 var errDamaged = errors.New("invalid local API token file")
 
+// errDenied marks a capability file the operating system did not let this
+// user open. Only the Windows reader reports it. On Unix the read-only file
+// is as private as the full one, so whoever is denied the full one has no
+// right to the other either, and there is no fallback.
+var errDenied = errors.New("local API token access denied")
+
 const TokenHeader = "X-Mnet-Local-Token"
 
 // fullSize is the full capability's length on disk: 32 random bytes in hex.
@@ -58,7 +64,8 @@ func ViewerAllows(method string, u *url.URL) bool {
 
 // ReadToken reads a bounded local capability. Platform-specific readers verify
 // the opened file; Unix additionally requires current-user owner-only mode.
-// Content that is no capability is reported wrapping errDamaged.
+// Content that is no capability is reported wrapping errDamaged, a file
+// Windows denies this user as errDenied.
 func ReadToken(dir string) (string, error) {
 	b, err := readTokenFile(tokenPath(dir), fullSize)
 	if err != nil {
@@ -229,8 +236,9 @@ func RequireTokens(full string, viewer func() string, next http.Handler) http.Ha
 }
 
 // Transport adds the private capability only to the daemon's local address.
-// It prefers the full capability and falls back to the read-only one, which
-// it sends only for requests that capability may make.
+// It uses the full capability, and only where Windows denies this user that
+// file the read-only one, which it sends only for requests that capability
+// may make. A full capability that is missing, unsafe or damaged is an error.
 type Transport struct {
 	StateDir string
 	Base     http.RoundTripper
@@ -244,10 +252,12 @@ func (t Transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if errors.Is(err, errDamaged) {
 		return nil, ErrDamagedCredential
 	}
+	if err != nil && !errors.Is(err, errDenied) {
+		return nil, ErrCredential
+	}
 	if err != nil {
-		// A person who cannot open the full capability, as on Windows where
-		// the daemon is a LocalSystem service, may still read status and the
-		// session peers.
+		// A signed-in person beside the daemon's LocalSystem service may
+		// still read status and the session peers.
 		viewer, viewerErr := ReadViewerToken(t.StateDir)
 		if viewerErr != nil {
 			return nil, ErrCredential

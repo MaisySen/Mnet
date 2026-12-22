@@ -40,6 +40,9 @@ func (l *mouseLog) Inject(ev session.InputEvent) error {
 	if ev.Kind == "key" {
 		action = strings.TrimSpace("key " + ev.Action)
 	}
+	if ev.Key == "delete" && ev.Mods != 0 {
+		return fmt.Errorf("%w: kept by the system", session.ErrInputRefused)
+	}
 	if l.refuse != "" && action == l.refuse {
 		if l.half {
 			l.down = map[string]bool{ev.Button: true}
@@ -51,11 +54,15 @@ func (l *mouseLog) Inject(ev session.InputEvent) error {
 		if l.down == nil {
 			l.down = map[string]bool{}
 		}
-		l.down[ev.Button] = true
+		l.down[ev.Button+ev.Key] = true
 	case "up":
-		delete(l.down, ev.Button)
+		delete(l.down, ev.Button+ev.Key)
 	}
-	line := strings.Join(strings.Fields(ev.Kind+" "+ev.Action+" "+ev.Button+" "+ev.Key), " ")
+	key := ev.Key
+	if ev.Mods != 0 {
+		key = strings.TrimSuffix(ev.Mods.String()+"+"+key, "+")
+	}
+	line := strings.Join(strings.Fields(ev.Kind+" "+ev.Action+" "+ev.Button+" "+key), " ")
 	if ev.Kind == "pointer" {
 		line += fmt.Sprintf(" %d,%d", ev.X, ev.Y)
 	}
@@ -68,7 +75,7 @@ func (l *mouseLog) Inject(ev session.InputEvent) error {
 	if ev.Fine {
 		line += " fine"
 	}
-	if ev.ID != 0 || ev.FW != 0 || ev.FH != 0 {
+	if ev.ID != 0 || ev.FW != 0 || ev.FH != 0 || ev.Clock != 0 {
 		line += " (still a finger's)"
 	}
 	l.lines = append(l.lines, line)
@@ -129,7 +136,8 @@ func fingerOn(action string, id, x, y, fw, fh int) string {
 	return fmt.Sprintf(`{"kind":"pointer","id":%d,"x":%d,"y":%d,"button":"left","action":"%s","fw":%d,"fh":%d}`, id, x, y, action, fw, fh)
 }
 
-// sendJSON sends events as the phones' engine does (SessionViewer.SendInputJSON).
+// sendJSON sends events as the phones' engine does (SessionViewer.SendInputJSON),
+// but for their time: a viewer's own clock knows nothing of the test's.
 func sendJSON(t *testing.T, vw *viewer, events ...string) {
 	t.Helper()
 	for _, e := range events {
@@ -137,9 +145,13 @@ func sendJSON(t *testing.T, vw *viewer, events ...string) {
 		if err := json.Unmarshal([]byte(e), &ev); err != nil {
 			t.Fatalf("%s: %v", e, err)
 		}
-		if err := vw.v.SendInput(ev); err != nil {
+		if err := vw.ctl.BindInput(&ev); err != nil {
 			t.Fatalf("%s: %v", e, err)
 		}
+		if vw.clock != nil {
+			ev.Clock = session.ViewerTime(1 + vw.clock.now().Milliseconds())
+		}
+		sendRaw(t, vw, ev)
 	}
 }
 
@@ -206,7 +218,7 @@ func (d directInput) play(t *testing.T, clock *fakeClock, events []string) {
 
 func TestComputerSaysWhatInputItTakes(t *testing.T) {
 	_, vw, _, _ := controlled(t, nil)
-	if got := vw.ctl.Snapshot().Inputs; !slices.Equal(got, []string{"touch", "text"}) {
+	if got := vw.ctl.Snapshot().Inputs; !slices.Equal(got, []string{"touch", "text", "keys"}) {
 		t.Fatalf("the viewer hears of %q", got)
 	}
 }
@@ -257,7 +269,15 @@ func row(parts ...any) []string {
 // The streams are those the phones' viewers, the browser viewer and the older
 // desktop viewers produce.
 func TestViewersEventsAsMouseAndKeyboard(t *testing.T) {
+	t.Run("with their times", func(t *testing.T) { viewersEvents(t, true) })
+	t.Run("without, as up to 0.11", func(t *testing.T) { viewersEvents(t, false) })
+}
+
+func viewersEvents(t *testing.T, timed bool) {
 	_, vw, log, clock := controlled(t, nil)
+	if timed {
+		vw.clock = clock
+	}
 	mouse := func(action, button string, x, y int) string {
 		return fmt.Sprintf(`{"kind":"pointer","action":"%s","x":%d,"y":%d,"button":"%s"}`, action, x, y, button)
 	}
@@ -394,6 +414,38 @@ func TestViewersEventsAsMouseAndKeyboard(t *testing.T) {
 
 func right(event string) string { return strings.Replace(event, `"left"`, `"right"`, 1) }
 
+// A slow link holds up a lift, or a landing. The viewer's own clock tells how
+// long the finger was down, so a tap stays a tap and a long press one.
+func TestSlowLinkMakesNoOtherClick(t *testing.T) {
+	_, vw, log, clock := controlled(t, nil)
+	send := func(action string) {
+		t.Helper()
+		if err := vw.v.SendInput(session.InputEvent{Kind: "pointer", Action: action, Button: "left", X: 960, Y: 540, FW: 1920, FH: 1080}); err != nil {
+			t.Fatal(err)
+		}
+		log.arrived(t, vw)
+	}
+	send("down")
+	clock.advance(1500 * time.Millisecond)
+	send("up")
+	if got, want := log.take(t, vw), row("pointer click left 960,540"); !slices.Equal(got, want) {
+		t.Errorf("a tap whose lift was held up: %q, want %q", got, want)
+	}
+	send("down")
+	time.Sleep(fingers.Hold)
+	send("up")
+	if got, want := log.take(t, vw), row("pointer click right 960,540"); !slices.Equal(got, want) {
+		t.Errorf("a long press that arrived at once: %q, want %q", got, want)
+	}
+	// Silence is by the host's clock, whatever the viewer's says.
+	send("down")
+	clock.advance(fingers.Silence)
+	send("up")
+	if got := log.take(t, vw); len(got) != 0 {
+		t.Errorf("a lift after silence did %q", got)
+	}
+}
+
 // The browser viewer's mouse may press before it has moved. Only a mouse has a
 // right button.
 func TestRightButtonIsAMouses(t *testing.T) {
@@ -418,6 +470,15 @@ var states = []struct {
 		before: row("pointer down left 100,100", "pointer move left 300,100"), letGo: row("let go")},
 	{name: "scrolling", events: row(finger("down", 0, 900, 600), finger("down", 1, 1100, 600), both(900, 510, 1100, 510)), rest: row(both(900, 300, 1100, 300), finger("up", 0, 900, 300), finger("up", 1, 1100, 300)),
 		before: row("pointer move 1000,600", "pointer scroll 1000,600 by 0,120 fine")},
+}
+
+// holding is a key that is down.
+var holding = states[0]
+
+func init() {
+	holding.name = "holding a key"
+	holding.events, holding.rest = row(`{"kind":"key","action":"down","key":"left"}`), row(`{"kind":"key","action":"up","key":"left"}`)
+	holding.before, holding.letGo = row("key down left"), row("let go")
 }
 
 // ended checks that the fingers' input was let go, that what they still do is
@@ -476,7 +537,7 @@ func TestLiftAfterSilenceClicksNothing(t *testing.T) {
 
 func TestRevokeInEachState(t *testing.T) {
 	r, vw, log, clock := controlled(t, nil)
-	for _, c := range states {
+	for _, c := range append(slices.Clone(states), holding) {
 		play(t, vw, log, clock, c.events)
 		if got := log.take(t, vw); !slices.Equal(got, c.before) {
 			t.Fatalf("%s: %q, want %q", c.name, got, c.before)
@@ -585,7 +646,7 @@ func TestOlderViewersHeldButtonStays(t *testing.T) {
 // that could have made the host forget the fingers.
 func TestControlGivenBackInEachState(t *testing.T) {
 	r, vw, log, clock := controlled(t, nil)
-	for _, c := range states {
+	for _, c := range append(slices.Clone(states), holding) {
 		play(t, vw, log, clock, c.events)
 		log.take(t, vw)
 		if err := vw.ctl.Withdraw(); err != nil {
@@ -625,7 +686,7 @@ func TestSecureDesktopInEachState(t *testing.T) {
 	r, vw, log, clock := controlled(t, func(o *Options) {
 		o.Capturer, o.PauseErrors = hdCapturer{cap}, []error{errSecureFake}
 	})
-	for _, c := range states {
+	for _, c := range append(slices.Clone(states), holding) {
 		play(t, vw, log, clock, c.events)
 		log.take(t, vw)
 		cap.setErr(errSecureFake)
@@ -697,7 +758,7 @@ func TestRefusedKeyDuringADrag(t *testing.T) {
 		log.mu.Lock()
 		log.refuse = "key down"
 		log.mu.Unlock()
-		sendJSON(t, vw, `{"kind":"key","action":"down","key":"a"}`)
+		sendJSON(t, vw, `{"kind":"key","action":"down","key":"left"}`)
 		log.take(t, vw)
 		c.end()
 		waitFor(t, c.name+": the button to be let go", func() bool { return slices.Equal(log.got(), []string{c.want}) })

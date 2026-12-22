@@ -86,7 +86,9 @@ type Mux struct {
 	inboundBytes atomic.Int64 // queued DATA payloads across all streams
 	lastRead     atomic.Int64 // unixnano; any inbound frame proves liveness
 	lastRTT      atomic.Int64 // nanoseconds; last keepalive round trip
-	peerEnded    atomic.Bool  // the far end closed the connection in order
+	stallMu      sync.Mutex
+	stall        stallWatch  // the pings of Stalled
+	peerEnded    atomic.Bool // the far end closed the connection in order
 	// viewerScreenV2 is the accepted viewer's hello.ScreenV2, fixed before
 	// the mux starts.
 	viewerScreenV2 bool
@@ -906,6 +908,9 @@ func (m *Mux) readLoop() {
 			if len(f.Payload) == 8 {
 				sent := int64(binary.BigEndian.Uint64(f.Payload))
 				m.lastRTT.Store(time.Now().UnixNano() - sent)
+				m.stallMu.Lock()
+				m.stall.answered(sent, time.Now().UnixNano())
+				m.stallMu.Unlock()
 			}
 			continue
 		}

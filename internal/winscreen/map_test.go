@@ -511,7 +511,7 @@ func TestNamedKeys(t *testing.T) {
 	}
 	r.reset()
 	for _, ev := range []session.InputEvent{
-		{Kind: "key", Key: "delete"}, {Kind: "key", Key: "Enter"}, {Kind: "key", Key: "home"},
+		{Kind: "key", Key: "Enter"}, {Kind: "key", Key: "Home"}, {Kind: "key", Key: "power"},
 		{Kind: "key", Key: "enter", Text: "a"}, {Kind: "nav", Key: "back"},
 	} {
 		if err := ctl.inject(ev); err == nil || len(r.all()) != 0 {

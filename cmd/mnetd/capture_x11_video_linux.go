@@ -237,7 +237,7 @@ func (s *x11SessionVideo) StartVideo(codec string, bitrate int) (int, int, error
 	}
 	s.src = src
 	s.size.Store(uint64(w)<<32 | uint64(h))
-	s.host.logf("mnetd: session host: the screen goes as H.264 video, %dx%d", w, h)
+	s.host.logf("mnetd: session host: the screen goes as H.264 video, %dx%d (%s, %s)", w, h, src.Capture(), src.Encoder())
 	return w, h, nil
 }
 

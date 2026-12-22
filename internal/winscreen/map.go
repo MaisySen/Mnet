@@ -11,9 +11,15 @@
 //     breaks are Enter, tab is Tab, backspace is Backspace, other control
 //     characters are dropped, and the rest is typed as Unicode, at most
 //     1000 characters an event. A Key instead of Text is one key by name,
-//     "enter" or "backspace", as the phones send them.
-//   - A key event with Action "down" holds the keys of its Text down, and
-//     "up" releases them. A held key does not repeat.
+//     alone or with modifiers: see session.CheckKey. Ctrl+Alt+Delete and
+//     Win+L are refused, since Windows takes them from a keyboard alone. A
+//     sign is the key that has it in the keyboard layout of the window in
+//     front, with Shift where that layout needs it, and is refused where
+//     the layout has none for it.
+//   - The Mods of a click or a turn of the wheel are pressed around it. Those
+//     of a button's "down" stay down with it, and go when it is let go.
+//   - A key event with Action "down" holds its key, or the keys of its Text,
+//     and "up" releases them. Another "down" of a Key is its repeat.
 //
 // This file is the part that needs no Windows: the picture's size, the
 // mapping from a picture pixel to the numbers SendInput takes, and what the
@@ -24,6 +30,7 @@ package winscreen
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"unicode/utf16"
@@ -42,7 +49,7 @@ const (
 	// maxTextRunes is the most characters one key event may type.
 	maxTextRunes = 1000
 	// maxHeldKeys is the most keys a viewer may hold down at once.
-	maxHeldKeys = 32
+	maxHeldKeys = session.MaxHeldKeys
 	// maxScrollSteps is the most wheel notches one scroll event may turn.
 	maxScrollSteps = 10
 	// wheelDelta is one wheel notch (WHEEL_DELTA).
@@ -63,8 +70,9 @@ const (
 	mouseVirtualDesk = 0x4000
 	mouseAbsolute    = 0x8000
 
-	keyUp      = 0x0002 // KEYEVENTF_KEYUP
-	keyUnicode = 0x0004 // KEYEVENTF_UNICODE
+	keyExtended = 0x0001 // KEYEVENTF_EXTENDEDKEY
+	keyUp       = 0x0002 // KEYEVENTF_KEYUP
+	keyUnicode  = 0x0004 // KEYEVENTF_UNICODE
 
 	vkBack   = 0x08
 	vkTab    = 0x09
@@ -150,12 +158,14 @@ type action struct {
 	data     int32
 	flags    uint32
 	vk, char uint16
+	mods     session.KeyMods // of a button's press: they stay down with it
 }
 
 // key is a key the viewer can hold: a virtual key or a UTF-16 unit.
 type key struct {
-	unicode bool
-	code    uint16
+	unicode  bool
+	extended bool // KEYEVENTF_EXTENDEDKEY
+	code     uint16
 }
 
 func (k key) press(up bool) action {
@@ -166,7 +176,18 @@ func (k key) press(up bool) action {
 	if k.unicode {
 		return action{char: k.code, flags: f | keyUnicode}
 	}
+	if k.extended {
+		f |= keyExtended
+	}
 	return action{vk: k.code, flags: f}
+}
+
+// key is the key that a presses or lets go.
+func (a action) key() key {
+	if a.flags&keyUnicode != 0 {
+		return key{unicode: true, code: a.char}
+	}
+	return key{code: a.vk, extended: a.flags&keyExtended != 0}
 }
 
 // The mouse buttons, physical ones as SendInput sends them, in the order
@@ -208,8 +229,23 @@ func button(name string, swap bool) (int, error) {
 // user swaps the buttons.
 type held struct {
 	buttons [len(buttons)]bool
-	keys    map[key]bool
+	with    [len(buttons)]session.KeyMods // the modifiers that go with each button
+	keys    map[key]bool                  // those modifiers too
 }
+
+// modsBut are the modifiers that go with the buttons held, but for button b.
+func (h *held) modsBut(b int) session.KeyMods {
+	var mods session.KeyMods
+	for i, with := range h.with {
+		if i != b {
+			mods |= with
+		}
+	}
+	return mods
+}
+
+// mods are all of them.
+func (h *held) mods() session.KeyMods { return h.modsBut(-1) }
 
 // record notes the entries Windows took.
 func (h *held) record(as []action) {
@@ -218,17 +254,15 @@ func (h *held) record(as []action) {
 			for i, b := range buttons {
 				if a.flags&b.down != 0 {
 					h.buttons[i] = true
+					h.with[i] |= a.mods
 				}
 				if a.flags&b.up != 0 {
-					h.buttons[i] = false
+					h.buttons[i], h.with[i] = false, 0
 				}
 			}
 			continue
 		}
-		k := key{unicode: a.flags&keyUnicode != 0, code: a.vk}
-		if k.unicode {
-			k.code = a.char
-		}
+		k := a.key()
 		if a.flags&keyUp != 0 {
 			delete(h.keys, k)
 			continue
@@ -241,10 +275,14 @@ func (h *held) record(as []action) {
 }
 
 // releases lets go of everything held: keys, then buttons, in a fixed order.
+// The modifiers of a drag come last, for it to end as what it was.
 func (h *held) releases() []action {
+	last := modPresses(h.mods(), true)
 	keys := make([]key, 0, len(h.keys))
 	for k := range h.keys {
-		keys = append(keys, k)
+		if !slices.Contains(last, k.press(true)) {
+			keys = append(keys, k)
+		}
 	}
 	sort.Slice(keys, func(i, j int) bool {
 		if keys[i].unicode != keys[j].unicode {
@@ -261,7 +299,7 @@ func (h *held) releases() []action {
 			out = append(out, action{mouse: true, flags: b.up})
 		}
 	}
-	return out
+	return append(out, last...)
 }
 
 // textKeys is the keys that type s. Line breaks (CR, LF or CR LF) are
@@ -299,31 +337,34 @@ func textKeys(s string) ([]key, error) {
 
 // eventKeys is the keys of a key event, which has a Text or a Key.
 func eventKeys(ev session.InputEvent) ([]key, error) {
-	switch {
-	case ev.Key == "":
+	if ev.Key == "" {
 		return textKeys(ev.Text)
-	case ev.Text != "":
-		return nil, errors.New("winscreen: a key event with both text and a key")
-	case ev.Key == "enter":
-		return []key{{code: vkReturn}}, nil
-	case ev.Key == "backspace":
-		return []key{{code: vkBack}}, nil
 	}
-	return nil, fmt.Errorf("winscreen: unknown key %q", ev.Key)
+	k, err := namedKey(ev.Key)
+	return []key{k}, err
 }
 
-// plan is the entries one viewer event becomes, given what is held.
-func plan(ev session.InputEvent, frameW, frameH int, desk func() (screen, error), h *held) ([]action, error) {
+// planLocked is the entries one viewer event becomes, given what is held.
+func (c *controller) planLocked(ev session.InputEvent) ([]action, error) {
 	switch ev.Kind {
 	case "pointer":
-		return planPointer(ev, frameW, frameH, desk)
+		return planPointer(ev, c.frameW, c.frameH, c.desk, &c.held)
 	case "key":
-		return planKey(ev, h)
+		if err := session.CheckKey(ev); err != nil {
+			return nil, err
+		}
+		if ev.Mods != 0 {
+			return planShortcut(ev, c.sign, &c.held)
+		}
+		return planKey(ev, &c.held)
 	}
 	return nil, fmt.Errorf("winscreen: unknown input kind %q", ev.Kind)
 }
 
-func planPointer(ev session.InputEvent, frameW, frameH int, desk func() (screen, error)) ([]action, error) {
+func planPointer(ev session.InputEvent, frameW, frameH int, desk func() (screen, error), h *held) ([]action, error) {
+	if err := session.CheckMods(ev); err != nil {
+		return nil, err
+	}
 	switch ev.Action {
 	case "scroll":
 		// The wheel turns where the pointer is. A viewer's DY < 0 is up,
@@ -341,7 +382,10 @@ func planPointer(ev session.InputEvent, frameW, frameH int, desk func() (screen,
 		if dx := min(max(ev.DX, -most), most); dx != 0 {
 			out = append(out, action{mouse: true, flags: mouseHWheel, data: int32(dx * step)})
 		}
-		return out, nil
+		if len(out) == 0 {
+			return nil, nil
+		}
+		return h.around(ev.Mods, out...), nil
 	case "move", "down", "up", "click":
 	default:
 		return nil, fmt.Errorf("winscreen: unknown pointer action %q", ev.Action)
@@ -361,16 +405,24 @@ func planPointer(ev session.InputEvent, frameW, frameH int, desk func() (screen,
 		return nil, err
 	}
 	move := action{mouse: true, x: x, y: y, flags: mouseMove | mouseAbsolute | mouseVirtualDesk}
+	if ev.Action == "move" {
+		return []action{move}, nil
+	}
+	// A press adds the modifiers that are not down for another button, and a
+	// lift lets go of those that no other button needs.
+	out := modPresses(ev.Mods&^h.mods(), false)
+	lifts := modPresses((ev.Mods|h.with[b])&^h.modsBut(b), true)
 	switch ev.Action {
 	case "down":
 		move.flags |= buttons[b].down
+		move.mods = ev.Mods
+		return append(out, move), nil
 	case "up":
 		move.flags |= buttons[b].up
-	case "click":
-		move.flags |= buttons[b].down
-		return []action{move, {mouse: true, flags: buttons[b].up}}, nil
+		return append([]action{move}, lifts...), nil
 	}
-	return []action{move}, nil
+	move.flags |= buttons[b].down
+	return append(append(out, move, action{mouse: true, flags: buttons[b].up}), lifts...), nil
 }
 
 func planKey(ev session.InputEvent, h *held) ([]action, error) {
@@ -387,13 +439,15 @@ func planKey(ev session.InputEvent, h *held) ([]action, error) {
 	case "down":
 		pressed := make(map[key]bool)
 		for _, k := range keys {
-			if h.keys[k] || pressed[k] {
+			if ev.Key == "" && h.keys[k] || pressed[k] {
 				continue
 			}
-			pressed[k] = true
+			if !h.keys[k] {
+				pressed[k] = true
+			}
 			out = append(out, k.press(false))
 		}
-		if len(h.keys)+len(pressed) > maxHeldKeys {
+		if len(h.keys)-len(h.mods().All())+len(pressed) > maxHeldKeys {
 			return nil, fmt.Errorf("winscreen: more than %d keys held", maxHeldKeys)
 		}
 	case "up":
@@ -404,8 +458,6 @@ func planKey(ev session.InputEvent, h *held) ([]action, error) {
 				out = append(out, k.press(true))
 			}
 		}
-	default:
-		return nil, fmt.Errorf("winscreen: unknown key action %q", ev.Action)
 	}
 	return out, nil
 }
@@ -417,6 +469,7 @@ type controller struct {
 	mu             sync.Mutex
 	frameW, frameH int
 	desk           func() (screen, error)
+	sign           signKey // nil when nobody can tell where a sign is
 	send           func([]action) (int, error)
 	held           held
 	closed         bool
@@ -435,11 +488,15 @@ func (c *controller) inject(ev session.InputEvent) error {
 	if c.closed {
 		return errClosed
 	}
-	as, err := plan(ev, c.frameW, c.frameH, c.desk, &c.held)
+	as, err := c.planLocked(ev)
 	if err != nil {
 		return err
 	}
-	return c.sendLocked(as)
+	err = c.sendLocked(as)
+	if err != nil && ev.Mods != 0 {
+		c.undoLocked(as)
+	}
+	return err
 }
 
 // sendLocked sends as and records what Windows took. Taking fewer than all

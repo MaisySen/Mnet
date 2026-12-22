@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"fintex.au/mnet/internal/h264"
 )
 
 // videoRig drives a viewer screen loop with hand-made version 2 frames and
@@ -119,6 +121,26 @@ func TestVideoViewerWaitsForKeyframe(t *testing.T) {
 	r.unit(4, false)
 	r.finish()
 	wantSeqs(t, r.video, []uint32{3, 4})
+}
+
+// Decoders hold pictures back unless a keyframe says that none is reordered,
+// and phones' encoders do not say it. Every viewer gets it said.
+func TestVideoViewerSaysThatNothingIsReordered(t *testing.T) {
+	silent := []byte("\x00\x00\x00\x01\x67\x64\x00\x32\xac\xb4\x02\x20\x09\x6f\x2e\x80\x00\x00\x00\x01\x68\xce\x38\x80\x00\x00\x00\x01\x65\x88\x84")
+	says := h264.NoReorder(silent)
+	if bytes.Equal(says, silent) {
+		t.Fatal("nothing to say")
+	}
+	r := newVideoRig(t, nil)
+	r.send(ScreenFrame{Seq: 1, Video: silent, Key: true})
+	r.send(ScreenFrame{Seq: 2, Video: silent}) // no keyframe, whatever is in it
+	r.send(ScreenFrame{Seq: 3, Video: says, Key: true})
+	r.finish()
+	for i, want := range [][]byte{says, silent, says} {
+		if fr := <-r.video; !bytes.Equal(fr.Video, want) {
+			t.Errorf("unit %d: %x, want %x", i+1, fr.Video, want)
+		}
+	}
 }
 
 func TestVideoViewerDeliversEveryUnitInOrder(t *testing.T) {

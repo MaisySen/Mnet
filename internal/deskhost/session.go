@@ -62,7 +62,7 @@ func (s *server) run(ctx context.Context, a *admission, m *session.Mux, conn net
 		wheel, ok := s.opts.Injector.(session.FineScroller)
 		v.in = &input{hands: s.hands, gate: v.gate, may: v.mayInput, fingers: fingers.New(w, h, ok && wheel.ScrollsFine())}
 		// Never nav: a computer has no Back, Home or Recents.
-		v.gate.SetInputs([]string{session.ControlInputTouch, session.ControlInputText})
+		v.gate.SetInputs([]string{session.ControlInputTouch, session.ControlInputText, session.ControlInputKeys})
 		inj = v.in
 	}
 	// Input ends with the connection or the host, whatever the rest still

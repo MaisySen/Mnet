@@ -23,6 +23,7 @@ import (
 )
 
 // mnet session browse | view <peer> | point <peer>   native Linux X11 viewer
+// mnet session web <peer>          view and control in this computer's browser
 // mnet session connect <peer> [--save-frames DIR] [--send-file PATH]
 // mnet session send <peer> <file>
 // mnet session host                share this computer's screen (Windows)
@@ -30,10 +31,12 @@ import (
 //
 // The CLI viewer: chat in the terminal, screen frames optionally
 // written to disk, file push. Input injection from a terminal is
-// chat and files; the interactive viewer lives in the app.
+// chat and files; the interactive viewers are the browser page (web.go) and
+// the phone apps.
 func runSession(args []string) {
 	if len(args) < 1 || (args[0] != "log" && args[0] != "browse" && args[0] != "host" && len(args) < 2) {
 		fatal("usage: mnet session browse\n" +
+			"       mnet session web <peer> [--no-video] [--no-open]\n" +
 			"       mnet session view <peer>\n" +
 			"       mnet session point <peer>\n" +
 			"       mnet session connect <peer> [--save-frames DIR] [--send-file PATH]\n" +
@@ -48,6 +51,8 @@ func runSession(args []string) {
 			return
 		}
 		sessionBrowse()
+	case "web":
+		sessionWeb(args[1:])
 	case "view":
 		if len(args) != 2 {
 			fatal("usage: mnet session view <peer>")
@@ -115,9 +120,12 @@ func sessionSendableFile(path string) error {
 var errCLISessionIdentity = errors.New("session host identity unavailable or changed")
 
 func dialAuthorizedCLI(conn net.Conn, name string, budget time.Duration, peer daemon.SessionPeer, lookup func() ([]daemon.SessionPeer, error)) (*session.Mux, error) {
-	return dialAuthorizedCLIMode(conn, name, budget, peer, lookup, false, false)
+	return dialAuthorizedCLIHello(conn, name, budget, peer, lookup, session.Hello{})
 }
-func dialAuthorizedCLIMode(conn net.Conn, name string, budget time.Duration, peer daemon.SessionPeer, lookup func() ([]daemon.SessionPeer, error), attended, control bool) (*session.Mux, error) {
+
+// dialAuthorizedCLIHello is dialAuthorizedCLI with what this viewer asks for
+// and can do.
+func dialAuthorizedCLIHello(conn net.Conn, name string, budget time.Duration, peer daemon.SessionPeer, lookup func() ([]daemon.SessionPeer, error), hello session.Hello) (*session.Mux, error) {
 	if lookup == nil {
 		conn.Close()
 		return nil, fmt.Errorf("session authorization unavailable")
@@ -140,19 +148,12 @@ func dialAuthorizedCLIMode(conn net.Conn, name string, budget time.Duration, pee
 		conn.Close()
 		return nil, err
 	}
-	dial := session.DialWithPeerVerifier
-	if attended {
-		dial = session.DialAttendedView
-		if control {
-			dial = session.DialAttendedControl
-		}
-	}
-	mux, err := dial(conn, name, func(reply session.HelloReply, from net.Addr) error {
+	mux, _, err := session.DialHello(conn, name, func(reply session.HelloReply, from net.Addr) error {
 		if !check(reply.NodeName, from) {
 			return errCLISessionIdentity
 		}
 		return nil
-	})
+	}, hello)
 	if err != nil {
 		return nil, err
 	}
@@ -171,6 +172,15 @@ type cliSessionAuthorization struct {
 	// pointerControl advertises the control stream for the attended pointer
 	// entry only. It is a capability, not a request or a grant.
 	pointerControl bool
+	// hello, when set, is what the browser viewer asks for instead.
+	hello *session.Hello
+}
+
+func (a *cliSessionAuthorization) helloFor() session.Hello {
+	if a.hello != nil {
+		return *a.hello
+	}
+	return session.Hello{RequireAttendedView: a.requireAttended, ControlV1: a.requireAttended && a.pointerControl}
 }
 
 func (a *cliSessionAuthorization) check() bool {
@@ -276,7 +286,7 @@ func dialSessionTryAuthorizedContext(ctx context.Context, a *cliSessionAuthoriza
 	if err != nil {
 		return nil, err
 	}
-	m, err := dialAuthorizedCLIContextMode(ctx, conn, name, 70*time.Second, a.peer, a.lookup, a.requireAttended, a.pointerControl)
+	m, err := dialAuthorizedCLIContextHello(ctx, conn, name, 70*time.Second, a.peer, a.lookup, a.helloFor())
 	if err != nil {
 		if errors.Is(err, errCLISessionIdentity) {
 			a.denied.Store(true)
@@ -293,15 +303,15 @@ func dialSessionTryAuthorizedContext(ctx context.Context, a *cliSessionAuthoriza
 
 // The run owns its socket through pending hello and active mux lifetime.
 func dialAuthorizedCLIContext(ctx context.Context, conn net.Conn, name string, budget time.Duration, peer daemon.SessionPeer, lookup func() ([]daemon.SessionPeer, error)) (*session.Mux, error) {
-	return dialAuthorizedCLIContextMode(ctx, conn, name, budget, peer, lookup, false, false)
+	return dialAuthorizedCLIContextHello(ctx, conn, name, budget, peer, lookup, session.Hello{})
 }
-func dialAuthorizedCLIContextMode(ctx context.Context, conn net.Conn, name string, budget time.Duration, peer daemon.SessionPeer, lookup func() ([]daemon.SessionPeer, error), attended, control bool) (*session.Mux, error) {
+func dialAuthorizedCLIContextHello(ctx context.Context, conn net.Conn, name string, budget time.Duration, peer daemon.SessionPeer, lookup func() ([]daemon.SessionPeer, error), hello session.Hello) (*session.Mux, error) {
 	if err := ctx.Err(); err != nil {
 		conn.Close()
 		return nil, err
 	}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	mux, err := dialAuthorizedCLIMode(conn, name, budget, peer, lookup, attended, control)
+	mux, err := dialAuthorizedCLIHello(conn, name, budget, peer, lookup, hello)
 	if err != nil {
 		stop()
 		conn.Close()

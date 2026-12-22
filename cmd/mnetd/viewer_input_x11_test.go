@@ -237,7 +237,10 @@ func TestX11ProgramSeesAPhonesFingers(t *testing.T) {
 			program.sees("two fingers right", wheel(6, 1)...)
 			send(`{"kind":"key","text":"Hi, you"}`, `{"kind":"key","key":"backspace"}`, `{"kind":"key","key":"enter"}`)
 			program.sees("typing", "key H", "key i", "key ,", "key  ", "key y", "key o", "key u", "key BackSpace", "key up BackSpace", "key Return", "key up Return")
-			send(`{"kind":"key","key":"escape"}`, `{"kind":"key","key":"enter","action":"hold"}`, `{"kind":"key","key":"enter","action":"up"}`, `{"kind":"key","key":"enter","text":"a"}`, `{"kind":"key","key":"backspace","action":"down"}`, `{"kind":"key","key":"backspace","action":"up"}`)
+			if err := v.SendInput(inputEvent(t, `{"kind":"key","key":"escape"}`)); err == nil {
+				t.Error("a key this computer does not take was sent")
+			}
+			send(`{"kind":"key","key":"enter","action":"hold"}`, `{"kind":"key","key":"enter","action":"up"}`, `{"kind":"key","key":"enter","text":"a"}`, `{"kind":"key","key":"backspace","action":"down"}`, `{"kind":"key","key":"backspace","action":"up"}`)
 			program.sees("unknown keys, then a known one", "key BackSpace", "key up BackSpace")
 			if attended {
 				send(`{"kind":"key","text":"a😀"}`, `{"kind":"key","text":"b"}`)

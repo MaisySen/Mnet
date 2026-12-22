@@ -14,6 +14,7 @@ import (
 // Open and inspect the same descriptor. NONBLOCK keeps a substituted FIFO from
 // hanging the CLI; NOFOLLOW rejects a substituted final-component link. Parent
 // directories and the local account must still be trusted by the caller.
+// It never reports errDenied: see there why Unix has no fallback.
 func readTokenFile(path string, size int) ([]byte, error) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {

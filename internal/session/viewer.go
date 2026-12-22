@@ -9,6 +9,8 @@ import (
 	"image/jpeg"
 	"sync"
 	"time"
+
+	"fintex.au/mnet/internal/h264"
 )
 
 // Viewer runs the viewing side of one session: it receives screen
@@ -19,6 +21,7 @@ type Viewer struct {
 	Mux     *Mux
 	control *ViewerControl
 	present *ViewerPresence
+	began   time.Time
 
 	vmu     sync.RWMutex
 	onFrame func(ScreenFrame)
@@ -59,9 +62,11 @@ type ViewerOptions struct {
 	Presence *ViewerPresence
 	OnFrame  func(ScreenFrame)
 	// OnVideo receives every H.264 unit of a video screen, in order, from the
-	// first keyframe, on the screen-loop goroutine. It is never coalesced: a slow
-	// handler slows receiving, which the host sees as acknowledgement delay. Still
-	// pictures inside a video stream go to OnFrame. Without it, video is dropped.
+	// first keyframe, on the screen-loop goroutine. Keyframes say that no picture
+	// is reordered (h264.NoReorder), so that a decoder holds none back. It is
+	// never coalesced: a slow handler slows receiving, which the host sees as
+	// acknowledgement delay. Still pictures inside a video stream go to OnFrame.
+	// Without it, video is dropped.
 	OnVideo func(ScreenFrame)
 	OnChat  func(ChatMessage)
 }
@@ -72,7 +77,7 @@ func ConnectViewer(m *Mux) *Viewer {
 
 func ConnectViewerWithOptions(m *Mux, opts ViewerOptions) *Viewer {
 	m.Keepalive(15*time.Second, 45*time.Second)
-	v := &Viewer{Mux: m, onFrame: opts.OnFrame, onVideo: opts.OnVideo, onChat: opts.OnChat, control: opts.Control, present: opts.Presence}
+	v := &Viewer{Mux: m, began: time.Now(), onFrame: opts.OnFrame, onVideo: opts.OnVideo, onChat: opts.OnChat, control: opts.Control, present: opts.Presence}
 	m.OnStream(v.handleStream)
 	return v
 }
@@ -145,6 +150,13 @@ func (v *Viewer) SendInput(ev InputEvent) error {
 			return err
 		}
 	}
+	return v.sendInput(ev)
+}
+
+// sendInput is the only way input leaves. A host can so tell apart what the
+// person did slowly and what the network held up.
+func (v *Viewer) sendInput(ev InputEvent) error {
+	ev.Clock = ViewerTime(time.Since(v.began).Milliseconds() + 1)
 	return v.Mux.SendJSON(StreamInput, PriInteractive, ev)
 }
 
@@ -271,6 +283,9 @@ func (v *Viewer) screenLoop(s Stream, geo ScreenOpen) {
 			default:
 			}
 			if cb != nil {
+				if fr.Key {
+					fr.Video = h264.NoReorder(fr.Video)
+				}
 				cb(fr)
 			}
 			continue
@@ -376,5 +391,5 @@ func (v *Viewer) SendInputFor(expected ControlStatus, ev InputEvent) error {
 	if err := v.control.bindInputFor(expected, &ev); err != nil {
 		return err
 	}
-	return v.Mux.SendJSON(StreamInput, PriInteractive, ev)
+	return v.sendInput(ev)
 }

@@ -405,9 +405,9 @@ func (i *fakeInjector) Inject(ev session.InputEvent) error {
 		if i.down == nil {
 			i.down = map[string]bool{}
 		}
-		i.down[ev.Button+ev.Text] = true
+		i.down[ev.Button+ev.Text+ev.Key] = true
 	case "up":
-		delete(i.down, ev.Button+ev.Text)
+		delete(i.down, ev.Button+ev.Text+ev.Key)
 	}
 	return nil
 }
@@ -647,6 +647,10 @@ type viewer struct {
 	ctl    *session.ViewerControl
 	frames chan session.ScreenFrame
 	video  chan session.ScreenFrame
+
+	// The clock that sendJSON tells the time of its events by. Without one it
+	// says no time, as viewers up to 0.11 do.
+	clock *fakeClock
 }
 
 type dialed struct {

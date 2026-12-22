@@ -226,6 +226,7 @@ type inputRig struct {
 	served <-chan struct{}                       // headless: the host's loop has returned
 }
 
+// send sends events as a viewer does, with the times of the test's own clock.
 func (r *inputRig) send(events ...string) {
 	r.t.Helper()
 	for _, e := range events {
@@ -238,7 +239,14 @@ func (r *inputRig) send(events ...string) {
 			bootclock.Skip(d)
 			continue
 		}
-		if err := r.v.SendInput(inputEvent(r.t, e)); err != nil {
+		ev := inputEvent(r.t, e)
+		if r.vc != nil {
+			if err := r.vc.BindInput(&ev); err != nil {
+				r.t.Fatalf("%s: %v", e, err)
+			}
+		}
+		ev.Clock = session.ViewerTime(1 + bootclock.Running().Milliseconds())
+		if err := r.v.Mux.SendJSON(session.StreamInput, session.PriInteractive, ev); err != nil {
 			r.t.Fatalf("%s: %v", e, err)
 		}
 	}
@@ -589,13 +597,13 @@ func TestFirstPressBeforeTheHostHearsOfTheGrant(t *testing.T) {
 	inject(inputEvent(t, `{"kind":"pointer","x":10,"y":10,"button":"left","action":"down"}`))
 	g.gate.Start(server) // the viewer asks as soon as it can
 	waitAttended(t, vc, "allowed")
-	press := inputEvent(t, `{"kind":"key","key":"Shift","action":"down"}`)
+	press := inputEvent(t, `{"kind":"key","key":"enter","action":"down"}`)
 	if err := vc.BindInput(&press); err != nil {
 		t.Fatal(err)
 	}
 	inject(press)
 	g.changed(<-heard)
-	if got := log.got(); !slices.Equal(got, []string{"pointer down left 10,10", "let go", "key down Shift"}) {
+	if got := log.got(); !slices.Equal(got, []string{"pointer down left 10,10", "let go", "key down enter"}) {
 		t.Fatalf("injected %q", got)
 	}
 }

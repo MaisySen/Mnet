@@ -70,7 +70,7 @@ The owner handed over the how. Approach 1 reaches every goal with the least new 
 **Read-only capability (`internal/daemon`, `internal/localapi`, `internal/privatefs`).**
 - The daemon also writes `local-api-viewer-token`, which allows only `GET /localapi/status` and `GET /localapi/session-peers`.
 - On Windows its ACL adds read for interactive users (`S-1-5-4`). On Unix it has the same mode as the full token.
-- The CLI uses the full token when it can read it, and otherwise the viewer token.
+- The CLI uses the full token. Only when Windows denies the person access to that file does it use the viewer token; any other failure is an error.
 
 **`internal/deskhost`.** A user-session host.
 - It listens on the mesh IPv4 address, port 5909.

@@ -179,6 +179,11 @@ func dnsFailureCategory(detail string) string {
 	}
 }
 
+// viewerStopWait is how long a stopping local API waits for the step that
+// makes the read-only capability: long enough for a file to be written and
+// synced, short enough for the stop of a service.
+const viewerStopWait = 2 * time.Second
+
 // WindowsService is the name mnetd is registered under as a Windows service.
 const WindowsService = "mnetd"
 
@@ -197,6 +202,9 @@ func (d *Daemon) ServeLocalAPI() error {
 
 // ServeLocalAPIContext reports readiness only after binding and closes the
 // listener/HTTP handlers when ctx ends. ready receives setup errors too.
+// When it returns the read-only capability's step has ended too and writes no
+// file any more, unless one of its file operations has blocked for longer
+// than viewerStopWait.
 func (d *Daemon) ServeLocalAPIContext(ctx context.Context, ready chan<- error) error {
 	notify := func(err error) {
 		if ready != nil {
@@ -229,7 +237,6 @@ func (d *Daemon) ServeLocalAPIContext(ctx context.Context, ready chan<- error) e
 	stopped := make(chan struct{})
 	defer close(stopped)
 	viewerCtx, stopViewer := context.WithCancel(ctx)
-	defer stopViewer()
 	retry := d.viewerRetry
 	if retry <= 0 {
 		retry = time.Minute
@@ -245,7 +252,19 @@ func (d *Daemon) ServeLocalAPIContext(ctx context.Context, ready chan<- error) e
 			d.testKeepViewer(ctx, caps, interval, logf)
 		}
 	}
-	go keep(viewerCtx, retry, log.Printf)
+	kept := make(chan struct{})
+	go func() {
+		defer close(kept)
+		keep(viewerCtx, retry, log.Printf)
+	}()
+	defer func() {
+		stopViewer()
+		select {
+		case <-kept:
+		case <-time.After(viewerStopWait):
+			log.Printf("mnetd: stopping without waiting longer for the read-only local API capability's file")
+		}
+	}()
 	go func() {
 		select {
 		case <-ctx.Done():

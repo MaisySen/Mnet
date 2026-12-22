@@ -5,7 +5,10 @@ package winscreen
 import (
 	"bytes"
 	"errors"
+	"image"
+	"image/color"
 	"image/jpeg"
+	"math"
 	"os"
 	"reflect"
 	"testing"
@@ -16,11 +19,16 @@ import (
 )
 
 // These tests run on a computer someone may be using. No test may move its
-// pointer or type on it: input is swapped out for the whole test binary
-// before any test runs, and a test that wants to see input installs its own
-// recorder in its place.
+// pointer, type on it or take a picture of its screen, not even to throw it
+// away: SendInput, the copy from the screen (BitBlt) and the PATH on which
+// ffmpeg is found are swapped out for the whole test binary before any test
+// runs, and what reaches the first two panics. A test that wants to see input
+// installs its own recorder. The TestRealDesktop tests get the real ones back
+// from needRealDesktop and useRealInput, on GitHub's runner alone.
 func TestMain(m *testing.M) {
 	sendInput = refuseInput
+	procBitBlt = noBitBlt
+	os.Setenv("PATH", "")
 	os.Exit(m.Run())
 }
 
@@ -145,10 +153,131 @@ func TestInjectorSendsInputStructs(t *testing.T) {
 	}
 }
 
-func TestCaptureProducesJPEG(t *testing.T) {
+// Programs that read scan codes get those of a keyboard: the arrow's own, with
+// the mark that tells it from the number pad's.
+func TestNamedKeysHaveTheirScanCodes(t *testing.T) {
+	var got []input
+	sendInput = func(in []input) (int, error) {
+		got = append(got, in...)
+		return len(in), nil
+	}
+	defer func() { sendInput = refuseInput }()
+	currentScreen = func() (screen, error) { return screen{w: 1920, h: 1080, vw: 1920, vh: 1080}, nil }
+	defer func() { currentScreen = primaryScreen }()
+	inj, err := NewInjector(1920, 1080)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]keybdInput{
+		"left":        {vk: 0x25, scan: 0x4b, flags: keyExtended},
+		"delete":      {vk: 0x2e, scan: 0x53, flags: keyExtended},
+		"escape":      {vk: 0x1b, scan: 0x01},
+		"f12":         {vk: 0x7b, scan: 0x58},
+		"meta":        {vk: 0x5b, scan: 0x5b, flags: keyExtended},
+		"printscreen": {vk: 0x2c, scan: 0x37, flags: keyExtended},
+	} {
+		got = nil
+		if err := inj.Inject(session.InputEvent{Kind: "key", Key: name}); err != nil || len(got) != 2 {
+			t.Errorf("%s: %v, %d entries", name, err, len(got))
+			continue
+		}
+		if down := *(*keybdInput)(unsafe.Pointer(&got[0].mi)); got[0].typ != inputKeyboard || down != want {
+			t.Errorf("%s pressed as %+v, want %+v", name, down, want)
+		}
+		want.flags |= keyUp
+		if up := *(*keybdInput)(unsafe.Pointer(&got[1].mi)); up != want {
+			t.Errorf("%s let go as %+v, want %+v", name, up, want)
+		}
+	}
+	got = nil
+	if err := inj.Inject(session.InputEvent{Kind: "key", Key: "tab", Mods: session.ModCtrl | session.ModAlt | session.ModShift}); err != nil || len(got) != 8 {
+		t.Fatalf("%v, %d entries", err, len(got))
+	}
+	for i, scan := range []uint16{0x1d, 0x38, 0x2a, 0x0f} {
+		if ki := (*keybdInput)(unsafe.Pointer(&got[i].mi)); ki.scan != scan || ki.flags != 0 {
+			t.Errorf("entry %d is %+v, want scan code %#x", i, ki, scan)
+		}
+	}
+}
+
+// What Windows says of a sign: the key in the low byte, and in the high one
+// whether it takes Shift (1), Ctrl (2) or Alt (4). AltGr is the last two.
+func TestSignsFromWindows(t *testing.T) {
+	real := vkKeyScan
+	defer func() { vkKeyScan = real }()
+	for _, k := range []struct {
+		says  uint16
+		vk    uint16
+		shift bool
+		ok    bool
+	}{
+		{0x00bf, 0xbf, false, true},
+		{0x0137, '7', true, true}, // the slash of a German keyboard
+		{0x06db, 0, false, false}, // its backslash: AltGr
+		{0x02bf, 0, false, false},
+		{0x08bf, 0, false, false}, // a shift of a Japanese keyboard
+		{0xffff, 0, false, false},
+	} {
+		var asked uint16
+		vkKeyScan = func(char uint16, layout uintptr) uint16 { asked = char; return k.says }
+		vk, shift, err := layoutSign('/')
+		if vk != k.vk || shift != k.shift || (err == nil) != k.ok || err != nil && !errors.Is(err, session.ErrInputRefused) || asked != '/' {
+			t.Errorf("%#x: key %#x, Shift %v, %v; asked for %q", k.says, vk, shift, err, rune(asked))
+		}
+	}
+	// Windows itself, which this only reads.
+	vkKeyScan = real
+	if keyboardLayout() == 0 {
+		t.Error("no keyboard layout")
+	}
+	for sign := range usSigns {
+		vk, _, err := layoutSign(sign)
+		if err != nil && !errors.Is(err, session.ErrInputRefused) || err == nil && (vk == 0 || scanCode(vk, keyboardLayout()) == 0) {
+			t.Errorf("%q: key %#x, %v", sign, vk, err)
+		}
+	}
+}
+
+// The injector asks Windows where a sign is, in the layout of the window that
+// will hear it.
+func TestInjectorPressesSigns(t *testing.T) {
+	var got []input
+	sendInput = func(in []input) (int, error) {
+		got = append(got, in...)
+		return len(in), nil
+	}
+	defer func() { sendInput = refuseInput }()
+	scan, layout := vkKeyScan, keyboardLayout
+	defer func() { vkKeyScan, keyboardLayout = scan, layout }()
+	own := layout()
+	keyboardLayout = func() uintptr { return own }
+	vkKeyScan = func(char uint16, layout uintptr) uint16 {
+		if char != '/' || layout != own {
+			t.Errorf("asked for %q in %#x", rune(char), layout)
+		}
+		return 0x0137
+	}
+	inj, err := NewInjector(1920, 1080)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := inj.Inject(session.InputEvent{Kind: "key", Key: "slash", Mods: session.ModCtrl}); err != nil {
+		t.Fatal(err)
+	}
+	var vks []uint16
+	for _, in := range got {
+		vks = append(vks, (*keybdInput)(unsafe.Pointer(&in.mi)).vk)
+	}
+	if want := []uint16{0xa2, 0xa0, '7', '7', 0xa0, 0xa2}; !reflect.DeepEqual(vks, want) {
+		t.Errorf("sent %#x, want %#x", vks, want)
+	}
+}
+
+func TestRealDesktopCaptureProducesJPEG(t *testing.T) {
+	needRealDesktop(t)
 	c, err := NewCapturer()
 	if err != nil {
-		t.Skipf("no desktop to capture: %v", err)
+		t.Fatalf("this runner has no usable desktop: no capture: %v", err)
 	}
 	defer c.Close()
 	var _ session.Capturer = c
@@ -183,6 +312,9 @@ func TestCaptureProducesJPEG(t *testing.T) {
 	if err != nil || len(again) == 0 {
 		t.Fatalf("second capture: %d bytes, %v", len(again), err)
 	}
+	// And not a black one: it shows a window.
+	parkPointer(t, c)
+	waitPattern(t, c, openWindow(t), "capture-jpeg")
 	c.SetQuality(5)
 	c.SetQuality(500)
 	if q := c.quality.Load(); q != 90 {
@@ -200,10 +332,11 @@ func TestCaptureProducesJPEG(t *testing.T) {
 }
 
 // Every capture and every capturer gives back the GDI objects it made.
-func TestCaptureLeavesNoGDIObjects(t *testing.T) {
+func TestRealDesktopCaptureLeavesNoGDIObjects(t *testing.T) {
+	needRealDesktop(t)
 	probe, err := NewCapturer()
 	if err != nil {
-		t.Skipf("no desktop to capture: %v", err)
+		t.Fatalf("this runner has no usable desktop: no capture: %v", err)
 	}
 	probe.Close()
 	before := gdiObjects()
@@ -321,6 +454,39 @@ func TestBoxScaleMonitorSizes(t *testing.T) {
 	}
 }
 
+// What the tests on a real desktop find their window with.
+func TestFindPattern(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 640, 480))
+	for y := range 480 {
+		for x := range 640 {
+			c := color.RGBA{uint8(x), uint8(y), 90, 255}
+			if x >= 101 && x < 301 && y >= 77 && y < 217 {
+				c = quarters[(x-101)/100+(y-77)/70*2]
+			}
+			img.SetRGBA(x, y, c)
+		}
+	}
+	var b bytes.Buffer
+	if err := jpeg.Encode(&b, img, &jpeg.Options{Quality: defaultQuality}); err != nil {
+		t.Fatal(err)
+	}
+	soft, err := jpeg.Decode(&b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		img  image.Image
+	}{{"sharp", img}, {"JPEG", soft}} {
+		if x, y, n := findPattern(c.img, 30); n < 1000 || math.Abs(x-201) > 1.5 || math.Abs(y-147) > 1.5 {
+			t.Errorf("%s: the colours meet at (%.1f,%.1f), %d points, want (201,147)", c.name, x, y, n)
+		}
+	}
+	if _, _, n := findPattern(img.SubImage(image.Rect(0, 0, 200, 480)), 30); n != 0 {
+		t.Errorf("found at %d points of a picture that shows half of it", n)
+	}
+}
+
 // Awareness is set once per process; asking again, or after a manifest
 // set it, is not an error. After it this process is per-monitor aware.
 func TestSetDPIAwareTwice(t *testing.T) {
@@ -366,10 +532,11 @@ func gdiObjects() uint32 {
 	return uint32(r)
 }
 
-func BenchmarkCapture(b *testing.B) {
+func BenchmarkRealDesktopCapture(b *testing.B) {
+	needRealDesktop(b)
 	c, err := NewCapturer()
 	if err != nil {
-		b.Skipf("no desktop to capture: %v", err)
+		b.Fatalf("this runner has no usable desktop: no capture: %v", err)
 	}
 	defer c.Close()
 	s, _ := primaryScreen()
