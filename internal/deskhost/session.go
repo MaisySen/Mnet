@@ -17,6 +17,7 @@ type viewerSession struct {
 	srv   *server
 	a     *admission
 	ctx   context.Context // ends with the connection or the host
+	host  context.Context // ends with the host
 	mux   *session.Mux
 	conn  net.Conn
 	gate  *session.HostControl
@@ -46,7 +47,7 @@ func (s *server) run(ctx context.Context, a *admission, m *session.Mux, conn net
 	defer s.free(a.id)
 	own, cancel := context.WithCancel(ctx)
 	defer cancel()
-	v := &viewerSession{srv: s, a: a, ctx: own, mux: m, conn: conn,
+	v := &viewerSession{srv: s, a: a, ctx: own, host: ctx, mux: m, conn: conn,
 		requests: make(chan session.ControlStatus, 1), nudge: make(chan struct{}, 1)}
 	v.level.Store(int32(a.peer.Theirs()))
 	// Every session has a gate, also without control: without one the
@@ -333,7 +334,7 @@ func (v *viewerSession) decide(st session.ControlStatus) bool {
 	v.asking.Store(true)
 	v.tell()
 	s.logf("%s asks to control the mouse and keyboard", v.a.label)
-	_, counts := s.ask(func() bool { return s.opts.Approver.AskControl(v.a.label, controlWait) }, controlWait, v.ctx.Done(), current)
+	counts := s.ask(func() bool { return s.opts.Approver.AskControl(v.a.label, controlWait) }, controlWait, v.ctx.Done(), current)
 	v.asking.Store(false)
 	// The answer may have outlived the request, or a change of the viewer's
 	// access. RevokeControl may come the moment control is given, and its no
@@ -343,7 +344,10 @@ func (v *viewerSession) decide(st session.ControlStatus) bool {
 		s.logf("%s controls the mouse and keyboard", v.a.label)
 		return true
 	}
-	s.controlRest.declined(key, s.now())
+	if v.host.Err() == nil && v.media.failure() == nil {
+		// Not when it is the host, or its screen, that ended the question.
+		s.controlRest.declined(key, s.now())
+	}
 	s.logf("control not allowed for %s", v.a.label)
 	return false
 }

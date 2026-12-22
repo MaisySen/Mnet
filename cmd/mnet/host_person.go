@@ -13,24 +13,47 @@ import (
 )
 
 const (
-	// boxYes is the dialog's answer for its Yes button (IDYES), the only one
-	// that allows anything.
-	boxYes = 6
-	// hostReadTime is how soon after a dialog came up a yes cannot be an
-	// answer to it. The dialog comes in front of whatever is being typed, and
-	// a y typed for another window would press its Yes button.
+	// boxOK is the dialog's answer for its OK button (IDOK), the only one that
+	// allows anything. The dialog has no Yes button: a y typed for another
+	// window would press that one.
+	boxOK = 1
+	// hostReadTime is how long a question has to have been there to be read
+	// before an OK can be an answer to it. The dialog comes in front of
+	// whatever is being typed, and Tab and Space reach its OK button.
 	hostReadTime = time.Second
 	// maxShownName bounds a device's name in a dialog.
 	maxShownName = 100
 )
 
+// questionBox shows a question and returns the answer's code, and how long the
+// question had been there to be read when the answer came: visible, with the
+// computer unlocked. It returns soon after ctx ends.
+type questionBox func(ctx context.Context, title, text string) (code int, seen time.Duration)
+
+// seenSince is since when a question can be read.
+type seenSince struct{ at time.Time }
+
+// look takes in whether it can be read now.
+func (s *seenSince) look(readable bool, now time.Time) {
+	switch {
+	case !readable:
+		s.at = time.Time{}
+	case s.at.IsZero():
+		s.at = now
+	}
+}
+
+func (s *seenSince) seen(now time.Time) time.Duration {
+	if s.at.IsZero() {
+		return 0
+	}
+	return now.Sub(s.at)
+}
+
 // hostApprover is deskhost's Approver: dialogs for the questions, lines in
 // the console for the rest.
 type hostApprover struct {
-	// box shows a question and returns the answer's code. It returns soon
-	// after ctx ends.
-	box func(ctx context.Context, title, text string) int
-	now func() time.Time
+	box questionBox
 	// show says a state and the viewer it is about. It must not block.
 	show func(state, viewer string)
 
@@ -38,21 +61,25 @@ type hostApprover struct {
 	state   string
 	viewer  string
 	stopped bool
-	open    context.CancelFunc // closes the dialog there is, nil for none
-	control bool               // it asks about control
+	open    *openQuestion // nil for none
+}
+
+type openQuestion struct {
+	control bool               // about control, not viewing
+	close   context.CancelFunc // closes its dialog
 }
 
 func (a *hostApprover) AskView(peer string, timeout time.Duration) bool {
 	return a.ask(false, peer, timeout, "Mnet: see this screen?",
 		"A device on your network wants to see this computer's screen:",
-		"If you choose Yes, it sees everything on your main screen until you end it. It cannot use the mouse or keyboard: that is a separate question.",
+		"If you allow it, it sees everything on your main screen until you end it. It cannot use the mouse or keyboard: that is a separate question.",
 		"Let it see your screen?")
 }
 
 func (a *hostApprover) AskControl(peer string, timeout time.Duration) bool {
 	return a.ask(true, peer, timeout, "Mnet: allow control?",
 		"The device that sees your screen also wants to control this computer:",
-		"If you choose Yes, it can use the whole mouse and keyboard, with nothing held back: it can do almost anything here that you can, until you take control back.\n\nIf you choose No, it goes on seeing your screen, without control.",
+		"If you allow it, it can use the whole mouse and keyboard, with nothing held back: it can do almost anything here that you can, until you take control back.\n\nIf you refuse, it goes on seeing your screen, without control.",
 		"Let it use your mouse and keyboard?")
 }
 
@@ -65,22 +92,25 @@ func (a *hostApprover) ask(control bool, peer string, timeout time.Duration, tit
 		a.mu.Unlock()
 		return false // over before it could be shown
 	}
-	a.viewer, a.open, a.control = name, cancel, control
+	q := &openQuestion{control: control, close: cancel}
+	a.viewer, a.open = name, q
 	a.mu.Unlock()
 	defer func() {
 		a.mu.Lock()
-		a.open = nil
+		if a.open == q { // not a later one's, when this dialog closed late
+			a.open = nil
+		}
 		a.mu.Unlock()
 	}()
 	// The name is the other device's choice: it stands alone on a line, in
 	// quotes it cannot contain.
-	text := fmt.Sprintf("%s\n\n    \"%s\"\n\n%s\n\n%s\nNo answer within %d seconds counts as No.", who, name, what, question, int(timeout/time.Second))
+	text := fmt.Sprintf("%s\n\n    \"%s\"\n\n%s\n\n%s Choose OK to allow, or Cancel to refuse.\n\nNo answer within %d seconds refuses.", who, name, what, question, int(timeout/time.Second))
 	for ctx.Err() == nil {
-		shown := a.now()
-		if a.box(ctx, title, text) != boxYes || ctx.Err() != nil {
+		code, seen := a.box(ctx, title, text)
+		if code != boxOK || ctx.Err() != nil {
 			return false
 		}
-		if a.now().Sub(shown) >= hostReadTime {
+		if seen >= hostReadTime {
 			return true
 		}
 	}
@@ -103,8 +133,8 @@ func counts(control bool, state string) bool {
 func (a *hostApprover) Tell(state string) {
 	a.mu.Lock()
 	a.state = state
-	if a.open != nil && !counts(a.control, state) {
-		a.open()
+	if a.open != nil && !counts(a.open.control, state) {
+		a.open.close()
 	}
 	viewer := a.viewer
 	if state == deskhost.StateEnded || state == deskhost.StateAskingView {
@@ -127,7 +157,7 @@ func (a *hostApprover) close() {
 	defer a.mu.Unlock()
 	a.stopped = true
 	if a.open != nil {
-		a.open()
+		a.open.close()
 	}
 }
 

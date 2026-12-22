@@ -179,7 +179,7 @@ func hostRequestError(err error) error {
 
 var (
 	errNotReached      = daemonRequestError(errors.New("no connection"))
-	errOtherDaemon     = errors.New("the program that answers as Mnet's local API is not the mnetd service: not sharing, since it could name anybody as an approved device. Stop that program and start the service (sc.exe start mnetd, as Administrator). For engineering runs of mnetd outside the service there is --allow-unverified-daemon")
+	errOtherDaemon     = errors.New("the program that answers as Mnet's local API is not the mnetd service: not sharing, since it could name anybody as an approved device. Stop that program and start the service (sc.exe start mnetd, as Administrator)")
 	errNoDaemonService = errors.New("the mnetd service is not running on this computer, so nothing shows that its local API is really Mnet's: not sharing. Install or start the service (sc.exe start mnetd, as Administrator). For engineering runs of mnetd outside the service there is --allow-unverified-daemon")
 )
 

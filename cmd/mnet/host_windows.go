@@ -17,6 +17,7 @@ import (
 
 	"fintex.au/mnet/internal/daemon"
 	"fintex.au/mnet/internal/ffvideo"
+	"fintex.au/mnet/internal/netmap"
 	"fintex.au/mnet/internal/winscreen"
 	"golang.org/x/sys/windows"
 )
@@ -47,21 +48,18 @@ func runSessionHost(o hostOptions) error {
 	if err := procMessageBoxTimeoutW.Find(); err != nil {
 		return errors.New("this Windows has no dialog that ends by itself, so nobody could be asked safely: not sharing")
 	}
-	verify := verifyDaemon
-	if o.allowUnverified {
-		verify = nil
-		fmt.Fprintln(os.Stderr, "WARNING: --allow-unverified-daemon: whichever program answers as Mnet's local API on this computer decides who counts as an approved device. Use this for engineering runs only.")
-	}
+	verify := hostVerify(o, verifyDaemon, os.Stderr)
 	if windows.GetCurrentProcessToken().IsElevated() {
 		fmt.Fprintln(os.Stderr, "WARNING: this window runs as Administrator, so a viewer you give control can also use administrator windows. Run it from an ordinary window instead.")
 	}
 	h := newHost(newHostAPI(stateDir, dialDaemon(stateDir), verify), newHostOutput(os.Stdout, os.Stderr), messageBox)
 	h.devices = windowsDevices
 	h.screenChanged, h.secureDesktop = winscreen.ErrScreenChanged, winscreen.ErrSecureDesktop
-	h.addressInUse = addressInUse
-	// Ctrl+C is the first; closing the console window is the second, after
-	// which Windows gives five seconds.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	h.listenTrouble = listenTrouble
+	// Closing the console window comes as SIGTERM, after which Windows gives
+	// five seconds, also when it comes while a sign-out is being handled.
+	ctx, stop, release := hostStop(signal.NotifyContext)
+	defer release()
 	defer stop()
 	ended := make(chan struct{})
 	defer close(ended)
@@ -73,10 +71,15 @@ func runSessionHost(o hostOptions) error {
 	return h.run(ctx, os.Stdin)
 }
 
-// addressInUse reports a listener that failed because another program has the
-// address, WSAEACCES when that one took it for itself alone.
-func addressInUse(err error) bool {
-	return errors.Is(err, windows.WSAEADDRINUSE) || errors.Is(err, windows.WSAEACCES)
+// listenTrouble is host's: why listening fails for good.
+func listenTrouble(err error) string {
+	switch {
+	case errors.Is(err, windows.WSAEADDRINUSE):
+		return "something else on this computer already hosts sessions on its mesh address (another mnet session host, or mnetd with -session-host); stop it first"
+	case errors.Is(err, windows.WSAEACCES):
+		return fmt.Sprintf("Windows does not let this program listen on port %d of the mesh address: another program has taken it for itself alone, or it is in a range that Windows has reserved (netsh interface ipv4 show excludedportrange protocol=tcp lists those)", netmap.SessionPort)
+	}
+	return ""
 }
 
 func windowsDevices() (hostDevices, error) {
@@ -92,8 +95,12 @@ func windowsDevices() (hostDevices, error) {
 	w, h := capturer.Screen()
 	return hostDevices{
 		capturer: capturer, injector: injector, check: capturer.Check,
-		video: func() (*ffvideo.Source, error) {
-			return ffvideo.New(ffvideo.Options{Platform: "windows", ScreenW: w, ScreenH: h})
+		video: func(prefer string) (*ffvideo.Source, string, error) {
+			src, err := ffvideo.New(ffvideo.Options{Prefer: prefer, Platform: "windows", ScreenW: w, ScreenH: h})
+			if err != nil {
+				return nil, "", err
+			}
+			return src, src.Encoder(), nil
 		},
 	}, nil
 }
@@ -185,34 +192,41 @@ func tcpTable() ([]tcpRow, error) {
 }
 
 const (
-	mbYesNo         = 0x00000004
+	mbOKCancel      = 0x00000001
 	mbIconQuestion  = 0x00000020
-	mbDefaultNo     = 0x00000100 // MB_DEFBUTTON2
+	mbDefaultCancel = 0x00000100 // MB_DEFBUTTON2
 	mbSetForeground = 0x00010000
 	mbTopmost       = 0x00040000
 
-	idNo      = 7
+	idCancel  = 2
 	wmCommand = 0x0111
 	// dialogClass is the window class of every message box.
 	dialogClass = "#32770"
 )
 
-// messageBox asks a yes or no question on top of everything else and returns
-// the button's code, or another number for no answer. It ends with ctx.
-func messageBox(ctx context.Context, title, text string) int {
+// messageBox asks a question on top of everything else, with an OK and a
+// Cancel button. It is the command's questionBox. OK has no letter that
+// presses it, as Yes has.
+//
+// The question counts as readable while its dialog is visible and this
+// session's own desktop is in front. That is looked at every 50 ms. Another
+// window that stays on top may still cover it.
+func messageBox(ctx context.Context, title, text string) (code int, seen time.Duration) {
 	title16, err := windows.UTF16PtrFromString(title)
 	if err != nil {
-		return 0
+		return 0, 0
 	}
 	text16, err := windows.UTF16PtrFromString(text)
 	if err != nil {
-		return 0
+		return 0, 0
 	}
 	deadline, ok := ctx.Deadline()
-	left := time.Until(deadline).Milliseconds()
-	if !ok || left <= 0 || ctx.Err() != nil {
-		return 0
+	if !ok || ctx.Err() != nil {
+		return 0, 0
 	}
+	// The end of ctx closes the dialog. Its own time, a second longer, is for
+	// when that does not work.
+	left := uint32(max(time.Until(deadline), 0).Milliseconds() + 1000)
 	thread, answer := make(chan uint32, 1), make(chan int, 1)
 	go func() {
 		// Never unlocked: the thread, and what is left in its message
@@ -220,39 +234,66 @@ func messageBox(ctx context.Context, title, text string) int {
 		runtime.LockOSThread()
 		thread <- windows.GetCurrentThreadId()
 		r, _, _ := procMessageBoxTimeoutW.Call(0, uintptr(unsafe.Pointer(text16)), uintptr(unsafe.Pointer(title16)),
-			mbYesNo|mbIconQuestion|mbDefaultNo|mbSetForeground|mbTopmost, 0, uintptr(uint32(left)))
+			mbOKCancel|mbIconQuestion|mbDefaultCancel|mbSetForeground|mbTopmost, 0, uintptr(left))
 		answer <- int(int32(r))
 	}()
 	id := <-thread
-	select {
-	case code := <-answer:
-		return code
-	case <-ctx.Done():
-	}
-	// Again until it is gone: the dialog may not have been made yet.
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
+	var since seenSince
 	for {
-		answerNo(id)
 		select {
-		case <-answer:
-			return 0
+		case code := <-answer:
+			return code, since.seen(time.Now())
 		case <-tick.C:
 		}
+		if ctx.Err() == nil {
+			since.look(dialogShows(id) && winscreen.OnInputDesktop(), time.Now())
+			continue
+		}
+		// Again until it is gone: the dialog may not have been made yet.
+		cancelDialog(id)
 	}
 }
 
-// answerNo presses No in the message box that a thread shows.
-func answerNo(thread uint32) {
-	procEnumThreadWindows.Call(uintptr(thread), pressNo(), 0)
+// cancelDialog presses Cancel in the message box that a thread shows.
+func cancelDialog(thread uint32) {
+	for _, window := range threadDialogs(thread) {
+		procPostMessageW.Call(uintptr(window), wmCommand, idCancel, 0)
+	}
 }
 
-// pressNo is made once: Go never frees a callback.
-var pressNo = sync.OnceValue(func() uintptr {
+// dialogShows reports whether a thread's message box is visible.
+func dialogShows(thread uint32) bool {
+	for _, window := range threadDialogs(thread) {
+		if windows.IsWindowVisible(window) {
+			return true
+		}
+	}
+	return false
+}
+
+// dialogs is what collectDialog found, under its lock.
+var dialogs struct {
+	sync.Mutex
+	found []windows.HWND
+}
+
+// threadDialogs are a thread's windows of the message box's class.
+func threadDialogs(thread uint32) []windows.HWND {
+	dialogs.Lock()
+	defer dialogs.Unlock()
+	dialogs.found = nil
+	procEnumThreadWindows.Call(uintptr(thread), collectDialog(), 0)
+	return dialogs.found
+}
+
+// collectDialog is made once: Go never frees a callback.
+var collectDialog = sync.OnceValue(func() uintptr {
 	return windows.NewCallback(func(window windows.HWND, _ uintptr) uintptr {
 		var class [32]uint16
 		if n, err := windows.GetClassName(window, &class[0], int32(len(class))); err == nil && windows.UTF16ToString(class[:n]) == dialogClass {
-			procPostMessageW.Call(uintptr(window), wmCommand, idNo, 0)
+			dialogs.found = append(dialogs.found, window)
 		}
 		return 1 // go on
 	})

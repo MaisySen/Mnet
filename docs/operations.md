@@ -204,15 +204,16 @@ It runs in the signed-in person's session, because the mnetd service has no desk
 
 1. Install and start mnetd as a service and join the network, as described under [Nodes](#nodes).
 2. In an ordinary window, not an Administrator one, name the service's state directory: `mnet --state C:\MnetState session host`. Keep that window open.
-3. On another device of the network, connect to this computer. A dialog here asks whether that device may see the screen, for 45 seconds. When it asks for control, a second dialog asks whether it may use the whole mouse and keyboard, for 30 seconds. Only Yes allows anything: No is the default, and no answer, or a Yes within a second of the dialog appearing, does not count. Declining control leaves the viewing on.
+3. On another device of the network, connect to this computer. A dialog here asks whether that device may see the screen, for 45 seconds. When it asks for control, a second dialog asks whether it may use the whole mouse and keyboard, for 30 seconds. Only OK allows anything. Cancel is the default, and closing the dialog or not answering refuses too. An OK counts only once the dialog has been visible, with the computer unlocked, for a second; before that the question comes again. Refusing control leaves the viewing on.
 4. Type a letter in the window, then Enter: `r` takes control back, `e` ends the viewer's session, `q` stops sharing. Ctrl+C, closing the window, signing out and shutting down stop it as well, and let go of keys and buttons that the viewer held down.
 
 What to know:
 
 - **Firewall.** Viewers connect to TCP port 5909 on this computer's mesh address. Windows Firewall blocks that until mnet.exe is allowed: answer its question when it appears, or run as Administrator, with the real path, `New-NetFirewallRule -DisplayName "Mnet screen sharing" -Direction Inbound -Program "C:\Mnet\mnet.exe" -Protocol TCP -LocalPort 5909 -Action Allow`. Mnet does not change the firewall itself.
+- **Port 5909 refused.** If the command says that Windows does not let it listen, another program has taken the port for itself alone, or Windows has reserved a range that includes it. `netsh interface ipv4 show excludedportrange protocol=tcp` lists the reserved ranges.
 - **Video.** With an `ffmpeg` on the PATH that can make H.264, viewers that can play it get video. Otherwise the screen goes as pictures. A viewer reached through the relay, or by an unknown path, is held to the relay's allowance.
 - **The secure desktop.** UAC prompts and the lock screen cannot be seen or used by the viewer: the picture stays as it was and input is dropped until they are gone. Windows also refuses the viewer's input in programs that run as Administrator.
-- **One viewer at a time**, and the primary monitor only. When that monitor changes size, sharing starts again by itself and the viewer has to ask again. After a no, or `e`, the same viewer has to wait 5 seconds, longer each time, before it can ask again.
+- **One viewer at a time**, and the primary monitor only. When that monitor changes size, sharing starts again by itself and the viewer has to ask again. After a no, or `e`, the same viewer has to wait 5 seconds, longer each time, before it can ask again. That wait goes on when sharing starts again by itself, and ends when the command does.
 - **The daemon is checked.** Before it sends anything to the local API, the command makes sure that the program which answers there is the process of the `mnetd` service, since another program could name anybody as an approved device. It refuses to share otherwise. `--allow-unverified-daemon` skips this for engineering runs of mnetd outside the service, and prints a warning.
 
 ## Android session operation and recovery

@@ -16,11 +16,20 @@ const (
 
 // cooldown keeps a viewer from asking the person at the computer over and
 // over. A no, no answer in time, a request taken back and, for viewing, a
-// session ended at the computer all count; a yes that is applied clears it. Viewing and control have one each, by the viewer's key.
+// session ended at the computer all count; a yes that is applied clears it.
+// Viewing and control have one each, by the viewer's key. A question that ends
+// because the host does is neither.
 type cooldown struct {
 	mu sync.Mutex
 	m  map[string]rest
 }
+
+// Rests are how long viewers have to wait after a no, for viewing and for
+// control. One may be used by several Serves, one after the other.
+type Rests struct{ view, control *cooldown }
+
+// NewRests is Rests in which nobody has to wait.
+func NewRests() *Rests { return &Rests{view: newCooldown(), control: newCooldown()} }
 
 type rest struct{ until, wait time.Duration }
 
