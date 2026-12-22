@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -67,18 +68,23 @@ func TestServicePID(t *testing.T) {
 	}
 }
 
-func TestAddressInUseIsRecognised(t *testing.T) {
+func TestListenTroubleIsExplained(t *testing.T) {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ln.Close()
 	_, err = net.Listen("tcp4", ln.Addr().String())
-	if err == nil || !addressInUse(fmt.Errorf("deskhost: listen: %w", err)) {
-		t.Fatalf("a second listener gives %v", err)
+	if why := listenTrouble(fmt.Errorf("deskhost: listen: %w", err)); err == nil || !strings.Contains(why, "already hosts sessions") {
+		t.Fatalf("a second listener gives %v: %q", err, why)
 	}
-	if addressInUse(errors.New("another failure")) {
-		t.Fatal("another failure counts as an address in use")
+	// Windows also refuses ports it has reserved, as Hyper-V makes it do.
+	denied := &net.OpError{Op: "listen", Err: os.NewSyscallError("bind", windows.WSAEACCES)}
+	if why := listenTrouble(denied); !strings.Contains(why, "reserved") || !strings.Contains(why, "excludedportrange") || !strings.Contains(why, "another program") {
+		t.Fatalf("a reserved port gives %q", why)
+	}
+	if why := listenTrouble(errors.New("another failure")); why != "" {
+		t.Fatalf("another failure gives %q", why)
 	}
 }
 
@@ -123,8 +129,8 @@ func TestSigningOutStopsTheHostAndWaitsForIt(t *testing.T) {
 }
 
 // A window of the message box's class, never shown, stands in for the dialog:
-// closing a question that is over has to reach it with a No.
-func TestMootDialogIsAnsweredNo(t *testing.T) {
+// closing a question that is over has to reach it with a Cancel.
+func TestMootDialogIsCancelled(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	window := func(class string) uintptr {
@@ -140,7 +146,10 @@ func TestMootDialogIsAnsweredNo(t *testing.T) {
 	if windows.IsWindowVisible(windows.HWND(dialog)) || windows.IsWindowVisible(windows.HWND(other)) {
 		t.Fatal("a window shows")
 	}
-	answerNo(windows.GetCurrentThreadId())
+	if dialogShows(windows.GetCurrentThreadId()) {
+		t.Fatal("a dialog that does not show counts as shown")
+	}
+	cancelDialog(windows.GetCurrentThreadId())
 	peek := hostUser32.NewProc("PeekMessageW")
 	const remove = 1
 	answers := 0
@@ -149,7 +158,7 @@ func TestMootDialogIsAnsweredNo(t *testing.T) {
 		if r, _, _ := peek.Call(uintptr(unsafe.Pointer(&m)), 0, wmCommand, wmCommand, remove); r == 0 {
 			break
 		}
-		if m.window != dialog || m.wParam != idNo {
+		if m.window != dialog || m.wParam != 2 /* IDCANCEL */ {
 			t.Fatalf("sent %+v", m)
 		}
 		answers++

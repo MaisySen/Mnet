@@ -895,3 +895,118 @@ func TestSecondSecureDesktopBeforeTheFirstKey(t *testing.T) {
 		t.Fatalf("%d starts, want 3", starts)
 	}
 }
+
+func TestListeningIsToldOnce(t *testing.T) {
+	leakCheck(t)
+	var told atomic.Int32
+	opts := defaultOptions(newPeers(viewerPeer()), newApprover(t), &fakeCapturer{}, &fakeInjector{})
+	opts.Listening = func() { told.Add(1) }
+	r := startHost(t, opts, nil)
+	waitFor(t, "Listening", func() bool { return told.Load() == 1 })
+	r.admit(t, "viewer", "127.0.0.1")
+	if err := r.stop(); err != nil || told.Load() != 1 {
+		t.Fatalf("told %d times, %v", told.Load(), err)
+	}
+}
+
+// A no goes on counting when the host starts again, as after a screen change.
+func TestWaitsOutliveARestart(t *testing.T) {
+	leakCheck(t)
+	clock, rests := newClock(), NewRests()
+	start := func(cap *fakeCapturer) *rig {
+		opts := defaultOptions(newPeers(viewerPeer()), newApprover(t), cap, &fakeInjector{})
+		opts.Rests = rests
+		return startHost(t, opts, func(s *server) { s.now = clock.now })
+	}
+	cap := &fakeCapturer{}
+	r := start(cap)
+	vw := r.admit(t, "viewer", "127.0.0.1")
+	waitControlState(t, vw, "available")
+	vw.ctl.Request()
+	r.ap.nextControl(t)
+	r.ap.controlYes <- false
+	waitControlState(t, vw, "declined")
+	vw.m.Close()
+	r.ap.waitState(t, StateEnded)
+	c := r.dial("viewer", "127.0.0.1")
+	r.ap.nextView(t)
+	r.ap.viewYes <- false
+	refusedReason(t, r.await(t, c).err)
+	r.stop()
+
+	r = start(&fakeCapturer{})
+	r.refusedFor(t, "viewer", "127.0.0.1", "try again")
+	r.ap.noQuestion(t, 50*time.Millisecond)
+	if left := rests.control.left(viewerKey, clock.now()); left != 5*time.Second {
+		t.Fatalf("the wait for control is %v", left)
+	}
+	clock.advance(5 * time.Second)
+	r.admit(t, "viewer", "127.0.0.1")
+}
+
+// The host stopping, or its screen failing, while a question is open is not
+// the viewer's doing: nothing outlives it.
+func TestInterruptedQuestionIsNoRefusal(t *testing.T) {
+	for _, how := range []string{"view", "control", "control, screen gone"} {
+		t.Run(how, func(t *testing.T) {
+			leakCheck(t)
+			rests, cap := NewRests(), &fakeCapturer{}
+			opts := defaultOptions(newPeers(viewerPeer()), newApprover(t), cap, &fakeInjector{})
+			opts.Rests = rests
+			r := startHost(t, opts, nil)
+			if how == "view" {
+				c := r.dial("viewer", "127.0.0.1")
+				r.ap.nextView(t)
+				r.stop()
+				r.await(t, c)
+			} else {
+				vw := r.admit(t, "viewer", "127.0.0.1")
+				waitControlState(t, vw, "available")
+				vw.ctl.Request()
+				r.ap.nextControl(t)
+				if how == "control" {
+					r.stop()
+				} else {
+					cap.setErr(errors.New("size changed"))
+					r.waitServe(t)
+				}
+			}
+			for name, c := range map[string]*cooldown{"view": rests.view, "control": rests.control} {
+				if got := c.last(viewerKey); got != (rest{}) {
+					t.Errorf("%s: has to wait %v", name, got.wait)
+				}
+			}
+		})
+	}
+}
+
+// A yes to a viewer whose access went while it was asked about lets nobody
+// in, so it does not end the waits either.
+func TestViewYesClearsOnlyWhenItCounts(t *testing.T) {
+	leakCheck(t)
+	peers, ap, clock, rests := newPeers(workspacePeer("control")), newApprover(t), newClock(), NewRests()
+	opts := defaultOptions(peers, ap, &fakeCapturer{}, &fakeInjector{})
+	opts.Rests = rests
+	r := startHost(t, opts, func(s *server) { s.now = clock.now })
+	ask := func(yes bool) {
+		t.Helper()
+		c := r.dial("viewer", "127.0.0.1")
+		ap.nextView(t)
+		ap.viewYes <- yes
+		refusedReason(t, r.await(t, c).err)
+	}
+	ask(false)
+	clock.advance(5 * time.Second)
+	ap.beforeViewAnswer = func() { peers.set(workspacePeer("see")) }
+	ask(true)
+	if got := rests.view.last(viewerKey).wait; got != 10*time.Second {
+		t.Fatalf("a yes that let nobody in leaves a wait of %v, want 10s", got)
+	}
+	ap.beforeViewAnswer = nil
+	peers.set(workspacePeer("control"))
+	clock.advance(10 * time.Second)
+	r.admit(t, "viewer", "127.0.0.1")
+	if got := rests.view.last(viewerKey); got != (rest{}) {
+		t.Fatalf("a yes that counted leaves a wait of %v", got.wait)
+	}
+}

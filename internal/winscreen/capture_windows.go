@@ -221,6 +221,15 @@ func onInputDesktop() bool {
 	return a != "" && a == b
 }
 
+// OnInputDesktop reports whether this session's own desktop is in front, so
+// that a window on it can be seen: not the secure desktop, for which Capture
+// returns ErrSecureDesktop.
+func OnInputDesktop() bool {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	return onInputDesktop()
+}
+
 func objectName(h uintptr) string {
 	var buf [256]uint16
 	var need uint32

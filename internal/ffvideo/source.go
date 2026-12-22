@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -81,6 +82,9 @@ type Options struct {
 	// FFmpeg is the ffmpeg program: a path, or a name looked up on PATH.
 	// Empty means "ffmpeg".
 	FFmpeg string
+	// Prefer names the encoder to try before the others, such as the one that
+	// worked last time. One that ffmpeg does not list is ignored.
+	Prefer string
 	// Platform is windows or linux. It chooses the captures and encoders.
 	Platform string
 	// Display is the X display that x11grab captures on linux; empty means
@@ -159,11 +163,11 @@ func available(ffmpeg, platform string) (string, bool) {
 	return "", false
 }
 
-// New finds ffmpeg and the encoder to use: the first in the platform's order
-// that ffmpeg lists and that opens in a short trial encode, all of them
-// within 30 s, the last 8 s of which are kept for the last encoder. It fails
-// when there is no ffmpeg or no such encoder, and the screen then goes as
-// pictures.
+// New finds ffmpeg and the encoder to use: the first, of opts.Prefer and then
+// the platform's order, that ffmpeg lists and that opens in a short trial
+// encode, all of them within 30 s, the last 8 s of which are kept for the last
+// encoder. It fails when there is no ffmpeg or no such encoder, and the screen
+// then goes as pictures.
 func New(opts Options) (*Source, error) {
 	return newWithin(opts, trialWait, trialTotal, trialReserve)
 }
@@ -198,6 +202,9 @@ func newWithin(opts Options, each, total, reserve time.Duration) (*Source, error
 	if len(candidates) == 0 {
 		return nil, fmt.Errorf("ffvideo: ffmpeg lists none of the H.264 encoders %s", strings.Join(order, ", "))
 	}
+	if i := slices.Index(candidates, opts.Prefer); i > 0 {
+		candidates = slices.Insert(slices.Delete(slices.Clone(candidates), i, i+1), 0, opts.Prefer)
+	}
 	deadline := time.Now().Add(total)
 	var errs []error
 	for i, enc := range candidates {
@@ -230,6 +237,9 @@ func newWithin(opts Options, each, total, reserve time.Duration) (*Source, error
 	}
 	return nil, fmt.Errorf("ffvideo: no H.264 encoder that ffmpeg lists would open: %w", errors.Join(errs...))
 }
+
+// Encoder is the encoder in use, for a later Options.Prefer.
+func (s *Source) Encoder() string { return s.encoder }
 
 func lookFFmpeg(name string) (string, error) {
 	if name == "" {

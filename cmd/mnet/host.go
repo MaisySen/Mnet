@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"os/exec"
+	"syscall"
 	"time"
 
 	"fintex.au/mnet/internal/daemon"
@@ -59,19 +61,42 @@ func parseHostOptions(args []string) (hostOptions, error) {
 	return o, nil
 }
 
+// hostVerify is the check that the local API really is the daemon's, or nil
+// when the options turn it off, which it warns of.
+func hostVerify(o hostOptions, check func(net.Conn) error, warn io.Writer) func(net.Conn) error {
+	if o.allowUnverified {
+		fmt.Fprintln(warn, "WARNING: --allow-unverified-daemon: whichever program answers as Mnet's local API on this computer decides who counts as an approved device. Use this for engineering runs only.")
+		return nil
+	}
+	return check
+}
+
+// hostStop is what tells the command to stop: Ctrl+C, the closing of the
+// console, or a call of stop. notify is signal.NotifyContext. release gives
+// the console's events back to the system, which then ends the program at
+// once: only for when hosting is over.
+func hostStop(notify func(context.Context, ...os.Signal) (context.Context, context.CancelFunc)) (ctx context.Context, stop, release context.CancelFunc) {
+	told, release := notify(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop = context.WithCancel(told)
+	return ctx, stop, release
+}
+
 func sessionHost(args []string) {
 	o, err := parseHostOptions(args)
 	must(err)
 	must(runSessionHost(o))
 }
 
+// hostEncoder makes the encoder and says its name. prefer is the one that
+// worked last time, to try first.
+type hostEncoder func(prefer string) (src *ffvideo.Source, name string, err error)
+
 // hostDevices are the screen and input of one run of deskhost.Serve, which
 // closes them.
 type hostDevices struct {
 	capturer session.Capturer
 	injector session.Injector
-	// video makes the encoder; nil for none.
-	video func() (*ffvideo.Source, error)
+	video    hostEncoder // nil for none
 	// check reports, without taking a picture, that the screen is no longer
 	// the one these were made for.
 	check func() error
@@ -93,9 +118,11 @@ type host struct {
 	controls *hostControls
 	paths    *hostPaths
 
-	devices      func() (hostDevices, error)
-	serve        func(context.Context, deskhost.Options) error
-	addressInUse func(error) bool
+	devices func() (hostDevices, error)
+	serve   func(context.Context, deskhost.Options) error
+	// listenTrouble says what is wrong when the mesh address cannot be
+	// listened on and trying again is no use, "" for any other error.
+	listenTrouble func(error) string
 	// screenChanged asks for new devices, and secureDesktop is what a capture
 	// gives while the secure desktop is in front.
 	screenChanged, secureDesktop error
@@ -105,14 +132,16 @@ type host struct {
 	every    time.Duration
 	stopWait time.Duration
 
-	videoNote string // the last thing said about video
+	rests     *deskhost.Rests // the waits after a no, for as long as the command runs
+	encoder   string          // the encoder that worked last
+	videoNote string          // the last thing said about video
 }
 
-func newHost(api *hostAPI, out *hostOutput, box func(ctx context.Context, title, text string) int) *host {
-	h := &host{api: api, out: out, paths: &hostPaths{}, serve: deskhost.Serve,
+func newHost(api *hostAPI, out *hostOutput, box questionBox) *host {
+	h := &host{api: api, out: out, paths: &hostPaths{}, serve: deskhost.Serve, rests: deskhost.NewRests(),
 		now: time.Now, sleep: sessionConnectPause, every: hostEvery, stopWait: hostStopWait}
 	h.controls = &hostControls{say: out.line}
-	h.approver = &hostApprover{box: box, now: time.Now, show: h.show}
+	h.approver = &hostApprover{box: box, show: h.show}
 	return h
 }
 
@@ -174,6 +203,9 @@ func (h *host) loop(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
+		if h.now().Sub(began) >= hostWorked {
+			failures, wait = 0, hostRetryFirst // however it ended
+		}
 		switch {
 		case errors.Is(err, h.screenChanged):
 			h.out.line("The screen changed size: starting again. A viewer that was connected has to ask again.")
@@ -191,13 +223,10 @@ func (h *host) loop(ctx context.Context) error {
 				return nil
 			}
 			continue
-		case h.addressInUse(err):
-			return errors.New("something else on this computer already hosts sessions on its mesh address (another mnet session host, or mnetd with -session-host); stop it first")
+		case h.listenTrouble(err) != "":
+			return errors.New(h.listenTrouble(err))
 		}
 		waiting = false
-		if h.now().Sub(began) >= hostWorked {
-			failures, wait = 0, hostRetryFirst
-		}
 		if failures++; failures >= hostGiveUp {
 			return fmt.Errorf("sharing failed %d times in a row, giving up: %w", failures, err)
 		}
@@ -227,12 +256,14 @@ func (h *host) attempt(parent context.Context) error {
 	watched := make(chan struct{})
 	go func() { defer close(watched); h.watch(ctx, st, dev, stop) }()
 	defer func() { stop(nil); <-watched }()
-	h.out.line(fmt.Sprintf("Ready: devices on your network can ask to see this screen, as %s (%s). You are asked about each one here.", sessionTerminalText(st.NodeName, 64), st.IPv4))
-	h.out.line("Keep this window open. Type q and Enter, or press Ctrl+C, to stop sharing.")
 	err = h.serve(ctx, deskhost.Options{
 		MeshIP: st.IPv4, NodeName: st.NodeName,
 		Peers: h.api.peers, ConfirmedFor: h.api.confirmedFor, ScreenRate: h.paths.rate,
-		Started:  h.controls.started,
+		Listening: func() {
+			h.out.line(fmt.Sprintf("Ready: devices on your network can ask to see this screen, as %s (%s). You are asked about each one here.", sessionTerminalText(st.NodeName, 64), st.IPv4))
+			h.out.line("Keep this window open. Type q and Enter, or press Ctrl+C, to stop sharing.")
+		},
+		Rests: h.rests, Started: h.controls.started,
 		Capturer: dev.capturer, Injector: dev.injector, Video: video,
 		Approver: h.approver, Log: h.out.log(), PauseErrors: []error{h.secureDesktop},
 	})
@@ -251,19 +282,23 @@ func (h *host) makeDevices(ctx context.Context) (hostDevices, session.VideoSourc
 	type made struct {
 		dev   hostDevices
 		video session.VideoSource
+		name  string
 		note  string
 		err   error
 	}
-	c := make(chan made, 1)
+	c, prefer := make(chan made, 1), h.encoder
 	go func() {
 		var m made
 		if m.dev, m.err = h.devices(); m.err == nil && m.dev.video != nil {
-			m.video, m.note = hostVideo(m.dev.video)
+			m.video, m.name, m.note = hostVideo(m.dev.video, prefer)
 		}
 		c <- m
 	}()
 	select {
 	case m := <-c:
+		if m.name != "" {
+			h.encoder = m.name
+		}
 		if m.note != "" && m.note != h.videoNote {
 			h.videoNote = m.note
 			h.out.line(m.note)
@@ -279,17 +314,18 @@ func (h *host) makeDevices(ctx context.Context) (hostDevices, session.VideoSourc
 	}
 }
 
-// hostVideo is the encoder that source gives, or nil, which must be the interface's
-// own nil and not a nil *ffvideo.Source in it, and a line that says why.
-func hostVideo(source func() (*ffvideo.Source, error)) (session.VideoSource, string) {
-	src, err := source()
+// hostVideo is the encoder that source gives and its name, or nil, which must
+// be the interface's own nil and not a nil *ffvideo.Source in it, and a line
+// that says why.
+func hostVideo(source hostEncoder, prefer string) (video session.VideoSource, name, note string) {
+	src, name, err := source(prefer)
 	switch {
 	case err == nil && src != nil:
-		return src, ""
+		return src, name, ""
 	case err == nil || errors.Is(err, exec.ErrNotFound):
-		return nil, "The screen goes as pictures. Installing ffmpeg gives smoother video."
+		return nil, "", "The screen goes as pictures. Installing ffmpeg gives smoother video."
 	}
-	return nil, "The screen goes as pictures: ffmpeg cannot make H.264 video here (" + sessionTerminalText(err.Error(), 300) + "). Installing an ffmpeg that can gives smoother video."
+	return nil, "", "The screen goes as pictures: ffmpeg cannot make H.264 video here (" + sessionTerminalText(err.Error(), 300) + "). Installing an ffmpeg that can gives smoother video."
 }
 
 // watch asks the daemon, while one attempt hosts, how the viewers are

@@ -68,6 +68,13 @@ type Options struct {
 	// is asked before every picture and must not block. Nil, or a nil
 	// function, holds every viewer to session.RelayedScreenBytesPerSecond.
 	ScreenRate func(viewer net.Addr) func() int
+	// Listening, when set, is called once, when viewers can connect. It must
+	// not block.
+	Listening func()
+	// Rests are the waits after a no. A caller that serves again hands the
+	// same ones to every Serve, so that starting again does not end them. Nil
+	// forgets them with this Serve.
+	Rests *Rests
 	// Started, when set, is called once for each viewer admitted, before it
 	// sees anything, with the controls for the person at this computer. It
 	// must not block.
@@ -250,8 +257,12 @@ func newServer(opts Options) *server {
 			return t.C, t.Stop
 		},
 		asking: make(chan struct{}, 1), opening: map[string]int{},
-		viewRest: newCooldown(), controlRest: newCooldown(),
 	}
+	rests := opts.Rests
+	if rests == nil {
+		rests = NewRests()
+	}
+	s.viewRest, s.controlRest = rests.view, rests.control
 	if opts.Injector != nil {
 		s.hands = &hands{inj: opts.Injector}
 	}
@@ -284,6 +295,9 @@ func (s *server) serve(parent context.Context, ln net.Listener) error {
 		}()
 	}
 	s.logf("listening on %s", ln.Addr())
+	if s.opts.Listening != nil {
+		s.opts.Listening()
+	}
 	var acceptErr error
 	for {
 		conn, err := ln.Accept()
@@ -442,12 +456,13 @@ func (s *server) free(id uint64) {
 	}
 }
 
-// ask makes one Approver call, for which the caller took s.asking; the call
-// gives it back when it returns. It waits for the answer until timeout,
-// until gone closes, or until current says the question is moot, and is
-// then no, whatever the call answers later. current must not block; it is
-// asked again once the answer is yes, and says whether that still counts.
-func (s *server) ask(call func() bool, timeout time.Duration, gone <-chan struct{}, current func() bool) (yes, counts bool) {
+// ask makes one Approver call and reports whether its answer is a yes that
+// counts. The caller took s.asking for it; the call gives it back when it
+// returns. ask waits for the answer until timeout, until gone closes, or
+// until current says the question is moot, and is then no, whatever the call
+// answers later. current must not block; it is asked again once the answer is
+// yes, and says whether that still counts.
+func (s *server) ask(call func() bool, timeout time.Duration, gone <-chan struct{}, current func() bool) bool {
 	answer := make(chan bool, 1)
 	go func() {
 		defer func() { <-s.asking }()
@@ -460,14 +475,14 @@ func (s *server) ask(call func() bool, timeout time.Duration, gone <-chan struct
 	for {
 		select {
 		case yes := <-answer:
-			return yes, yes && current()
+			return yes && current()
 		case <-expired:
-			return false, false
+			return false
 		case <-gone:
-			return false, false
+			return false
 		case <-tick.C:
 			if !current() {
-				return false, false
+				return false
 			}
 		}
 	}
@@ -589,7 +604,15 @@ func (s *server) admit(ctx context.Context, conn net.Conn, h session.Hello, from
 	}
 	s.tell(a.id, func() string { return StateAskingView })
 	s.logf("%s (%s) asks to see the screen", a.label, a.sourceLabel)
+	// A question that counts for nothing in the end is a no: noted before the
+	// slot is free, unless it is the host that ended it.
+	declined := func() {
+		if ctx.Err() == nil {
+			s.viewRest.declined(key, s.now())
+		}
+	}
 	if !s.askView(ctx, conn, a) {
+		declined()
 		s.logf("viewing not allowed for %s", a.label)
 		s.free(a.id)
 		return nil, reasonDeclined
@@ -597,15 +620,18 @@ func (s *server) admit(ctx context.Context, conn net.Conn, h session.Hello, from
 	// The answer may have outlived a change of the map.
 	now, _, ok := s.current(ctx, a, true)
 	if !ok {
+		declined()
 		s.logf("refused %s: its access changed while it was asked about", a.label)
 		s.free(a.id)
 		return nil, reasonNotAllowed
 	}
 	a.peer, a.admitted = now, s.now()
 	if conn.SetDeadline(time.Now().Add(replyWait)) != nil {
+		declined()
 		s.free(a.id)
 		return nil, reasonStopped
 	}
+	s.viewRest.cleared(key)
 	return a, ""
 }
 
@@ -639,14 +665,9 @@ func (s *server) askView(ctx context.Context, conn net.Conn, a *admission) bool 
 			}
 		}
 	}()
-	yes, counts := s.ask(func() bool { return s.opts.Approver.AskView(a.label, viewWait) }, viewWait, gone, func() bool { return !lost.Load() })
+	counts := s.ask(func() bool { return s.opts.Approver.AskView(a.label, viewWait) }, viewWait, gone, func() bool { return !lost.Load() })
 	stop()
 	<-looked
-	if yes {
-		s.viewRest.cleared(a.key)
-	} else {
-		s.viewRest.declined(a.key, s.now())
-	}
 	return unwatch() == nil && counts
 }
 

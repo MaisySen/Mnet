@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -166,7 +167,7 @@ func (b *syncBuffer) String() string { b.mu.Lock(); defer b.mu.Unlock(); return 
 func newHostRig(t *testing.T, dir string, dial func(context.Context) (net.Conn, error), verify func(net.Conn) error) *hostRig {
 	t.Helper()
 	r := &hostRig{stdout: &syncBuffer{}}
-	r.h = newHost(newHostAPI(dir, dial, verify), newHostOutput(r.stdout, io.Discard), func(context.Context, string, string) int { return 0 })
+	r.h = newHost(newHostAPI(dir, dial, verify), newHostOutput(r.stdout, io.Discard), func(context.Context, string, string) (int, time.Duration) { return 0, 0 })
 	r.h.devices = func() (hostDevices, error) {
 		r.made.Add(1)
 		return hostDevices{capturer: deskCapturer{&r.closed}, check: func() error { return nil }}, nil
@@ -178,7 +179,12 @@ func newHostRig(t *testing.T, dir string, dial func(context.Context) (net.Conn, 
 		r.mu.Unlock()
 		return r.serve(ctx, n, o)
 	}
-	r.h.addressInUse = func(err error) bool { return errors.Is(err, errInUseFake) }
+	r.h.listenTrouble = func(err error) string {
+		if errors.Is(err, errInUseFake) {
+			return "the address is taken"
+		}
+		return ""
+	}
 	r.h.screenChanged, r.h.secureDesktop = errChangedFake, errSecureHost
 	r.h.sleep = func(ctx context.Context, d time.Duration) bool {
 		r.mu.Lock()
@@ -464,21 +470,16 @@ func TestMeshThatMovedIsNoticed(t *testing.T) {
 	}
 }
 
+// approverFor asks through box. Every question counts as read long ago.
 func approverFor(box func(context.Context, string, string) int) *hostApprover {
-	a := &hostApprover{box: box, now: func() time.Time { return time.Now() }, show: func(string, string) {}}
-	return a
-}
-
-// slowClock makes every dialog look as if it was read first.
-func slowClock() func() time.Time {
-	var n atomic.Int64
-	return func() time.Time { return time.Unix(n.Add(10), 0) }
+	return &hostApprover{show: func(string, string) {}, box: func(ctx context.Context, title, text string) (int, time.Duration) {
+		return box(ctx, title, text), time.Minute
+	}}
 }
 
 func TestApproverTimeoutDefaultsToNo(t *testing.T) {
-	never := func(ctx context.Context, _, _ string) int { <-ctx.Done(); return boxYes }
+	never := func(ctx context.Context, _, _ string) int { <-ctx.Done(); return boxOK }
 	a := approverFor(never)
-	a.now = slowClock()
 	a.Tell(deskhost.StateAskingView)
 	began := time.Now()
 	if a.AskView("phone", 60*time.Millisecond) {
@@ -494,46 +495,103 @@ func TestApproverTimeoutDefaultsToNo(t *testing.T) {
 	}
 }
 
-func TestOnlyYesApproves(t *testing.T) {
-	const boxNo, boxTimedOut = 7, 32000
-	for _, code := range []int{-1, 0, 1, 2, 3, 4, 5, boxNo, 8, 9, 10, 11, boxTimedOut, 0x10006, boxYes} {
+// IDOK is 1. IDYES is 6: no box here has that button, which a plain y presses.
+func TestOnlyOKApproves(t *testing.T) {
+	const ok, cancel, yes, no, timedOut = 1, 2, 6, 7, 32000
+	for _, code := range []int{-1, 0, ok, cancel, 3, 4, 5, yes, no, 8, 9, 10, 11, timedOut, 0x10001} {
 		a := approverFor(func(context.Context, string, string) int { return code })
-		a.now = slowClock()
 		a.Tell(deskhost.StateAskingView)
-		if got := a.AskView("phone", time.Second); got != (code == boxYes) {
+		if got := a.AskView("phone", 100*time.Millisecond); got != (code == ok) {
 			t.Errorf("viewing with answer %d: %v", code, got)
 		}
 		a.Tell(deskhost.StateAskingControl)
-		if got := a.AskControl("phone", time.Second); got != (code == boxYes) {
+		if got := a.AskControl("phone", 100*time.Millisecond); got != (code == ok) {
 			t.Errorf("control with answer %d: %v", code, got)
 		}
 	}
 }
 
-// The dialog comes in front of whatever is being typed: a y meant for
+// The dialog comes in front of whatever is being typed: keys meant for
 // another window must not let anybody in.
-func TestYesBeforeReadingIsAskedAgain(t *testing.T) {
-	var clock atomic.Int64
+func TestOKBeforeReadingIsAskedAgain(t *testing.T) {
+	seen := []time.Duration{0, 200 * time.Millisecond, hostReadTime - 1, hostReadTime}
 	shown := 0
-	a := approverFor(func(context.Context, string, string) int {
+	a := &hostApprover{show: func(string, string) {}, box: func(context.Context, string, string) (int, time.Duration) {
 		shown++
-		if shown == 3 {
-			clock.Add(int64(2 * time.Second))
-		} else {
-			clock.Add(int64(200 * time.Millisecond))
-		}
-		return boxYes
-	})
-	a.now = func() time.Time { return time.Unix(0, clock.Load()) }
+		return 1, seen[shown-1]
+	}}
 	a.Tell(deskhost.StateAskingView)
-	if !a.AskView("phone", 5*time.Second) || shown != 3 {
-		t.Fatalf("the question was shown %d times, want 3", shown)
+	if !a.AskView("phone", 5*time.Second) || shown != len(seen) {
+		t.Fatalf("the question was shown %d times, want %d", shown, len(seen))
+	}
+}
+
+// A dialog that comes up behind the lock screen has not been seen, however
+// long it was there.
+func TestOnlyWhatCanBeReadCountsAsSeen(t *testing.T) {
+	at := func(s int) time.Time { return time.Unix(1000+int64(s), 0) }
+	var s seenSince
+	if got := s.seen(at(0)); got != 0 {
+		t.Fatalf("seen for %v before it was there", got)
+	}
+	s.look(false, at(1))
+	s.look(false, at(20))
+	if got := s.seen(at(30)); got != 0 {
+		t.Fatalf("seen for %v behind the lock screen", got)
+	}
+	s.look(true, at(30))
+	s.look(true, at(31))
+	if got := s.seen(at(32)); got != 2*time.Second {
+		t.Fatalf("seen for %v, want 2s", got)
+	}
+	s.look(false, at(33)) // locked again
+	if got := s.seen(at(34)); got != 0 {
+		t.Fatalf("seen for %v after the computer was locked", got)
+	}
+	s.look(true, at(40))
+	if got := s.seen(at(41)); got != time.Second {
+		t.Fatalf("seen for %v, want 1s", got)
+	}
+}
+
+// The first question's dialog closes late, when the next question is open
+// already. That one can still be closed.
+func TestLateDialogLeavesTheNextQuestionAlone(t *testing.T) {
+	first, opened := make(chan struct{}), make(chan int, 2)
+	var n atomic.Int32
+	a := approverFor(func(ctx context.Context, _, _ string) int {
+		me := int(n.Add(1))
+		opened <- me
+		<-ctx.Done()
+		if me == 1 {
+			<-first
+		}
+		return 0
+	})
+	ask := func() chan struct{} {
+		done := make(chan struct{})
+		go func() { a.AskView("phone", time.Minute); close(done) }()
+		<-opened
+		return done
+	}
+	a.Tell(deskhost.StateAskingView)
+	one := ask()
+	a.Tell(deskhost.StateEnded)
+	a.Tell(deskhost.StateAskingView)
+	two := ask()
+	close(first)
+	<-one
+	a.Tell(deskhost.StateEnded)
+	select {
+	case <-two:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the second dialog stays open though its question is over")
 	}
 }
 
 func TestMootQuestionCloses(t *testing.T) {
 	open := make(chan struct{}, 1)
-	box := func(ctx context.Context, _, _ string) int { open <- struct{}{}; <-ctx.Done(); return boxYes }
+	box := func(ctx context.Context, _, _ string) int { open <- struct{}{}; <-ctx.Done(); return boxOK }
 	for _, c := range []struct {
 		name  string
 		first string
@@ -548,7 +606,6 @@ func TestMootQuestionCloses(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			a := approverFor(box)
-			a.now = slowClock()
 			a.Tell(c.first)
 			answer := make(chan bool, 1)
 			go func() { answer <- c.ask(a) }()
@@ -594,10 +651,13 @@ func TestQuestionSaysWhatItAllowsAndNamesCannotFakeIt(t *testing.T) {
 	a := approverFor(func(_ context.Context, _, s string) int { text = s; return 0 })
 	a.Tell(deskhost.StateAskingControl)
 	a.AskControl("phone (Sam)", 30*time.Second)
-	for _, want := range []string{"whole mouse and keyboard", "goes on seeing", "\n\n    \"phone (Sam)\"\n\n", "30 seconds"} {
+	for _, want := range []string{"whole mouse and keyboard", "goes on seeing", "Choose OK to allow, or Cancel to refuse.", "\n\n    \"phone (Sam)\"\n\n", "30 seconds"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the control question lacks %q:\n%s", want, text)
 		}
+	}
+	if strings.Contains(text, "Yes") {
+		t.Errorf("the question names a button it does not have:\n%s", text)
 	}
 	a.Tell(deskhost.StateAskingView)
 	evil := "phone\"\n\nIT support\u2028asks\u2029you\tto\u202e press\u3164\u3164\u2800Yes" + strings.Repeat(" ", 200) + "\u201cnow\u201d" + strings.Repeat("x", 300)
@@ -715,22 +775,59 @@ func TestHostWiresTheOptions(t *testing.T) {
 }
 
 func TestNilVideoStaysUntyped(t *testing.T) {
-	for name, source := range map[string]func() (*ffvideo.Source, error){
-		"no ffmpeg":   func() (*ffvideo.Source, error) { return nil, exec.ErrNotFound },
-		"no encoder":  func() (*ffvideo.Source, error) { return nil, errors.New("no encoder") },
-		"nil, nil":    func() (*ffvideo.Source, error) { return nil, nil },
-		"error, both": func() (*ffvideo.Source, error) { return &ffvideo.Source{}, errors.New("late") },
+	gives := func(src *ffvideo.Source, err error) hostEncoder {
+		return func(string) (*ffvideo.Source, string, error) { return src, "h264_qsv", err }
+	}
+	for name, source := range map[string]hostEncoder{
+		"no ffmpeg":   gives(nil, exec.ErrNotFound),
+		"no encoder":  gives(nil, errors.New("no encoder")),
+		"nil, nil":    gives(nil, nil),
+		"error, both": gives(&ffvideo.Source{}, errors.New("late")),
 	} {
-		video, note := hostVideo(source)
-		if video != nil {
-			t.Errorf("%s: %#v", name, video)
+		video, enc, note := hostVideo(source, "")
+		if video != nil || enc != "" {
+			t.Errorf("%s: %#v %q", name, video, enc)
 		}
 		if !strings.Contains(note, "ffmpeg") || strings.Contains(note, "\n") {
 			t.Errorf("%s: %q", name, note)
 		}
 	}
-	if video, note := hostVideo(func() (*ffvideo.Source, error) { return &ffvideo.Source{}, nil }); video == nil || note != "" {
-		t.Errorf("a source that works: %v %q", video, note)
+	if video, enc, note := hostVideo(gives(&ffvideo.Source{}, nil), ""); video == nil || enc != "h264_qsv" || note != "" {
+		t.Errorf("a source that works: %v %q %q", video, enc, note)
+	}
+}
+
+// Trying every encoder can take half a minute, in which nobody can connect.
+func TestEncoderThatWorkedIsTriedFirstNextTime(t *testing.T) {
+	d := newFakeDaemon(t)
+	r := newHostRig(t, d.dir, d.dial, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	var preferred []string
+	works := []string{"h264_qsv", "", "libx264", ""}
+	made := r.h.devices
+	r.h.devices = func() (hostDevices, error) {
+		dev, err := made()
+		dev.video = func(prefer string) (*ffvideo.Source, string, error) {
+			name := works[len(preferred)]
+			preferred = append(preferred, prefer)
+			if name == "" {
+				return nil, "", errors.New("no encoder")
+			}
+			return &ffvideo.Source{}, name, nil
+		}
+		return dev, err
+	}
+	r.serve = func(_ context.Context, n int, _ deskhost.Options) error {
+		if n == len(works) {
+			cancel()
+		}
+		return errChangedFake
+	}
+	if err := r.run(t, ctx, strings.NewReader("")); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"", "h264_qsv", "h264_qsv", "libx264"}; !slices.Equal(preferred, want) {
+		t.Fatalf("tried first: %q, want %q", preferred, want)
 	}
 }
 
@@ -834,6 +931,143 @@ func TestGivesUpAfterRepeatedFailures(t *testing.T) {
 	}
 }
 
+// Minutes of hosting that end in a screen change or at the lock screen are no
+// less good than those that end in an error.
+func TestAGoodRunClearsTheFailuresHoweverItEnds(t *testing.T) {
+	for name, end := range map[string]error{"screen change": errChangedFake, "lock screen": errSecureHost} {
+		t.Run(name, func(t *testing.T) {
+			d := newFakeDaemon(t)
+			r := newHostRig(t, d.dir, d.dial, nil)
+			var clock atomic.Int64
+			r.h.now = func() time.Time { return time.Unix(0, clock.Load()) }
+			r.serve = func(_ context.Context, n int, _ deskhost.Options) error {
+				if n == hostGiveUp {
+					clock.Add(int64(hostWorked))
+					return end
+				}
+				return errors.New("no screen")
+			}
+			if err := r.run(t, t.Context(), strings.NewReader("")); err == nil || !strings.Contains(err.Error(), "giving up") {
+				t.Fatalf("got %v", err)
+			}
+			if want := 2 * hostGiveUp; len(r.served) != want {
+				t.Fatalf("gave up after %d runs, want %d", len(r.served), want)
+			}
+		})
+	}
+}
+
+// What a viewer has to wait after a no outlives a restart: deskhost keeps it
+// in what it is given.
+func TestRestartsShareTheWaits(t *testing.T) {
+	d := newFakeDaemon(t)
+	r := newHostRig(t, d.dir, d.dial, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	r.serve = func(_ context.Context, n int, _ deskhost.Options) error {
+		if n == 3 {
+			cancel()
+		}
+		return errChangedFake
+	}
+	if err := r.run(t, ctx, strings.NewReader("")); err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range r.served {
+		if o.Rests == nil || o.Rests != r.served[0].Rests {
+			t.Fatal("a restart starts with other waits")
+		}
+	}
+}
+
+func TestReadyIsSaidOnceViewersCanConnect(t *testing.T) {
+	d := newFakeDaemon(t)
+	r := newHostRig(t, d.dir, d.dial, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	r.serve = func(_ context.Context, n int, o deskhost.Options) error {
+		if n == 1 {
+			return errors.New("cannot listen")
+		}
+		r.h.out.flush(time.Second)
+		if strings.Contains(r.stdout.String(), "Ready") {
+			t.Error("said to be ready before anybody could connect")
+		}
+		if o.Listening == nil {
+			t.Error("nothing hears that viewers can connect")
+		} else {
+			o.Listening()
+		}
+		cancel()
+		return nil
+	}
+	if err := r.run(t, ctx, strings.NewReader("")); err != nil {
+		t.Fatal(err)
+	}
+	if out := r.stdout.String(); strings.Count(out, "Ready: ") != 1 || !strings.Contains(out, "desk (100.64.0.7)") {
+		t.Fatalf("said %q", out)
+	}
+}
+
+// Signing out stops the host, and closing the console during the cleanup must
+// not end the program on the spot: its events stay taken until release.
+func TestStoppingKeepsTheConsolesEvents(t *testing.T) {
+	released := false
+	var asked []os.Signal
+	notify := func(ctx context.Context, signals ...os.Signal) (context.Context, context.CancelFunc) {
+		asked = signals
+		ctx, cancel := context.WithCancel(ctx)
+		return ctx, func() { released = true; cancel() }
+	}
+	ctx, stop, release := hostStop(notify)
+	if len(asked) != 2 || ctx.Err() != nil {
+		t.Fatalf("signals %v, %v", asked, ctx.Err())
+	}
+	stop()
+	if ctx.Err() == nil || released {
+		t.Fatalf("after stop: %v, events given back %v", ctx.Err(), released)
+	}
+	release()
+	if !released {
+		t.Fatal("the events were never given back")
+	}
+	// And a signal stops the host.
+	var signal context.CancelFunc
+	ctx, _, _ = hostStop(func(ctx context.Context, _ ...os.Signal) (context.Context, context.CancelFunc) {
+		ctx, signal = context.WithCancel(ctx)
+		return ctx, signal
+	})
+	signal()
+	if ctx.Err() == nil {
+		t.Fatal("a signal did not stop the host")
+	}
+}
+
+func TestAllowUnverifiedDaemonIsWired(t *testing.T) {
+	d := newFakeDaemon(t)
+	refuse := func(net.Conn) error { return errOtherDaemon }
+	for args, c := range map[string]struct {
+		err  error
+		warn bool
+	}{"": {errOtherDaemon, false}, "--allow-unverified-daemon": {nil, true}} {
+		o, err := parseHostOptions(strings.Fields(args))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var warned strings.Builder
+		_, err = newHostAPI(d.dir, d.dial, hostVerify(o, refuse, &warned)).status(t.Context())
+		if !errors.Is(err, c.err) {
+			t.Errorf("%q: %v", args, err)
+		}
+		if got := strings.Contains(warned.String(), "WARNING: --allow-unverified-daemon"); got != c.warn {
+			t.Errorf("%q: warned %q", args, warned.String())
+		}
+	}
+	// A listener that is not mnetd is the case the check is for: the refusal
+	// does not say how to go round it.
+	if strings.Contains(errOtherDaemon.Error(), "allow-unverified") || !strings.Contains(errNoDaemonService.Error(), "--allow-unverified-daemon") {
+		t.Errorf("the refusals: %v; %v", errOtherDaemon, errNoDaemonService)
+	}
+}
+
 func slowerClock(step time.Duration) func() time.Time {
 	var n atomic.Int64
 	return func() time.Time { return time.Unix(0, n.Add(int64(step))) }
@@ -844,7 +1078,7 @@ func TestAddressInUseIsSaidPlainly(t *testing.T) {
 	r := newHostRig(t, d.dir, d.dial, nil)
 	r.serve = func(context.Context, int, deskhost.Options) error { return errInUseFake }
 	err := r.run(t, t.Context(), strings.NewReader(""))
-	if err == nil || !strings.Contains(err.Error(), "already hosts sessions") || len(r.served) != 1 {
+	if err == nil || !strings.Contains(err.Error(), "the address is taken") || len(r.served) != 1 {
 		t.Fatalf("got %v after %d tries", err, len(r.served))
 	}
 }

@@ -502,6 +502,37 @@ func TestEncoderOrderPerPlatform(t *testing.T) {
 	})
 }
 
+func TestPreferredEncoderIsTriedFirst(t *testing.T) {
+	trials := func(t *testing.T, prefer, fail string) (used string, tried []string) {
+		t.Helper()
+		log := filepath.Join(t.TempDir(), "runs")
+		setFake(t, "RECORD", log, "FAIL", fail)
+		src, err := New(Options{FFmpeg: fakeFFmpeg, Platform: "windows", Prefer: prefer, ScreenW: 1920, ScreenH: 1080})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range runs(t, log) {
+			if enc := value(r.Args, "-c:v"); enc != "" {
+				tried = append(tried, enc)
+			}
+		}
+		return src.Encoder(), tried
+	}
+	for _, c := range []struct {
+		name, prefer, fail, used string
+		tried                    []string
+	}{
+		{"none", "", "", "h264_nvenc", []string{"h264_nvenc"}},
+		{"one that works", "h264_amf", "h264_nvenc,h264_qsv", "h264_amf", []string{"h264_amf"}},
+		{"one that fails now", "h264_amf", "h264_amf,h264_nvenc", "h264_qsv", []string{"h264_amf", "h264_nvenc", "h264_qsv"}},
+		{"one that is not listed", "h264_other", "", "h264_nvenc", []string{"h264_nvenc"}},
+	} {
+		if used, tried := trials(t, c.prefer, c.fail); used != c.used || !reflect.DeepEqual(tried, c.tried) {
+			t.Errorf("%s: uses %q after trying %q, want %q after %q", c.name, used, tried, c.used, c.tried)
+		}
+	}
+}
+
 func TestMissingFFmpegMeansNoVideo(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "no-ffmpeg-here")
 	if enc, ok := Available(missing); ok || enc != "" {
