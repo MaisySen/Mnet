@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"slices"
 	"testing"
 	"time"
 
@@ -87,6 +88,52 @@ func TestStrangeNumbers(t *testing.T) {
 					r.Take(session.InputEvent{Kind: "pointer", Action: action, ID: id, X: n, Y: -n, FW: size[0], FH: size[1]}, 0)
 				}
 			}
+		}
+	}
+}
+
+// Small rules that no phone's stream of today shows.
+func TestSmallRules(t *testing.T) {
+	ev := func(action, button string, id, x int) session.InputEvent {
+		return session.InputEvent{Kind: "pointer", Action: action, Button: button, ID: id, X: x, Y: 50, FW: 1000, FH: 500}
+	}
+	bare := func(ev session.InputEvent) session.InputEvent {
+		ev.FW, ev.FH = 0, 0
+		return ev
+	}
+	for _, c := range []struct {
+		name string
+		do   []session.InputEvent
+		want []string
+	}{
+		{"a finger called off is no first tap", []session.InputEvent{
+			ev("down", "left", 0, 50), ev("up", "left", 0, 50),
+			ev("down", "left", 0, 52), ev("cancel", "left", 0, 52),
+			ev("down", "left", 0, 55), ev("up", "left", 0, 55),
+		}, []string{"click left 50", "click left 55"}},
+		{"a finger with a number and no size waits", []session.InputEvent{
+			bare(ev("down", "left", 1, 50)), bare(ev("up", "left", 1, 50)),
+		}, []string{"click left 50"}},
+		{"a numbered finger that moves is no mouse", []session.InputEvent{
+			ev("move", "", 1, 50), ev("down", "left", 0, 50), ev("up", "left", 0, 50),
+		}, []string{"click left 50"}},
+		{"nothing is there to call off", []session.InputEvent{
+			ev("cancel", "left", 0, 50), bare(ev("cancel", "left", 0, 50)),
+		}, nil},
+	} {
+		r := New(1000, 500, true)
+		var got []string
+		for _, e := range c.do {
+			out, letGo := r.Take(e, time.Second)
+			if letGo {
+				got = append(got, "let go")
+			}
+			for _, o := range out {
+				got = append(got, fmt.Sprintf("%s %s %d", o.Action, o.Button, o.X))
+			}
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}
 }
