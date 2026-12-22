@@ -177,8 +177,7 @@ func (c *HostControl) Snapshot() ControlStatus {
 }
 
 // SetInputs says which kinds of input this host takes (touch, nav, text,
-// keys);
-// unknown names are dropped. It may be called before or after the channel
+// keys); unknown names are dropped. It may be called before or after the channel
 // starts. When the set changes on a running channel the current status is
 // sent again, so a viewer already connected hears it. That raises the
 // revision: viewers bind their grant again to the new one, so do not call it

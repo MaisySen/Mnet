@@ -692,17 +692,26 @@ func TestOnlyMovesAreDroppedWhileTheLinkStandsStill(t *testing.T) {
 // Reading the page never waits for the session: only so is it noticed that
 // the page is gone.
 func TestPageIsReadWhileInputWaits(t *testing.T) {
+	typed := map[string]any{"t": "input", "e": map[string]any{"kind": "key", "text": "a"}}
+	repeat := map[string]any{"t": "input", "e": webKey("delete", "action", "down", "repeat", true)}
 	for _, c := range []struct {
 		name string
+		wait map[string]any
 		then func(*websocket.Conn)
 		want error
 	}{
-		{"the page goes", func(c *websocket.Conn) { c.Close() }, errWebPageGone},
-		{"more than can wait", func(c *websocket.Conn) {
+		{"the page goes", typed, func(c *websocket.Conn) { c.Close() }, errWebPageGone},
+		{"more than can wait", typed, func(c *websocket.Conn) {
 			for range webTodoMost {
-				_ = c.WriteJSON(map[string]any{"t": "input", "e": map[string]any{"kind": "key", "text": "a"}})
+				_ = c.WriteJSON(typed)
 			}
 		}, errWebStuck},
+		{"a key repeats for long", repeat, func(c *websocket.Conn) {
+			for range webTodoMost {
+				_ = c.WriteJSON(repeat)
+			}
+			c.Close()
+		}, errWebPageGone},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := startWebServer(t)
@@ -719,7 +728,7 @@ func TestPageIsReadWhileInputWaits(t *testing.T) {
 			b.mu.Lock() // the goroutine that sends input stands still
 			_ = page.WriteJSON(map[string]any{"t": "hello"})
 			for range webTodoMost {
-				_ = page.WriteJSON(map[string]any{"t": "input", "e": map[string]any{"kind": "key", "text": "a"}})
+				_ = page.WriteJSON(c.wait)
 			}
 			c.then(page)
 			select {
@@ -880,9 +889,20 @@ func TestKeysFromPageReachTheHost(t *testing.T) {
 	p.input(webKey("up", "action", "down"))
 	p.input(webKey("end", "action", "down"))
 	p.input(webKey("up", "action", "up"))
+	p.input(webKey("end", "action", "down", "repeat", true))
 	p.input(webKey("end", "action", "up"))
 	p.input(map[string]any{"kind": "key", "text": "a"})
-	webHears(t, h, "down:left down:left up:left :ctrl+s :alt+tab :meta down:up up:up down:end up:end :a")
+	webHears(t, h, "down:left down:left up:left :ctrl+s :alt+tab :meta down:up up:up down:end down:end up:end :a")
+}
+
+// Another key lifts the first, and not the button that is down as well.
+func TestAnotherKeyLeavesTheButtonDown(t *testing.T) {
+	h, _, p := webKeyboard(t, context.Background(), time.Minute)
+	p.input(map[string]any{"kind": "pointer", "action": "down", "x": 1, "y": 2, "button": "left", "fw": 64, "fh": 48})
+	p.input(webKey("up", "action", "down"))
+	p.input(webKey("end", "action", "down"))
+	p.input(webKey("end", "action", "up"))
+	webHears(t, h, "down: down:up up:up down:end up:end")
 }
 
 func TestHeldKeyIsReleased(t *testing.T) {
@@ -911,7 +931,7 @@ func TestHeldKeyIsReleased(t *testing.T) {
 	}
 }
 
-// A key can be silent while the mouse is not, when its lift was lost. A late
+// A key can be silent while the mouse and typing are not, when its lift was lost. A late
 // repeat of it does not press again.
 func TestSilentKeyIsReleasedWhileTheMouseMoves(t *testing.T) {
 	h, _, p := webKeyboard(t, context.Background(), 400*time.Millisecond)
@@ -919,6 +939,7 @@ func TestSilentKeyIsReleasedWhileTheMouseMoves(t *testing.T) {
 	p.input(webKey("left", "action", "down"))
 	webEventually(t, "the key was let go and the button was not", func() bool {
 		p.input(map[string]any{"kind": "pointer", "action": "move", "x": 1, "y": 2, "button": "left", "fw": 64, "fh": 48})
+		p.input(map[string]any{"kind": "key", "text": "typed"})
 		for _, ev := range h.injected() {
 			if ev.Kind == "pointer" && ev.Action != "down" && ev.Action != "move" {
 				t.Fatalf("the button too: %+v", ev)
@@ -937,7 +958,7 @@ func TestSilentKeyIsReleasedWhileTheMouseMoves(t *testing.T) {
 func webKeysOnly(h *webHost) string {
 	var out []string
 	for _, ev := range h.injected() {
-		if ev.Kind == "key" {
+		if ev.Kind == "key" && ev.Text != "typed" {
 			out = append(out, ev.Action+":"+ev.Key+ev.Text)
 		}
 	}

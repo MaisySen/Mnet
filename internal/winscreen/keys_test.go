@@ -94,6 +94,9 @@ func TestShortcutTakenInPartIsLetGo(t *testing.T) {
 				as = as[:taken]
 			}
 			for _, a := range as {
+				if calls > 1 && !down[a.vk] {
+					t.Errorf("%d of 6 taken: %#x is let go, which the person here may hold", taken, a.vk)
+				}
 				down[a.vk] = a.flags&keyUp == 0
 			}
 			return len(as), nil

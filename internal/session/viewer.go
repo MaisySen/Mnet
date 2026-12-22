@@ -63,9 +63,10 @@ type ViewerOptions struct {
 	OnFrame  func(ScreenFrame)
 	// OnVideo receives every H.264 unit of a video screen, in order, from the
 	// first keyframe, on the screen-loop goroutine. Keyframes say that no picture
-	// is reordered (h264.NoReorder), so that a decoder holds none back. It is never coalesced: a slow
-	// handler slows receiving, which the host sees as acknowledgement delay. Still
-	// pictures inside a video stream go to OnFrame. Without it, video is dropped.
+	// is reordered (h264.NoReorder), so that a decoder holds none back. It is
+	// never coalesced: a slow handler slows receiving, which the host sees as
+	// acknowledgement delay. Still pictures inside a video stream go to OnFrame.
+	// Without it, video is dropped.
 	OnVideo func(ScreenFrame)
 	OnChat  func(ChatMessage)
 }

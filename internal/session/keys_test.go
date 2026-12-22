@@ -49,7 +49,7 @@ func TestKeyWireNames(t *testing.T) {
 		}
 	}
 	for _, mods := range []string{`[]`, `null`} {
-		ev := InputEvent{}
+		ev := InputEvent{Mods: ModAlt} // read into an event that had some
 		if err := json.Unmarshal([]byte(`{"mods":`+mods+`}`), &ev); err != nil || ev.Mods != 0 {
 			t.Errorf("mods %s: %+v %v", mods, ev, err)
 		}

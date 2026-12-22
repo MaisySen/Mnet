@@ -301,7 +301,8 @@ test('a shortcut is found on keyboards of other languages', () => {
   down('\u044f', 'KeyZ', 'c'); // Russian
   down('z', 'KeyY', 'c'); // German: the letter counts, not the place
   down('!', 'Digit1', 'cs'); down('&', 'Digit1', 'c'); // French
-  assert.deepEqual(take(), [press('z', 'ctrl'), press('z', 'ctrl'), press('1', 'ctrl', 'shift'), press('1', 'ctrl')]);
+  down('7', 'Numpad7', 'c');
+  assert.deepEqual(take(), [press('z', 'ctrl'), press('z', 'ctrl'), press('1', 'ctrl', 'shift'), press('1', 'ctrl'), press('7', 'ctrl')]);
   for (const [key, code] of [[',', 'KeyM'], ['+', 'Equal'], ['-', 'Minus'], ['F13', 'F13'], ['CapsLock', 'CapsLock'], ['Unidentified', 'KeyA'], ['constructor', '']]) assert.equal(down(key, code, 'c'), null, key);
   assert.deepEqual(take(), []);
 });
@@ -337,6 +338,9 @@ test('Ctrl, Alt and Shift together leave the picture, and Esc does not', () => {
   assert.equal(up('Shift', 'ShiftLeft', 'c'), null);
   chord();
   assert.equal(up('s', 'KeyS', 'cas'), null, 'the lift of another key');
+  // AltGr is Ctrl and Alt on Windows, and Shift goes with it to type.
+  down('Shift', 'ShiftLeft', 'casg');
+  assert.equal(up('Shift', 'ShiftLeft', 'cag'), null, 'AltGr');
   assert.deepEqual(take(), [press('s', 'ctrl', 'alt', 'shift')]);
 });
 
@@ -381,6 +385,7 @@ test('a held key goes on after Shift, as another press', () => {
 test('a key that went down elsewhere does nothing here', () => {
   const b = board();
   // The Enter that pressed a button of the page, still down.
+  assert.equal(b.again('Enter'), 'take');
   assert.equal(b.again('Enter'), 'take');
   b.up('Enter');
   assert.deepEqual(b.take(), []);
