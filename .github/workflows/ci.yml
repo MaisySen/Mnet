@@ -403,7 +403,7 @@ jobs:
           for part in ConsentShowsAndClosesWhenItIsOver ConsentCancelRefuses ConsentTimeoutRefuses \
             ConsentOKAfterAQuietSecondAllows ConsentOKTooSoonAsksAgain ConsentTypedYAllowsNothing \
             CaptureShowsAWindowAtItsPixels VideoBeginsWithAKeyThatShowsTheScreen InputReachesAWindow \
-            CaptureProducesJPEG CaptureLeavesNoGDIObjects FFmpeg; do
+            KeysAndShortcutsReachAWindow CaptureProducesJPEG CaptureLeavesNoGDIObjects FFmpeg; do
             grep -q -e "^--- PASS: TestRealDesktop$part " "$log" || { echo "TestRealDesktop$part did not run"; exit 1; }
           done
       - name: retain pictures of the runner's own desktop

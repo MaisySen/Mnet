@@ -4,6 +4,7 @@ package winscreen
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -194,16 +195,26 @@ var (
 	procGetAsyncKeyState = user32.NewProc("GetAsyncKeyState")
 	procGetWindowRect    = user32.NewProc("GetWindowRect")
 	procFillRect         = user32.NewProc("FillRect")
+
+	procSetWindowsHookExW   = user32.NewProc("SetWindowsHookExW")
+	procUnhookWindowsHookEx = user32.NewProc("UnhookWindowsHookEx")
+	procCallNextHookEx      = user32.NewProc("CallNextHookEx")
+	procPostThreadMessageW  = user32.NewProc("PostThreadMessageW")
+
 	procCreateSolidBrush = gdi32.NewProc("CreateSolidBrush")
 )
 
 const (
 	wmDestroy     = 0x0002
 	wmClose       = 0x0010
+	wmQuit        = 0x0012
 	wmEraseBkgnd  = 0x0014
 	wmKeyDown     = 0x0100
 	wmKeyUp       = 0x0101
 	wmChar        = 0x0102
+	wmSysKeyDown  = 0x0104 // a key with Alt, Alt itself, and F10
+	wmSysKeyUp    = 0x0105
+	wmSysChar     = 0x0106
 	wmMouseMove   = 0x0200
 	wmLButtonDown = 0x0201 // then up and double, and the same for the others
 	wmMButtonDbl  = 0x0209
@@ -267,9 +278,79 @@ func (e heard) String() string {
 	return fmt.Sprintf("%s (%d,%d) %d", e.what, e.x, e.y, e.n)
 }
 
+// keyMessage is a key as Windows tells of it: more than heard keeps.
+type keyMessage struct {
+	vk, scan int
+	extended bool // not the number pad's
+	up       bool
+	repeated bool // a press of a key that was down already
+	sys      bool // WM_SYSKEYDOWN or WM_SYSKEYUP
+}
+
+func (k keyMessage) String() string {
+	s := fmt.Sprintf("%#x/%#x", k.vk, k.scan)
+	for _, f := range []struct {
+		is   bool
+		name string
+	}{{k.extended, " extended"}, {!k.up, " down"}, {k.up, " up"}, {k.repeated, " repeated"}, {k.sys, " (sys)"}} {
+		if f.is {
+			s += f.name
+		}
+	}
+	return s
+}
+
+// keyLog is the keys one listener was told of since the last clear.
+type keyLog struct {
+	mu   sync.Mutex
+	keys []keyMessage
+}
+
+func (l *keyLog) add(k keyMessage) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.keys = append(l.keys, k)
+}
+
+func (l *keyLog) clear() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.keys = nil
+}
+
+func (l *keyLog) all() []keyMessage {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.keys)
+}
+
+// expect waits until exactly want was told, in that order, and returns it with
+// sys as it came: Windows' rules for that are not the injector's business.
+func (l *keyLog) expect(t *testing.T, what string, want ...keyMessage) []keyMessage {
+	t.Helper()
+	same := func(got, want keyMessage) bool {
+		got.sys, want.sys = false, false
+		return got == want
+	}
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if !slices.EqualFunc(l.all(), want, same) {
+			continue
+		}
+		time.Sleep(50 * time.Millisecond) // for what should not come
+		if got := l.all(); slices.EqualFunc(got, want, same) {
+			t.Logf("%s: %v", what, got)
+			return got
+		}
+	}
+	t.Fatalf("%s:\nexpected %v\nheard    %v\nin front is %s", what, want, l.all(), describe(windows.GetForegroundWindow()))
+	return nil
+}
+
 // testWindow is a window on top of all others that shows quarters and keeps
 // what it is told.
 type testWindow struct {
+	keys keyLog
+
 	handle uintptr
 	x, y   int // the client area's corner on the screen
 	w, h   int
@@ -287,7 +368,17 @@ func (w *testWindow) hear(e heard) {
 // proc is the window procedure, on the window's own thread.
 func (w *testWindow) proc(window uintptr, message uint32, wParam, lParam uintptr) uintptr {
 	x, y := int(int16(lParam)), int(int16(lParam>>16))
+	switch message {
+	case wmKeyDown, wmKeyUp, wmSysKeyDown, wmSysKeyUp:
+		up := message == wmKeyUp || message == wmSysKeyUp
+		w.keys.add(keyMessage{
+			vk: int(wParam), scan: int(lParam >> 16 & 0xff), extended: lParam&(1<<24) != 0,
+			up: up, repeated: !up && lParam&(1<<30) != 0, sys: message >= wmSysKeyDown,
+		})
+	}
 	switch {
+	case message == wmSysKeyDown, message == wmSysKeyUp, message == wmSysChar:
+		return 0 // Windows would look for a menu, and take the next keys for it
 	case message == wmEraseBkgnd:
 		w.paint(window, wParam)
 		return 1
@@ -939,5 +1030,238 @@ func (h *hand) fingers() {
 	h.t.Logf("two fingers 100 pixels down: the wheel turned %d of %d", turned, wheel)
 	if wheel <= 0 || turned != wheel {
 		h.t.Errorf("two fingers: expected the wheel to turn %d, more than 0, heard %v", wheel, h.heard())
+	}
+}
+
+// keyboardWatch hears every key that enters Windows, before any window or the
+// desktop itself does, and keeps some from going further.
+type keyboardWatch struct {
+	keys keyLog
+}
+
+// watchKeyboard listens until the test ends. The virtual keys of kept go no
+// further than here.
+func watchKeyboard(t *testing.T, kept ...int) *keyboardWatch {
+	t.Helper()
+	needRealDesktop(t)
+	// KBDLLHOOKSTRUCT
+	type lowKey struct {
+		vk, scan, flags, time uint32
+		extra                 uintptr
+	}
+	const (
+		keyboardLL = 13 // WH_KEYBOARD_LL
+		extended   = 0x01
+		up         = 0x80
+	)
+	w := &keyboardWatch{}
+	hooked, gone := make(chan error, 1), make(chan struct{})
+	var thread uint32
+	go func() {
+		defer close(gone)
+		// Windows calls the hook on the thread that set it, while that waits
+		// for messages.
+		runtime.LockOSThread()
+		thread = windows.GetCurrentThreadId()
+		instance, _, _ := procGetModuleHandleW.Call(0)
+		hook, _, err := procSetWindowsHookExW.Call(keyboardLL, windows.NewCallback(func(code, message uintptr, k *lowKey) uintptr {
+			if int32(code) >= 0 {
+				w.keys.add(keyMessage{vk: int(k.vk), scan: int(k.scan), extended: k.flags&extended != 0, up: k.flags&up != 0})
+				if slices.Contains(kept, int(k.vk)) {
+					return 1
+				}
+			}
+			r, _, _ := procCallNextHookEx.Call(0, code, message, uintptr(unsafe.Pointer(k)))
+			return r
+		}), instance, 0)
+		if hook == 0 {
+			hooked <- err
+			return
+		}
+		defer procUnhookWindowsHookEx.Call(hook)
+		hooked <- nil
+		var m windowMessage
+		for {
+			if r, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0); int32(r) <= 0 {
+				return
+			}
+		}
+	}()
+	if err := <-hooked; err != nil {
+		t.Fatalf("this runner does not let a test listen to its keyboard: %v", err)
+	}
+	t.Cleanup(func() {
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+			procPostThreadMessageW.Call(uintptr(thread), wmQuit, 0, 0)
+			select {
+			case <-gone:
+				return
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+		t.Error("the keyboard is still listened to")
+	})
+	return w
+}
+
+// Every key by its name, and shortcuts, as a program sees them. The scan codes
+// and the extended mark are those of a PC keyboard with the US layout, which
+// the runner has: without the mark an arrow is the number pad's.
+func TestRealDesktopKeysAndShortcutsReachAWindow(t *testing.T) {
+	needRealDesktop(t)
+	useRealInput(t)
+	c := realCapturer(t)
+	if down := keysDown(); len(down) != 0 {
+		t.Fatalf("virtual keys %#x are down before the test", down)
+	}
+	win := openWindow(t)
+	inj, err := NewInjector(c.Geometry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inj.Close()
+	h := &hand{t: t, inj: inj, win: win}
+	h.w, h.h = c.Geometry()
+	h.inject(h.pointer("click", "left", 60, 50))
+	for deadline := time.Now().Add(2 * time.Second); windows.GetForegroundWindow() != windows.HWND(win.handle); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("a click did not bring the window to the front: %s is", describe(windows.GetForegroundWindow()))
+		}
+	}
+	waitKeys(t, "after the click")
+
+	// The desktop answers these two with the Start menu and, on some versions,
+	// with the snipping tool. Both cover the screen, open when they are ready
+	// and cannot be closed for certain, so the later tests would run into them.
+	// The two are therefore seen as they enter Windows, and stopped there: that
+	// the Start menu opens is not tested. The window hears nothing of them.
+	stopped := map[string]bool{"meta": true, "printscreen": true}
+	system := watchKeyboard(t, vkLWin, vkSnapshot)
+
+	press := func(vk, scan int, extended bool) keyMessage {
+		return keyMessage{vk: vk, scan: scan, extended: extended}
+	}
+	lift := func(k keyMessage) keyMessage { k.up, k.repeated = true, false; return k }
+	begin := func() { win.keys.clear(); system.keys.clear() }
+
+	named := map[string]keyMessage{
+		"enter": press(0x0d, 0x1c, false), "backspace": press(0x08, 0x0e, false),
+		"tab": press(0x09, 0x0f, false), "escape": press(0x1b, 0x01, false),
+		"insert": press(0x2d, 0x52, true), "delete": press(0x2e, 0x53, true),
+		"home": press(0x24, 0x47, true), "end": press(0x23, 0x4f, true),
+		"pageup": press(0x21, 0x49, true), "pagedown": press(0x22, 0x51, true),
+		"up": press(0x26, 0x48, true), "down": press(0x28, 0x50, true),
+		"left": press(0x25, 0x4b, true), "right": press(0x27, 0x4d, true),
+		"f1": press(0x70, 0x3b, false), "f2": press(0x71, 0x3c, false), "f3": press(0x72, 0x3d, false),
+		"f4": press(0x73, 0x3e, false), "f5": press(0x74, 0x3f, false), "f6": press(0x75, 0x40, false),
+		"f7": press(0x76, 0x41, false), "f8": press(0x77, 0x42, false), "f9": press(0x78, 0x43, false),
+		"f10": press(0x79, 0x44, false), "f11": press(0x7a, 0x57, false), "f12": press(0x7b, 0x58, false),
+		"printscreen": press(0x2c, 0x37, true), "meta": press(0x5b, 0x5b, true),
+	}
+	for _, name := range session.NamedKeys() {
+		want, ok := named[name]
+		if !ok {
+			t.Errorf("this test does not know the key %s", name)
+			continue
+		}
+		begin()
+		h.inject(session.InputEvent{Kind: "key", Key: name})
+		system.keys.expect(t, name+" enters Windows", want, lift(want))
+		if stopped[name] {
+			win.keys.expect(t, name+" stopped before the window")
+		} else {
+			win.keys.expect(t, name+" in the window", want, lift(want))
+		}
+		waitKeys(t, "after "+name)
+	}
+
+	// Held, and repeated by the viewer: a program can tell that from two
+	// presses. Each step is waited for, since Windows may join repeats that
+	// nobody has read yet.
+	left := named["left"]
+	again := left
+	again.repeated = true
+	begin()
+	h.inject(session.InputEvent{Kind: "key", Action: "down", Key: "left"})
+	win.keys.expect(t, "left held", left)
+	waitKeys(t, "left held", left.vk)
+	h.inject(session.InputEvent{Kind: "key", Action: "down", Key: "left"})
+	win.keys.expect(t, "left repeated", left, again)
+	waitKeys(t, "left repeated", left.vk)
+	h.inject(session.InputEvent{Kind: "key", Action: "up", Key: "left"})
+	win.keys.expect(t, "left let go", left, again, lift(left))
+	waitKeys(t, "after a held key")
+
+	// A window is told of a modifier without its side. Nothing here is a
+	// shortcut of the desktop's own, such as Alt+Tab, Alt+F4 or Ctrl+Esc.
+	ctrl, shift, alt := press(0x11, 0x1d, false), press(0x10, 0x2a, false), press(0x12, 0x38, false)
+	s, f := press('S', 0x1f, false), press('F', 0x21, false)
+	for _, k := range []struct {
+		name string
+		ev   session.InputEvent
+		want []keyMessage
+		sys  bool // the key comes as one with Alt, which opens menus
+	}{
+		{"Ctrl+S", session.InputEvent{Key: "s", Mods: session.ModCtrl}, []keyMessage{ctrl, s, lift(s), lift(ctrl)}, false},
+		{"Ctrl+Shift+S", session.InputEvent{Key: "s", Mods: session.ModCtrl | session.ModShift},
+			[]keyMessage{ctrl, shift, s, lift(s), lift(shift), lift(ctrl)}, false},
+		{"Ctrl+Shift+Left", session.InputEvent{Key: "left", Mods: session.ModCtrl | session.ModShift},
+			[]keyMessage{ctrl, shift, left, lift(left), lift(shift), lift(ctrl)}, false},
+		{"Alt+F", session.InputEvent{Key: "f", Mods: session.ModAlt}, []keyMessage{alt, f, lift(f), lift(alt)}, true},
+	} {
+		k.ev.Kind = "key"
+		begin()
+		h.inject(k.ev)
+		got := win.keys.expect(t, k.name, k.want...)
+		if key := got[len(got)/2-1]; key.sys != k.sys {
+			t.Errorf("%s: %v came as a key with Alt: %v, want %v", k.name, key, key.sys, k.sys)
+		}
+		waitKeys(t, "after "+k.name)
+	}
+
+	for _, k := range []struct {
+		name string
+		ev   session.InputEvent
+	}{
+		{"Ctrl+Alt+Delete", session.InputEvent{Key: "delete", Mods: session.ModCtrl | session.ModAlt}},
+		{"Win+L", session.InputEvent{Key: "l", Mods: session.ModMeta}},
+	} {
+		k.ev.Kind = "key"
+		begin()
+		if err := inj.Inject(k.ev); !errors.Is(err, session.ErrInputRefused) {
+			t.Errorf("%s: %v, want it refused", k.name, err)
+		}
+		time.Sleep(200 * time.Millisecond)
+		system.keys.expect(t, k.name+" enters Windows with nothing")
+		waitKeys(t, "after "+k.name)
+	}
+
+	// No event holds a modifier. One stays down when Windows takes only the
+	// beginning of a shortcut and then refuses to let go of it, as with the
+	// secure desktop in front: here Ctrl alone is let through.
+	begin()
+	calls := 0
+	sendInput = func(in []input) (int, error) {
+		if calls++; calls == 1 {
+			return realSendInput(in[:1])
+		}
+		return 0, ErrSecureDesktop
+	}
+	err = inj.Inject(session.InputEvent{Kind: "key", Key: "s", Mods: session.ModCtrl})
+	sendInput = realSendInput
+	if err == nil {
+		t.Error("a shortcut taken in part is no error")
+	}
+	h.inject(session.InputEvent{Kind: "key", Action: "down", Key: "left"})
+	win.keys.expect(t, "Ctrl and left held", ctrl, left)
+	waitKeys(t, "Ctrl and left held", 0x11, left.vk, 0xa2) // Ctrl, and the left Ctrl
+	begin()
+	if err := inj.ReleaseAll(); err != nil {
+		t.Fatalf("ReleaseAll: %v", err)
+	}
+	win.keys.expect(t, "let go of both", lift(left), lift(ctrl))
+	waitKeys(t, "after ReleaseAll")
+	if now := windows.GetForegroundWindow(); now != windows.HWND(win.handle) {
+		t.Errorf("the keys put another window in front: %s", describe(now))
 	}
 }
