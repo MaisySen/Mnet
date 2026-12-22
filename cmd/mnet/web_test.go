@@ -350,6 +350,10 @@ func TestKeyframesSayThatNothingIsReordered(t *testing.T) {
 	}
 }
 
+// Each unit is sent once the page has the one before it, so none waits in the
+// bridge, and none is dropped however slow this computer is: a page that is
+// behind for webLate loses units by design. The page confirms every third, so
+// that several are on their way. What waits in order is in web_screen_test.go.
 func TestUnitsRelayedInOrder(t *testing.T) {
 	h := startWebHost(t, nil)
 	go h.serve()
@@ -360,22 +364,20 @@ func TestUnitsRelayedInOrder(t *testing.T) {
 		t.Fatalf("asking %q", first.Peer)
 	}
 	p.until("the answer", func(s webSaid) bool { return s.T == "joined" })
-	go func() {
-		for n := byte(1); n <= 20; n++ {
-			h.send(webData(n, n == 1))
-		}
-		still, _, _ := h.Capture()
-		h.send(session.VideoUnit{Still: still})
-	}()
 	for n := byte(1); n <= 20; n++ {
+		p.hold = n%3 != 0
+		h.send(webData(n, n == 1))
 		s := p.until("a unit", func(s webSaid) bool { return s.T == "unit" })
 		want := webData(n, false).Data
 		if s.kind != webFrameVideo || s.seq != uint32(n) || (s.flags == 1) != (n == 1) || !bytes.Equal(s.data, want) {
 			t.Fatalf("unit %d: kind %d flags %d seq %d, %d bytes", n, s.kind, s.flags, s.seq, len(s.data))
 		}
 	}
+	still, _, _ := h.Capture()
+	p.say(map[string]any{"t": "ack", "seq": 20})
+	h.send(session.VideoUnit{Still: still})
 	s := p.until("the still", func(s webSaid) bool { return s.T == "unit" })
-	if s.kind != webFrameStill || s.seq != 21 || !bytes.HasPrefix(s.data, []byte{0xff, 0xd8}) {
+	if s.kind != webFrameStill || s.seq != 21 || !bytes.Equal(s.data, still) {
 		t.Fatalf("still: kind %d seq %d", s.kind, s.seq)
 	}
 	h.mu.Lock()
@@ -416,41 +418,37 @@ func TestSlowPageGoesOnFromAKeyframe(t *testing.T) {
 	r := startWebRun(t, context.Background(), h, nil)
 	p := r.page(t, true)
 	p.until("the answer", func(s webSaid) bool { return s.T == "joined" })
-	p.hold = true
-	stop := make(chan struct{})
-	defer close(stop)
-	var sent atomic.Int32
-	go func() {
-		for n, keys := 1, int32(0); ; n++ {
-			key := n == 1 || h.keys.Load() > keys
-			keys = h.keys.Load()
-			select {
-			case h.units <- session.VideoUnit{Data: []byte{0, 0, 0, 1, 0x65, 1, 2, 3}, Key: key}:
-				sent.Store(int32(n))
-			case <-stop:
-				return
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
-	}()
-	var last uint32
-	for range webWindow {
-		last = p.until("a unit", func(s webSaid) bool { return s.T == "unit" }).seq
+	sent := uint32(0)
+	send := func(key bool) {
+		h.send(session.VideoUnit{Data: []byte{0, 0, 0, 1, 0x65, 1, 2, 3}, Key: key})
+		sent++
 	}
-	webEventually(t, "the host went on", func() bool { return sent.Load() > 120 })
+	// arrives sends a unit and waits for it: one at a time, none is dropped.
+	arrives := func(key bool) {
+		t.Helper()
+		send(key)
+		if got := p.until("a unit", func(s webSaid) bool { return s.T == "unit" }); got.seq != sent || (got.flags == 1) != key {
+			t.Fatalf("unit %d, key %d, want %d", got.seq, got.flags, sent)
+		}
+	}
+	p.hold = true
+	for n := range webWindow {
+		arrives(n == 0)
+	}
+	last := sent
+	for sent < 2*webMostQueued { // twice what can wait
+		send(false)
+		time.Sleep(5 * time.Millisecond)
+	}
 	if h.keys.Load() != 0 {
 		t.Fatal("a keyframe was asked for while the page is behind")
 	}
 	p.hold = false
 	p.say(map[string]any{"t": "ack", "seq": last})
-	s := p.until("a unit", func(s webSaid) bool { return s.T == "unit" })
-	if s.flags != 1 || s.seq < 100 {
-		t.Fatalf("went on from unit %d, key %d", s.seq, s.flags)
-	}
-	for want := s.seq + 1; want < s.seq+20; want++ {
-		if got := p.until("a unit", func(s webSaid) bool { return s.T == "unit" }); got.seq != want {
-			t.Fatalf("unit %d after %d", got.seq, want-1)
-		}
+	webEventually(t, "a keyframe was asked for", func() bool { return h.keys.Load() > 0 })
+	arrives(true)
+	for range 20 {
+		arrives(false)
 	}
 }
 
@@ -462,7 +460,7 @@ func TestLostDecoderGetsAKeyframe(t *testing.T) {
 	h.send(webData(1, true))
 	p.until("a unit", func(s webSaid) bool { return s.T == "unit" })
 	p.say(map[string]any{"t": "key"})
-	webEventually(t, "a keyframe was asked for", func() bool { return h.keys.Load() == 1 })
+	webEventually(t, "a keyframe was asked for", func() bool { return h.keys.Load() > 0 }) // and again each second
 	h.send(webData(2, false))
 	h.send(webData(3, true))
 	if s := p.until("a unit", func(s webSaid) bool { return s.T == "unit" }); s.seq != 3 || s.flags != 1 {
