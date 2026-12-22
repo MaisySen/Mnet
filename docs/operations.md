@@ -223,7 +223,9 @@ What to know:
   - Press Ctrl+Alt+Shift together and let go to leave the picture with the keyboard. Esc goes to the shared computer. The page says this below the picture.
   - On a Mac, Cmd works as Ctrl there, and the keys to leave are Control+Option+Shift.
   - Ctrl+Alt+Delete and Windows+L never go through: Windows takes them from its own keyboard only.
-  - Shortcuts with signs, such as Ctrl and plus, stay in the browser, and so does a modifier held during a click.
+  - Ctrl, Alt and Shift go with a click, a drag and the wheel: Ctrl+click selects several, Ctrl and the wheel zooms there and not in the browser. The Windows key does not go with the mouse.
+  - Shortcuts with signs go too, such as Ctrl and plus. The shared computer finds the sign on its own keyboard layout, and does nothing if the layout has no key for it.
+  - On a Mac, Cmd+click works as Ctrl+click, and Control+click is a right click, as it is on a Mac.
   - A phone, or a computer with an older Mnet, takes typing only. Esc leaves the picture then.
 - **Video.** With an `ffmpeg` on the PATH that can make H.264, viewers that can play it get video. Otherwise the screen goes as pictures. A viewer reached through the relay, or by an unknown path, is held to the relay's allowance.
 - **The secure desktop.** UAC prompts and the lock screen cannot be seen or used by the viewer: the picture stays as it was and input is dropped until they are gone. Windows also refuses the viewer's input in programs that run as Administrator.

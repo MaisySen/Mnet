@@ -155,9 +155,9 @@ and {"kind":"key","text":..} in host coordinates. A whole tap is `action` `click
 | `fw`, `fh` | the size of the picture the viewer was looking at; both or neither |
 | `dy` | scroll direction |
 | `key` | for `nav`: `back`, `home`, `recents`, `notifications`. For `key`: `enter`, `backspace`, and for a host that takes `keys` the names below |
-| `mods` | for `key` with a name: the modifiers of a shortcut, any of `ctrl`, `alt`, `shift`, `meta` |
+| `mods` | for a host that takes `keys`. For `key` with a name: the modifiers of a shortcut, any of `ctrl`, `alt`, `shift`, `meta`. For `pointer` with `down`, `click` or `scroll`: any of `ctrl`, `alt`, `shift` |
 | `text` | for `key`: the typed text. An event has `text` or `key`, never both |
-| `clock` | when the viewer sent the event, in milliseconds by its own clock since its session began, 1 or more. `session.Viewer` sets it, so no viewer does it itself |
+| `clock` | when the viewer sent the event, in milliseconds by its own clock since its session began, 1 or more. `session.Viewer` sets it, so no viewer does it itself. Anything there but a whole number counts as left out |
 
 Live events also carry `button` `left`. The limits are ten fingers, and 1,000 UTF-16 units of `text` in one event. The viewers split longer text without cutting a character. A line break typed on the iPhone goes as `enter`.
 
@@ -165,10 +165,13 @@ Live events also carry `button` `left`. The limits are ten fingers, and 1,000 UT
 
 **The whole keyboard.** A host that lists `keys` takes every key and shortcut. The names and rules are in `internal/session/keys.go`, once for all hosts and viewers.
 - Keys with a name: `enter`, `backspace`, `tab`, `escape`, `insert`, `delete`, `home`, `end`, `pageup`, `pagedown`, `up`, `down`, `left`, `right`, `f1` to `f12`, `printscreen`, and `meta` (the Windows key).
-- `a` to `z`, `0` to `9` and `space` are keys only together with `ctrl`, `alt` or `meta`. What a person types goes as `text`.
+- `a` to `z`, `0` to `9`, `space` and the signs `plus`, `minus`, `equals`, `comma`, `period`, `slash`, `backslash`, `semicolon`, `quote`, `bracketleft`, `bracketright` and `backquote` are keys only together with `ctrl`, `alt` or `meta`. What a person types goes as `text`.
+- A sign means the sign, not a place on a keyboard. The host presses the key that has it in the layout of the shared computer, with Shift if it needs that there, and refuses one that the layout has not, or has only with AltGr. The viewer sends `shift` with a sign only when it was held on top of what the viewer's own keyboard needs.
 - A key with `mods` is a shortcut, and always a whole press: the host presses the modifiers in the order `ctrl`, `alt`, `shift`, `meta`, then the key, and lets go in reverse. It lets go of all of them even when a part is refused.
 - A key without `mods` may be held with `down` and `up`. A `down` for a key that is down already is a repeat: the viewer decides when a key repeats. `printscreen` and `meta` are only pressed whole, and `meta` never has `mods`.
-- A held key that is not heard of for 2 seconds is let go, each by its own time, while the rest goes on. A viewer holds 32 keys at most, and an `up` for a key it does not hold does nothing. What lets go of a held button lets go of held keys too.
+- `mods` with the mouse: the host presses them for a `click` or a `scroll` and lets them go with it. With a `down` they stay down until that button is let go, in whatever way, and the button goes first. Neither `move` nor `up` has `mods`, and `meta` never goes with the mouse.
+- A `key` event has no field of a pointer: one with `x`, `y`, `button`, `dx`, `dy`, `id`, `fw` or `fh` is refused.
+- A held key that is not heard of for 2 seconds is let go, each by its own time, while the rest goes on. A lift that could not be injected does not count: the key stays held, and falls silent. A viewer holds 32 keys at most, and an `up` for a key it does not hold does nothing. What lets go of a held button lets go of held keys too.
 - A name or modifier that is not listed is refused, never guessed. Everything here is refused under a pointer-only grant.
 - A host that does not list `keys` gets text, `enter` and `backspace` only: a new viewer sends it nothing else, and a new host refuses it.
 
@@ -185,6 +188,7 @@ Live events also carry `button` `left`. The limits are ten fingers, and 1,000 UT
 - An event against a picture of another size is dropped. An `up` against one counts as a `cancel`. An event without `fw` and `fh` is taken as before.
 - When nothing at all is heard for 2 seconds while a finger is down, the finger is forgotten: a held button is let go, and what was still waiting never clicks. That does not apply to a viewer that sends no `fw`, `fh` or `id`, which says nothing while its button is held still.
 - How long a finger rested, and how soon it tapped again, goes by the difference of the two events' `clock` when both have one, so that a lift which the network held up does not turn a tap into a right click. Two times that run backwards, or differ from the times of arrival by more than 2 seconds, are not believed, and the times of arrival count. A viewer can write any number there, so nothing else uses it: not the 2 seconds of silence, not the 80 ms, and no permission.
+- A tap, a long press or a drag takes the `mods` of the `down` it began with. A scroll with two fingers has none.
 - A viewer with a mouse shows it by moving with no button held, or by using another button than the left. Its buttons go down and up at once, and its wheel turns by whole notches. The same holds for a viewer that sends no `fw`, `fh` or `id`.
 - Every click and every turn of the wheel needs control to be allowed at that moment, not only when the finger landed.
 
