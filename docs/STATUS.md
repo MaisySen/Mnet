@@ -9,7 +9,7 @@ Source on `claude/realtime-computers` ([pull request 19](https://github.com/Mais
 - **A browser can be the viewer.** `mnet session web <peer>` shows a phone's or a computer's screen in a page that is served to this computer only, and sends the mouse and the keyboard back.
 - **Computers send H.264 video** at up to 60 pictures a second, from an installed ffmpeg, on Windows and on Linux X11. Without ffmpeg the screen goes as pictures, as before.
 - **Computers take a phone's touch and typing.** Tap, double tap, drag, long press for a right click, and two fingers to scroll, on Windows and on Linux X11, in both Linux host modes.
-- **Computers take the whole mouse and keyboard:** every named key, shortcuts with letters and signs, and Ctrl, Alt and Shift with a click, a drag and the wheel. From the browser that works on a Windows host and on a Linux host without a person.
+- **Computers take the whole mouse and keyboard:** every named key, shortcuts with letters and signs, and Ctrl, Alt and Shift with a click, a drag and the wheel. From the browser that works on a Windows host and on a Linux X11 host, with or without a person there.
 - On an attended Linux host an Allow in the first second of a question does not count either.
 - Every viewer tells its decoder that no picture is reordered. A decoder that was not told held about four pictures back.
 - Programs of a signed-in Windows person can read the daemon's status and device list without an elevated window, through a second, read-only capability.
@@ -37,7 +37,7 @@ HOSTED-RUN-FINAL
 - **Wayland** has not been tried with the new viewers. It takes no control from them.
 
 **Known limits.**
-- From the browser, an attended Linux host gets the pointer alone: no typing, dragging or shortcuts, although the host could allow them. The phone apps have no keys but Enter and Backspace.
+- From the browser, an attended Linux host with Mnet 0.11 gets only clicks, moves and the wheel: no typing, dragging or shortcuts. The phone apps have no keys but Enter and Backspace.
 - A modifier that is pressed or let go in the middle of a drag is not passed on.
 - On Linux a held key arrives as repeated presses, which a game notices.
 - One viewer at a time on Windows, and the primary monitor only. When the screen changes size, the viewer has to ask again.

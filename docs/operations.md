@@ -244,7 +244,7 @@ What to know:
 - **Scrolling** goes one wheel notch at a time.
 - **Keys that someone holds at the computer** stay theirs: Mnet neither presses them again nor lets go of them. With a person at the computer, a key does nothing while they hold a Ctrl, Alt, Shift or Super that the viewer did not press too.
 - **Typing with a person at the computer** works only when the computer's keyboard layout has every character, plain or with Shift. An emoji or a letter of another alphabet types nothing, and the phone does not say so. Neither does text typed while someone holds Ctrl, Alt or another such key there. A computer without a person types other characters too, see `MNET_TEXT_MODE` in [the session layer](session-layer.md#pieces).
-- **A mouse button that the person holds** wins: the viewer's press of that same button does nothing, and works again once the person lets go. A viewer that was allowed the pointer alone, such as a browser, loses the session.
+- **A mouse button that the person holds** wins: the viewer's press of that same button does nothing, and works again once the person lets go. A viewer that was allowed the pointer alone (`mnet session point`) loses the session.
 - **A screen that changes size** while a person shares it: control cannot be allowed or resumed until the viewer connects again.
 - **When the viewer goes silent** for 2 seconds with a button down, or control ends, or mnetd stops, the computer lets go of the button and of the Ctrl, Alt or Shift that went with it.
 - **On Wayland** a phone or a browser can only watch: the input tool there cannot hold a button and move reliably, so the host offers no control. Log in to an X11 session to control the computer.
@@ -277,8 +277,7 @@ The address works once, within a minute, and only on that computer. Do not pass 
 
 What you can do depends on what is shared:
 
-- **A Windows computer, or a Linux X11 computer without a person at it:** the mouse with every button, dragging, the wheel, typing, every key and most shortcuts. Click the picture first.
-- **A Linux computer with a person at it:** the page asks for the pointer alone. You can move, click, right-click and turn the wheel, and not type or drag.
+- **A Windows computer, or a Linux X11 computer with or without a person at it:** the mouse with every button, dragging, the wheel, typing, every key and most shortcuts. Click the picture first.
 - **A phone:** one finger, its Back, Home, Recents and Notifications buttons, and typing from Android 13.
 - **A device with an older Mnet:** clicks and scrolling at most.
 
