@@ -46,6 +46,13 @@ type Injector interface {
 	Inject(ev InputEvent) error
 }
 
+// FineScroller is an Injector that can turn the wheel by parts of a notch
+// (InputEvent.Fine).
+type FineScroller interface {
+	Injector
+	ScrollsFine() bool
+}
+
 // DeltaCapturer is a Capturer that can send dirty-rect tile deltas
 // instead of full frames. A nil full with empty tiles means no change.
 type DeltaCapturer interface {

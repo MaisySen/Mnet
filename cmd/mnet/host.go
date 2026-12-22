@@ -87,8 +87,11 @@ func sessionHost(args []string) {
 	must(runSessionHost(o))
 }
 
-// hostEncoder makes the encoder and says its name. prefer is the one that
-// worked last time, to try first.
+// softwareEncoder is ffvideo's last resort, which uses the processor.
+const softwareEncoder = "libx264"
+
+// hostEncoder makes the encoder and says its name. prefer is the hardware one
+// that worked last time, to try first.
 type hostEncoder func(prefer string) (src *ffvideo.Source, name string, err error)
 
 // hostDevices are the screen and input of one run of deskhost.Serve, which
@@ -133,7 +136,7 @@ type host struct {
 	stopWait time.Duration
 
 	rests     *deskhost.Rests // the waits after a no, for as long as the command runs
-	encoder   string          // the encoder that worked last
+	encoder   string          // the hardware encoder that worked last
 	videoNote string          // the last thing said about video
 }
 
@@ -296,7 +299,9 @@ func (h *host) makeDevices(ctx context.Context) (hostDevices, session.VideoSourc
 	}()
 	select {
 	case m := <-c:
-		if m.name != "" {
+		// The software one is not kept: tried first it always works, and the
+		// hardware that failed once would never be tried again.
+		if m.name != "" && m.name != softwareEncoder {
 			h.encoder = m.name
 		}
 		if m.note != "" && m.note != h.videoNote {

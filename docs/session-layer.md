@@ -140,7 +140,7 @@ A phone that shares its screen can send hardware H.264 video instead of JPEG pic
 New Android source makes session admission view-only, including its auto-accept option. The host can use **Remote control** to approve taps/scrolling separately for that viewer, or revoke input while viewing continues. Session end/hosting stop clears the approval. Each new control dialog and answer rotates a one-use handle, so stale dialogs cannot approve a later viewer or restore control after a newer same-viewer decision. Opening control management pauses remote input before the dialog appears; Keep explicitly resumes, while Revoke/cancel stays off. Android's actual input callback and accessibility-hosting gate enforce that decision. This is a local attended control boundary, not Multies authentication, a viewer-side request/status protocol or cross-platform separate consent. Disposable API34/36 native runs have exercised separate approval, real taps, revoke preserving viewing and stop closing the peer, with inspected revoke screenshots. Same-viewer stale-answer rejection has framework simulation coverage; physical/OEM behavior is unverified. Native DNS reliability still fails intermittently and is tracked separately in STATUS. A gesture already dispatched to Android may finish when control is revoked.
 
 JSON events, one per DATA message on the input stream: {"kind":"pointer","x":..,"y":..,"button":..,"action":..}
-and {"kind":"key","text":..} in host coordinates. A whole tap is `action` `click`. A scroll is `scroll` with `dy`. Linux hosts inject with XTEST or ydotool. An Android host injects accessibility gestures. Each event also carries `control_session` and `control_request`, and the host applies it only while that exact request is allowed. Input v1 is what older viewers and computer hosts use. Live touch, navigation and typing on a phone are Input v2.
+and {"kind":"key","text":..} in host coordinates. A whole tap is `action` `click`. A scroll is `scroll` with `dy`. Linux hosts inject with XTEST or ydotool. An Android host injects accessibility gestures. Each event also carries `control_session` and `control_request`, and the host applies it only while that exact request is allowed. Input v1 is what older viewers and Linux hosts use. Live touch, navigation and typing are Input v2.
 
 ## Input v2: full control of a shared phone (22 December 2026)
 
@@ -161,7 +161,22 @@ Live events also carry `button` `left`. The limits are ten fingers, and 1,000 UT
 
 **What a phone takes.** The control status has an `inputs` list: `touch`, `nav`, `text`. An Android host lists `touch` and `nav` while Mnet's Accessibility service is connected, and `text` too from Android 13 once Android has given the service its input method. The list is read when a viewer is served and at each control decision, and again when the service connects or goes (`RefreshControlInputs`); a change is sent as a new status revision. Unknown names are dropped. `SessionViewer.ControlInputs` gives the viewer the list, comma separated.
 
-**Older apps.** An older host sends no `inputs`, so a new viewer sends it only whole clicks, as before. Computer hosts send none either. An older viewer ignores the field and sends what it always did; a new phone still takes its click and its fixed scroll. A pointer-only grant refuses `id`, `key`, `fw`, `fh`, text and button holds.
+**What a Windows computer takes.** `mnet session host` lists `touch` and `text`, never `nav`, which it drops.
+- Fingers work one mouse. A finger does nothing when it lands, since the computer cannot know yet what it will be:
+  - **Tap** (lifts within half a second): a left click where it landed. A second tap close by and within half a second lands on the same spot, as a double click must.
+  - **Drag** (moves away, at once or after a rest): the left button goes down where the finger landed, and follows it until it lifts.
+  - **Long press** (rests for half a second or more, then lifts): a right click. It comes when the finger lifts, not before.
+  - **Two fingers**: they scroll, up and down or sideways, and the content follows them. Nothing is clicked until both are up, even when they never move.
+- A finger may roll by a hundredth of the picture's long side and still count as resting.
+- Two fingers scroll by the movement of the middle between them, so a pinch scrolls little or nothing. There is no zoom. A swipe over the picture's height is 12 wheel notches, about a screenful, in steps smaller than a notch. A scroll keeps the way it set out in. One finger can lift and land again, and the two go on. A third finger does nothing.
+- A second finger that lands after a drag began does nothing.
+- A `cancel` before the button is down clicks nothing. During a drag it lets the button go where the mouse is, and that can still click: Windows cannot call a press off.
+- An event against a picture of another size is dropped. An `up` against one counts as a `cancel`. An event without `fw` and `fh` is taken as before.
+- When nothing at all is heard for 2 seconds while a finger is down, the finger is forgotten: a held button is let go, and what was still waiting never clicks. That does not apply to a viewer that sends no `fw`, `fh` or `id`, which says nothing while its button is held still.
+- A viewer with a mouse shows it by moving with no button held, or by using another button than the left. Its buttons go down and up at once, and its wheel turns by whole notches. The same holds for a viewer that sends no `fw`, `fh` or `id`.
+- Every click and every turn of the wheel needs control to be allowed at that moment, not only when the finger landed.
+
+**Older apps.** An older host sends no `inputs`, so a new viewer sends it only whole clicks, as before. Linux hosts send none either. An older viewer ignores the field and sends what it always did; a new phone still takes its click and its fixed scroll. A pointer-only grant refuses `id`, `key`, `fw`, `fh`, text and button holds.
 
 **Coalescing and timing.** Each viewer sends at most one move every 17 ms for each finger, and the newest point wins. An `up` carries the final point. While 32 events wait to be sent, further moves are dropped; nothing else is. A finger held still is sent again each second. The phone lets every finger go when it has heard nothing about any finger for 2 seconds; it checks twice a second.
 

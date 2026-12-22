@@ -167,7 +167,7 @@ func (b *syncBuffer) String() string { b.mu.Lock(); defer b.mu.Unlock(); return 
 func newHostRig(t *testing.T, dir string, dial func(context.Context) (net.Conn, error), verify func(net.Conn) error) *hostRig {
 	t.Helper()
 	r := &hostRig{stdout: &syncBuffer{}}
-	r.h = newHost(newHostAPI(dir, dial, verify), newHostOutput(r.stdout, io.Discard), func(context.Context, string, string) (int, time.Duration) { return 0, 0 })
+	r.h = newHost(newHostAPI(dir, dial, verify), newHostOutput(r.stdout, io.Discard), func(context.Context, string, string) (int, bool) { return 0, false })
 	r.h.devices = func() (hostDevices, error) {
 		r.made.Add(1)
 		return hostDevices{capturer: deskCapturer{&r.closed}, check: func() error { return nil }}, nil
@@ -470,10 +470,10 @@ func TestMeshThatMovedIsNoticed(t *testing.T) {
 	}
 }
 
-// approverFor asks through box. Every question counts as read long ago.
+// approverFor asks through box. Every question counts as read.
 func approverFor(box func(context.Context, string, string) int) *hostApprover {
-	return &hostApprover{show: func(string, string) {}, box: func(ctx context.Context, title, text string) (int, time.Duration) {
-		return box(ctx, title, text), time.Minute
+	return &hostApprover{show: func(string, string) {}, box: func(ctx context.Context, title, text string) (int, bool) {
+		return box(ctx, title, text), true
 	}}
 }
 
@@ -514,43 +514,80 @@ func TestOnlyOKApproves(t *testing.T) {
 // The dialog comes in front of whatever is being typed: keys meant for
 // another window must not let anybody in.
 func TestOKBeforeReadingIsAskedAgain(t *testing.T) {
-	seen := []time.Duration{0, 200 * time.Millisecond, hostReadTime - 1, hostReadTime}
-	shown := 0
-	a := &hostApprover{show: func(string, string) {}, box: func(context.Context, string, string) (int, time.Duration) {
-		shown++
-		return 1, seen[shown-1]
+	read := []bool{false, false, true}
+	var texts []string
+	a := &hostApprover{show: func(string, string) {}, box: func(_ context.Context, _, text string) (int, bool) {
+		texts = append(texts, text)
+		return boxOK, read[len(texts)-1]
 	}}
 	a.Tell(deskhost.StateAskingView)
-	if !a.AskView("phone", 5*time.Second) || shown != len(seen) {
-		t.Fatalf("the question was shown %d times, want %d", shown, len(seen))
+	if !a.AskView("phone", 5*time.Second) || len(texts) != len(read) {
+		t.Fatalf("the question was shown %d times, want %d", len(texts), len(read))
+	}
+	// Whoever meant it learns what to do.
+	const why = "did not count"
+	if strings.Contains(texts[0], why) || !strings.Contains(texts[1], why) || strings.Count(texts[2], why) != 1 {
+		t.Fatalf("the questions: %q", texts)
 	}
 }
 
-// A dialog that comes up behind the lock screen has not been seen, however
-// long it was there.
-func TestOnlyWhatCanBeReadCountsAsSeen(t *testing.T) {
-	at := func(s int) time.Time { return time.Unix(1000+int64(s), 0) }
-	var s seenSince
-	if got := s.seen(at(0)); got != 0 {
-		t.Fatalf("seen for %v before it was there", got)
+// askedAt is a question that shows from 0 on, looked at every 50 ms as
+// messageBox does, until OK is chosen at ok. inputs are when the keyboard or
+// the mouse was last used, and hidden says when the question does not show.
+func askedAt(ok time.Duration, inputs []time.Duration, hidden func(time.Duration) bool) bool {
+	const step = 50 * time.Millisecond
+	start := time.Unix(1000, 0)
+	var r reading
+	for now := time.Duration(0); now < ok; now += step { // the last look comes before the answer
+		last := -time.Hour
+		for _, at := range inputs {
+			if at <= now {
+				last = max(last, at)
+			}
+		}
+		r.look(hidden == nil || !hidden(now), now-last, start.Add(now))
 	}
-	s.look(false, at(1))
-	s.look(false, at(20))
-	if got := s.seen(at(30)); got != 0 {
-		t.Fatalf("seen for %v behind the lock screen", got)
+	return r.done
+}
+
+// every is input at each step from one time to another, that one included.
+func every(from, to, step time.Duration) []time.Duration {
+	var out []time.Duration
+	for at := from; at <= to; at += step {
+		out = append(out, at)
 	}
-	s.look(true, at(30))
-	s.look(true, at(31))
-	if got := s.seen(at(32)); got != 2*time.Second {
-		t.Fatalf("seen for %v, want 2s", got)
+	return out
+}
+
+func TestOKCountsOnlyAfterAQuietSecond(t *testing.T) {
+	const ms, s = time.Millisecond, time.Second
+	between := func(from, to time.Duration) func(time.Duration) bool {
+		return func(at time.Duration) bool { return at >= from && at < to }
 	}
-	s.look(false, at(33)) // locked again
-	if got := s.seen(at(34)); got != 0 {
-		t.Fatalf("seen for %v after the computer was locked", got)
-	}
-	s.look(true, at(40))
-	if got := s.seen(at(41)); got != time.Second {
-		t.Fatalf("seen for %v, want 1s", got)
+	for _, c := range []struct {
+		name   string
+		ok     time.Duration
+		inputs []time.Duration // the choice of OK is one more
+		hidden func(time.Duration) bool
+		want   bool
+	}{
+		{"typing goes on into the dialog", 3 * s, every(0, 3*s, 180*ms), nil, false},
+		{"a slow typist", 9 * s, every(0, 9*s, 900*ms), nil, false},
+		{"an arrow key and Enter at once", 400 * ms, []time.Duration{300 * ms}, nil, false},
+		{"Enter at half a second, nothing before", 500 * ms, nil, nil, false},
+		{"the mouse was moving all the time", 3 * s, every(0, 3*s, 10*ms), nil, false},
+		{"read, then moved to OK and clicked", 2500 * ms, every(1200*ms, 2500*ms, 10*ms), nil, true},
+		{"typed on, stopped to read, then clicked", 4 * s, append(every(0, 800*ms, 100*ms), every(2*s, 4*s, 10*ms)...), nil, true},
+		{"read, then chosen with the keyboard", 1300 * ms, []time.Duration{1200 * ms}, nil, true},
+		{"nobody touched anything, then a click from afar", 20 * s, nil, nil, true},
+		{"behind the lock screen", 20 * s, nil, func(time.Duration) bool { return true }, false},
+		{"unlocked just before", 20 * s, nil, between(0, 19500*ms), false},
+		{"read, locked, and unlocked just before", 20 * s, nil, between(10*s, 19500*ms), false},
+		{"unlocked, then read", 20 * s, nil, between(0, 18*s), true},
+	} {
+		if got := askedAt(c.ok, append(c.inputs, c.ok), c.hidden); got != c.want {
+			t.Errorf("%s: OK counts %v, want %v", c.name, got, c.want)
+		}
 	}
 }
 
@@ -803,7 +840,7 @@ func TestEncoderThatWorkedIsTriedFirstNextTime(t *testing.T) {
 	r := newHostRig(t, d.dir, d.dial, nil)
 	ctx, cancel := context.WithCancel(t.Context())
 	var preferred []string
-	works := []string{"h264_qsv", "", "libx264", ""}
+	works := []string{"libx264", "h264_qsv", "", "libx264", "h264_nvenc", ""}
 	made := r.h.devices
 	r.h.devices = func() (hostDevices, error) {
 		dev, err := made()
@@ -826,7 +863,8 @@ func TestEncoderThatWorkedIsTriedFirstNextTime(t *testing.T) {
 	if err := r.run(t, ctx, strings.NewReader("")); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"", "h264_qsv", "h264_qsv", "libx264"}; !slices.Equal(preferred, want) {
+	// libx264 is not remembered: the others may have failed only that once.
+	if want := []string{"", "", "h264_qsv", "h264_qsv", "h264_qsv", "h264_nvenc"}; !slices.Equal(preferred, want) {
 		t.Fatalf("tried first: %q, want %q", preferred, want)
 	}
 }
