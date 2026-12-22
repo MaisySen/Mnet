@@ -177,6 +177,8 @@ func TestViewersEventsAsMouseAndKeyboard(t *testing.T) {
 			[]string{"pointer down left 100,100", "pointer up left 900,100"}},
 		{"tap where a drag ended", []string{finger("down", 0, 100, 100), finger("up", 0, 900, 100), finger("down", 0, 905, 100), finger("up", 0, 905, 100)},
 			[]string{"pointer down left 100,100", "pointer up left 900,100", "pointer down left 905,100", "pointer up left 905,100"}},
+		{"tap where a drag began", []string{finger("down", 0, 100, 100), finger("up", 0, 900, 100), finger("down", 0, 105, 100), finger("up", 0, 105, 100)},
+			[]string{"pointer down left 100,100", "pointer up left 900,100", "pointer down left 105,100", "pointer up left 105,100"}},
 		{"finger held still, then dragged and held", []string{finger("down", 0, 100, 100), finger("move", 0, 100, 100), finger("move", 0, 100, 100), finger("move", 0, 200, 100), finger("move", 0, 200, 100), finger("up", 0, 200, 100)},
 			[]string{"pointer down left 100,100", "pointer move left 200,100", "pointer up left 200,100"}},
 		{"cancelled drag", []string{finger("down", 0, 100, 100), finger("move", 0, 300, 100), finger("cancel", 0, 300, 100), finger("move", 0, 400, 100)},
@@ -206,8 +208,8 @@ func TestViewersEventsAsMouseAndKeyboard(t *testing.T) {
 			[]string{"pointer click left 30,40", "pointer scroll 0,0 by 0,1"}},
 		{"older desktop viewer", []string{`{"kind":"pointer","action":"move","x":5,"y":6}`, mouse("down", "left", 5, 6), mouse("move", "", 6, 6), mouse("down", "right", 6, 6), mouse("up", "right", 6, 6), mouse("move", "left", 6, 6), mouse("up", "left", 7, 7)},
 			[]string{"pointer move 5,6", "pointer down left 5,6", "pointer move 6,6", "pointer down right 6,6", "pointer up right 6,6", "pointer move left 6,6", "pointer up left 7,7"}},
-		{"another finger while a button of a desktop viewer is down", []string{mouse("down", "left", 5, 6), finger("down", 1, 500, 500), finger("up", 1, 500, 500), mouse("up", "left", 5, 6)},
-			[]string{"pointer down left 5,6", "pointer up left 5,6"}},
+		{"another finger while a button of a desktop viewer is down", []string{mouse("down", "left", 5, 6), mouse("down", "right", 5, 6), mouse("up", "right", 5, 6), finger("down", 1, 500, 500), finger("up", 1, 500, 500), mouse("up", "left", 5, 6)},
+			[]string{"pointer down left 5,6", "pointer down right 5,6", "pointer up right 5,6", "pointer up left 5,6"}},
 	})
 	// From here on the viewer has a mouse: it moves without a button.
 	run([]row{
@@ -290,6 +292,27 @@ func TestFingerWithoutControlDoesNothing(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if got := log.got(); len(got) != 1 {
 		t.Fatalf("input after control ended: %q", got)
+	}
+}
+
+// The session layer asks the gate as well. This is the last check, under the
+// lock that a release takes.
+func TestNothingPassesAShutGate(t *testing.T) {
+	log := &mouseLog{}
+	h := &hands{inj: log, now: newClock().now}
+	may := true
+	in := &input{hands: h, gate: session.NewHostControl(nil), may: func() bool { return may }, hold: hold{w: 1920, h: 1080}}
+	for _, ev := range []session.InputEvent{
+		{Kind: "pointer", Action: "down", Button: "left", FW: 1920, FH: 1080}, {Kind: "pointer", Action: "down", Button: "left"},
+		{Kind: "key", Key: "enter"}, {Kind: "key", Text: "a"},
+	} {
+		ev.ControlSession = in.gate.Snapshot().Session
+		if err := in.Inject(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := log.got(); len(got) != 0 || in.hold.on {
+		t.Fatalf("without control: %q", got)
 	}
 }
 
