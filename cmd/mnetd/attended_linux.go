@@ -27,24 +27,34 @@ func newAttendedUI() (attendedUI, error) {
 	return zenityUI{path}, nil
 }
 func attendedDialogArgs(p attendedPrompt) ([]string, error) {
+	var text string
 	args := []string{"--question", "--no-markup", "--default-cancel", "--width=480"}
 	switch p.Kind {
 	case "view":
-		args = append(args, "--title=Mnet: allow viewing?", "--text="+p.Peer+" wants to view this desktop.\n\nAllow viewing only? Control needs another local approval.\nFiles and recording are unavailable.\n\nEngineering mesh session, not Multies sign-in.", "--ok-label=Allow viewing", "--cancel-label=Decline")
+		text = p.Peer + " wants to view this desktop.\n\nAllow viewing only? Control needs another local approval.\nFiles and recording are unavailable.\n\nEngineering mesh session, not Multies sign-in."
+		args = append(args, "--title=Mnet: allow viewing?", "--ok-label=Allow viewing", "--cancel-label=Decline")
 	case "control":
 		if p.Scope == session.ControlScopePointer {
-			args = append(args, "--title=Mnet: allow pointer only?", "--text="+p.Peer+" requests pointer-only control.\n\nAllow pointer movement, atomic clicks and single wheel steps?\nKeyboard input and button holds/dragging are refused by this host.\nViewing alone grants no input. Pause/revoke/end remain available.", "--ok-label=Allow pointer", "--cancel-label=View only")
+			text = p.Peer + " requests pointer-only control.\n\nAllow pointer movement, atomic clicks and single wheel steps?\nKeyboard input and button holds/dragging are refused by this host.\nViewing alone grants no input. Pause/revoke/end remain available."
+			args = append(args, "--title=Mnet: allow pointer only?", "--ok-label=Allow pointer", "--cancel-label=View only")
 			break
 		}
 		if p.Scope != "" {
 			return nil, errors.New("unsupported local control scope")
 		}
-		args = append(args, "--title=Mnet: allow control?", "--text="+p.Peer+" requests keyboard and pointer control.\n\nAllow it to use the pointer and the whole keyboard here, live, with shortcuts?\nAllow only if you trust this peer.\nViewing alone does not grant control.\nUse the session window to pause, revoke or end.", "--ok-label=Allow control", "--cancel-label=View only")
+		text = p.Peer + " requests keyboard and pointer control.\n\nAllow it to use the pointer and the whole keyboard here, live, with shortcuts?\nAllow only if you trust this peer.\nViewing alone does not grant control.\nUse the session window to pause, revoke or end."
+		args = append(args, "--title=Mnet: allow control?", "--ok-label=Allow control", "--cancel-label=View only")
 	case "active":
 		args = []string{"--info", "--no-markup", "--width=480"}
-		args = append(args, "--title=Mnet: desktop sharing", "--text="+p.Peer+" can view this desktop.\n\nControl needs a separate local approval.\nPause stops control before asking to resume.\nRevoke returns to view only.\nClosing this window ends sharing.\nLocal stop shortcut: Ctrl+Alt+Shift+F12.\nRequires this app and the X server to be responsive.\n\nFiles and recording are unavailable.", "--ok-label=End session", "--extra-button=Pause control", "--extra-button=Revoke control")
+		text = p.Peer + " can view this desktop.\n\nControl needs a separate local approval.\nPause stops control before asking to resume.\nRevoke returns to view only.\nClosing this window ends sharing.\nLocal stop shortcut: Ctrl+Alt+Shift+F12.\nRequires this app and the X server to be responsive.\n\nFiles and recording are unavailable."
+		args = append(args, "--title=Mnet: desktop sharing", "--ok-label=End session", "--extra-button=Pause control", "--extra-button=Revoke control")
 	default:
 		return nil, errors.New("unknown local prompt")
+	}
+	if p.TooSoon {
+		args = append(args, "--text="+text+"\n\nThat Allow came too soon and did not count. Read the question, then answer.")
+	} else {
+		args = append(args, "--text="+text)
 	}
 	return args, nil
 }
@@ -58,7 +68,28 @@ func (r *dialogResult) Write(p []byte) (int, error) {
 	r.text += string(p)
 	return len(p), nil
 }
+
+// attendedReadTime is how long a question has to be there before an Allow
+// counts. A peer can withdraw a small request and ask for more, which puts
+// another question under a hand that is about to click.
+const attendedReadTime = time.Second
+
+// Ask asks until there is an answer that counts, for as long as ctx lasts. A
+// no counts at once, and so do the buttons of the window of a session. Zenity
+// does not say when its window shows, so the time runs from its start.
 func (z zenityUI) Ask(ctx context.Context, p attendedPrompt) (string, error) {
+	for {
+		began := time.Now()
+		answer, err := z.show(ctx, p)
+		if err != nil || p.Kind == "active" || time.Since(began) >= attendedReadTime {
+			return answer, err
+		}
+		p.TooSoon = true
+	}
+}
+
+// show opens one window and waits for its end.
+func (z zenityUI) show(ctx context.Context, p attendedPrompt) (string, error) {
 	args, err := attendedDialogArgs(p)
 	if err != nil {
 		return "", err

@@ -90,7 +90,7 @@ func TestAttendedX11RealLocalSurface(t *testing.T) {
 		t.Fatal(err)
 	}
 	ui = tracedAttendedUI{ui, t}
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

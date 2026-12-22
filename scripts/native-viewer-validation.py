@@ -116,7 +116,7 @@ try:
    case=out/mode;case.mkdir()
    runenv=env|{'MNET_ATTENDED_ARTIFACTS':str(case),'MNET_VIEWER_CASE':mode}
    with open(case/'test.log','w') as log:
-    test=subprocess.Popen([str(out/'host.test'),'-test.run','^TestAttendedX11BuiltViewOnlyClient$','-test.v','-test.timeout=25s'],env=runenv,stdout=log,stderr=log)
+    test=subprocess.Popen([str(out/'host.test'),'-test.run','^TestAttendedX11BuiltViewOnlyClient$','-test.v','-test.timeout=35s'],env=runenv,stdout=log,stderr=log)
     if os.environ.get('MNET_VIEWER_CHOOSER')=='1':
      until=time.monotonic()+5;chooser=None
      while time.monotonic()<until:
@@ -127,7 +127,7 @@ try:
      assert chooser,'current chooser unavailable'
      subprocess.run(['import','-window',chooser,str(case/'chooser-ready.png')],env=ve,check=True)
      subprocess.run(['xdotool','windowfocus',chooser,'key','Down','Tab','Tab','Return'],env=ve,check=True)
-    deadline=time.monotonic()+18;approved=False;captured=False;root_changed_at=None
+    deadline=time.monotonic()+28;approved=False;captured=False;root_changed_at=None
     while test.poll() is None and time.monotonic()<deadline:
      if root_changed_at is not None:assert time.monotonic()-root_changed_at<3,'changed root did not join within3seconds'
      stage=(case/'stage').read_text() if (case/'stage').exists() else ''
@@ -147,7 +147,9 @@ try:
         subprocess.run(['xdotool','windowfocus',viewer,'mousemove','--window',viewer,'896' if size=='1024x768x24' else '960','30','click','1'],env=ve,check=True);captured=True
        elif mode=='decline':
         subprocess.run(['xdotool','windowfocus',host,'key','Return'],env=env,check=True);captured=True
-       else:subprocess.run(['xdotool','windowfocus',host,'key','Tab','Return'],env=env,check=True)
+       else:
+        time.sleep(1.1) # an Allow does not count in the first second of a question
+        subprocess.run(['xdotool','windowfocus',host,'key','Tab','Return'],env=env,check=True)
        approved=True
      if stage=='live' and not captured:
       viewer=window(ve,'^Mnet view only:.*Viewing.');active=window(env,'^Mnet: desktop sharing')

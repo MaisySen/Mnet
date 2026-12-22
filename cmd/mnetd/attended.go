@@ -17,7 +17,11 @@ import (
 
 // The UI is local-only. A peer can request a prompt, never answer one.
 // Each Ask owns and joins its process; cancellation means denial/end.
-type attendedPrompt struct{ Kind, Peer, Scope string }
+type attendedPrompt struct {
+	Kind, Peer, Scope string
+	TooSoon           bool // the last Allow was
+}
+
 type attendedUI interface {
 	Ask(context.Context, attendedPrompt) (string, error)
 }

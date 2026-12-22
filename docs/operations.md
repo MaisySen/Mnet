@@ -236,7 +236,7 @@ What to know:
 
 A Linux computer on X11 takes a phone's fingers and typing, and the mouse and whole keyboard of a computer, in both of mnetd's host modes:
 
-- `-session-host -session-attended -session-allow PEER`: a person at the computer answers a question about viewing and another about control. See the [attended host](desktop-attended-host.md).
+- `-session-host -session-attended -session-allow PEER`: a person at the computer answers a question about viewing and another about control. An Allow in the first second of a question does not count, and the question is asked again. See the [attended host](desktop-attended-host.md).
 - `-session-host -session-auto-accept`: nobody is asked. Every allowed viewer gets the mouse and the keyboard. Use it only for a computer without a person, with `-session-allow`, in a network joined with an invite; in a workspace network it admits nobody.
 
 With control allowed, from the phone app with live touch:

@@ -71,7 +71,7 @@ func (i *attendedFixtureInput) Inject(session.InputEvent) error { i.calls.Add(1)
 func (i *attendedFixtureInput) Close() error                    { i.closes.Add(1); return nil }
 func waitAttended(t *testing.T, vc *session.ViewerControl, state string) session.ControlStatus {
 	t.Helper()
-	until := time.Now().Add(2 * time.Second)
+	until := time.Now().Add(5 * time.Second) // an Allow counts only after one
 	for time.Now().Before(until) {
 		s := vc.Snapshot()
 		if s.State == state {

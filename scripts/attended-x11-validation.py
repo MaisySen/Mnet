@@ -57,15 +57,16 @@ try:
  with open(out/'safety.log','w') as safety_log:
   subprocess.run([str(out/'attended.test'),'-test.run','^TestAttendedX11(Safety|Text|Scaled|Pointer|ProcessClose|ProcessExclusive|ProcessOwner|ProcessMalformed|ProcessDeath)','-test.v','-test.timeout=15s'],env=env,stdout=safety_log,stderr=safety_log,check=True)
  with open(out/'test.log','w') as log:
-  test=subprocess.Popen([str(out/'attended.test'),'-test.run','^TestAttendedX11RealLocalSurface$','-test.v','-test.timeout=30s'],env=env,stdout=log,stderr=log,start_new_session=True)
+  test=subprocess.Popen([str(out/'attended.test'),'-test.run','^TestAttendedX11RealLocalSurface$','-test.v','-test.timeout=40s'],env=env,stdout=log,stderr=log,start_new_session=True)
   seen=set();start=time.monotonic()
   def window(title):
    p=subprocess.run(['xdotool','search','--onlyvisible','--name',title],env=env,text=True,capture_output=True)
    return p.stdout.strip().splitlines()[-1] if p.returncode==0 and p.stdout.strip() else None
   def screenshot(wid,name):
    time.sleep(.12);subprocess.run(['import','-window',wid,str(out/(name+'.png'))],env=env,check=True)
-  def allow(wid):subprocess.run(['xdotool','windowfocus',wid,'key','Tab','Return'],env=env,check=True)
-  while test.poll() is None and time.monotonic()-start<29:
+  # An Allow does not count in the first second of a question.
+  def allow(wid):time.sleep(1.1);subprocess.run(['xdotool','windowfocus',wid,'key','Tab','Return'],env=env,check=True)
+  while test.poll() is None and time.monotonic()-start<39:
    stage=(out/'stage').read_text() if (out/'stage').exists() else ''
    if stage in seen:time.sleep(.01);continue
    if stage=='view':

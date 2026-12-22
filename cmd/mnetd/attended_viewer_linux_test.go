@@ -54,7 +54,7 @@ func builtNativeViewerFixture(t *testing.T, pointer bool) {
 		t.Fatal("unsupported fixture case")
 	}
 	current := func() bool { _, err := os.Stat(filepath.Join(dir, "withdraw-authority")); return os.IsNotExist(err) }
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	state := t.TempDir()
 	token, err := localapi.EnsureToken(state)
