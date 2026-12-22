@@ -554,7 +554,11 @@ public class DeviceActivity extends Activity implements SharingStore.Listener {
             SharingStore.run(this, s -> s.setGrant(g.kind, g.id, level), error -> after(error, g, null));
             return;
         }
-        confirmThen("To let " + name + " " + ("control".equals(level) ? "control" : "view") + " this phone", s -> {
+        // Control given to someone who needs nobody here says what it includes, as Always allow does.
+        String why = "control".equals(level)
+                ? "To let " + name + " control this phone. " + name + " will be able to " + HostSessionService.CONTROL_INCLUDES + ", even when nobody is there"
+                : "To let " + name + " view this phone";
+        confirmThen(why, s -> {
             s.setGrant(g.kind, g.id, level);
             s.setAlways(g.kind, g.id, level, always.until);
         }, null);

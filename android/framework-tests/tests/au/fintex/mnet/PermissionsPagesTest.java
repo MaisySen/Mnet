@@ -251,6 +251,20 @@ public class PermissionsPagesTest {
   }finally{c.pause().stop().destroy();}
  }
 
+ // Raising someone already always allowed from View to Control asks with the same words; lowering asks nothing.
+ @Test public void raisingAnAlwaysAllowToControlSaysWhatControlIncludes()throws Exception{
+  mobile.Mobile.sharing.view=view(SAM_ALWAYS,false,"[]");
+  ActivityController<DeviceActivity> c=Robolectric.buildActivity(DeviceActivity.class).create().start().resume();idle();
+  DeviceActivity d=c.get();
+  try{
+   d.findViewById(R.id.device_grants).findViewWithTag("grant-person:usr_sam").performClick();idle();
+   confirms=false;
+   ((android.app.Dialog)field(d,"sheet")).getWindow().getDecorView().findViewWithTag("level-control").performClick();idle();
+   assertEquals(java.util.Arrays.asList("To let Sam control this phone. Sam will be able to tap, swipe, type and use Back, Home, Recents and the notification shade, even when nobody is there"),asked);
+   for(String made:mobile.Mobile.sharing.calls)assertFalse("raised without a confirmation: "+made,made.contains("usr_sam control"));
+  }finally{c.pause().stop().destroy();}
+ }
+
  // Always allow with Control, given before control included typing and the phone's buttons:
  // said once on Home after the update, beside the other cards, and never again once closed.
  static final String PC_CONTROLS="[{\"kind\":\"device\",\"id\":\"enr_pc\",\"name\":\"Office PC\",\"level\":\"control\",\"until\":null,\"new_device\":false}]";
