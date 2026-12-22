@@ -111,7 +111,7 @@ class Screen {
       this.decoder.configure(config);
       this.setup = sps;
     } catch {
-      this.drop();
+      this.failed();
     }
   }
 

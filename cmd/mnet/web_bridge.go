@@ -384,7 +384,12 @@ func (b *webBridge) askControl(on bool) {
 	}
 	switch st := control.Snapshot(); {
 	case !on:
-		b.letGo()
+		if b.held != nil {
+			b.letGo()
+			// It goes on another stream than the word that control is over,
+			// and the host must not hear that first.
+			time.Sleep(webFlush)
+		}
 		_ = control.Withdraw()
 	case st.PointerV1:
 		// The attended Linux host grants the pointer alone.

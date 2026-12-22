@@ -259,3 +259,10 @@ test('the codec comes from the parameter set', () => {
   assert.equal(codecOf(Uint8Array.from([0, 0, 1, 0x65, 1, 2, 3, 4, 5])), null);
   assert.equal(codecOf(new Uint8Array(0)), null);
 });
+
+test('a point belongs to the pixel it is in, not to the nearest corner', () => {
+  const geo = fit(100, 100, 100, 100);
+  assert.deepEqual(toPicture(geo, 10.9, 20.1), {x: 10, y: 20, inside: true});
+  assert.deepEqual(toPicture(geo, 99.9, 99.9), {x: 99, y: 99, inside: true});
+  assert.equal(toPicture(geo, 100, 50).inside, false);
+});

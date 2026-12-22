@@ -258,6 +258,19 @@ func TestUnusedTokenExpires(t *testing.T) {
 	}
 }
 
+// The time counts from the start, not from somebody's waiting for it.
+func TestTokenExpiresByItself(t *testing.T) {
+	s, err := newWebServer(time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	time.Sleep(20 * time.Millisecond)
+	if s.take([]string{webProtocol, webToken(t, s)}) {
+		t.Fatal("an expired token was taken")
+	}
+}
+
 func TestWebWaitStopsWhenCanceled(t *testing.T) {
 	s := startWebServer(t)
 	ctx, cancel := context.WithCancel(context.Background())

@@ -133,6 +133,7 @@ type webTestRun struct {
 	done   chan error
 	denied atomic.Bool
 	dials  atomic.Int32
+	access atomic.Pointer[cliSessionAuthorization]
 }
 
 type webTestOutput struct {
@@ -159,7 +160,8 @@ func startWebRun(t *testing.T, ctx context.Context, h *webHost, change func(*web
 	}
 	r.run = &webRun{selector: "desk", out: r.out, openWait: time.Minute, firstScreen: 15 * time.Second,
 		prepare: func(context.Context) (*cliSessionAuthorization, string, error) {
-			return &cliSessionAuthorization{peer: peer, lookup: lookup}, "laptop", nil
+			r.access.Store(&cliSessionAuthorization{peer: peer, lookup: lookup})
+			return r.access.Load(), "laptop", nil
 		},
 		dial: func(ctx context.Context, a *cliSessionAuthorization, name string) (*session.Mux, error) {
 			r.dials.Add(1)
@@ -623,6 +625,62 @@ func TestHeldButtonIsReleasedUnderANewRevision(t *testing.T) {
 	h.control.SetInputs([]string{"touch"})
 	p.state("allowed")
 	webEventually(t, "the button was let go", func() bool { return webReleased(h) })
+}
+
+func TestHeldButtonIsReleasedBeforeControlIsGivenBack(t *testing.T) {
+	h, _, p := webHolding(t, time.Minute)
+	p.say(map[string]any{"t": "control", "on": false})
+	p.state("declined")
+	webEventually(t, "the button was let go", func() bool { return webReleased(h) })
+}
+
+// From the moment access is gone nothing passes, though the connection may
+// still take a while to close.
+func TestNothingPassesWithoutAccess(t *testing.T) {
+	h, r, p := webHolding(t, time.Minute)
+	h.send(webData(1, true))
+	p.until("a unit", func(s webSaid) bool { return s.T == "unit" })
+	r.access.Load().denied.Store(true)
+	p.input(map[string]any{"kind": "key", "text": "a"})
+	h.send(webData(2, false))
+	if text := p.until("the end", func(s webSaid) bool { return s.T != "control" }); text.T != "end" {
+		t.Fatalf("the page still got a %s", text.T)
+	}
+	for _, ev := range h.injected() {
+		if ev.Kind == "key" {
+			t.Fatalf("typed without access: %+v", ev)
+		}
+	}
+}
+
+// Whatever a page says that this one never does ends the session, before
+// anybody is asked if it is the first word.
+func TestStrangeWordsEndThePage(t *testing.T) {
+	for name, words := range map[string]string{
+		"input before hello": `{"t":"input","e":{"kind":"key","text":"a"}}`,
+		"unknown":            `{"t":"sudo"}`,
+		"not JSON":           `hello`,
+		"too long":           `{"t":"hello","x":"` + strings.Repeat("a", webMessageMost) + `"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := startWebHost(t, nil)
+			r := startWebRun(t, context.Background(), h, nil)
+			u, err := url.Parse(<-r.url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, _, err := (&websocket.Dialer{Subprotocols: []string{webProtocol, u.Fragment}}).Dial("ws://"+u.Host+"/ws", map[string][]string{"Origin": {"http://" + u.Host}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			_ = c.WriteMessage(websocket.TextMessage, []byte(words))
+			_ = r.wait(t)
+			if r.dials.Load() != 0 {
+				t.Fatal("the device was asked")
+			}
+		})
+	}
 }
 
 func TestServerExitsWhenPageCloses(t *testing.T) {
