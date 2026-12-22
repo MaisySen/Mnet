@@ -189,7 +189,8 @@ jobs:
             TestX11LeavesThePersonsKeysAlone TestX11LeavesThePersonsOtherCtrlAlone TestX11LeavesTheConsoleAlone \
             TestX11KeyboardWithoutAModifier TestX11InputChecksEachEventItself TestX11InputEndsWithItsControl \
             TestX11PartThatFailsHoldsNothing TestX11NothingStaysHeld TestX11BrowserViewersMouse \
-            TestX11ProgramSeesAPhonesFingers TestX11HeadlessStopLeavesNoButtonDown; do
+            TestX11ProgramSeesAPhonesFingers TestX11HeadlessStopLeavesNoButtonDown \
+            TestX11QuestionsOpenOnTheSharedScreen; do
             grep -q -e "^--- PASS: $part " "$log" || { echo "$part did not run"; exit 1; }
           done
       - name: actual readable-font prerequisite and home refusal

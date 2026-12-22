@@ -55,7 +55,7 @@ func TestAttendedDialogArgumentsAndProcessCancellation(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		start := time.Now()
-		a, err := (zenityUI{program}).Ask(ctx, attendedPrompt{Kind: fixture.kind})
+		a, err := (zenityUI{path: program}).Ask(ctx, attendedPrompt{Kind: fixture.kind})
 		cancel()
 		if (err == nil) != fixture.ok || a != fixture.want {
 			t.Fatal("unexpected process result", a, err)
