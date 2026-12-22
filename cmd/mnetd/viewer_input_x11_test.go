@@ -542,6 +542,9 @@ func TestX11AttendedReleaseThatFailsIsReported(t *testing.T) {
 		}
 		program.sees("the press", "move to 40,40", "press 1 at 40,40")
 	})
+	if p == nil {
+		t.Skip("no X server")
+	}
 	if p.Close() == nil {
 		t.Fatal("a button that was not let go counts as let go")
 	}
@@ -557,9 +560,10 @@ func TestX11AttendedProcessFailsWithItsRelease(t *testing.T) {
 			in, commands := io.Pipe()
 			replies, out := io.Pipe()
 			defer replies.Close()
-			ended := make(chan error, 1)
+			ended, started := make(chan error, 1), false
 			t.Run("an X server", func(t *testing.T) {
 				startXvfb(t, 1280, 800)
+				started = true
 				go func() { ended <- runAttendedProcess(in, out, time.Minute) }()
 				answers := json.NewDecoder(replies)
 				var reply attendedProcessReply
@@ -578,6 +582,9 @@ func TestX11AttendedProcessFailsWithItsRelease(t *testing.T) {
 				}
 			})
 			commands.Close()
+			if !started {
+				t.Skip("no X server")
+			}
 			err := <-ended
 			if tried := err != nil && strings.Contains(err.Error(), "cannot connect to :65000"); tried != held {
 				t.Fatalf("the process ended with %v", err)

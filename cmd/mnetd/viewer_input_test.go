@@ -967,7 +967,7 @@ func TestTypingIsNotTheViewersSilence(t *testing.T) {
 }
 
 // Input can take a moment to end. A viewer that asks again in that moment gets
-// its question, and so does the person who paused.
+// its question, and an answer given in that moment counts.
 func TestAskingAgainWhileInputEnds(t *testing.T) {
 	for _, action := range []string{"pause", "revoke"} {
 		t.Run(action, func(t *testing.T) {
@@ -986,8 +986,7 @@ func TestAskingAgainWhileInputEnds(t *testing.T) {
 			if err := r.vc.Request(); err != nil {
 				t.Fatal(err)
 			}
-			time.Sleep(200 * time.Millisecond) // the host has the question
-			release()
+			time.AfterFunc(500*time.Millisecond, release) // after the answer
 			r.allowAgain()
 		})
 	}

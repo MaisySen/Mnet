@@ -231,6 +231,9 @@ func (i *attendedInput) pauseGate() error {
 	return i.gate.Pause(s.Session, s.Request)
 }
 func (i *attendedInput) revoke() {
+	// The viewer may ask again before its old input has ended. If the kinds of
+	// input went only then, that would undo the answer to its new request.
+	i.gate.SetInputs(nil)
 	s := i.gate.Snapshot()
 	_ = i.gate.Revoke(s.Session, s.Request)
 	i.retire()
@@ -325,9 +328,7 @@ func serveAttendedSession(parent context.Context, m *session.Mux, peer string, n
 				m.Close()
 				return
 			}
-			// Whether to resume. Or the viewer has asked again already: that its
-			// old input ended has changed the status the question was about.
-			offer()
+			offer() // to resume, after a pause
 		}
 	}()
 	h := session.ServeHostWithOptions(m, capture, input, 8, session.HostOptions{Control: gate, NegotiateControl: negotiate, Authorized: authorized, ScreenBytesPerSecond: screenRate})
