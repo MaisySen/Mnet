@@ -170,7 +170,7 @@ keys.addEventListener('pointerdown', e => {
   e.preventDefault();
   keyboard.pointed();
   keys.focus({preventScroll: true});
-  if (pointer.down(button, ...at(e), performance.now(), mods)) {
+  if (pointer.down(button, ...at(e), performance.now(), mods, e.pointerType === 'mouse')) {
     held = e.pointerId;
     keys.setPointerCapture(held); // so that a drag goes on past the edge
   }

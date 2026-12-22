@@ -141,6 +141,23 @@ test('a press beside the picture starts nothing, and a drag past its edge stays 
   assert.deepEqual(brief(take()), ['down 20 10', 'move 0 1079', 'up 0 1079']);
 });
 
+test('a mouse says that it is one before its first press, and a finger does not', () => {
+  const press = (can, passes, before = () => {}) => {
+    const {p, take} = pointer(can);
+    before(p);
+    take();
+    p.down('left', 10, 10, 100, [], passes);
+    p.up(10, 10, 110);
+    return take().map(e => e.action + (e.button || ''));
+  };
+  assert.deepEqual(press(computer, true), ['move', 'downleft', 'upleft']);
+  assert.deepEqual(press(computer, false), ['downleft', 'upleft'], 'a finger');
+  assert.deepEqual(press(computer, true, p => p.move(5, 5, 0)), ['downleft', 'upleft'], 'it moved before');
+  assert.deepEqual(press(computer, true, p => { p.move(5, 5, 0); p.allow(null); p.allow(computer); }), ['move', 'downleft', 'upleft'], 'a new grant');
+  assert.deepEqual(press(phone, true), ['downleft', 'upleft'], 'a phone has no mouse');
+  assert.deepEqual(press(scoped, true), ['clickleft'], 'whole clicks');
+});
+
 test('one button at a time', () => {
   const {p, take} = pointer(computer);
   p.down('left', 10, 10, 0);

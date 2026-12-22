@@ -106,12 +106,17 @@ export class Pointer {
     this.send(e, move);
   }
 
-  // False when it starts nothing.
-  down(button, px, py, t, mods = []) {
+  // False when it starts nothing. passes says that this is a mouse, which can
+  // move with no button held, and not a finger or a pen.
+  down(button, px, py, t, mods = [], passes = false) {
     if (!this.ready || this.held || !this.can.press || button !== 'left' && !this.can.right) return false;
     const at = toPicture(this.geo, px, py);
     if (!at?.inside) return false;
     this.next = null;
+    // A computer takes a press for a finger's until a mouse has moved over the
+    // picture, and waits to see what the finger does. The first press may come
+    // before any move: one made while another window had the focus is not sent.
+    if (passes && !this.at && this.can.press === 'live' && this.can.hover) this.event('move', at);
     this.held = {button, at, px, py, live: false, moved: false, mods: this.can.shortcuts ? mods : []};
     if (this.can.press === 'live') this.press(t);
     return true;
