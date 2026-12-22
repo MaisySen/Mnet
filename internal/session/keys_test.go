@@ -348,6 +348,9 @@ func TestHeldKeys(t *testing.T) {
 
 	note(down("left"), 0)
 	note(up("left"), 1)
+	if err := h.Note(up("left"), 2); !errors.Is(err, ErrInputRefused) {
+		t.Errorf("a key that this viewer does not hold is let go: %v", err)
+	}
 	note(down("up"), 0)
 	note(InputEvent{Kind: "key", Key: "up", Mods: ModCtrl}, 1) // a press lifts it too
 	note(down("end"), 0)

@@ -40,6 +40,9 @@ func (l *mouseLog) Inject(ev session.InputEvent) error {
 	if ev.Kind == "key" {
 		action = strings.TrimSpace("key " + ev.Action)
 	}
+	if ev.Key == "delete" && ev.Mods != 0 {
+		return fmt.Errorf("%w: kept by the system", session.ErrInputRefused)
+	}
 	if l.refuse != "" && action == l.refuse {
 		if l.half {
 			l.down = map[string]bool{ev.Button: true}
@@ -51,11 +54,15 @@ func (l *mouseLog) Inject(ev session.InputEvent) error {
 		if l.down == nil {
 			l.down = map[string]bool{}
 		}
-		l.down[ev.Button] = true
+		l.down[ev.Button+ev.Key] = true
 	case "up":
-		delete(l.down, ev.Button)
+		delete(l.down, ev.Button+ev.Key)
 	}
-	line := strings.Join(strings.Fields(ev.Kind+" "+ev.Action+" "+ev.Button+" "+ev.Key), " ")
+	key := ev.Key
+	if ev.Mods != 0 {
+		key = ev.Mods.String() + "+" + key
+	}
+	line := strings.Join(strings.Fields(ev.Kind+" "+ev.Action+" "+ev.Button+" "+key), " ")
 	if ev.Kind == "pointer" {
 		line += fmt.Sprintf(" %d,%d", ev.X, ev.Y)
 	}
@@ -206,7 +213,7 @@ func (d directInput) play(t *testing.T, clock *fakeClock, events []string) {
 
 func TestComputerSaysWhatInputItTakes(t *testing.T) {
 	_, vw, _, _ := controlled(t, nil)
-	if got := vw.ctl.Snapshot().Inputs; !slices.Equal(got, []string{"touch", "text"}) {
+	if got := vw.ctl.Snapshot().Inputs; !slices.Equal(got, []string{"touch", "text", "keys"}) {
 		t.Fatalf("the viewer hears of %q", got)
 	}
 }
@@ -420,6 +427,15 @@ var states = []struct {
 		before: row("pointer move 1000,600", "pointer scroll 1000,600 by 0,120 fine")},
 }
 
+// holding is a key that is down.
+var holding = states[0]
+
+func init() {
+	holding.name = "holding a key"
+	holding.events, holding.rest = row(`{"kind":"key","action":"down","key":"left"}`), row(`{"kind":"key","action":"up","key":"left"}`)
+	holding.before, holding.letGo = row("key down left"), row("let go")
+}
+
 // ended checks that the fingers' input was let go, that what they still do is
 // nothing, and that the next tap is one.
 func ended(t *testing.T, vw *viewer, log *mouseLog, name string, letGo, rest []string) {
@@ -476,7 +492,7 @@ func TestLiftAfterSilenceClicksNothing(t *testing.T) {
 
 func TestRevokeInEachState(t *testing.T) {
 	r, vw, log, clock := controlled(t, nil)
-	for _, c := range states {
+	for _, c := range append(slices.Clone(states), holding) {
 		play(t, vw, log, clock, c.events)
 		if got := log.take(t, vw); !slices.Equal(got, c.before) {
 			t.Fatalf("%s: %q, want %q", c.name, got, c.before)
@@ -585,7 +601,7 @@ func TestOlderViewersHeldButtonStays(t *testing.T) {
 // that could have made the host forget the fingers.
 func TestControlGivenBackInEachState(t *testing.T) {
 	r, vw, log, clock := controlled(t, nil)
-	for _, c := range states {
+	for _, c := range append(slices.Clone(states), holding) {
 		play(t, vw, log, clock, c.events)
 		log.take(t, vw)
 		if err := vw.ctl.Withdraw(); err != nil {
@@ -625,7 +641,7 @@ func TestSecureDesktopInEachState(t *testing.T) {
 	r, vw, log, clock := controlled(t, func(o *Options) {
 		o.Capturer, o.PauseErrors = hdCapturer{cap}, []error{errSecureFake}
 	})
-	for _, c := range states {
+	for _, c := range append(slices.Clone(states), holding) {
 		play(t, vw, log, clock, c.events)
 		log.take(t, vw)
 		cap.setErr(errSecureFake)
@@ -697,7 +713,7 @@ func TestRefusedKeyDuringADrag(t *testing.T) {
 		log.mu.Lock()
 		log.refuse = "key down"
 		log.mu.Unlock()
-		sendJSON(t, vw, `{"kind":"key","action":"down","key":"a"}`)
+		sendJSON(t, vw, `{"kind":"key","action":"down","key":"left"}`)
 		log.take(t, vw)
 		c.end()
 		waitFor(t, c.name+": the button to be let go", func() bool { return slices.Equal(log.got(), []string{c.want}) })

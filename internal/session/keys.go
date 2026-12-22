@@ -163,17 +163,22 @@ type HeldKeys struct {
 }
 
 // Note takes in a key event that passed the host's gate, before it is
-// applied. Its error means that too many are held: do not apply it.
+// applied. After an error, do not apply it: too many keys are held already, or
+// the event lets go of one that this viewer does not hold. Someone else may.
 func (h *HeldKeys) Note(ev InputEvent, now time.Duration) error {
 	if ev.Kind != "key" {
 		return nil
 	}
 	up := InputEvent{Kind: "key", Key: ev.Key, Text: ev.Text, Action: "up"}
-	if ev.Action != "down" {
+	_, held := h.heard[up]
+	switch {
+	case ev.Action != "down":
+		if ev.Action == "up" && !held {
+			return refused("a key that is not held")
+		}
 		delete(h.heard, up)
 		return nil
-	}
-	if _, again := h.heard[up]; !again && len(h.heard) >= MaxHeldKeys {
+	case !held && len(h.heard) >= MaxHeldKeys:
 		return refused("more than %d keys held", MaxHeldKeys)
 	}
 	if h.heard == nil {

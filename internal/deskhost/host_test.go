@@ -405,9 +405,9 @@ func (i *fakeInjector) Inject(ev session.InputEvent) error {
 		if i.down == nil {
 			i.down = map[string]bool{}
 		}
-		i.down[ev.Button+ev.Text] = true
+		i.down[ev.Button+ev.Text+ev.Key] = true
 	case "up":
-		delete(i.down, ev.Button+ev.Text)
+		delete(i.down, ev.Button+ev.Text+ev.Key)
 	}
 	return nil
 }

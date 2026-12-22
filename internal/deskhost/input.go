@@ -33,6 +33,7 @@ type hands struct {
 func (h *hands) letGoLocked() error {
 	if h.owner != nil {
 		h.owner.fingers.Forget()
+		h.owner.keys.Forget()
 	}
 	if !h.dirty {
 		h.owed = false
@@ -61,8 +62,21 @@ func (h *hands) letGoLocked() error {
 	return nil
 }
 
+// liftSilentLocked lets go of the keys whose viewer has said nothing of them
+// for too long, and of nothing else.
+func (h *hands) liftSilentLocked() {
+	if h.owner == nil {
+		return
+	}
+	for _, up := range h.owner.keys.Silent(h.now()) {
+		if h.injectLocked(up) != nil {
+			h.owed = true
+		}
+	}
+}
+
 // retry tries owed releases again until quit closes, and lets go for a finger
-// that has gone silent.
+// or a key that has gone silent.
 func (h *hands) retry(quit <-chan struct{}) {
 	tick := time.NewTicker(releaseAgain)
 	defer tick.Stop()
@@ -76,6 +90,7 @@ func (h *hands) retry(quit <-chan struct{}) {
 		if h.owed || h.owner != nil && h.owner.fingers.Silent(h.now()) {
 			_ = h.letGoLocked() // refused: again at the next tick
 		}
+		h.liftSilentLocked()
 		h.mu.Unlock()
 	}
 }
@@ -96,7 +111,8 @@ type input struct {
 	may   func() bool
 	shut  atomic.Bool
 
-	fingers fingers.Reader // under hands.mu
+	fingers fingers.Reader   // under hands.mu
+	keys    session.HeldKeys // likewise
 }
 
 // allows reports whether ev may do anything now.
@@ -118,6 +134,9 @@ func (i *input) Inject(ev session.InputEvent) error {
 		}
 		h.owner = i
 	}
+	if err := i.keys.Note(ev, now); err != nil {
+		return err
+	}
 	todo, letGo := i.fingers.Take(ev, now)
 	if letGo {
 		return h.letGoLocked()
@@ -127,12 +146,15 @@ func (i *input) Inject(ev session.InputEvent) error {
 			return h.letGoLocked() // control ended between the two
 		}
 		if err := h.injectLocked(in); err != nil {
+			if errors.Is(err, session.ErrInputRefused) {
+				return err // before anything was pressed
+			}
 			switch in.Action {
 			case "down":
 				if in.Kind == "pointer" {
 					i.fingers.Forget() // nothing is down
 				}
-			case "up", "click", "": // typed text has no action
+			case "up", "click", "": // typed text and shortcuts have no action
 				h.owed = true // it may be down still, and the viewer will not lift it again
 			default:
 				// A flick comes whole, and what is left of it is dropped.
