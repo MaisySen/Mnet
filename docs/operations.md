@@ -218,6 +218,13 @@ What to know:
   - move two fingers to scroll, up and down or sideways. Pinching does not zoom.
 
   The keyboard button types. This needs the phone app with live touch; an older one only clicks. Touch from a real phone has not been tried.
+- **From a browser.** `mnet session web <peer>` on another computer shows the screen in a page there. Click the picture, and typing and most shortcuts go to the shared computer.
+  - The browser and its system keep some for themselves, such as Ctrl+T, Ctrl+W, Ctrl+N, Alt+Tab and the Windows key, and Esc in full screen. The page's **Keys** button sends Esc, Tab, Alt+Tab, the Windows key, Ctrl+W, Ctrl+T, Ctrl+N, Alt+F4 and Print Screen.
+  - Press Ctrl+Alt+Shift together and let go to leave the picture with the keyboard. Esc goes to the shared computer. The page says this below the picture.
+  - On a Mac, Cmd works as Ctrl there, and the keys to leave are Control+Option+Shift.
+  - Ctrl+Alt+Delete and Windows+L never go through: Windows takes them from its own keyboard only.
+  - Shortcuts with signs, such as Ctrl and plus, stay in the browser, and so does a modifier held during a click.
+  - A phone, or a computer with an older Mnet, takes typing only. Esc leaves the picture then.
 - **Video.** With an `ffmpeg` on the PATH that can make H.264, viewers that can play it get video. Otherwise the screen goes as pictures. A viewer reached through the relay, or by an unknown path, is held to the relay's allowance.
 - **The secure desktop.** UAC prompts and the lock screen cannot be seen or used by the viewer: the picture stays as it was and input is dropped until they are gone. Windows also refuses the viewer's input in programs that run as Administrator.
 - **One viewer at a time**, and the primary monitor only. When that monitor changes size, sharing starts again by itself and the viewer has to ask again. After a no, or `e`, the same viewer has to wait 5 seconds, longer each time, before it can ask again. That wait goes on when sharing starts again by itself, and ends when the command does.

@@ -92,7 +92,7 @@ A phone that shares its screen can send hardware H.264 video instead of JPEG pic
 - A host uses video only for a viewer that says `screen_v2` and lists `h264`, only when its capturer can make video, and only after the encoder has started. The screen stream's OPEN then says `codec: "h264"` and carries the video's size. Its `fps` is the host's configured picture rate (20 on a phone), as for pictures; it is not the video's rate, which is up to 60 a second (30 at a size the encoder cannot run at 60).
 - Anything else gets JPEG exactly as in Screen v2: an older app, a computer host without video (Linux X11 hosts have it, below), an encoder that will not start, a session whose video never started (below), and a phone with Send screen as video turned off. A session that has a recorder stays JPEG, because the recorder is MJPEG.
 
-**Frames.** Flags in the version 2 frame header: 4 means video, an Annex-B access unit of the stream's codec; 8 means a keyframe, with its parameter sets (SPS and PPS) in front, where decoding can start. Flag 1 (a whole JPEG) may still appear in a video stream as a still: the "screen is off" notice, shown until the next keyframe. A viewer hands video units to the application in order, never joined or skipped, and none before the first keyframe. A still reaches the application in order with the video around it.
+**Frames.** Flags in the version 2 frame header: 4 means video, an Annex-B access unit of the stream's codec; 8 means a keyframe, with its parameter sets (SPS and PPS) in front, where decoding can start. Flag 1 (a whole JPEG) may still appear in a video stream as a still: the "screen is off" notice, shown until the next keyframe. A viewer hands video units to the application in order, never joined or skipped, and none before the first keyframe. A still reaches the application in order with the video around it. The viewer writes into each keyframe's SPS that no picture is reordered (`h264.NoReorder`), which holds for everything Mnet sends. A decoder that is not told waits for several pictures before it shows the first.
 
 **The viewer asks for a keyframe.** When its decoder fails, falls behind or loses the surface, the viewer sends one byte, `{1}`, on the acknowledgement channel (acknowledgements stay four bytes). The engine's viewer does the same by itself when a video frame cannot be read, since the units after it are dropped until a keyframe. The host asks its encoder for a keyframe, at most about once in half a second; a request that comes too early is held, not lost. A host that is older, or sends JPEG, ignores it. The viewer asks again every second while it still waits for a keyframe. Before the first keyframe it asks for nothing: the host starts with one.
 
@@ -149,19 +149,30 @@ and {"kind":"key","text":..} in host coordinates. A whole tap is `action` `click
 | Field | Meaning |
 | --- | --- |
 | `kind` | `pointer`, `key` or `nav` |
-| `action` | pointer: `down`, `move`, `up`, `cancel`, `click`, `scroll` |
+| `action` | pointer: `down`, `move`, `up`, `cancel`, `click`, `scroll`. key: `down` and `up` for a key that is held; left out for a whole press |
 | `id` | the finger, 0 or more; left out when 0 |
 | `x`, `y` | a point in the picture's own pixels; left out when 0 |
 | `fw`, `fh` | the size of the picture the viewer was looking at; both or neither |
 | `dy` | scroll direction |
-| `key` | for `nav`: `back`, `home`, `recents`, `notifications`. For `key`: `enter`, `backspace` |
+| `key` | for `nav`: `back`, `home`, `recents`, `notifications`. For `key`: `enter`, `backspace`, and for a host that takes `keys` the names below |
+| `mods` | for `key` with a name: the modifiers of a shortcut, any of `ctrl`, `alt`, `shift`, `meta` |
 | `text` | for `key`: the typed text. An event has `text` or `key`, never both |
+| `clock` | when the viewer sent the event, in milliseconds by its own clock since its session began, 1 or more. `session.Viewer` sets it, so no viewer does it itself |
 
 Live events also carry `button` `left`. The limits are ten fingers, and 1,000 UTF-16 units of `text` in one event. The viewers split longer text without cutting a character. A line break typed on the iPhone goes as `enter`.
 
 **What a phone takes.** The control status has an `inputs` list: `touch`, `nav`, `text`. An Android host lists `touch` and `nav` while Mnet's Accessibility service is connected, and `text` too from Android 13 once Android has given the service its input method. The list is read when a viewer is served and at each control decision, and again when the service connects or goes (`RefreshControlInputs`); a change is sent as a new status revision. Unknown names are dropped. `SessionViewer.ControlInputs` gives the viewer the list, comma separated.
 
-**What a Windows computer takes.** `mnet session host` lists `touch` and `text`, never `nav`, which it drops.
+**The whole keyboard.** A host that lists `keys` takes every key and shortcut. The names and rules are in `internal/session/keys.go`, once for all hosts and viewers.
+- Keys with a name: `enter`, `backspace`, `tab`, `escape`, `insert`, `delete`, `home`, `end`, `pageup`, `pagedown`, `up`, `down`, `left`, `right`, `f1` to `f12`, `printscreen`, and `meta` (the Windows key).
+- `a` to `z`, `0` to `9` and `space` are keys only together with `ctrl`, `alt` or `meta`. What a person types goes as `text`.
+- A key with `mods` is a shortcut, and always a whole press: the host presses the modifiers in the order `ctrl`, `alt`, `shift`, `meta`, then the key, and lets go in reverse. It lets go of all of them even when a part is refused.
+- A key without `mods` may be held with `down` and `up`. A `down` for a key that is down already is a repeat: the viewer decides when a key repeats. `printscreen` and `meta` are only pressed whole, and `meta` never has `mods`.
+- A held key that is not heard of for 2 seconds is let go, each by its own time, while the rest goes on. A viewer holds 32 keys at most, and an `up` for a key it does not hold does nothing. What lets go of a held button lets go of held keys too.
+- A name or modifier that is not listed is refused, never guessed. Everything here is refused under a pointer-only grant.
+- A host that does not list `keys` gets text, `enter` and `backspace` only: a new viewer sends it nothing else, and a new host refuses it.
+
+**What a Windows computer takes.** `mnet session host` lists `touch`, `text` and `keys`, never `nav`, which it drops. Windows gives Ctrl+Alt+Delete and Windows+L to no program, so those two are refused with nothing pressed.
 - Fingers work one mouse. A finger does nothing when it lands, since the computer cannot know yet what it will be:
   - **Tap** (lifts within half a second): a left click where it landed. A second tap close by and within half a second lands on the same spot, as a double click must.
   - **Drag** (moves away, at once or after a rest): the left button goes down where the finger landed, and follows it until it lifts. It goes down 80 ms after the finger landed at the earliest, since a second finger may be on its way; what the finger did until then is made up for.
@@ -173,10 +184,11 @@ Live events also carry `button` `left`. The limits are ten fingers, and 1,000 UT
 - A `cancel` before the button is down clicks nothing. During a drag it lets the button go where the mouse is, and that can still click: Windows cannot call a press off.
 - An event against a picture of another size is dropped. An `up` against one counts as a `cancel`. An event without `fw` and `fh` is taken as before.
 - When nothing at all is heard for 2 seconds while a finger is down, the finger is forgotten: a held button is let go, and what was still waiting never clicks. That does not apply to a viewer that sends no `fw`, `fh` or `id`, which says nothing while its button is held still.
+- How long a finger rested, and how soon it tapped again, goes by the difference of the two events' `clock` when both have one, so that a lift which the network held up does not turn a tap into a right click. Two times that run backwards, or differ from the times of arrival by more than 2 seconds, are not believed, and the times of arrival count. A viewer can write any number there, so nothing else uses it: not the 2 seconds of silence, not the 80 ms, and no permission.
 - A viewer with a mouse shows it by moving with no button held, or by using another button than the left. Its buttons go down and up at once, and its wheel turns by whole notches. The same holds for a viewer that sends no `fw`, `fh` or `id`.
 - Every click and every turn of the wheel needs control to be allowed at that moment, not only when the finger landed.
 
-**Older apps.** An older host sends no `inputs`, so a new viewer sends it only whole clicks, as before. Linux hosts send none either. An older viewer ignores the field and sends what it always did; a new phone still takes its click and its fixed scroll. A pointer-only grant refuses `id`, `key`, `fw`, `fh`, text and button holds.
+**Older apps.** An older host sends no `inputs`, so a new viewer sends it only whole clicks, as before. Linux hosts send none either. An older viewer ignores the field and sends what it always did; a new phone still takes its click and its fixed scroll. A pointer-only grant refuses `id`, `key`, `mods`, `fw`, `fh`, text and button holds; it takes `clock`. Hosts of 0.10 and 0.11 do not know `clock` and `mods` and skip them; `mods` is never sent to them.
 
 **Coalescing and timing.** Each viewer sends at most one move every 17 ms for each finger, and the newest point wins. An `up` carries the final point. While 32 events wait to be sent, further moves are dropped; nothing else is. A finger held still is sent again each second. The phone lets every finger go when it has heard nothing about any finger for 2 seconds; it checks twice a second.
 
