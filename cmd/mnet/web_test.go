@@ -612,51 +612,81 @@ func startWebLink(t *testing.T, h *webHost) *webLink {
 }
 
 // What the pointer did while the link stood still is not played back when it
-// goes on: that would move things long after the person did.
-func TestMovesAreDroppedWhileTheLinkStandsStill(t *testing.T) {
-	control := session.NewHostControl(nil)
-	control.SetInputs([]string{"touch", "text"})
-	h := startWebHost(t, control)
-	link := startWebLink(t, h)
-	go h.serve()
-	r := startWebRun(t, context.Background(), h, func(w *webRun) { w.silent = time.Minute })
-	p := r.page(t, true)
-	p.state("available")
-	p.say(map[string]any{"t": "control", "on": true})
-	webControl(t, h, true)
-	p.state("allowed")
-	pointer := func(action string, x int) {
-		p.input(map[string]any{"kind": "pointer", "action": action, "x": x, "y": 2, "button": "left", "fw": 64, "fh": 48})
+// goes on: that would move things long after the person did. Everything else
+// arrives, in order.
+func TestOnlyMovesAreDroppedWhileTheLinkStandsStill(t *testing.T) {
+	at := func(action, button string, more ...any) map[string]any {
+		e := map[string]any{"kind": "pointer", "action": action, "x": 63, "y": 2, "fw": 64, "fh": 48}
+		if button != "" {
+			e["button"] = button
+		}
+		for n := 0; n < len(more); n += 2 {
+			e[more[n].(string)] = more[n+1]
+		}
+		return e
 	}
-	pointer("down", 1)
-	webEventually(t, "the press arrived", func() bool { return len(h.injected()) == 1 })
+	key := map[string]any{"kind": "key", "text": "a"}
+	for _, c := range []struct {
+		name   string
+		inputs []string
+		after  []map[string]any
+		want   string
+	}{
+		{"computer", []string{"touch", "text"}, []map[string]any{at("up", "left"), at("down", "right"), at("up", "right"), at("scroll", "", "dy", 1),
+			at("down", "left"), at("cancel", "left"), key}, "down up down up scroll down cancel a"},
+		{"older phone", nil, []map[string]any{at("up", "left"), at("click", "left"), at("scroll", "", "dy", 1)}, "down up click scroll"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			control := session.NewHostControl(nil)
+			control.SetInputs(c.inputs)
+			h := startWebHost(t, control)
+			link := startWebLink(t, h)
+			go h.serve()
+			r := startWebRun(t, context.Background(), h, func(w *webRun) { w.silent = time.Minute })
+			p := r.page(t, true)
+			p.state("available")
+			p.say(map[string]any{"t": "control", "on": true})
+			webControl(t, h, true)
+			p.state("allowed")
+			p.input(at("down", "left"))
+			webEventually(t, "the press arrived", func() bool { return len(h.injected()) == 1 })
 
-	const moves = 400
-	link.hold.Lock()
-	for n := range moves {
-		pointer("move", 2+n%60)
-		time.Sleep(5 * time.Millisecond)
-	}
-	pointer("up", 63)
-	p.input(map[string]any{"kind": "key", "text": "a"})
-	time.Sleep(100 * time.Millisecond)
-	link.hold.Unlock()
+			const moves = 300
+			link.hold.Lock()
+			for n := range moves {
+				p.input(at("move", "left", "x", n%60))
+				time.Sleep(5 * time.Millisecond)
+			}
+			for _, e := range c.after {
+				p.input(e)
+			}
+			time.Sleep(100 * time.Millisecond)
+			link.hold.Unlock()
 
-	// The button and the typing are not moves: they arrive, in order.
-	webEventually(t, "the rest arrived", func() bool { got := h.injected(); return got[len(got)-1].Kind == "key" })
-	got := h.injected()
-	if up := got[len(got)-2]; up.Action != "up" || up.X != 63 {
-		t.Fatalf("before the key came %+v", up)
+			heard := func() (others string, late int) {
+				var words []string
+				for _, ev := range h.injected() {
+					if ev.Action == "move" {
+						late++
+					} else {
+						words = append(words, ev.Action+ev.Text)
+					}
+				}
+				return strings.Join(words, " "), late
+			}
+			webEventually(t, "all but the moves arrived", func() bool { others, _ := heard(); return len(others) >= len(c.want) })
+			if others, late := heard(); others != c.want || late < 1 || late > moves/2 {
+				t.Fatalf("%q with %d of %d moves, want %q", others, late, moves, c.want)
+			}
+			// And moves go through again, now that the link does.
+			p.input(at("down", "left"))
+			webEventually(t, "a new move arrived", func() bool {
+				p.input(at("move", "left", "x", 33))
+				got := h.injected()
+				return got[len(got)-1].X == 33
+			})
+		})
 	}
-	if late := len(got) - 3; late < 1 || late > moves/2 {
-		t.Fatalf("%d of %d moves were played back", late, moves)
-	}
-	// And moves go through again, now that the link does.
-	webEventually(t, "a new move arrived", func() bool {
-		p.input(map[string]any{"kind": "pointer", "action": "move", "x": 33, "y": 33, "fw": 64, "fh": 48})
-		got := h.injected()
-		return got[len(got)-1].X == 33
-	})
 }
 
 // Reading the page never waits for the session: only so is it noticed that

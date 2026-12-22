@@ -17,8 +17,18 @@ import (
 )
 
 // webStarted is an opener that starts nothing: that would open the person's
-// browser. It hands the command line over instead.
-func webStarted(system, folder string, fails error) (webOpener, chan []string) {
+// browser. It hands the command line over instead. The test goes on in an empty
+// folder, which has to stay empty: a file whose folder went missing would land
+// in the working directory, which is the source tree otherwise.
+func webStarted(t *testing.T, system, folder string, fails error) (webOpener, chan []string) {
+	t.Helper()
+	here := t.TempDir()
+	t.Chdir(here)
+	t.Cleanup(func() {
+		if left := webLeft(t, here); left != nil {
+			t.Errorf("in the working directory: %q", left)
+		}
+	})
 	started := make(chan []string, 1)
 	return webOpener{system: system, folder: folder, start: func(args []string) error { started <- args; return fails }}, started
 }
@@ -44,7 +54,7 @@ func TestNoCommandLineShowsTheToken(t *testing.T) {
 	for _, system := range []string{"linux", "darwin", "freebsd"} {
 		t.Run(system, func(t *testing.T) {
 			folder := t.TempDir()
-			o, started := webStarted(system, folder, nil)
+			o, started := webStarted(t, system, folder, nil)
 			tidy, err := o.open(page)
 			if err != nil {
 				t.Fatal(err)
@@ -96,7 +106,7 @@ func TestBrowserCommandOnWindows(t *testing.T) {
 	const page = "http://127.0.0.1:1/#abc"
 	t.Setenv("SystemRoot", `C:\Windows`)
 	folder := t.TempDir()
-	o, started := webStarted("windows", folder, nil)
+	o, started := webStarted(t, "windows", folder, nil)
 	if _, err := o.open(page); err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +125,7 @@ func TestOpenerWithoutAHomeFolder(t *testing.T) {
 	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
 		t.Setenv(name, temp)
 	}
-	o, started := webStarted("linux", filepath.Join(temp, "missing"), nil)
+	o, started := webStarted(t, "linux", filepath.Join(temp, "missing"), nil)
 	tidy, err := o.open("http://127.0.0.1:1/#" + webTestToken)
 	if err != nil {
 		t.Fatal(err)
@@ -153,7 +163,7 @@ func TestFileForTheBrowserIsRemoved(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			folder := t.TempDir()
-			o, started := webStarted("linux", folder, c.fails)
+			o, started := webStarted(t, "linux", folder, c.fails)
 			h := startWebHost(t, nil)
 			go h.serve()
 			ctx, stop := context.WithCancel(context.Background())

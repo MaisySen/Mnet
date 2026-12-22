@@ -23,14 +23,11 @@ const (
 )
 
 const (
-	// webMoveLate is how much longer than usual the host may take to answer
-	// before moves are dropped: played back when the link goes on, they would
-	// move things long after the person did. The next move says where the
-	// pointer is. Nothing else is ever dropped.
-	webMoveLate = 500 * time.Millisecond
-	// Input that waits for the goroutine that sends it: from webMovesMost on
-	// without moves, and with webTodoMost the session is over, since reading
-	// the page must never wait.
+	// Input that waits for the goroutine that sends it. From webMovesMost on
+	// moves are dropped, as they are while the link stands still. Nothing else
+	// is, as long as the session goes on: when webTodoMost wait it ends with
+	// errWebStuck, since reading the page must never wait, and what waits then
+	// is discarded.
 	webMovesMost = 32
 	webTodoMost  = 256
 	// webSilent is how long the page may say nothing of a button it holds. It
@@ -99,7 +96,6 @@ type webBridge struct {
 	heldCan *webAbilities
 	heldRev uint64
 	heard   time.Time
-	near    time.Duration // the shortest answer of the host so far
 }
 
 func newWebBridge(conn *websocket.Conn, allowed func() bool, silent time.Duration) *webBridge {
@@ -425,7 +421,9 @@ func (b *webBridge) input(r webRequest) {
 		return // of a press that was let go already
 	}
 	b.heard = time.Now()
-	if late := b.late(viewer); late && ev.Action == "move" {
+	// Played back when the link goes on, moves would move things long after the
+	// person did. The next one says where the pointer is.
+	if stalled := viewer.Mux.Stalled(); stalled && ev.Action == "move" {
 		return
 	}
 	if viewer.SendInputFor(grant, ev) != nil {
@@ -441,15 +439,6 @@ func (b *webBridge) input(r webRequest) {
 			b.held.X, b.held.Y, b.held.FW, b.held.FH = ev.X, ev.Y, ev.FW, ev.FH
 		}
 	}
-}
-
-// late reports whether the link has stood still for a while. Each call also
-// asks the host for the next sign of life.
-func (b *webBridge) late(viewer *session.Viewer) bool {
-	if rtt := viewer.Mux.RTT(); rtt > 0 && (b.near == 0 || rtt < b.near) {
-		b.near = rtt
-	}
-	return viewer.Mux.Lag() > b.near+webMoveLate
 }
 
 // letGo releases the button that is down. Under a grant that ended it does

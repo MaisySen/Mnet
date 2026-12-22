@@ -86,10 +86,9 @@ type Mux struct {
 	inboundBytes atomic.Int64 // queued DATA payloads across all streams
 	lastRead     atomic.Int64 // unixnano; any inbound frame proves liveness
 	lastRTT      atomic.Int64 // nanoseconds; last keepalive round trip
-	lagMu        sync.Mutex
-	lagFrom      int64 // unixnano; the oldest ping of Lag without an answer, or 0
-	lagAsked     int64 // unixnano; the newest one
-	peerEnded    atomic.Bool  // the far end closed the connection in order
+	stallMu      sync.Mutex
+	stall        stallWatch  // the pings of Stalled
+	peerEnded    atomic.Bool // the far end closed the connection in order
 	// viewerScreenV2 is the accepted viewer's hello.ScreenV2, fixed before
 	// the mux starts.
 	viewerScreenV2 bool
@@ -621,35 +620,6 @@ func (m *Mux) PeerAddr() net.Addr { return m.conn.RemoteAddr() }
 // first pong. Hosts use it to adapt stream quality to the path.
 func (m *Mux) RTT() time.Duration { return time.Duration(m.lastRTT.Load()) }
 
-// lagAskAgain is the wait before Lag asks again: a peer without room for an
-// answer skips it.
-const lagAskAgain = time.Second
-
-// Lag asks the far end for a sign of life and reports how long it has owed the
-// answer; 0 when none was open. The question goes behind the input sent
-// before, so an open one means that input may not have arrived either. The
-// bytes waiting here do not show that: the system takes many thousands of
-// them off this side's hands before a link that stands still is felt.
-func (m *Mux) Lag() time.Duration {
-	now := time.Now().UnixNano()
-	m.lagMu.Lock()
-	from := m.lagFrom
-	ask := from == 0 || now-m.lagAsked >= lagAskAgain.Nanoseconds()
-	if ask {
-		m.lagAsked = now
-		if from == 0 {
-			m.lagFrom, from = now, now
-		}
-	}
-	m.lagMu.Unlock()
-	if ask {
-		var ts [8]byte
-		binary.BigEndian.PutUint64(ts[:], uint64(now))
-		_ = m.sendWithWait(StreamControl, msgPing, PriInteractive, ts[:], false)
-	}
-	return time.Duration(now - from)
-}
-
 func (m *Mux) Close() error {
 	m.closeMu.Do(func() {
 		m.dumpTrace()
@@ -938,11 +908,9 @@ func (m *Mux) readLoop() {
 			if len(f.Payload) == 8 {
 				sent := int64(binary.BigEndian.Uint64(f.Payload))
 				m.lastRTT.Store(time.Now().UnixNano() - sent)
-				m.lagMu.Lock()
-				if sent >= m.lagFrom {
-					m.lagFrom = 0
-				}
-				m.lagMu.Unlock()
+				m.stallMu.Lock()
+				m.stall.answered(sent, time.Now().UnixNano())
+				m.stallMu.Unlock()
 			}
 			continue
 		}
