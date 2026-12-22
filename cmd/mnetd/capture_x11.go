@@ -28,7 +28,8 @@ type x11Host struct {
 	closed    atomic.Bool
 	closeOnce sync.Once
 	closeErr  error
-	pressed   [256]bool
+	pressed   [256]bool       // buttons this injector holds
+	keys      map[string]byte // named keys it holds, and their keycodes
 	conn      *xgb.Conn
 	root      xproto.Window
 	w, h      int
@@ -227,6 +228,10 @@ func (x *x11Host) Inject(ev session.InputEvent) error {
 	case "pointer":
 		switch ev.Action {
 		case "move", "down", "up", "click":
+			btn := buttonCode(ev.Button)
+			if btn == 0 && ev.Action != "move" {
+				return inputRefused("unknown button")
+			}
 			rootX, rootY, err := x.pointerTarget(ev)
 			if err != nil {
 				return err
@@ -235,30 +240,28 @@ func (x *x11Host) Inject(ev session.InputEvent) error {
 			if ev.Action == "move" {
 				return nil
 			}
-			btn := buttonCode(ev.Button)
 			if ev.Action == "down" || ev.Action == "click" {
-				if err := xtest.FakeInputChecked(x.conn, xproto.ButtonPress, btn, 0, x.root, 0, 0, 0).Check(); err != nil {
+				if err := x.press(btn); err != nil {
 					return err
 				}
-				x.pressed[btn] = true
 			}
 			if ev.Action == "up" || ev.Action == "click" {
-				if err := xtest.FakeInputChecked(x.conn, xproto.ButtonRelease, btn, 0, x.root, 0, 0, 0).Check(); err != nil {
-					return err
-				}
-				x.pressed[btn] = false
+				return x.lift(x.conn, btn)
 			}
 		case "scroll":
-			// Buttons 4/5/6/7 are the X scroll wheel.
-			btn := byte(5)
-			if ev.DY < 0 {
-				btn = 4
+			for _, btn := range wheelTurns(ev) {
+				if err := errors.Join(x.press(btn), x.lift(x.conn, btn)); err != nil {
+					return err
+				}
 			}
-			xtest.FakeInput(x.conn, xproto.ButtonPress, btn, 0, x.root, 0, 0, 0)
-			xtest.FakeInput(x.conn, xproto.ButtonRelease, btn, 0, x.root, 0, 0, 0)
 		}
 	case "key":
-		if ev.Text != "" {
+		switch {
+		case ev.Key != "" && ev.Text != "":
+			return inputRefused("a key event with both text and a key")
+		case ev.Key != "":
+			return x.namedKey(ev.Key, ev.Action)
+		case ev.Text != "":
 			return x.TypeText(ev.Text)
 		}
 	}
@@ -280,15 +283,138 @@ func (x *x11Host) pointerTarget(ev session.InputEvent) (int16, int16, error) {
 	return x11PointerTarget(ev, frameW, frameH, scale)
 }
 
+// buttonCode is the X button of that name, or 0. An older viewer that names
+// none means the left one.
 func buttonCode(name string) byte {
 	switch name {
-	case "right":
-		return 3
+	case "", "left":
+		return 1
 	case "middle":
 		return 2
-	default:
-		return 1
+	case "right":
+		return 3
 	}
+	return 0
+}
+
+// maxWheelTurns bounds what one scroll event turns the wheel, each way. Two
+// fingers over the whole picture are 12 notches.
+const maxWheelTurns = 50
+
+// wheelTurns is the buttons that turn the wheel for a scroll, one press for
+// each notch: 4 is up, 5 down, 6 left and 7 right.
+func wheelTurns(ev session.InputEvent) []byte {
+	turn := func(by int, less, more byte) []byte {
+		if by < 0 {
+			more, by = less, -max(by, -maxWheelTurns)
+		}
+		return bytes.Repeat([]byte{more}, min(by, maxWheelTurns))
+	}
+	return append(turn(ev.DY, 4, 5), turn(ev.DX, 6, 7)...)
+}
+
+// press and lift work one button. It counts as held from before the press, so
+// that it is let go also when the answer to the press is lost.
+func (x *x11Host) press(btn byte) error {
+	x.pressed[btn] = true
+	return xtest.FakeInputChecked(x.conn, xproto.ButtonPress, btn, 0, x.root, 0, 0, 0).Check()
+}
+
+func (x *x11Host) lift(c *xgb.Conn, btn byte) error {
+	err := xtest.FakeInputChecked(c, xproto.ButtonRelease, btn, 0, x.root, 0, 0, 0).Check()
+	if err == nil {
+		x.pressed[btn] = false
+	}
+	return err
+}
+
+// keyNamed is the X symbol of a key that viewers send by name.
+func keyNamed(name string) (xproto.Keysym, bool) {
+	switch name {
+	case "enter":
+		return 0xff0d, true
+	case "backspace":
+		return 0xff08, true
+	}
+	return 0, false
+}
+
+// namedKey presses a named key, releases it, or both.
+func (x *x11Host) namedKey(name, action string) error {
+	sym, known := keyNamed(name)
+	if !known || action != "" && action != "down" && action != "up" {
+		return inputRefused("unknown key or key action")
+	}
+	if action != "up" {
+		code := keycodeFor(x.conn, sym)
+		if code == 0 {
+			return inputRefused("the keyboard has no such key")
+		}
+		if err := x.pressKey(name, code); err != nil || action == "down" {
+			return err
+		}
+	}
+	if _, held := x.keys[name]; !held {
+		return inputRefused("release of a key that is not held")
+	}
+	return x.liftKey(x.conn, name)
+}
+
+func (x *x11Host) pressKey(name string, code byte) error {
+	if x.keys == nil {
+		x.keys = map[string]byte{}
+	}
+	x.keys[name] = code
+	return xtest.FakeInputChecked(x.conn, xproto.KeyPress, code, 0, x.root, 0, 0, 0).Check()
+}
+
+func (x *x11Host) liftKey(c *xgb.Conn, name string) error {
+	err := xtest.FakeInputChecked(c, xproto.KeyRelease, x.keys[name], 0, x.root, 0, 0, 0).Check()
+	if err == nil {
+		delete(x.keys, name)
+	}
+	return err
+}
+
+// ReleaseAll lets go of the buttons and keys this injector holds, where the
+// mouse is.
+func (x *x11Host) ReleaseAll() error {
+	x.inputMu.Lock()
+	defer x.inputMu.Unlock()
+	if x.conn == nil || x.closed.Load() {
+		return nil // Close has let go
+	}
+	return x.releaseLocked()
+}
+
+func (x *x11Host) releaseLocked() error {
+	err := x.releaseOver(x.conn)
+	if err == nil {
+		return nil
+	}
+	// The server keeps what a lost connection pressed. Another can lift it.
+	c, dialErr := xgb.NewConn()
+	if dialErr != nil {
+		return errors.Join(err, dialErr)
+	}
+	defer c.Close()
+	if err := xtest.Init(c); err != nil {
+		return err
+	}
+	return x.releaseOver(c)
+}
+
+func (x *x11Host) releaseOver(c *xgb.Conn) error {
+	var failed error
+	for btn, down := range x.pressed {
+		if down {
+			failed = errors.Join(failed, x.lift(c, byte(btn)))
+		}
+	}
+	for name := range x.keys {
+		failed = errors.Join(failed, x.liftKey(c, name))
+	}
+	return failed
 }
 
 // keycodeFor finds the keycode that produces a keysym in the current
@@ -311,7 +437,7 @@ func keycodeFor(c *xgb.Conn, sym xproto.Keysym) byte {
 	return 0
 }
 
-// Close rejects further input, releases buttons this injector left down, then
+// Close rejects further input, releases what this injector left down, then
 // closes its dedicated X connection. It is safe for repeated host Stop calls.
 // A running platform action is serialized, not forcibly interrupted.
 func (x *x11Host) Close() error {
@@ -323,15 +449,7 @@ func (x *x11Host) Close() error {
 		if x.conn == nil {
 			return
 		}
-		for btn, down := range x.pressed {
-			if !down {
-				continue
-			}
-			if err := xtest.FakeInputChecked(x.conn, xproto.ButtonRelease, byte(btn), 0, x.root, 0, 0, 0).Check(); err != nil {
-				x.closeErr = errors.Join(x.closeErr, err)
-			}
-			x.pressed[btn] = false
-		}
+		x.closeErr = x.releaseLocked()
 		// Hand back the spare keycodes text typing bound, or every session
 		// would cost this display some until none is left. Clients translate
 		// a key event with the map they hold when they read it, so give text
@@ -392,7 +510,7 @@ func x11PointerInside(ev session.InputEvent, frameW, frameH int) (int, int, erro
 	x, y := ev.X, ev.Y
 	if x < 0 || y < 0 || x >= frameW || y >= frameH {
 		if pointerPress(ev) {
-			return 0, 0, fmt.Errorf("pointer press outside the %dx%d frame", frameW, frameH)
+			return 0, 0, inputRefused(fmt.Sprintf("pointer press outside the %dx%d frame", frameW, frameH))
 		}
 		x, y = min(max(x, 0), frameW-1), min(max(y, 0), frameH-1)
 	}

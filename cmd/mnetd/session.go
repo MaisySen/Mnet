@@ -380,7 +380,7 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 	start := time.Now()
 	var viewer, viewerIP, refuseWhy string
 	admittedAttended := false
-	negotiateControl := false
+	negotiateControl, grantsControl := false, false
 	var admittedKey string
 	var admittedSource net.Addr
 	var admittedConn net.Conn
@@ -434,6 +434,7 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 				return false, refuseWhy
 			}
 			sessionHeld = true
+			grantsControl = h.ControlV1 && mayControl(s.peers(), key)
 		}
 		return true, ""
 	})
@@ -520,6 +521,9 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 	}
 	useCaptureScale(cap, inj)
 	useVideoSize(cap, inj)
+	if live, ok := inj.(liveInjector); ok && grantsControl {
+		inj = grantControl(m, live, shownSize(cap), func() bool { return mayControl(s.peers(), admittedKey) })
+	}
 	var rec *session.Recorder
 	recPath := ""
 	if s.recordDir != "" {

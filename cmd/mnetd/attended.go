@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode"
 
+	"fintex.au/mnet/internal/bootclock"
 	"fintex.au/mnet/internal/session"
 )
 
@@ -61,6 +62,8 @@ type attendedInput struct {
 	fail            func()
 	failed          bool
 	live            func() bool
+	size            func() (int, int) // of the picture the viewer sees
+	hand            *hand             // the viewer's, while its grant is a whole one
 	backendRetired  chan struct{}
 	backendWatchers sync.WaitGroup
 }
@@ -71,19 +74,27 @@ func (i *attendedInput) Inject(ev session.InputEvent) error {
 	if i.backend == nil || (i.live != nil && !i.live()) || !i.gate.InputAllowed(ev) {
 		return nil
 	}
-	var err error
+	allowed := func() bool { return (i.live == nil || i.live()) && i.gate.InputAllowed(ev) }
+	inject := i.backend.Inject
 	if checked, ok := i.backend.(interface {
 		InjectAuthorized(session.InputEvent, func() bool) error
 	}); ok {
-		err = checked.InjectAuthorized(ev, func() bool { return (i.live == nil || i.live()) && i.gate.InputAllowed(ev) })
+		inject = func(in session.InputEvent) error { return checked.InjectAuthorized(in, allowed) }
+	}
+	var err error
+	if i.hand != nil {
+		err = i.hand.use(ev, bootclock.Running(), allowed, inject)
 	} else {
-		err = i.backend.Inject(ev)
+		err = inject(ev)
+	}
+	if errors.As(err, new(inputRefused)) {
+		return err // nothing happened, and nothing is held for it
 	}
 	if err != nil {
 		// A revoked in-flight event is not a device failure. It may already have
 		// completed in the child, so do not report success or send another event.
 		// Retire and join this owner first; Close failure still ends the session.
-		if errors.Is(err, errAttendedInputRetired) && ((i.live != nil && !i.live()) || !i.gate.InputAllowed(ev)) {
+		if errors.Is(err, errAttendedInputRetired) && !allowed() {
 			i.closeLocked()
 			return err
 		}
@@ -104,6 +115,10 @@ func (i *attendedInput) closeLocked() {
 		}
 	}
 	i.backend = nil
+	if i.hand != nil {
+		i.hand = nil
+		i.gate.SetInputs(nil)
+	}
 	if i.failed {
 		i.gate.End()
 		if i.fail != nil {
@@ -122,29 +137,42 @@ func (i *attendedInput) Close() error {
 
 // A termination report belongs to exactly this backend lifetime. Retire the
 // watcher before normal Close so old-process exit cannot end a resumed grant.
+// It also lets go for a viewer that holds something and has gone silent.
 func (i *attendedInput) watchLocked(backend session.Injector) {
-	lifetime, ok := backend.(interface{ Stopped() <-chan struct{} })
-	if !ok {
-		return
+	var stopped <-chan struct{}
+	if lifetime, ok := backend.(interface{ Stopped() <-chan struct{} }); ok {
+		stopped = lifetime.Stopped()
 	}
 	retired := make(chan struct{})
 	i.backendRetired = retired
 	i.backendWatchers.Add(1)
 	go func() {
 		defer i.backendWatchers.Done()
-		select {
-		case <-retired:
-			return
-		case <-lifetime.Stopped():
+		tick := time.NewTicker(handTick)
+		defer tick.Stop()
+		for over := false; !over; {
+			select {
+			case <-retired:
+				return
+			case <-stopped:
+				over = true
+			case <-tick.C:
+			}
+			i.mu.Lock()
+			if i.backendRetired != retired {
+				i.mu.Unlock()
+				return
+			}
+			if !over && i.hand != nil {
+				over = i.hand.tick(bootclock.Running()) != nil
+			}
+			if over {
+				i.failed = true
+				i.gate.End()
+				i.closeLocked()
+			}
+			i.mu.Unlock()
 		}
-		i.mu.Lock()
-		defer i.mu.Unlock()
-		if i.backendRetired != retired {
-			return
-		}
-		i.failed = true
-		i.gate.End()
-		i.closeLocked()
 	}()
 }
 func (i *attendedInput) decide(s session.ControlStatus, allow bool) error {
@@ -174,11 +202,17 @@ func (i *attendedInput) decide(s session.ControlStatus, allow bool) error {
 			return errors.New("local input unavailable")
 		}
 		i.backend = backend
+		if live, ok := backend.(liveInjector); ok && s.Scope == "" {
+			i.hand = newHand(i.size, live.ReleaseAll)
+		}
 		i.watchLocked(backend)
 	}
 	if i.live != nil && !i.live() {
 		i.closeLocked()
 		return errors.New("retired local owner")
+	}
+	if i.hand != nil {
+		i.gate.SetInputs(liveInputs) // goes out with the grant
 	}
 	if err := i.gate.Decide(s.Session, s.Request, allow); err != nil {
 		i.closeLocked()
@@ -259,7 +293,7 @@ func serveAttendedSession(parent context.Context, m *session.Mux, peer string, n
 		useVideoSize(capture, backend)
 		return backend, nil
 	}
-	input = &attendedInput{gate: gate, create: createOwnedInput, live: live, fail: func() { m.Close() }}
+	input = &attendedInput{gate: gate, create: createOwnedInput, live: live, size: shownSize(capture), fail: func() { m.Close() }}
 	peer = attendedPeerLabel(peer)
 	var wg sync.WaitGroup
 	wg.Add(2)

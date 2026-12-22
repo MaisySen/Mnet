@@ -8,7 +8,7 @@ The coordinator and local injector now run in separate processes for each approv
 
 If the injector itself dies, the X server can retain XTEST button state. A hung/killed X server, machine failure and physical-input provenance are not solved. Another application's active keyboard grab can still prevent the coordinator's stop shortcut. No always-available emergency-stop or consumer-safe recovery claim follows from this design.
 
-X11 has shared button state, not per-application proof of physical ownership. A button or ordinary text key already down before a proposed press is refused. Local modifiers that alter text are also refused, never cleared for convenience. An Up with no recorded matching press is refused, never used as a guessed cleanup sweep. A physical or different synthetic press overlapping after our own press is not distinguishable here. The ledger records this injector's requests, not OS-wide provenance. No unrelated held state is scanned and released.
+X11 has shared button state, not per-application proof of physical ownership. A button or ordinary text key already down before a proposed press is refused. Local modifiers that alter text are also refused, never cleared for convenience; Num Lock and Caps Lock are the exceptions, see [attended text](attended-text-ownership.md). A refused text or key leaves the grant on, a refused pointer event ends it. An Up with no recorded matching press is refused, never used as a guessed cleanup sweep. A physical or different synthetic press overlapping after our own press is not distinguishable here. The ledger records this injector's requests, not OS-wide provenance. No unrelated held state is scanned and released.
 
 ## Private local boundary
 
@@ -18,7 +18,9 @@ Local messages and replies are bounded. Input command IDs must increase, and rep
 
 The surviving child holds its own exclusive injector selection until its input cleanup finishes. The coordinator's attended selection alone would disappear on its death, admitting a new injector before old input was released. A second cooperating child now refuses while the old child's selection exists. Losing that child-owned selection retires its input; cleanup destroys only its own window, never another client's replacement selection. This is cooperating-process arbitration, not exclusion of arbitrary X applications or the unchanged legacy mode.
 
-Text remains the bounded, non-remapping, no-clipboard logical-text path from the prior checkpoint. During a multi-stroke event, current owner/transport cancellation closes the pipe from outside the busy input lock, and child liveness is checked between strokes. Paired releases are attempted for this stroke's recorded keys/modifiers. Pointer coordinates still match capture scaling; mismatched geometry and invalid coordinates refuse. Scroll uses a checked owned press/release pair rather than inheriting unchecked legacy wheel injection.
+Text remains the bounded, non-remapping, no-clipboard logical-text path from the prior checkpoint. During a multi-stroke event, current owner/transport cancellation closes the pipe from outside the busy input lock, and child liveness is checked between strokes. Paired releases are attempted for this stroke's recorded keys/modifiers. Pointer coordinates still match capture scaling; mismatched geometry and invalid coordinates refuse. Scroll uses a checked owned press/release pair for each notch rather than inheriting unchecked legacy wheel injection.
+
+Under a grant for the whole mouse and keyboard, the coordinator reads the viewer's fingers as a mouse before it sends commands, after its own checks of the viewer's event. A `release` command has the child let go of everything in its ledger where the pointer is, which is how a viewer gone silent stops holding a button.
 
 ## Actual tests and preserved negatives
 

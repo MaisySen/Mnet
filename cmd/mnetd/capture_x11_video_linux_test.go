@@ -5,7 +5,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -680,6 +679,9 @@ func TestX11AttendedPointerMapsFromTheVideoSize(t *testing.T) {
 			check := func(what string, cases []pointerCase) {
 				t.Helper()
 				for _, c := range cases {
+					if c.fw != 0 && c.refused {
+						continue // the parent drops these (internal/fingers)
+					}
 					if c.action == "up" {
 						// Only a button this injector holds is released.
 						if err := p.InjectAuthorized(session.InputEvent{Kind: "pointer", Action: "down", Button: "left", X: 9, Y: 9}, live); err != nil {
@@ -696,16 +698,6 @@ func TestX11AttendedPointerMapsFromTheVideoSize(t *testing.T) {
 					case c.refused:
 						if x != beforeX || y != beforeY {
 							t.Errorf("%s, %s: moved the pointer to (%d,%d)", what, c.what, x, y)
-						}
-						if c.fw != 0 {
-							if err != nil {
-								t.Errorf("%s, %s: ended the session: %v", what, c.what, err)
-							}
-							ev.Action = "up"
-							if err := p.InjectAuthorized(ev, live); err != nil {
-								t.Errorf("%s, %s: its release ended the session: %v", what, c.what, err)
-							}
-							continue
 						}
 						if err == nil {
 							t.Errorf("%s, %s: accepted", what, c.what)
@@ -869,85 +861,6 @@ func TestX11VideoEndToEnd(t *testing.T) {
 			noFFmpegLeft(t)
 			if lines := said.about("H.264"); !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, "1920x1080") }) || len(said.about("no H.264")) != 0 {
 				t.Errorf("said %q", lines)
-			}
-		})
-	}
-}
-
-// answeringInput is an attended injector whose input process takes every
-// command, or refuses a release of what it did not press, as the real one.
-func answeringInput(t *testing.T) (*attendedProcessInjector, func() []string) {
-	t.Helper()
-	read, write, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := &attendedProcessInjector{writer: write, replies: make(chan attendedProcessReply, 1), exit: make(chan struct{}), terminal: make(chan struct{}), held: map[string]bool{}, dropped: map[string]bool{}}
-	var mu sync.Mutex
-	var got []string
-	over := make(chan struct{})
-	go func() {
-		defer close(over)
-		held := map[string]bool{}
-		for in := json.NewDecoder(read); ; {
-			var c attendedProcessCommand
-			if in.Decode(&c) != nil {
-				return
-			}
-			ok := true
-			switch c.Event.Action {
-			case "down":
-				ok = !held[c.Event.Button]
-				held[c.Event.Button] = true
-			case "up":
-				ok = held[c.Event.Button]
-				held[c.Event.Button] = false
-			}
-			mu.Lock()
-			got = append(got, c.Event.Action+" "+c.Event.Button)
-			mu.Unlock()
-			p.replies <- attendedProcessReply{Kind: "input", ID: c.ID, OK: ok}
-		}
-	}()
-	t.Cleanup(func() { p.retire(); <-over; read.Close() })
-	return p, func() []string {
-		mu.Lock()
-		defer mu.Unlock()
-		return append([]string(nil), got...)
-	}
-}
-
-// A press made on another picture is dropped to keep the grant. So must its
-// release be, which the input process would take for the end of the grant.
-func TestAttendedDropsTheReleaseOfADroppedPress(t *testing.T) {
-	const w, h = 1920, 1080
-	press := func(action, button string, fw, fh int) session.InputEvent {
-		return session.InputEvent{Kind: "pointer", Action: action, Button: button, X: 5, Y: 5, FW: fw, FH: fh}
-	}
-	for _, c := range []struct {
-		name   string
-		events []session.InputEvent
-		want   []string
-	}{
-		{"the pair", []session.InputEvent{press("down", "left", 1280, 720), press("up", "left", 1280, 720)}, nil},
-		{"released on the video", []session.InputEvent{press("down", "left", 1280, 720), press("up", "left", w, h)}, nil},
-		{"moved between", []session.InputEvent{press("down", "left", 1280, 720), press("move", "", w, h), press("up", "left", w, h)}, []string{"move "}},
-		{"another button", []session.InputEvent{press("down", "left", 1280, 720), press("down", "right", w, h), press("up", "right", w, h), press("up", "left", w, h)}, []string{"down right", "up right"}},
-		{"pressed again on the video", []session.InputEvent{press("down", "left", 1280, 720), press("up", "left", w, h), press("down", "left", w, h), press("up", "left", w, h)}, []string{"down left", "up left"}},
-		{"its release never came", []session.InputEvent{press("down", "left", 1280, 720), press("down", "left", w, h), press("up", "left", w, h)}, []string{"down left", "up left"}},
-		// The button that is really held must be let go.
-		{"held already", []session.InputEvent{press("down", "left", w, h), press("down", "left", 1280, 720), press("up", "left", w, h)}, []string{"down left", "up left"}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			p, got := answeringInput(t)
-			p.SetVideoSize(func() (int, int) { return w, h })
-			for _, ev := range c.events {
-				if err := p.InjectAuthorized(ev, func() bool { return true }); err != nil {
-					t.Fatalf("%s %s ended the session: %v", ev.Action, ev.Button, err)
-				}
-			}
-			if !slices.Equal(got(), c.want) {
-				t.Errorf("the input process got %q, want %q", got(), c.want)
 			}
 		})
 	}

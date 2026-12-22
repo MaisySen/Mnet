@@ -140,7 +140,7 @@ A phone that shares its screen can send hardware H.264 video instead of JPEG pic
 New Android source makes session admission view-only, including its auto-accept option. The host can use **Remote control** to approve taps/scrolling separately for that viewer, or revoke input while viewing continues. Session end/hosting stop clears the approval. Each new control dialog and answer rotates a one-use handle, so stale dialogs cannot approve a later viewer or restore control after a newer same-viewer decision. Opening control management pauses remote input before the dialog appears; Keep explicitly resumes, while Revoke/cancel stays off. Android's actual input callback and accessibility-hosting gate enforce that decision. This is a local attended control boundary, not Multies authentication, a viewer-side request/status protocol or cross-platform separate consent. Disposable API34/36 native runs have exercised separate approval, real taps, revoke preserving viewing and stop closing the peer, with inspected revoke screenshots. Same-viewer stale-answer rejection has framework simulation coverage; physical/OEM behavior is unverified. Native DNS reliability still fails intermittently and is tracked separately in STATUS. A gesture already dispatched to Android may finish when control is revoked.
 
 JSON events, one per DATA message on the input stream: {"kind":"pointer","x":..,"y":..,"button":..,"action":..}
-and {"kind":"key","text":..} in host coordinates. A whole tap is `action` `click`. A scroll is `scroll` with `dy`. Linux hosts inject with XTEST or ydotool. An Android host injects accessibility gestures. Each event also carries `control_session` and `control_request`, and the host applies it only while that exact request is allowed. Input v1 is what older viewers and Linux hosts use. Live touch, navigation and typing are Input v2.
+and {"kind":"key","text":..} in host coordinates. A whole tap is `action` `click`. A scroll is `scroll` with `dy`. Linux hosts inject with XTEST or ydotool. An Android host injects accessibility gestures. Each event also carries `control_session` and `control_request`, and the host applies it only while that exact request is allowed. Input v1 is what older viewers use. Live touch, navigation and typing are Input v2, which phones, Windows computers and Linux X11 computers take.
 
 ## Input v2: full control of a shared phone (22 December 2026)
 
@@ -176,7 +176,15 @@ Live events also carry `button` `left`. The limits are ten fingers, and 1,000 UT
 - A viewer with a mouse shows it by moving with no button held, or by using another button than the left. Its buttons go down and up at once, and its wheel turns by whole notches. The same holds for a viewer that sends no `fw`, `fh` or `id`.
 - Every click and every turn of the wheel needs control to be allowed at that moment, not only when the finger landed.
 
-**Older apps.** An older host sends no `inputs`, so a new viewer sends it only whole clicks, as before. Linux hosts send none either. An older viewer ignores the field and sends what it always did; a new phone still takes its click and its fixed scroll. A pointer-only grant refuses `id`, `key`, `fw`, `fh`, text and button holds.
+**What a Linux computer takes.** An X11 host of mnetd lists `touch` and `text`, never `nav`, which it drops. Fingers do what they do on a Windows computer, by the same code (`internal/fingers`), with these differences:
+- **Scrolling goes by whole notches**, since X11 has no smaller ones. Up and down are the buttons 4 and 5, sideways 6 and 7. One event turns at most 50 notches each way.
+- **Keys.** `enter` and `backspace` are pressed and released, or held between `down` and `up`. Any other name is refused.
+- **Letting go.** Buttons and keys are let go when the viewer has said nothing for 2 seconds, when control is revoked, paused or withdrawn, when the viewer or its access goes, when the picture changes size, and when the host stops. A release that the X server refuses is tried again eight times a second on a headless host, over a new connection when the old one is lost. An attended host ends the session instead, and its input process lets go as it ends.
+- **An attended host** (`-session-attended`) lists the inputs only while a grant for the whole mouse and keyboard is on. Its question says that the viewer will move, drag, click, scroll and type. A pointer-only grant lists nothing and works as before. Text goes only as far as the [attended text path](attended-text-ownership.md) does: characters that the keyboard layout has, plain or with Shift. Text with any other character is refused whole. The viewer is not told, and control goes on.
+- **A headless host** (`-session-auto-accept`) offers a control channel to a viewer that says it knows control (`control_v1`) and may control. A request is allowed at once, without a question, as nobody is there to answer; the viewer's access is asked again for each event, and control ends when that access does. From its first request on, only events that carry the grant count. A viewer that never asks keeps the input it had before there was a channel: its events go to the mouse as they are.
+- **Wayland hosts list nothing** and offer no channel. Viewers that send input without asking for control are taken as before; phone apps ask, so they can only watch. `ydotool` cannot place the pointer: it sends it to the top left corner and then moves it from there, through the desktop's pointer acceleration. A button held during that would drag across the screen.
+
+**Older apps.** An older host sends no `inputs`, so a new viewer sends it only whole clicks, as before. Linux Wayland hosts and pointer-only grants send none either. An older viewer ignores the field and sends what it always did; a new phone still takes its click and its fixed scroll. A pointer-only grant refuses `id`, `key`, `fw`, `fh`, text and button holds.
 
 **Coalescing and timing.** Each viewer sends at most one move every 17 ms for each finger, and the newest point wins. An `up` carries the final point. While 32 events wait to be sent, further moves are dropped; nothing else is. A finger held still is sent again each second. The phone lets every finger go when it has heard nothing about any finger for 2 seconds; it checks twice a second.
 
@@ -242,7 +250,8 @@ The greeting (`Hello`) has a field `user_verified`: the viewer's app confirmed i
 - internal/session: framing, mux, stream types, handshake, host and
   viewer logic, file transfer (implemented with race-tested local regressions)
 - mnetd -session-host -session-auto-accept: desktop host on Linux.
-  X11 sessions capture with XGetImage and inject with XTEST. Wayland
+  X11 sessions capture with XGetImage and inject with XTEST, and give
+  a viewer that asks for control live touch and typing. Wayland
   sessions capture with grim on wlroots compositors, or through the
   XDG ScreenCast portal (D-Bus negotiation in pure Go, frames pumped
   out of PipeWire by a gst-launch helper) on compositors without

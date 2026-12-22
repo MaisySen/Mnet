@@ -223,6 +223,31 @@ What to know:
 - **One viewer at a time**, and the primary monitor only. When that monitor changes size, sharing starts again by itself and the viewer has to ask again. After a no, or `e`, the same viewer has to wait 5 seconds, longer each time, before it can ask again. That wait goes on when sharing starts again by itself, and ends when the command does.
 - **The daemon is checked.** Before it sends anything to the local API, the command makes sure that the program which answers there is the process of the `mnetd` service, since another program could name anybody as an approved device. It refuses to share otherwise. `--allow-unverified-daemon` skips this for engineering runs of mnetd outside the service, and prints a warning.
 
+## Controlling a Linux computer from a phone
+
+A Linux computer on X11 takes a phone's fingers and typing in both of mnetd's host modes:
+
+- `-session-host -session-attended -session-allow PEER`: a person at the computer answers a question about viewing and another about control. See the [attended host](desktop-attended-host.md).
+- `-session-host -session-auto-accept`: nobody is asked. Every allowed viewer gets the mouse and the keyboard. Use it only for a computer without a person, with `-session-allow`, in a network joined with an invite; in a workspace network it admits nobody.
+
+With control allowed, from the phone app with live touch:
+
+- tap to click, tap twice to double-click;
+- drag to drag, or to select;
+- press for half a second or longer and lift for a right click;
+- move two fingers to scroll, up and down or sideways, one wheel notch at a time;
+- use the keyboard button to type, with Enter and Backspace.
+
+What to know:
+
+- **On an attended host**, text goes only when the computer's keyboard layout has every character, plain or with Shift. An emoji or a letter of another alphabet types nothing, and the phone does not say so. Neither does text typed while someone holds Ctrl, Alt or another such key there. A headless host types other characters too, see `MNET_TEXT_MODE` in [the session layer](session-layer.md).
+- **A mouse button held at an attended computer** while the viewer presses ends the session, as before.
+- **When the phone goes silent** for 2 seconds with a finger down, or control ends, the computer lets go of the button.
+- **On Wayland** a phone can only watch, as before: the input tool there cannot hold a button and move reliably, so the host offers phones no control. Log in to an X11 session to control the computer.
+- **Older phone apps.** One from before live touch only clicks. On a headless host its person has to ask for control first, which is allowed at once.
+
+Tested with stand-in viewers against a private X server that shows nothing, not with a real phone and not on a real desktop.
+
 ## Android session operation and recovery
 
 These behaviors describe newer source, not the older published APK. Check [STATUS](STATUS.md) before selecting an artifact.

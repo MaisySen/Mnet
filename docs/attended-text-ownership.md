@@ -16,12 +16,13 @@ The native fixture now runs at1024x768 and2048x1536 in normal CI. Its actual des
 
 ## Bounded attended behavior
 
-- Text is logical text only, not physical key-down/up, repeat, modifier forwarding, keyboard-layout synchronization, IME support or Shared Desk authority.
+- Text is logical text only, plus the named keys Enter and Backspace, which a viewer may also hold (22 December 2026). It is not other physical key-down/up, repeat, modifier forwarding, keyboard-layout synchronization, IME support or Shared Desk authority.
 - A text event is limited to 4,096 UTF-8 bytes and 1,024 runes. Invalid or larger input is refused, never truncated.
 - The full event is planned against the existing base-group level-0/Shift mapping before any key is emitted. Unavailable characters refuse the entire event without typing a supported prefix. Newline and tab use the existing Return/Tab keys. There is no global remapping or clipboard fallback.
-- Modified local keyboard state, including locks/group modifiers that change interpretation, is refused rather than cleared or guessed. This limited engineering path does not promise full Unicode, every keyboard layout or consumer-ready text entry.
+- Modified local keyboard state, such as Ctrl, Alt, Shift, Shift Lock or another keyboard group, is refused rather than cleared or guessed. Two locks no longer refuse text, and are left as they are: Num Lock changes no key that is typed here, and for Caps Lock the Shift of each letter is turned round. This limited engineering path does not promise full Unicode, every keyboard layout or consumer-ready text entry.
 - Each stroke rechecks the exact event's liveness. Key and owned Shift releases are checked and attempted around that stroke even when cancellation intervenes. Only one stroke can be in flight between checks. Already-processed OS actions cannot be recalled.
-- A text/backend failure ends the attended session and closes its owned input backend. It does not silently retry, continue with a different backend or broaden permissions.
+- A backend failure ends the attended session and closes its owned input backend. It does not silently retry, continue with a different backend or broaden permissions.
+- Text or a key that this path cannot type (a character the layout lacks, an unknown key, text over the bounds, a modifier or that same key held locally) is refused, and since 22 December 2026 the grant goes on: hosts now tell viewers that they take text, and one emoji must not end a session. The refusal comes before anything is typed, except when someone presses a key at the computer in the middle of a text; the rest is then not typed. A refused pointer event still ends the session.
 
 X11 still has shared desktop state. A local application or physical event can race a state snapshot, and synthetic events cannot be distinguished as trusted physical input here. The change is not secure-desktop isolation or protection against arbitrary programs with access to the same X server.
 

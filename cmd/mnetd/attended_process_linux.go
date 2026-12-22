@@ -36,9 +36,12 @@ type attendedProcessCommand struct {
 	VideoW, VideoH int `json:",omitempty"`
 }
 type attendedProcessReply struct {
-	Kind          string
-	ID            uint64
-	OK            bool
+	Kind string
+	ID   uint64
+	OK   bool
+	// Refused goes with OK false: nothing was done, nothing is held for it
+	// and the process goes on. Any other refusal ends it.
+	Refused       bool `json:",omitempty"`
 	Width, Height int
 }
 
@@ -78,7 +81,7 @@ func runAttendedProcess(in io.Reader, out io.Writer, lease time.Duration) (resul
 				case pulse <- struct{}{}:
 				default:
 				}
-			case "input":
+			case "input", "release":
 				if c.ID == 0 || c.DeskInput != nil || c.Keyboard != "" {
 					return
 				}
@@ -143,7 +146,9 @@ func runAttendedProcess(in io.Reader, out io.Writer, lease time.Duration) (resul
 			input.host.SetVideoSize(func() (int, int) { return command.VideoW, command.VideoH })
 			live := func() bool { return ctx.Err() == nil }
 			ev := command.Event
-			if ev.Kind == "pointer" && (ev.Action == "down" || ev.Action == "click" || ev.Action == "up") {
+			if command.Kind == "release" {
+				err = input.host.ReleaseAll()
+			} else if ev.Kind == "pointer" && (ev.Action == "down" || ev.Action == "click" || ev.Action == "up") {
 				button := buttonCode(ev.Button)
 				// A release without a recorded press is never used to fix guessed state.
 				if ev.Action == "up" && !input.host.pressed[button] {
@@ -161,14 +166,17 @@ func runAttendedProcess(in io.Reader, out io.Writer, lease time.Duration) (resul
 			} else {
 				err = nil
 			}
-			if err == nil {
+			if err == nil && command.Kind == "input" {
 				err = input.InjectAuthorized(ev, live)
 			}
 			ok := err == nil
-			if encoder.Encode(attendedProcessReply{Kind: "input", ID: command.ID, OK: ok}) != nil {
+			// A pointer event that is refused was made for another screen than
+			// this process sees, or against a button someone holds here.
+			refused := ev.Kind == "key" && errors.As(err, new(inputRefused))
+			if encoder.Encode(attendedProcessReply{Kind: "input", ID: command.ID, OK: ok, Refused: refused}) != nil {
 				return errors.New("local input reply unavailable")
 			}
-			if !ok {
+			if !ok && !refused {
 				return errors.New("local input refused")
 			}
 		}
@@ -202,9 +210,6 @@ func maybeRunAttendedProcess() bool {
 type attendedProcessInjector struct {
 	width, height int
 	videoSize     func() (int, int) // nil without video; under eventMu
-	// Buttons the child holds, and those whose press never went to it, as
-	// their release must not then either. Under eventMu.
-	held, dropped map[string]bool
 	writer        *os.File
 	replies       chan attendedProcessReply
 	exit          chan struct{}
@@ -242,7 +247,7 @@ func newInputProcessWithInit(command *exec.Cmd, initial *attendedProcessCommand)
 	}
 	inRead.Close()
 	outWrite.Close()
-	p := &attendedProcessInjector{writer: inWrite, replies: make(chan attendedProcessReply, 2), exit: make(chan struct{}), terminal: make(chan struct{}), cmd: command, held: map[string]bool{}, dropped: map[string]bool{}}
+	p := &attendedProcessInjector{writer: inWrite, replies: make(chan attendedProcessReply, 2), exit: make(chan struct{}), terminal: make(chan struct{}), cmd: command}
 	go func() { p.err = command.Wait(); close(p.exit); p.retire() }()
 	go func() {
 		defer outRead.Close()
@@ -333,51 +338,47 @@ func (p *attendedProcessInjector) InjectAuthorized(ev session.InputEvent, live f
 	p.eventMu.Lock()
 	defer p.eventMu.Unlock()
 	if len(ev.Text) > 4096 {
-		p.retire()
-		return errors.New("local text command too large")
+		return inputRefused("local text command too large")
 	}
 	if live == nil || !live() {
 		p.retire()
 		return errAttendedInputRetired
 	}
-	var videoW, videoH int
+	return p.commandLocked(attendedProcessCommand{Kind: "input", Event: ev}, live)
+}
+
+// ReleaseAll has the child let go of what it holds, where the mouse is.
+func (p *attendedProcessInjector) ReleaseAll() error {
+	p.eventMu.Lock()
+	defer p.eventMu.Unlock()
+	return p.commandLocked(attendedProcessCommand{Kind: "release"}, func() bool { return true })
+}
+
+func (p *attendedProcessInjector) commandLocked(c attendedProcessCommand, live func() bool) error {
 	if p.videoSize != nil {
-		videoW, videoH = p.videoSize()
-	}
-	// The child takes a refusal for the end of its grant. So a press made on
-	// another picture is dropped here, and its release with it.
-	pointer := ev.Kind == "pointer"
-	if pointer && ev.Action == "up" && p.dropped[ev.Button] {
-		delete(p.dropped, ev.Button)
-		return nil
-	}
-	if videoW > 0 && otherPicture(ev, videoW, videoH) {
-		if ev.Action == "down" && !p.held[ev.Button] {
-			p.dropped[ev.Button] = true
-		}
-		return nil
+		c.VideoW, c.VideoH = p.videoSize()
 	}
 	p.id++
-	if p.send(attendedProcessCommand{Kind: "input", ID: p.id, Event: ev, VideoW: videoW, VideoH: videoH}) != nil {
+	c.ID = p.id
+	if p.send(c) != nil {
 		p.retire()
 		return errors.New("local input command failed")
 	}
 	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()
-	timeout := time.NewTimer(2 * time.Second)
+	// A long text takes the child several exchanges with the X server for
+	// each character.
+	timeout := time.NewTimer(2*time.Second + time.Duration(len(c.Event.Text))*5*time.Millisecond)
 	defer timeout.Stop()
 	for {
 		select {
 		case r := <-p.replies:
+			if r.Kind == "input" && r.ID == p.id && r.Refused {
+				return inputRefused("local input refused")
+			}
 			if r.Kind != "input" || r.ID != p.id || !r.OK {
 				p.retire()
 				return errors.New("local input refused or retired")
-			}
-			if pointer && ev.Action == "down" {
-				p.held[ev.Button] = true
-				delete(p.dropped, ev.Button)
-			} else if pointer && ev.Action == "up" {
-				delete(p.held, ev.Button)
 			}
 			return nil
 		case <-tick.C:

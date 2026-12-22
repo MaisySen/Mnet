@@ -306,3 +306,22 @@ func TestAttendedPointerDialogCannotOfferBroaderApproval(t *testing.T) {
 		t.Fatal("unknown permission got approval dialog")
 	}
 }
+
+// The person answers for what the grant allows, so the words follow it: a full
+// grant takes live fingers and typing, a pointer grant takes neither.
+func TestAttendedDialogSaysWhatAFullGrantTakes(t *testing.T) {
+	const live = "move and drag with the pointer live, click, scroll and type here?"
+	for scope, want := range map[string]bool{"": true, session.ControlScopePointer: false} {
+		args, err := attendedDialogArgs(attendedPrompt{Kind: "control", Peer: "fixture", Scope: scope})
+		if err != nil {
+			t.Fatal(err)
+		}
+		joined := strings.Join(args, "\n")
+		if strings.Contains(joined, live) != want {
+			t.Errorf("scope %q asks: %s", scope, joined)
+		}
+		if !strings.Contains(joined, "--default-cancel") {
+			t.Errorf("scope %q: approval became the default answer", scope)
+		}
+	}
+}
