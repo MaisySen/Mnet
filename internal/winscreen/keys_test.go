@@ -193,6 +193,8 @@ func TestModifiersAroundTheMouse(t *testing.T) {
 			[]action{ctrl, held(at(mouseLeftDown), c1), shift, held(at(mouseRightDown), c1|s1), at(mouseLeftUp), at(mouseRightUp), up(shift), up(ctrl)}},
 		{"a click of the button that is down", []session.InputEvent{mouseAt("down", "left", c1), mouseAt("click", "left", c1), end},
 			[]action{ctrl, held(at(mouseLeftDown), c1), at(mouseLeftDown), lift(mouseLeftUp), up(ctrl)}},
+		{"a press of the button that is down, with another modifier", []session.InputEvent{mouseAt("down", "left", c1), mouseAt("down", "left", s1), end},
+			[]action{ctrl, held(at(mouseLeftDown), c1), shift, held(at(mouseLeftDown), s1), lift(mouseLeftUp), up(shift), up(ctrl)}},
 	} {
 		c, r := keyController(t)
 		for _, ev := range k.evs {

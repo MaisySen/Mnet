@@ -135,7 +135,7 @@ func TestModifiersOfAMouse(t *testing.T) {
 	}
 	for _, ev := range []InputEvent{
 		{Kind: "pointer", Action: "move", Mods: ModShift}, {Kind: "pointer", Action: "up", Mods: ModCtrl}, {Kind: "pointer", Action: "cancel", Mods: ModCtrl},
-		{Kind: "pointer", Action: "twist", Mods: ModCtrl}, {Kind: "nav", Key: "home", Mods: ModAlt},
+		{Kind: "pointer", Action: "twist", Mods: ModCtrl}, {Kind: "nav", Key: "home", Mods: ModAlt}, {Kind: "nav", Action: "click", Mods: ModAlt},
 		{Kind: "pointer", Action: "click", Mods: ModMeta}, // opens the Start menu, or nothing
 		{Kind: "pointer", Action: "click", Mods: ModCtrl | ModMeta}, {Kind: "pointer", Action: "click", Mods: 1 << 5},
 	} {

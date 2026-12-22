@@ -411,6 +411,7 @@ test('a shortcut with a sign goes by its name, wherever the sign is', () => {
   for (const [key, code, mods, want] of [
     ['+', 'BracketRight', 'c', press('plus', 'ctrl')], // German: no Shift there
     ['-', 'Slash', 'c', press('minus', 'ctrl')],
+    ['+', 'BracketRight', 'a', press('plus', 'alt')],
     ['/', 'Digit7', 'cs', press('slash', 'ctrl')], // the Shift made the sign
     ['=', 'Digit0', 'cs', press('equals', 'ctrl')],
     [';', 'Comma', 'cs', press('semicolon', 'ctrl')],
