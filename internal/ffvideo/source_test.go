@@ -27,6 +27,13 @@ import (
 // package's tests.
 var fakeFFmpeg string
 
+// realPath is the PATH from before TestMain takes it away. Only
+// needRealDesktop gives it back.
+var realPath = os.Getenv("PATH")
+
+// These tests run on a computer someone may be using, and no test may capture
+// its screen: once the fake is built, the PATH is emptied for the whole test
+// binary, so that no real ffmpeg is found.
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "ffvideo")
 	if err != nil {
@@ -44,6 +51,7 @@ func TestMain(m *testing.M) {
 		os.RemoveAll(dir)
 		os.Exit(1)
 	}
+	os.Setenv("PATH", "")
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
@@ -1372,17 +1380,53 @@ func TestFailedRestartKeepsVideo(t *testing.T) {
 	f.wantStarted(3)
 }
 
-// TestRealFFmpeg runs the ffmpeg on PATH on this computer's screen, as a
-// check on a real computer. It is skipped unless MNET_FFVIDEO_REAL holds the
-// screen's size in pixels, such as 1920x1080; on linux it captures DISPLAY.
-func TestRealFFmpeg(t *testing.T) {
+// realDesktopWanted is the rule: both variables, with exactly these values.
+func realDesktopWanted(asked, onGitHub string) bool {
+	return asked == "1" && onGitHub == "true"
+}
+
+func needRealDesktop(t *testing.T) {
+	t.Helper()
+	if !realDesktopWanted(os.Getenv("MNET_REAL_DESKTOP"), os.Getenv("GITHUB_ACTIONS")) {
+		t.Skip("captures the real screen: runs only on a GitHub Actions runner (GITHUB_ACTIONS=true) with MNET_REAL_DESKTOP=1")
+	}
+	t.Setenv("PATH", realPath)
+}
+
+func TestRealDesktopIsOnlyForTheRunner(t *testing.T) {
+	for _, c := range []struct {
+		asked, onGitHub string
+		want            bool
+	}{
+		{"1", "true", true},
+		{"", "", false}, {"1", "", false}, {"", "true", false},
+		{"0", "true", false}, {"true", "true", false}, {"1", "false", false}, {"1", "1", false}, {" 1", "true", false},
+	} {
+		if got := realDesktopWanted(c.asked, c.onGitHub); got != c.want {
+			t.Errorf("MNET_REAL_DESKTOP=%q GITHUB_ACTIONS=%q: %v, want %v", c.asked, c.onGitHub, got, c.want)
+		}
+	}
+	if path, err := exec.LookPath("ffmpeg"); err == nil {
+		t.Errorf("a test can run %s without needRealDesktop", path)
+	}
+}
+
+// screenSize is the primary monitor's size where the tests can ask for it.
+var screenSize = func() string { return "" }
+
+// TestRealDesktopFFmpeg runs the ffmpeg on PATH on the screen of GitHub's
+// disposable runner, through restarts for a bitrate and a keyframe.
+// MNET_FFVIDEO_REAL can say the screen's size in pixels, such as 1024x768,
+// and on linux, where DISPLAY is captured, it has to.
+func TestRealDesktopFFmpeg(t *testing.T) {
+	needRealDesktop(t)
 	size := os.Getenv("MNET_FFVIDEO_REAL")
 	if size == "" {
-		t.Skip("set MNET_FFVIDEO_REAL=WxH to capture this screen with the real ffmpeg")
+		size = screenSize()
 	}
 	var w, h int
 	if _, err := fmt.Sscanf(size, "%dx%d", &w, &h); err != nil {
-		t.Fatalf("MNET_FFVIDEO_REAL=%q: %v", size, err)
+		t.Fatalf("the screen's size is %q: %v", size, err)
 	}
 	src, err := New(Options{Platform: runtime.GOOS, ScreenW: w, ScreenH: h})
 	if err != nil {

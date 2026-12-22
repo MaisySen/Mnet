@@ -19,12 +19,16 @@ import (
 )
 
 // These tests run on a computer someone may be using. No test may move its
-// pointer or type on it: input is swapped out for the whole test binary
-// before any test runs, and a test that wants to see input installs its own
-// recorder in its place. The tests of real_windows_test.go put it back, on
-// GitHub's runner alone.
+// pointer, type on it or take a picture of its screen, not even to throw it
+// away: SendInput, the copy from the screen (BitBlt) and the PATH on which
+// ffmpeg is found are swapped out for the whole test binary before any test
+// runs, and what reaches the first two panics. A test that wants to see input
+// installs its own recorder. The TestRealDesktop tests get the real ones back
+// from needRealDesktop and useRealInput, on GitHub's runner alone.
 func TestMain(m *testing.M) {
 	sendInput = refuseInput
+	procBitBlt = noBitBlt
+	os.Setenv("PATH", "")
 	os.Exit(m.Run())
 }
 
@@ -149,10 +153,11 @@ func TestInjectorSendsInputStructs(t *testing.T) {
 	}
 }
 
-func TestCaptureProducesJPEG(t *testing.T) {
+func TestRealDesktopCaptureProducesJPEG(t *testing.T) {
+	needRealDesktop(t)
 	c, err := NewCapturer()
 	if err != nil {
-		t.Skipf("no desktop to capture: %v", err)
+		t.Fatalf("this runner has no usable desktop: no capture: %v", err)
 	}
 	defer c.Close()
 	var _ session.Capturer = c
@@ -204,10 +209,11 @@ func TestCaptureProducesJPEG(t *testing.T) {
 }
 
 // Every capture and every capturer gives back the GDI objects it made.
-func TestCaptureLeavesNoGDIObjects(t *testing.T) {
+func TestRealDesktopCaptureLeavesNoGDIObjects(t *testing.T) {
+	needRealDesktop(t)
 	probe, err := NewCapturer()
 	if err != nil {
-		t.Skipf("no desktop to capture: %v", err)
+		t.Fatalf("this runner has no usable desktop: no capture: %v", err)
 	}
 	probe.Close()
 	before := gdiObjects()
@@ -403,10 +409,11 @@ func gdiObjects() uint32 {
 	return uint32(r)
 }
 
-func BenchmarkCapture(b *testing.B) {
+func BenchmarkRealDesktopCapture(b *testing.B) {
+	needRealDesktop(b)
 	c, err := NewCapturer()
 	if err != nil {
-		b.Skipf("no desktop to capture: %v", err)
+		b.Fatalf("this runner has no usable desktop: no capture: %v", err)
 	}
 	defer c.Close()
 	s, _ := primaryScreen()

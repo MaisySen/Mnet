@@ -34,20 +34,29 @@ import (
 // of the computer they run on: they are for GitHub's disposable Windows
 // runner. Each begins with needRealDesktop.
 
-// realSendInput is SendInput, kept from before TestMain swaps it out. Only
-// useRealInput puts it back.
-var realSendInput = sendInput
+// What TestMain takes away, kept from before. Only needRealDesktop gives the
+// capture and the PATH back, and only useRealInput gives SendInput back.
+var (
+	realSendInput = sendInput
+	realBitBlt    = procBitBlt
+	realPath      = os.Getenv("PATH")
+
+	noBitBlt = gdi32.NewProc("BitBlt, which a test reached without needRealDesktop,")
+)
 
 // realDesktopWanted is the rule: both variables, with exactly these values.
 func realDesktopWanted(asked, onGitHub string) bool {
 	return asked == "1" && onGitHub == "true"
 }
 
-func needRealDesktop(t *testing.T) {
+func needRealDesktop(t testing.TB) {
 	t.Helper()
 	if !realDesktopWanted(os.Getenv("MNET_REAL_DESKTOP"), os.Getenv("GITHUB_ACTIONS")) {
 		t.Skip("uses the real screen, mouse and keyboard: runs only on a GitHub Actions runner (GITHUB_ACTIONS=true) with MNET_REAL_DESKTOP=1")
 	}
+	t.Setenv("PATH", realPath)
+	procBitBlt = realBitBlt
+	t.Cleanup(func() { procBitBlt = noBitBlt })
 }
 
 func TestRealDesktopIsOnlyForTheRunner(t *testing.T) {
@@ -63,15 +72,34 @@ func TestRealDesktopIsOnlyForTheRunner(t *testing.T) {
 			t.Errorf("MNET_REAL_DESKTOP=%q GITHUB_ACTIONS=%q: %v, want %v", c.asked, c.onGitHub, got, c.want)
 		}
 	}
-	// And every test here that could touch the desktop asks first.
-	file, err := parser.ParseFile(token.NewFileSet(), "real_windows_test.go", nil, 0)
-	if err != nil {
-		t.Fatal(err)
+	// Without it nothing here reaches the screen. Nothing is tried: only that
+	// the ways to it are gone.
+	if procBitBlt.Find() == nil {
+		t.Error("a test can copy the screen without needRealDesktop")
 	}
+	if path, err := exec.LookPath("ffmpeg"); err == nil {
+		t.Errorf("a test can run %s without needRealDesktop", path)
+	}
+	// And every test that is for the desktop asks first.
 	guarded := 0
+	for _, name := range []string{"real_windows_test.go", "windows_test.go"} {
+		file, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		guarded += checkGuards(t, file)
+	}
+	if guarded < 5 {
+		t.Errorf("only %d tests found to check", guarded)
+	}
+}
+
+// checkGuards reports the tests for the real desktop in a file that do not
+// begin with needRealDesktop, and counts all of them.
+func checkGuards(t *testing.T, file *ast.File) (guarded int) {
 	for _, d := range file.Decls {
 		f, ok := d.(*ast.FuncDecl)
-		if !ok || !strings.HasPrefix(f.Name.Name, "Test") || f.Name.Name == t.Name() {
+		if !ok || !strings.HasPrefix(strings.TrimPrefix(strings.TrimPrefix(f.Name.Name, "Test"), "Benchmark"), "RealDesktop") || f.Name.Name == t.Name() {
 			continue
 		}
 		var name string
@@ -87,9 +115,7 @@ func TestRealDesktopIsOnlyForTheRunner(t *testing.T) {
 		}
 		guarded++
 	}
-	if guarded == 0 {
-		t.Error("no test found to check")
-	}
+	return guarded
 }
 
 // useRealInput lets the injector reach SendInput until the test ends.

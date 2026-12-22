@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +25,22 @@ import (
 // the real mouse and keyboard of the computer they run on: they are for
 // GitHub's disposable Windows runner. Each begins with needRealDesktop.
 
+// realMessageBox is the dialog, kept from before TestMain takes it away. Only
+// needRealDesktop gives it back.
+var (
+	realMessageBox = procMessageBoxTimeoutW
+	noMessageBox   = hostUser32.NewProc("MessageBoxTimeoutW, which a test reached without needRealDesktop,")
+)
+
+// These tests run on a computer someone may be using. No test may show it a
+// dialog: the real one is swapped out for the whole test binary, and for the
+// commands that tests run as processes of it, before any test runs. What
+// reaches it panics, and session host refuses to start.
+func TestMain(m *testing.M) {
+	procMessageBoxTimeoutW = noMessageBox
+	os.Exit(m.Run())
+}
+
 // realDesktopWanted is the rule: both variables, with exactly these values.
 func realDesktopWanted(asked, onGitHub string) bool {
 	return asked == "1" && onGitHub == "true"
@@ -34,6 +51,8 @@ func needRealDesktop(t *testing.T) {
 	if !realDesktopWanted(os.Getenv("MNET_REAL_DESKTOP"), os.Getenv("GITHUB_ACTIONS")) {
 		t.Skip("uses the real screen, mouse and keyboard: runs only on a GitHub Actions runner (GITHUB_ACTIONS=true) with MNET_REAL_DESKTOP=1")
 	}
+	procMessageBoxTimeoutW = realMessageBox
+	t.Cleanup(func() { procMessageBoxTimeoutW = noMessageBox })
 }
 
 func TestRealDesktopIsOnlyForTheRunner(t *testing.T) {
@@ -49,15 +68,44 @@ func TestRealDesktopIsOnlyForTheRunner(t *testing.T) {
 			t.Errorf("MNET_REAL_DESKTOP=%q GITHUB_ACTIONS=%q: %v, want %v", c.asked, c.onGitHub, got, c.want)
 		}
 	}
-	// And every test here that could touch the desktop asks first.
-	file, err := parser.ParseFile(token.NewFileSet(), "host_real_windows_test.go", nil, 0)
+	// Without it no dialog can show. None is tried.
+	if procMessageBoxTimeoutW.Find() == nil {
+		t.Error("a test can show a dialog without needRealDesktop")
+	}
+	// winscreen's capture and injector cannot be taken away from here, so no
+	// other test may name what leads to them, and every test here asks first.
+	names, err := filepath.Glob("*_test.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	guarded := 0
+	for _, name := range names {
+		file, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name == "host_real_windows_test.go" {
+			guarded = checkGuards(t, file)
+			continue
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok && slices.Contains([]string{"winscreen", "windowsDevices", "runSessionHost", "messageBox"}, id.Name) {
+				t.Errorf("%s uses %s, which belongs in host_real_windows_test.go", name, id.Name)
+			}
+			return true
+		})
+	}
+	if guarded == 0 {
+		t.Error("no test found to check")
+	}
+}
+
+// checkGuards reports the tests in a file that do not begin with
+// needRealDesktop, and counts all of them.
+func checkGuards(t *testing.T, file *ast.File) (guarded int) {
 	for _, d := range file.Decls {
 		f, ok := d.(*ast.FuncDecl)
-		if !ok || !strings.HasPrefix(f.Name.Name, "Test") || f.Name.Name == t.Name() {
+		if !ok || !strings.HasPrefix(f.Name.Name, "Test") || f.Name.Name == t.Name() || f.Name.Name == "TestMain" {
 			continue
 		}
 		var name string
@@ -73,9 +121,7 @@ func TestRealDesktopIsOnlyForTheRunner(t *testing.T) {
 		}
 		guarded++
 	}
-	if guarded == 0 {
-		t.Error("no test found to check")
-	}
+	return guarded
 }
 
 var (

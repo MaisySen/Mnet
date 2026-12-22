@@ -171,7 +171,7 @@ func TestMootDialogIsCancelled(t *testing.T) {
 
 // Only that it is there: no test calls it outside GitHub's runner.
 func TestTimedMessageBoxExists(t *testing.T) {
-	if err := procMessageBoxTimeoutW.Find(); err != nil {
+	if err := realMessageBox.Find(); err != nil {
 		t.Fatal(err)
 	}
 }
