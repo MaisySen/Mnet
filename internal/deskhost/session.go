@@ -54,7 +54,7 @@ func (s *server) run(ctx context.Context, a *admission, m *session.Mux, conn net
 	// Every session has a gate, also without control: without one the
 	// session layer passes input on unchecked.
 	v.gate = session.NewHostControl(v.onRequest)
-	v.media = newMedia(s.opts.Capturer, s.opts.Video, &s.video, s.opts.PauseErrors)
+	v.media = newMedia(own, s.opts.Capturer, s.opts.Video, &s.video, s.opts.PauseErrors)
 	v.media.onPause, v.media.onResume = v.paused, v.resumed
 	var inj session.Injector
 	if s.hands != nil {

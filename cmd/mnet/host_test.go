@@ -813,7 +813,7 @@ func TestHostWiresTheOptions(t *testing.T) {
 
 func TestNilVideoStaysUntyped(t *testing.T) {
 	gives := func(src *ffvideo.Source, err error) hostEncoder {
-		return func(string) (*ffvideo.Source, string, error) { return src, "h264_qsv", err }
+		return func(context.Context, string) (*ffvideo.Source, string, error) { return src, "h264_qsv", err }
 	}
 	for name, source := range map[string]hostEncoder{
 		"no ffmpeg":   gives(nil, exec.ErrNotFound),
@@ -821,7 +821,7 @@ func TestNilVideoStaysUntyped(t *testing.T) {
 		"nil, nil":    gives(nil, nil),
 		"error, both": gives(&ffvideo.Source{}, errors.New("late")),
 	} {
-		video, enc, note := hostVideo(source, "")
+		video, enc, note := hostVideo(t.Context(), source, "")
 		if video != nil || enc != "" {
 			t.Errorf("%s: %#v %q", name, video, enc)
 		}
@@ -829,7 +829,7 @@ func TestNilVideoStaysUntyped(t *testing.T) {
 			t.Errorf("%s: %q", name, note)
 		}
 	}
-	if video, enc, note := hostVideo(gives(&ffvideo.Source{}, nil), ""); video == nil || enc != "h264_qsv" || note != "" {
+	if video, enc, note := hostVideo(t.Context(), gives(&ffvideo.Source{}, nil), ""); video == nil || enc != "h264_qsv" || note != "" {
 		t.Errorf("a source that works: %v %q %q", video, enc, note)
 	}
 }
@@ -844,7 +844,7 @@ func TestEncoderThatWorkedIsTriedFirstNextTime(t *testing.T) {
 	made := r.h.devices
 	r.h.devices = func() (hostDevices, error) {
 		dev, err := made()
-		dev.video = func(prefer string) (*ffvideo.Source, string, error) {
+		dev.video = func(_ context.Context, prefer string) (*ffvideo.Source, string, error) {
 			name := works[len(preferred)]
 			preferred = append(preferred, prefer)
 			if name == "" {
@@ -1182,6 +1182,40 @@ func TestStoppingWhileDevicesAreMade(t *testing.T) {
 	within(t, "devices made too late to be closed", func() bool { return r.closed.Load() == 1 })
 	if len(r.served) != 0 {
 		t.Fatal("hosted after the stop")
+	}
+}
+
+// q ends the trying of encoders too, which can take half a minute, and says
+// nothing about an ffmpeg that was only cut short.
+func TestStoppingWhileEncodersAreTried(t *testing.T) {
+	d := newFakeDaemon(t)
+	r := newHostRig(t, d.dir, d.dial, nil)
+	made, ended := r.h.devices, make(chan struct{})
+	typed, keys := io.Pipe()
+	defer keys.Close()
+	r.h.devices = func() (hostDevices, error) {
+		dev, err := made()
+		dev.video = func(ctx context.Context, _ string) (*ffvideo.Source, string, error) {
+			go io.WriteString(keys, "q\n")
+			select {
+			case <-ctx.Done():
+				close(ended)
+			case <-time.After(5 * time.Second):
+			}
+			return nil, "", errors.New("cut short")
+		}
+		return dev, err
+	}
+	if err := r.run(t, t.Context(), typed); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ended:
+	case <-time.After(time.Second):
+		t.Fatal("encoders were tried on after q")
+	}
+	if out := r.stdout.String(); strings.Contains(out, "ffmpeg") {
+		t.Fatalf("said %q", out)
 	}
 }
 
