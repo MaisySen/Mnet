@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -38,7 +39,8 @@ func (d *Daemon) followMeshAddressLocked(m *netmap.Map) {
 	if !d.cfg.ManagedIface || d.meshAddr == "" || addr == "" || addr == d.meshAddr {
 		return
 	}
-	if err := readdressInterface(d.actualInterfaceName(), d.meshAddr, addr, MTU); err != nil {
+	var sizeErr *ifacectl.PacketSizeError // the address is moved all the same
+	if err := readdressInterface(d.actualInterfaceName(), d.meshAddr, addr, MTU); err != nil && !errors.As(err, &sizeErr) {
 		d.setErr(fmt.Errorf(meshAddressError+"%w", err))
 		return
 	}
@@ -48,6 +50,7 @@ func (d *Daemon) followMeshAddressLocked(m *netmap.Map) {
 		d.lastErr = ""
 	}
 	d.mu.Unlock()
+	d.warnSize(sizeErr)
 	log.Printf("mnetd: control plane assigned a new mesh address; interface moved")
 	if d.localDNS != nil {
 		return // the tunnel-local resolver address does not depend on it

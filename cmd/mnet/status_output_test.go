@@ -156,3 +156,16 @@ func TestHumanStatusShowsAPendingStartRetry(t *testing.T) {
 		t.Fatalf("JSON status shows a retry that is not pending: %s", encoded.String())
 	}
 }
+
+func TestAWarningIsNoFailedJoin(t *testing.T) {
+	st := &daemon.Status{Status: "up", Network: "home", NodeName: "pc", IPv4: "100.64.0.1", Warning: "large transfers may stall"}
+	verdict, said := (&upWatch{before: daemon.Status{Status: "down"}, network: "home"}).observe(st, 0)
+	if verdict != upConnected || said != "Connected to home as pc (100.64.0.1)\nWarning: large transfers may stall" {
+		t.Errorf("verdict %v: %q", verdict, said)
+	}
+	var out bytes.Buffer
+	writeHumanStatus(&out, st)
+	if !strings.HasPrefix(out.String(), "status:  up\nwarning: large transfers may stall\n") {
+		t.Errorf("status says %q", out.String())
+	}
+}

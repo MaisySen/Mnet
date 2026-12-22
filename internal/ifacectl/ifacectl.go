@@ -9,14 +9,46 @@ import (
 	"runtime"
 )
 
+// PacketSizeError is an interface that has its address, but on which Windows
+// goes on sending packets that Mnet cannot carry. The mesh works for all that
+// is small.
+type PacketSizeError struct {
+	Ifname string
+	MTU    int
+	Err    error
+}
+
+func (e *PacketSizeError) Error() string {
+	return fmt.Sprintf("Windows did not take Mnet's packet size (MTU %d) for %s, so large transfers may stall: %v", e.MTU, e.Ifname, e.Err)
+}
+
+func (e *PacketSizeError) Unwrap() error { return e.Err }
+
+// runner runs a command of the operating system. Tests replace it.
+type runner func(c ...string) error
+
+func run(c ...string) error {
+	out, err := exec.Command(c[0], c[1:]...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%v: %v: %s", c, err, out)
+	}
+	return nil
+}
+
 // Configure sets addr (for example 100.64.0.5) on the interface and routes
-// the whole 100.64.0.0/10 mesh range to it.
+// the whole 100.64.0.0/10 mesh range to it. A *PacketSizeError says that this
+// is done and only the packet size is not.
 func Configure(ifname, addr string, mtu int) error {
+	return configure(runtime.GOOS, run, ifname, addr, mtu)
+}
+
+func configure(goos string, run runner, ifname, addr string, mtu int) error {
 	if addr == "" {
 		return fmt.Errorf("no address assigned yet")
 	}
 	var cmds [][]string
-	switch runtime.GOOS {
+	var size error
+	switch goos {
 	case "linux":
 		cmds = [][]string{
 			{"ip", "link", "set", "dev", ifname, "mtu", fmt.Sprint(mtu)},
@@ -31,37 +63,41 @@ func Configure(ifname, addr string, mtu int) error {
 			{"route", "-n", "add", "-net", "100.64.0.0/10", "-interface", ifname},
 		}
 	case "windows":
+		// A new Wintun adapter takes packets of up to 65535 bytes. Before the
+		// address, so that no connection begins with that. For IPv4 alone:
+		// Mnet carries no IPv6, and where that is off the command would fail.
+		// Not kept by Windows, since each start makes a new adapter.
+		if err := run("netsh", "interface", "ipv4", "set", "interface", "interface="+ifname, fmt.Sprintf("mtu=%d", mtu), "store=active"); err != nil {
+			size = &PacketSizeError{ifname, mtu, err}
+		}
 		cmds = [][]string{
 			{"netsh", "interface", "ip", "set", "address", "name=" + ifname, "static", addr, "255.192.0.0"},
 		}
 	default:
-		return fmt.Errorf("unsupported platform %s", runtime.GOOS)
+		return fmt.Errorf("unsupported platform %s", goos)
 	}
 	for _, c := range cmds {
-		out, err := exec.Command(c[0], c[1:]...).CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("%v: %v: %s", c, err, out)
+		if err := run(c...); err != nil {
+			return err
 		}
 	}
-	return nil
+	return size
 }
 
 // Readdress moves a configured interface from one mesh address to another and
-// keeps the routes already installed on it.
+// keeps the routes already installed on it. Its *PacketSizeError is
+// Configure's.
 func Readdress(ifname, old, addr string, mtu int) error {
+	return readdress(runtime.GOOS, run, ifname, old, addr, mtu)
+}
+
+func readdress(goos string, run runner, ifname, old, addr string, mtu int) error {
 	for _, a := range []string{old, addr} {
 		if ip, err := netip.ParseAddr(a); err != nil || !ip.Is4() {
 			return fmt.Errorf("invalid mesh address %q", a)
 		}
 	}
-	run := func(c ...string) error {
-		out, err := exec.Command(c[0], c[1:]...).CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("%v: %v: %s", c, err, out)
-		}
-		return nil
-	}
-	switch runtime.GOOS {
+	switch goos {
 	case "linux":
 		// The kernel drops every route of an interface that loses its last
 		// address, and drops a same-subnet secondary address together with its
@@ -74,7 +110,7 @@ func Readdress(ifname, old, addr string, mtu int) error {
 		if err := run("ip", "-4", "addr", "flush", "dev", ifname, "to", old+"/32"); err != nil {
 			return err
 		}
-		if err := Configure(ifname, addr, mtu); err != nil {
+		if err := configure(goos, run, ifname, addr, mtu); err != nil {
 			return err
 		}
 		return run("ip", "addr", "del", addr+"/32", "dev", ifname)
@@ -84,5 +120,5 @@ func Readdress(ifname, old, addr string, mtu int) error {
 		_ = run("ifconfig", ifname, "inet", old, "-alias")
 		_ = run("route", "-n", "delete", "-net", "100.64.0.0/10", "-interface", ifname)
 	}
-	return Configure(ifname, addr, mtu)
+	return configure(goos, run, ifname, addr, mtu)
 }

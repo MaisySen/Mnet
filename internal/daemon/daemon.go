@@ -136,6 +136,7 @@ type Daemon struct {
 	approvalURL string
 	dnsErr      string
 	lastErr     string
+	warning     string // about the running mesh, which goes on
 
 	peersMu sync.Mutex
 	peers   map[string]*peerTrack
@@ -313,6 +314,7 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 	}()
 	d.status = "joining"
 	d.dnsErr = ""
+	d.warning = ""
 	d.lastErr = "" // start a new attempt; keep any errors raised during it
 	routingErr := d.checkStartupRoutingLocked()
 	d.mu.Unlock()
@@ -412,13 +414,15 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 	d.mu.Unlock()
 	d.noteMap(m)
 	d.observe(m)
+	var sizeErr *ifacectl.PacketSizeError // the mesh starts without it, and says so
 	if d.cfg.ManagedIface {
-		if err := ifacectl.Configure(d.actualInterfaceName(), m.Self.IPv4, MTU); err != nil {
+		if err := ifacectl.Configure(d.actualInterfaceName(), m.Self.IPv4, MTU); err != nil && !errors.As(err, &sizeErr) {
 			d.stopDevice()
 			d.setDown()
 			cancel()
 			return fmt.Errorf("configure interface: %w (need root or admin?)", err)
 		}
+		d.warnSize(sizeErr)
 		d.applyMu.Lock()
 		d.meshAddr = m.Self.IPv4
 		d.applyMu.Unlock()
@@ -990,6 +994,18 @@ func (d *Daemon) setDown() {
 	d.cancel = nil
 	d.approvalURL = ""
 	d.mu.Unlock()
+}
+
+// warnSize has the status say what is wrong with the packet size, or with nil
+// that nothing is. It is no error of the start: the device is on its network.
+func (d *Daemon) warnSize(err *ifacectl.PacketSizeError) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.warning = ""
+	if err != nil {
+		d.warning = err.Error()
+		log.Printf("mnetd: %v", err)
+	}
 }
 
 func (d *Daemon) setErr(err error) {

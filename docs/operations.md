@@ -882,7 +882,7 @@ The CLI uses the full capability. Only on Windows, and only when Windows denies 
 
 Everyone signed in to a Windows computer can read, with the viewer capability, everything else that status and the session peers hold:
 
-- this device: its status, the mnetd version, name, mesh address, public key, interface, the control server URL, the network and workspace names, its owner ID and name, device name and platform as the map names them, start retries, `last_error`, `dns_error`, DNS readiness, the DNS failure category and packet diagnostics, and whether it is paused or removed;
+- this device: its status, the mnetd version, name, mesh address, public key, interface, the control server URL, the network and workspace names, its owner ID and name, device name and platform as the map names them, start retries, `last_error`, `warning`, `dns_error`, DNS readiness, the DNS failure category and packet diagnostics, and whether it is paused or removed;
 - every peer it may do something with: name, mesh address and DNS name, a shortened public key, its endpoint (often the other device's public IP address and port), whether it goes through the relay, the last handshake and its state, bytes received and sent, whether it is online, its owner ID and name, device name, platform, device ID, when the control plane last saw it, and the access each way including Always allow;
 - every seen device: its device ID and name, owner ID and name, platform, whether it is online, when it was last seen, and this device's access to it;
 - the session peers: name, mesh address and full public key of each approved peer, with device and owner IDs and names and the access each way in a workspace network.

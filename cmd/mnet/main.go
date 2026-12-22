@@ -249,6 +249,9 @@ func writeHumanStatus(out io.Writer, st *daemon.Status) {
 	if st.LastError != "" {
 		fmt.Fprintf(out, "error:   %s\n", st.LastError)
 	}
+	if st.Warning != "" {
+		fmt.Fprintf(out, "warning: %s\n", st.Warning)
+	}
 	if st.StartRetry != nil {
 		// The error above is the last attempt's; the daemon is not giving up.
 		when := "now"

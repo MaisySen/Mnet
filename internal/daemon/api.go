@@ -39,9 +39,11 @@ type Status struct {
 	ApprovalURL string          `json:"approval_url,omitempty"`
 	// ApprovalHidden: there is an approval link, left out because this
 	// status was read with the read-only capability.
-	ApprovalHidden bool        `json:"approval_hidden,omitempty"`
-	LastError      string      `json:"last_error,omitempty"`
-	StartRetry     *StartRetry `json:"start_retry,omitempty"` // a failed start that will be tried again
+	ApprovalHidden bool   `json:"approval_hidden,omitempty"`
+	LastError      string `json:"last_error,omitempty"`
+	// Warning is about a mesh that runs all the same.
+	Warning    string      `json:"warning,omitempty"`
+	StartRetry *StartRetry `json:"start_retry,omitempty"` // a failed start that will be tried again
 	// Peers leaves out, in a workspace network, devices this one may do
 	// nothing with. Seen are devices it may know about but not open.
 	Peers []PeerStatus `json:"peers,omitempty"`
@@ -106,6 +108,9 @@ func (d *Daemon) Status() *Status {
 		LastError:   d.lastErr,
 		DNSError:    d.dnsErr,
 		DNSFailure:  dnsFailureCategory(d.dnsErr),
+	}
+	if d.status != "down" {
+		st.Warning = d.warning
 	}
 	if r := d.retry; r != nil && r.failures > 0 && d.status == "down" {
 		// Rounded up: "in 0s" means due, not most of a second away.
