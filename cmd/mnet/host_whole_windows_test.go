@@ -1497,7 +1497,8 @@ func TestWholeHost(t *testing.T) {
 	w.takeControl(v, host, 1)
 	_, mark := heard.since(0)
 	x, y := pictureAt(v, at, int(screenW), int(screenH), 100, 60)
-	for _, in := range []webInput{{Kind: "pointer", Action: "down", Button: "left", X: x, Y: y}, {Kind: "key", Action: "down", Key: "right"}} {
+	// The mouse has to move first in each session, or it is a finger.
+	for _, in := range []webInput{{Kind: "pointer", Action: "move", X: x, Y: y}, {Kind: "pointer", Action: "down", Button: "left", X: x, Y: y}, {Kind: "key", Action: "down", Key: "right"}} {
 		if err := v.send(in); err != nil {
 			t.Error(err)
 		}
@@ -1617,6 +1618,21 @@ func (w *whole) input(v *watching, heard *ear, at windowSaid, screenW, screenH i
 	}
 	left := []string{"left"}
 
+	// The first thing of a session is a tap of a finger, which has not moved
+	// before. The host clicks when it lifts.
+	_, mark := heard.since(0)
+	send(webInput{Kind: "pointer", Action: "down", Button: "left", X: 40, Y: 200}, webInput{Kind: "pointer", Action: "up", Button: "left", X: 40, Y: 200})
+	w.expect(heard, mark, "tap", left, func(h []windowSaid) bool {
+		return len(h) == 2 && near(h[0], "left down", 40, 200) && near(h[1], "left up", 40, 200)
+	})
+
+	// A mouse moves over the picture first, and from then on is pressed at once.
+	_, mark = heard.since(0)
+	send(webInput{Kind: "pointer", Action: "move", X: 50, Y: 40})
+	w.expect(heard, mark, "mouse", []string{"move"}, func(h []windowSaid) bool {
+		return slices.ContainsFunc(h, func(s windowSaid) bool { return near(s, "move", 50, 40) })
+	})
+
 	var took []time.Duration
 	for i := range 11 {
 		x, y := 60+20*i, 50+10*i
@@ -1637,7 +1653,7 @@ func (w *whole) input(v *watching, heard *ear, at windowSaid, screenW, screenH i
 			took[0].Round(10*time.Microsecond), took[len(took)-1].Round(10*time.Microsecond))
 	}
 
-	_, mark := heard.since(0)
+	_, mark = heard.since(0)
 	send(webInput{Kind: "pointer", Action: "down", Button: "left", X: 60, Y: 60},
 		webInput{Kind: "pointer", Action: "move", Button: "left", X: 150, Y: 90},
 		webInput{Kind: "pointer", Action: "move", Button: "left", X: 300, Y: 180},

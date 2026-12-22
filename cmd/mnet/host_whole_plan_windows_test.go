@@ -13,9 +13,11 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"fintex.au/mnet/internal/control"
 	"fintex.au/mnet/internal/daemon"
+	"fintex.au/mnet/internal/fingers"
 	"fintex.au/mnet/internal/relay"
 	"golang.org/x/sys/windows"
 )
@@ -292,6 +294,37 @@ func TestSecondDeviceJoinsWithAnInvite(t *testing.T) {
 	_, addr, _ := joinAsSecond(t, c.invite(t))
 	if !addr.Is4() || !addr.IsValid() {
 		t.Errorf("the second device got the address %v", addr)
+	}
+}
+
+// The first hosted runs pressed without having moved, and heard nothing: the
+// host took the press for a finger's, which may still become something else.
+func TestTheHostTakesAPressAtOnceOnlyFromAMouse(t *testing.T) {
+	r := fingers.New(1024, 768, true)
+	can := webAbilitiesFor(webAllowed("", "touch", "text", "keys"))
+	now := time.Second
+	does := func(in webInput) (did []string) {
+		t.Helper()
+		in.Kind, in.X, in.Y, in.FW, in.FH = "pointer", 50, 60, 1024, 768
+		ev, ok := in.event(can)
+		if !ok {
+			t.Fatalf("the viewer does not send %+v", in)
+		}
+		now += 10 * time.Millisecond
+		out, _ := r.Take(ev, now)
+		for _, o := range out {
+			did = append(did, o.Action)
+		}
+		return did
+	}
+	down, up := webInput{Action: "down", Button: "left"}, webInput{Action: "up", Button: "left"}
+	for _, c := range []struct {
+		in   webInput
+		want string
+	}{{down, ""}, {up, "click"}, {webInput{Action: "move"}, "move"}, {down, "down"}, {up, "up"}} {
+		if got := strings.Join(does(c.in), " "); got != c.want {
+			t.Errorf("%s with %q does %q, want %q", c.in.Action, c.in.Button, got, c.want)
+		}
 	}
 }
 
