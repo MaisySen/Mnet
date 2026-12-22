@@ -5,7 +5,10 @@ package winscreen
 import (
 	"bytes"
 	"errors"
+	"image"
+	"image/color"
 	"image/jpeg"
+	"math"
 	"os"
 	"reflect"
 	"testing"
@@ -18,7 +21,8 @@ import (
 // These tests run on a computer someone may be using. No test may move its
 // pointer or type on it: input is swapped out for the whole test binary
 // before any test runs, and a test that wants to see input installs its own
-// recorder in its place.
+// recorder in its place. The tests of real_windows_test.go put it back, on
+// GitHub's runner alone.
 func TestMain(m *testing.M) {
 	sendInput = refuseInput
 	os.Exit(m.Run())
@@ -318,6 +322,39 @@ func TestBoxScaleMonitorSizes(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// What the tests on a real desktop find their window with.
+func TestFindPattern(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 640, 480))
+	for y := range 480 {
+		for x := range 640 {
+			c := color.RGBA{uint8(x), uint8(y), 90, 255}
+			if x >= 101 && x < 301 && y >= 77 && y < 217 {
+				c = quarters[(x-101)/100+(y-77)/70*2]
+			}
+			img.SetRGBA(x, y, c)
+		}
+	}
+	var b bytes.Buffer
+	if err := jpeg.Encode(&b, img, &jpeg.Options{Quality: defaultQuality}); err != nil {
+		t.Fatal(err)
+	}
+	soft, err := jpeg.Decode(&b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		img  image.Image
+	}{{"sharp", img}, {"JPEG", soft}} {
+		if x, y, n := findPattern(c.img, 30); n < 1000 || math.Abs(x-201) > 1.5 || math.Abs(y-147) > 1.5 {
+			t.Errorf("%s: the colours meet at (%.1f,%.1f), %d points, want (201,147)", c.name, x, y, n)
+		}
+	}
+	if _, _, n := findPattern(img.SubImage(image.Rect(0, 0, 200, 480)), 30); n != 0 {
+		t.Errorf("found at %d points of a picture that shows half of it", n)
 	}
 }
 

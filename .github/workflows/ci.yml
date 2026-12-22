@@ -170,7 +170,16 @@ jobs:
         with:
           go-version-file: go.mod
       - name: install isolated X11 proof dependencies
-        run: sudo apt-get update && sudo apt-get install -y xvfb xfonts-base x11-xserver-utils x11-utils zenity xdotool imagemagick python3-pil python3-gi gir1.2-glib-2.0 desktop-file-utils
+        run: sudo apt-get update && sudo apt-get install -y xvfb ffmpeg xfonts-base x11-xserver-utils x11-utils zenity xdotool imagemagick python3-pil python3-gi gir1.2-glib-2.0 desktop-file-utils
+      - name: H.264 video of an X11 screen with the real ffmpeg (disposable X11, no skips)
+        timeout-minutes: 10
+        run: |
+          log="$RUNNER_TEMP/mnet-x11-video.log"
+          go test -race -count=1 -v -timeout=8m ./cmd/mnetd -run '^TestX11Video|^TestX11PointerMaps|^TestX11AttendedPointerMaps|^TestX11SessionThatEnds|^TestVideoIsOff|^TestAttendedDropsTheRelease' 2>&1 | tee "$log"
+          if grep -e '--- SKIP' "$log"; then echo 'an X11 video test was skipped'; exit 1; fi
+          for part in TestX11VideoEndToEnd TestX11AttendedPointerMapsFromTheVideoSize; do
+            grep -q -e "^--- PASS: $part " "$log" || { echo "$part did not run"; exit 1; }
+          done
       - name: actual readable-font prerequisite and home refusal
         run: python3 scripts/home-font-validation.py
       - name: live session proof against a local control plane
@@ -363,6 +372,43 @@ jobs:
           go build -o "$env:RUNNER_TEMP/mnetd-scm.exe" ./cmd/mnetd
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./scripts/windows-service-validation.ps1 -BinaryPath "$env:RUNNER_TEMP/mnetd-scm.exe"
+      - name: ffmpeg for the real Windows desktop checks
+        if: runner.os == 'Windows'
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          if ! command -v ffmpeg; then
+            choco install ffmpeg --version=8.1.2 --yes --no-progress || choco install ffmpeg --version=8.1.2 --yes --no-progress
+          fi
+          ffmpeg -hide_banner -version
+      # These take over the runner's own screen, mouse and keyboard. They skip
+      # anywhere else, so a skip here means that nothing was checked.
+      - name: real Windows desktop of this runner (consent box, capture, video, input)
+        if: runner.os == 'Windows'
+        timeout-minutes: 12
+        shell: bash
+        env:
+          MNET_REAL_DESKTOP: '1'
+          MNET_REAL_DESKTOP_PICTURES: ${{ runner.temp }}/mnet-real-desktop
+        run: |
+          log="$RUNNER_TEMP/mnet-real-desktop.log"
+          trap 'echo "Parts that ran:"; grep -E "^ *--- (PASS|FAIL|SKIP)" "$log"' EXIT
+          # One package at a time (-p=1): there is only one screen.
+          go test -race -count=1 -v -p=1 -timeout=5m ./cmd/mnet ./internal/winscreen -run '^TestRealDesktop' 2>&1 | tee "$log"
+          if grep -q -e '--- SKIP' "$log"; then echo 'a real desktop check was skipped'; exit 1; fi
+          for part in ConsentShowsAndClosesWhenItIsOver ConsentCancelRefuses ConsentTimeoutRefuses \
+            ConsentOKAfterAQuietSecondAllows ConsentOKTooSoonAsksAgain ConsentTypedYAllowsNothing \
+            CaptureShowsAWindowAtItsPixels VideoBeginsWithAKeyThatShowsTheScreen InputReachesAWindow; do
+            grep -q -e "^--- PASS: TestRealDesktop$part " "$log" || { echo "TestRealDesktop$part did not run"; exit 1; }
+          done
+      - name: retain pictures of the runner's own desktop
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-real-desktop
+          retention-days: 7
+          if-no-files-found: ignore
+          path: ${{ runner.temp }}/mnet-real-desktop/*.jpg
 
   kernel-vpn:
     runs-on: ubuntu-latest

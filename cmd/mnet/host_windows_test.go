@@ -16,7 +16,8 @@ import (
 )
 
 // These use the real tables, service manager and a window that is never
-// shown. The dialog, the capturer and the injector are never touched.
+// shown. The dialog, the capturer and the injector are never touched:
+// host_real_windows_test.go does that, on GitHub's runner alone.
 
 func TestTCPTableNamesTheProcessAtTheOtherEnd(t *testing.T) {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -168,7 +169,7 @@ func TestMootDialogIsCancelled(t *testing.T) {
 	}
 }
 
-// Only that it is there: it is never called by a test.
+// Only that it is there: no test calls it outside GitHub's runner.
 func TestTimedMessageBoxExists(t *testing.T) {
 	if err := procMessageBoxTimeoutW.Find(); err != nil {
 		t.Fatal(err)

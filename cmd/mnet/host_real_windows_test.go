@@ -1,0 +1,549 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+	"unsafe"
+
+	"fintex.au/mnet/internal/deskhost"
+	"fintex.au/mnet/internal/session"
+	"fintex.au/mnet/internal/winscreen"
+	"golang.org/x/sys/windows"
+)
+
+// The TestRealDesktop tests show the consent box and press its buttons with
+// the real mouse and keyboard of the computer they run on: they are for
+// GitHub's disposable Windows runner. Each begins with needRealDesktop.
+
+// realDesktopWanted is the rule: both variables, with exactly these values.
+func realDesktopWanted(asked, onGitHub string) bool {
+	return asked == "1" && onGitHub == "true"
+}
+
+func needRealDesktop(t *testing.T) {
+	t.Helper()
+	if !realDesktopWanted(os.Getenv("MNET_REAL_DESKTOP"), os.Getenv("GITHUB_ACTIONS")) {
+		t.Skip("uses the real screen, mouse and keyboard: runs only on a GitHub Actions runner (GITHUB_ACTIONS=true) with MNET_REAL_DESKTOP=1")
+	}
+}
+
+func TestRealDesktopIsOnlyForTheRunner(t *testing.T) {
+	for _, c := range []struct {
+		asked, onGitHub string
+		want            bool
+	}{
+		{"1", "true", true},
+		{"", "", false}, {"1", "", false}, {"", "true", false},
+		{"0", "true", false}, {"true", "true", false}, {"1", "false", false}, {"1", "1", false}, {" 1", "true", false},
+	} {
+		if got := realDesktopWanted(c.asked, c.onGitHub); got != c.want {
+			t.Errorf("MNET_REAL_DESKTOP=%q GITHUB_ACTIONS=%q: %v, want %v", c.asked, c.onGitHub, got, c.want)
+		}
+	}
+	// And every test here that could touch the desktop asks first.
+	file, err := parser.ParseFile(token.NewFileSet(), "host_real_windows_test.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guarded := 0
+	for _, d := range file.Decls {
+		f, ok := d.(*ast.FuncDecl)
+		if !ok || !strings.HasPrefix(f.Name.Name, "Test") || f.Name.Name == t.Name() {
+			continue
+		}
+		var name string
+		if first, ok := f.Body.List[0].(*ast.ExprStmt); ok {
+			if call, ok := first.X.(*ast.CallExpr); ok {
+				if id, ok := call.Fun.(*ast.Ident); ok {
+					name = id.Name
+				}
+			}
+		}
+		if name != "needRealDesktop" {
+			t.Errorf("%s does not begin with needRealDesktop", f.Name.Name)
+		}
+		guarded++
+	}
+	if guarded == 0 {
+		t.Error("no test found to check")
+	}
+}
+
+var (
+	procFindWindowExW   = hostUser32.NewProc("FindWindowExW")
+	procGetWindowTextW  = hostUser32.NewProc("GetWindowTextW")
+	procGetDlgItem      = hostUser32.NewProc("GetDlgItem")
+	procGetWindowRect   = hostUser32.NewProc("GetWindowRect")
+	procWindowFromPoint = hostUser32.NewProc("WindowFromPoint")
+	procGetAncestor     = hostUser32.NewProc("GetAncestor")
+	procKeybdEvent      = hostUser32.NewProc("keybd_event")
+)
+
+const (
+	vkReturn = 0x0d
+	vkLeft   = 0x25
+	vkY      = 0x59
+
+	boxTimedOut = 32000 // MB_TIMEDOUT
+
+	// afterReading is long enough for the quiet second, with the 50 ms
+	// between two looks and a slow runner.
+	afterReading = hostReadTime + 700*time.Millisecond
+)
+
+// person is somebody at the runner's own mouse and keyboard.
+type person struct {
+	mouse *winscreen.Injector // one picture pixel is one of the screen
+}
+
+func atTheDesk(t *testing.T) *person {
+	t.Helper()
+	winscreen.SetDPIAware() // as the command does, before any window
+	if !winscreen.OnInputDesktop() {
+		t.Fatal("this runner has no usable desktop: the one in front is not this session's")
+	}
+	c, err := winscreen.NewCapturer()
+	if err != nil {
+		t.Fatalf("this runner has no usable desktop: %v", err)
+	}
+	w, h := c.Screen()
+	c.Close()
+	mouse, err := winscreen.NewInjector(w, h)
+	if err != nil {
+		t.Fatalf("this runner has no usable mouse: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := mouse.Close(); err != nil {
+			t.Errorf("let go of the mouse: %v", err)
+		}
+	})
+	t.Logf("screen %dx%d, last input %v ago", w, h, sinceInput())
+	return &person{mouse: mouse}
+}
+
+func rectOf(window uintptr) (r windows.Rect) {
+	procGetWindowRect.Call(window, uintptr(unsafe.Pointer(&r)))
+	return r
+}
+
+func (p *person) clickOn(t *testing.T, window uintptr) {
+	t.Helper()
+	r := rectOf(window)
+	ev := session.InputEvent{Kind: "pointer", Action: "click", Button: "left", X: int(r.Left+r.Right) / 2, Y: int(r.Top+r.Bottom) / 2}
+	if err := p.mouse.Inject(ev); err != nil {
+		t.Fatalf("click at (%d,%d): %v", ev.X, ev.Y, err)
+	}
+}
+
+// press presses and releases keys as a keyboard does, by virtual key: the
+// injector's own typing sends characters instead.
+func (p *person) press(keys ...uintptr) {
+	const extended, up = 1, 2
+	for _, vk := range keys {
+		var flags uintptr
+		if vk == vkLeft {
+			flags = extended // the arrow, not the number pad's 4
+		}
+		procKeybdEvent.Call(vk, 0, flags, 0)
+		procKeybdEvent.Call(vk, 0, flags|up, 0)
+	}
+}
+
+// toFront makes sure the keyboard goes to the dialog. The dialog asks for
+// that itself, which Windows may refuse a program that is not in front.
+func (p *person) toFront(t *testing.T, dialog windows.HWND) {
+	t.Helper()
+	inFront := func(wait time.Duration) bool {
+		for deadline := time.Now().Add(wait); ; time.Sleep(5 * time.Millisecond) {
+			if windows.GetForegroundWindow() == dialog {
+				return true
+			}
+			if time.Now().After(deadline) {
+				return false
+			}
+		}
+	}
+	if inFront(150 * time.Millisecond) {
+		return
+	}
+	t.Logf("the dialog did not take the keyboard by itself: in front is %s; clicking its text", describeWindow(windows.GetForegroundWindow()))
+	text := child(uintptr(dialog), "Static", func(s string) bool { return s != "" })
+	if text == 0 {
+		t.Fatal("the dialog has no text to click on")
+	}
+	p.clickOn(t, text)
+	if !inFront(300 * time.Millisecond) {
+		t.Fatalf("the dialog does not come to the front: %s is", describeWindow(windows.GetForegroundWindow()))
+	}
+}
+
+func windowText(window uintptr) string {
+	var buf [2048]uint16
+	n, _, _ := procGetWindowTextW.Call(window, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	return windows.UTF16ToString(buf[:n])
+}
+
+func describeWindow(window windows.HWND) string {
+	if window == 0 {
+		return "no window"
+	}
+	var class [64]uint16
+	_, _ = windows.GetClassName(window, &class[0], int32(len(class)))
+	var pid uint32
+	_, _ = windows.GetWindowThreadProcessId(window, &pid)
+	return fmt.Sprintf("window %#x of class %q, process %d (this one is %d), at %+v", window, windows.UTF16ToString(class[:]), pid, os.Getpid(), rectOf(uintptr(window)))
+}
+
+// child is the first window of a class in parent (0 for the desktop) that is
+// this process's own and whose text is right, or 0.
+func child(parent uintptr, class string, right func(text string) bool) uintptr {
+	class16 := windows.StringToUTF16Ptr(class)
+	for w := uintptr(0); ; {
+		if w, _, _ = procFindWindowExW.Call(parent, w, uintptr(unsafe.Pointer(class16)), 0); w == 0 {
+			return 0
+		}
+		var pid uint32
+		_, _ = windows.GetWindowThreadProcessId(windows.HWND(w), &pid)
+		if pid == uint32(os.Getpid()) && right(windowText(w)) {
+			return w
+		}
+	}
+}
+
+// question is one asked with the command's approver and its real box.
+type question struct {
+	approver *hostApprover
+	title    string
+	asked    time.Time
+	over     chan struct{} // closed once allowed is there
+	allowed  bool
+	took     time.Duration
+
+	mu    sync.Mutex
+	boxes []boxAnswer
+}
+
+type boxAnswer struct {
+	code int
+	read bool
+}
+
+func (q *question) answers() []boxAnswer {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return append([]boxAnswer(nil), q.boxes...)
+}
+
+// ask asks as deskhost does, elsewhere. box is messageBox but for one test.
+func ask(t *testing.T, box questionBox, control bool, timeout time.Duration) *question {
+	t.Helper()
+	q := &question{title: "Mnet: see this screen?", over: make(chan struct{})}
+	q.approver = &hostApprover{
+		show: func(string, string) {},
+		box: func(ctx context.Context, title, text string) (int, bool) {
+			code, read := box(ctx, title, text)
+			q.mu.Lock()
+			defer q.mu.Unlock()
+			q.boxes = append(q.boxes, boxAnswer{code, read})
+			return code, read
+		},
+	}
+	state, how := deskhost.StateAskingView, q.approver.AskView
+	if control {
+		q.title = "Mnet: allow control?"
+		state, how = deskhost.StateAskingControl, q.approver.AskControl
+	}
+	q.approver.Tell(state)
+	q.asked = time.Now()
+	go func() {
+		q.allowed = how("Test phone", timeout)
+		q.took = time.Since(q.asked)
+		close(q.over)
+	}()
+	t.Cleanup(func() {
+		if t.Failed() {
+			keepDesktop(t, strings.NewReplacer("/", "-", " ", "-").Replace(t.Name())+"-failed")
+		}
+		q.approver.close()
+		select {
+		case <-q.over:
+		case <-time.After(5 * time.Second):
+			t.Error("the dialog does not close")
+		}
+	})
+	return q
+}
+
+// dialog waits until the question shows with words in its text.
+func (q *question) dialog(t *testing.T, words string) windows.HWND {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if w := windows.HWND(child(0, dialogClass, func(s string) bool { return s == q.title })); w != 0 && windows.IsWindowVisible(w) &&
+			child(uintptr(w), "Static", func(s string) bool { return strings.Contains(s, words) }) != 0 {
+			t.Logf("the dialog with %q shows after %v: %s", words, time.Since(q.asked), describeWindow(w))
+			return w
+		}
+		select {
+		case <-q.over:
+			t.Fatalf("answered %v after %v, before a dialog with %q was seen; the boxes gave %+v", q.allowed, q.took, words, q.answers())
+		default:
+		}
+	}
+	t.Fatalf("no dialog %q with %q shows; in front is %s", q.title, words, describeWindow(windows.GetForegroundWindow()))
+	return 0
+}
+
+// button is a dialog's OK or Cancel button.
+func button(t *testing.T, dialog windows.HWND, id uintptr) uintptr {
+	t.Helper()
+	b, _, err := procGetDlgItem.Call(uintptr(dialog), id)
+	if b == 0 {
+		t.Fatalf("the dialog has no button %d: %v", id, err)
+	}
+	return b
+}
+
+// stillOpen fails the test if the question was answered.
+func (q *question) stillOpen(t *testing.T, when string) {
+	t.Helper()
+	select {
+	case <-q.over:
+		t.Fatalf("%s: answered %v; the boxes gave %+v", when, q.allowed, q.answers())
+	default:
+	}
+}
+
+// want waits for the answer, and compares what each box gave with boxes.
+func (q *question) want(t *testing.T, within time.Duration, allowed bool, boxes ...boxAnswer) {
+	t.Helper()
+	from := time.Now()
+	select {
+	case <-q.over:
+	case <-time.After(within):
+		t.Fatalf("no answer within %v; the boxes gave %+v", within, q.answers())
+	}
+	got := q.answers()
+	t.Logf("answered %v, %v after the last step and %v after the question; the boxes gave %+v", q.allowed, time.Since(from), q.took, got)
+	if q.allowed != allowed {
+		t.Errorf("the answer is %v, want %v", q.allowed, allowed)
+	}
+	if fmt.Sprint(got) != fmt.Sprint(boxes) {
+		t.Errorf("the boxes gave %+v, want %+v", got, boxes)
+	}
+	if w := child(0, dialogClass, func(s string) bool { return s == q.title }); w != 0 {
+		t.Errorf("a dialog is left: %s", describeWindow(windows.HWND(w)))
+	}
+}
+
+// keepDesktop leaves a picture of the screen for the workflow to upload, when
+// it asks.
+func keepDesktop(t *testing.T, name string) {
+	t.Helper()
+	dir := os.Getenv("MNET_REAL_DESKTOP_PICTURES")
+	if dir == "" {
+		return
+	}
+	jpg, err := func() ([]byte, error) {
+		c, err := winscreen.NewCapturer()
+		if err != nil {
+			return nil, err
+		}
+		defer c.Close()
+		jpg, _, err := c.Capture()
+		return jpg, err
+	}()
+	if err == nil {
+		err = os.MkdirAll(dir, 0o700)
+	}
+	if err == nil {
+		err = os.WriteFile(filepath.Join(dir, name+".jpg"), jpg, 0o600)
+	}
+	if err != nil {
+		t.Log("picture not kept:", err)
+		return
+	}
+	t.Logf("kept the picture %s.jpg", name)
+}
+
+func TestRealDesktopConsentShowsAndClosesWhenItIsOver(t *testing.T) {
+	needRealDesktop(t)
+	for _, c := range []struct {
+		name    string
+		control bool
+		over    func(*hostApprover)
+	}{
+		{"the viewer left", false, func(a *hostApprover) { a.Tell(deskhost.StateEnded) }},
+		{"the host stops", true, func(a *hostApprover) { a.close() }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			atTheDesk(t)
+			q := ask(t, messageBox, c.control, 30*time.Second)
+			dialog := q.dialog(t, `"Test phone"`)
+			thread, err := windows.GetWindowThreadProcessId(dialog, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !dialogShows(thread) {
+				t.Error("the command does not see its own dialog")
+			}
+			// Nothing covers the buttons.
+			for _, id := range []uintptr{boxOK, idCancel} {
+				b := button(t, dialog, id)
+				r := rectOf(b)
+				x, y := (r.Left+r.Right)/2, (r.Top+r.Bottom)/2
+				// A POINT by value: both halves in one 64-bit argument.
+				at, _, _ := procWindowFromPoint.Call(uintptr(uint64(uint32(x)) | uint64(uint32(y))<<32))
+				const root = 2 // GA_ROOT
+				top, _, _ := procGetAncestor.Call(at, root)
+				t.Logf("button %d %q at (%d,%d)", id, windowText(b), x, y)
+				if windows.HWND(top) != dialog {
+					t.Errorf("button %d is covered by %s", id, describeWindow(windows.HWND(top)))
+				}
+			}
+			time.Sleep(300 * time.Millisecond) // for the picture
+			keepDesktop(t, "consent-"+strings.ReplaceAll(c.name, " ", "-"))
+			q.stillOpen(t, "nobody answered")
+			c.over(q.approver)
+			// Whether a second had passed by then depends on the runner.
+			read := false
+			select {
+			case <-q.over:
+				read = q.answers()[0].read
+			case <-time.After(time.Second):
+				t.Fatal("the dialog did not close within a second")
+			}
+			q.want(t, time.Second, false, boxAnswer{idCancel, read})
+			if windows.IsWindow(dialog) {
+				t.Error("the dialog is still there")
+			}
+		})
+	}
+}
+
+func TestRealDesktopConsentCancelRefuses(t *testing.T) {
+	needRealDesktop(t)
+	p := atTheDesk(t)
+	q := ask(t, messageBox, false, 30*time.Second)
+	dialog := q.dialog(t, `"Test phone"`)
+	time.Sleep(afterReading)
+	t.Logf("last input %v ago", sinceInput())
+	p.clickOn(t, button(t, dialog, idCancel))
+	q.want(t, 3*time.Second, false, boxAnswer{idCancel, true})
+}
+
+// neverOver has a deadline that it does not keep.
+type neverOver struct {
+	context.Context
+	at time.Time
+}
+
+func (c neverOver) Deadline() (time.Time, bool) { return c.at, true }
+
+func TestRealDesktopConsentTimeoutRefuses(t *testing.T) {
+	needRealDesktop(t)
+	t.Run("the question's", func(t *testing.T) {
+		atTheDesk(t)
+		const timeout = 3 * time.Second
+		q := ask(t, messageBox, true, timeout)
+		q.dialog(t, `"Test phone"`)
+		// Nobody touched anything, so it had been read by then.
+		q.want(t, timeout+time.Second, false, boxAnswer{idCancel, true})
+		if q.took < timeout {
+			t.Errorf("over after %v, before its %v", q.took, timeout)
+		}
+	})
+	// Windows' own is for when closing the dialog does not work.
+	t.Run("the dialog's own", func(t *testing.T) {
+		atTheDesk(t)
+		q := ask(t, func(_ context.Context, title, text string) (int, bool) {
+			return messageBox(neverOver{context.Background(), time.Now().Add(time.Second)}, title, text)
+		}, false, 30*time.Second)
+		q.dialog(t, `"Test phone"`)
+		q.want(t, 5*time.Second, false, boxAnswer{boxTimedOut, true})
+	})
+}
+
+// howToPressOK are the two ways a person has: the button, or the arrow to it
+// and Enter, since Cancel has the focus.
+var howToPressOK = []struct {
+	name  string
+	press func(*testing.T, *person, windows.HWND)
+}{
+	{"mouse", func(t *testing.T, p *person, dialog windows.HWND) { p.clickOn(t, button(t, dialog, boxOK)) }},
+	{"keyboard", func(t *testing.T, p *person, dialog windows.HWND) {
+		p.toFront(t, dialog)
+		p.press(vkLeft, vkReturn)
+	}},
+}
+
+func TestRealDesktopConsentOKAfterAQuietSecondAllows(t *testing.T) {
+	needRealDesktop(t)
+	for i, how := range howToPressOK {
+		t.Run(how.name, func(t *testing.T) {
+			p := atTheDesk(t)
+			q := ask(t, messageBox, i == 1, 30*time.Second)
+			dialog := q.dialog(t, `"Test phone"`)
+			time.Sleep(afterReading)
+			t.Logf("last input %v ago", sinceInput())
+			q.stillOpen(t, "before OK")
+			how.press(t, p, dialog)
+			q.want(t, 3*time.Second, true, boxAnswer{boxOK, true})
+		})
+	}
+}
+
+func TestRealDesktopConsentOKTooSoonAsksAgain(t *testing.T) {
+	needRealDesktop(t)
+	for i, how := range howToPressOK {
+		t.Run(how.name, func(t *testing.T) {
+			p := atTheDesk(t)
+			q := ask(t, messageBox, i == 1, 30*time.Second)
+			dialog := q.dialog(t, `"Test phone"`)
+			seen := time.Now()
+			how.press(t, p, dialog)
+			if d := time.Since(seen); d >= hostReadTime {
+				t.Fatalf("the runner took %v to press OK, longer than the quiet second", d)
+			}
+			dialog = q.dialog(t, "That OK came too soon and did not count.")
+			q.stillOpen(t, "after an OK that came too soon")
+			t.Logf("the first box gave %+v", q.answers())
+			time.Sleep(afterReading)
+			q.stillOpen(t, "while the second dialog is read")
+			how.press(t, p, dialog)
+			q.want(t, 3*time.Second, true, boxAnswer{boxOK, false}, boxAnswer{boxOK, true})
+		})
+	}
+}
+
+func TestRealDesktopConsentTypedYAllowsNothing(t *testing.T) {
+	needRealDesktop(t)
+	p := atTheDesk(t)
+	q := ask(t, messageBox, true, 30*time.Second)
+	dialog := q.dialog(t, `"Test phone"`)
+	p.toFront(t, dialog)
+	time.Sleep(afterReading)
+	// The key, and the character as programs that type send it.
+	p.press(vkY)
+	for _, text := range []string{"y", "Y"} {
+		if err := p.mouse.Inject(session.InputEvent{Kind: "key", Text: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(700 * time.Millisecond)
+	q.stillOpen(t, "after a typed y")
+	if !windows.IsWindowVisible(dialog) || windows.GetForegroundWindow() != dialog {
+		t.Fatalf("the dialog lost the keyboard; in front is %s", describeWindow(windows.GetForegroundWindow()))
+	}
+	// Enter alone refuses. That it arrives shows that the y did too.
+	p.press(vkReturn)
+	q.want(t, 3*time.Second, false, boxAnswer{idCancel, true})
+}
