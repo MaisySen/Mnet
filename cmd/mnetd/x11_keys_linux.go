@@ -25,11 +25,12 @@ const (
 	symF1       = 0xffbe
 )
 
-// namedSyms are the symbols of session.NamedKeys, but for F1 to F12.
+// namedSyms are the symbols of session.NamedKeys, but for F1 to F12, and for
+// meta, which is a modifier too.
 var namedSyms = map[string]xproto.Keysym{
 	"enter": 0xff0d, "backspace": 0xff08, "tab": 0xff09, "escape": 0xff1b, "insert": 0xff63, "delete": 0xffff,
 	"home": 0xff50, "end": 0xff57, "pageup": 0xff55, "pagedown": 0xff56, "up": 0xff52, "down": 0xff54, "left": 0xff51, "right": 0xff53,
-	"printscreen": 0xff61, "meta": 0xffeb,
+	"printscreen": 0xff61,
 }
 
 // modSyms are the keys of each modifier: the left one, which is pressed, and
@@ -58,8 +59,9 @@ func functionKey(name string) int {
 	return 0
 }
 
-// keyboard is the X server's keyboard at one moment: what its keys type and
-// which are down, whoever holds them.
+// keyboard is the keyboard at one moment: what the keys type that XTEST
+// presses, and which are down on any keyboard of the computer, whoever holds
+// them.
 type keyboard struct {
 	first int             // the lowest keycode
 	per   int             // symbols for each keycode
@@ -71,15 +73,16 @@ type keyboard struct {
 }
 
 func (x *x11Host) keyboard() (*keyboard, error) {
-	setup := xproto.Setup(x.conn)
-	mapping := xproto.GetKeyboardMapping(x.conn, setup.MinKeycode, byte(setup.MaxKeycode-setup.MinKeycode+1))
-	pointer := xproto.QueryPointer(x.conn, x.root)
-	down := xproto.QueryKeymap(x.conn)
-	mods := xproto.GetModifierMapping(x.conn)
-	syms, err := mapping.Reply()
+	syms, err := x.keymap()
 	if err != nil {
 		return nil, fmt.Errorf("keyboard mapping: %w", err)
 	}
+	mods, err := x.modmap()
+	if err != nil {
+		return nil, fmt.Errorf("modifier mapping: %w", err)
+	}
+	pointer := xproto.QueryPointer(x.conn, x.root)
+	down := xproto.QueryKeymap(x.conn)
 	state, err := pointer.Reply()
 	if err != nil {
 		return nil, fmt.Errorf("keyboard state: %w", err)
@@ -88,10 +91,7 @@ func (x *x11Host) keyboard() (*keyboard, error) {
 	if err != nil {
 		return nil, fmt.Errorf("keyboard state: %w", err)
 	}
-	k := &keyboard{first: int(setup.MinKeycode), per: int(syms.KeysymsPerKeycode), syms: syms.Keysyms, group: int(state.Mask>>13) & 3, mask: state.Mask, down: keys.Keys}
-	if k.mods, err = mods.Reply(); err != nil {
-		return nil, fmt.Errorf("modifier mapping: %w", err)
-	}
+	k := &keyboard{first: int(xproto.Setup(x.conn).MinKeycode), per: int(syms.KeysymsPerKeycode), syms: syms.Keysyms, group: int(state.Mask>>13) & 3, mask: state.Mask, down: keys.Keys, mods: mods}
 	// A character of a text may have borrowed a key. That is no key of this
 	// keyboard, and gets another character later.
 	for _, key := range x.textKeys {
@@ -175,6 +175,12 @@ func (k *keyboard) key(name string) (code byte, shift bool, err error) {
 	if sign := session.KeySign(name); sign != 0 {
 		return k.sign(sign)
 	}
+	if name == "meta" {
+		if code = k.modKey(session.ModMeta); code == 0 {
+			return 0, false, inputRefused("this keyboard has no Super key")
+		}
+		return code, false, nil
+	}
 	sym := namedSyms[name]
 	if n := functionKey(name); n != 0 {
 		sym = xproto.Keysym(symF1 + n - 1)
@@ -206,6 +212,18 @@ func (k *keyboard) sign(sign rune) (code byte, shift bool, err error) {
 	return 0, false, inputRefused(fmt.Sprintf("this keyboard has no key for %q in a shortcut", sign))
 }
 
+// oneLayout reports whether no second layout is loaded: the server's list has
+// the first one again then, in the place of the second. What else a key has
+// takes AltGr, which makes another shortcut of it.
+func (k *keyboard) oneLayout() bool {
+	for code, end := k.codes(); code < end && k.per >= 4; code++ {
+		if syms := k.keySyms(code); syms[0] != syms[2] || syms[1] != syms[3] {
+			return false
+		}
+	}
+	return true
+}
+
 // letter finds the key of a letter or a digit in a shortcut: in the layout in
 // use, or else in another one, as programs do, or else by its place on a US
 // keyboard. It is pressed without Shift wherever the character is on it.
@@ -219,7 +237,8 @@ func (k *keyboard) letter(sym xproto.Keysym) byte {
 	}
 	var found []byte
 	first, end := k.codes()
-	for code := first; code < end; code++ {
+	another := !k.oneLayout()
+	for code := first; code < end && another; code++ {
 		if syms := k.keySyms(code); slices.Contains(syms, sym) && !keypad(syms) {
 			found = append(found, byte(code))
 		}

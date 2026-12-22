@@ -12,7 +12,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/jezek/xgb/xproto"
-	"github.com/jezek/xgb/xtest"
+
+	"fintex.au/mnet/internal/session"
 )
 
 // Text injection modes. Viewers send key events carrying whole text
@@ -190,10 +191,10 @@ func (x *x11Host) TypeText(s string) error {
 		return fmt.Errorf("injector not connected")
 	}
 	if x.textMode == "clipboard" {
-		if err := x.pasteText(s); err == nil {
-			return nil
+		// Without a clipboard, or without the keys to paste, it is typed.
+		if err := x.pasteText(s); !errors.Is(err, errNotPasted) {
+			return err
 		}
-		// Fall through to keysym typing if the clipboard path failed.
 	}
 	return x.typeKeysyms(s)
 }
@@ -206,7 +207,13 @@ func (x *x11Host) TypeText(s string) error {
 func (x *x11Host) typeKeysyms(s string) error {
 	setup := xproto.Setup(x.conn)
 	first, last := int(setup.MinKeycode), int(setup.MaxKeycode)
-	mapping, err := xproto.GetKeyboardMapping(x.conn, setup.MinKeycode, byte(last-first+1)).Reply()
+	mapping, err := x.keymap()
+	if err != nil {
+		return fmt.Errorf("keyboard mapping: %w", err)
+	}
+	// A binding changes the key on every keyboard, so it has to be free on the
+	// one that the person used last too.
+	theirs, err := xproto.GetKeyboardMapping(x.conn, setup.MinKeycode, byte(last-first+1)).Reply()
 	if err != nil {
 		return fmt.Errorf("keyboard mapping: %w", err)
 	}
@@ -237,6 +244,9 @@ func (x *x11Host) typeKeysyms(s string) error {
 			if sym == 0xffe1 && shift == 0 { // Shift_L
 				shift = byte(code)
 			}
+		}
+		for at := (code - first) * int(theirs.KeysymsPerKeycode); free && at < (code-first+1)*int(theirs.KeysymsPerKeycode); at++ {
+			free = theirs.Keysyms[at] == 0
 		}
 		if free && len(x.textKeys)+len(spare) < maxTextKeys {
 			spare = append(spare, byte(code))
@@ -285,19 +295,19 @@ func (x *x11Host) typeKeysyms(s string) error {
 			if stroke.key >= 0 {
 				code, typed = x.textKeys[stroke.key].code, true
 			}
+			var shifted []modPress
 			if stroke.shifted {
 				if shift == 0 {
 					return fmt.Errorf("no Shift keycode in layout")
 				}
-				xtest.FakeInput(x.conn, xproto.KeyPress, shift, 0, x.root, 0, 0, 0)
+				shifted = []modPress{{session.ModShift, shift}}
 			}
-			xtest.FakeInput(x.conn, xproto.KeyPress, code, 0, x.root, 0, 0, 0)
-			xtest.FakeInput(x.conn, xproto.KeyRelease, code, 0, x.root, 0, 0, 0)
-			if stroke.shifted {
-				xtest.FakeInput(x.conn, xproto.KeyRelease, shift, 0, x.root, 0, 0, 0)
+			if err := x.around(shifted, func() error {
+				return errors.Join(x.pressKey(code), x.liftKey(x.conn, code))
+			}); err != nil {
+				return err
 			}
 		}
-		x.conn.Sync()
 		if typed {
 			// The server has the wave's keys now; clients read them later.
 			now := time.Now()
@@ -361,31 +371,28 @@ func (x *x11Host) bindTextKeys(binds []textBind, spare []byte, base, per int) er
 	return nil
 }
 
+// errNotPasted says that no key was pressed for a paste.
+var errNotPasted = errors.New("text not pasted")
+
 // pasteText sets the clipboard with xclip or xsel and injects Ctrl+V.
 func (x *x11Host) pasteText(s string) error {
 	tool, args := "xclip", []string{"-selection", "clipboard"}
 	if !have("xclip") {
 		if !have("xsel") {
-			return fmt.Errorf("no clipboard tool (xclip/xsel)")
+			return fmt.Errorf("%w: no clipboard tool (xclip/xsel)", errNotPasted)
 		}
 		tool, args = "xsel", []string{"--clipboard", "--input"}
 	}
 	cmd := exec.Command(tool, args...)
 	cmd.Stdin = strings.NewReader(s)
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%s: %w", tool, err)
+		return fmt.Errorf("%w: %s: %w", errNotPasted, tool, err)
 	}
-	ctrl := keycodeFor(x.conn, 0xffe3) // Control_L
-	v := keycodeFor(x.conn, 'v')
-	if ctrl == 0 || v == 0 {
-		return fmt.Errorf("no Ctrl/V keycodes in layout")
+	err := x.typeKey(session.InputEvent{Kind: "key", Key: "v", Mods: session.ModCtrl}, false)
+	if errors.Is(err, session.ErrInputRefused) {
+		return fmt.Errorf("%w: %w", errNotPasted, err)
 	}
-	xtest.FakeInput(x.conn, xproto.KeyPress, ctrl, 0, x.root, 0, 0, 0)
-	xtest.FakeInput(x.conn, xproto.KeyPress, v, 0, x.root, 0, 0, 0)
-	xtest.FakeInput(x.conn, xproto.KeyRelease, v, 0, x.root, 0, 0, 0)
-	xtest.FakeInput(x.conn, xproto.KeyRelease, ctrl, 0, x.root, 0, 0, 0)
-	x.conn.Sync()
-	return nil
+	return err
 }
 
 // TypeText types a whole string on Wayland: wl-copy plus Ctrl+V in

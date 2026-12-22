@@ -151,11 +151,15 @@ func newNativeInputSafety(mappingStillExact func(*xgb.Conn) bool) (attendedSafet
 				s.interrupted.Store(true)
 				return // Losing the shared owner is terminal, never silently reclaimed.
 			case xproto.MappingNotifyEvent:
-				if mappingStillExact != nil && mappingStillExact(conn) {
+				// The server says this too each time that input changes from one
+				// keyboard to another, as when a viewer types after the person at
+				// the computer: XTEST has a keyboard of its own. What matters is
+				// that the reserved shortcut is still where it is grabbed.
+				if attendedStopKey(conn) == key && (mappingStillExact == nil || mappingStillExact(conn)) {
 					continue
 				}
 				s.interrupted.Store(true)
-				return // Keyboard mapping changed, so the reserved shortcut needs recheck.
+				return
 			}
 		}
 	}()
@@ -164,8 +168,9 @@ func newNativeInputSafety(mappingStillExact func(*xgb.Conn) bool) (attendedSafet
 }
 
 // Refuse ambiguous/custom modifier layouts rather than advertising a shortcut
-// whose printed keys cannot produce our checked mask. Layout changes later
-// terminate the session and require a fresh registration.
+// whose printed keys cannot produce our checked mask. A later map in which it
+// is another key, or none, terminates the session and requires a fresh
+// registration.
 func attendedStopKey(c *xgb.Conn) byte {
 	key := keycodeFor(c, attendedStopKeysym)
 	if key == 0 {

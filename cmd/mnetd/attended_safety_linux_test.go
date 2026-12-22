@@ -130,15 +130,18 @@ func TestAttendedX11SafetyOwnerLossAndMapChange(t *testing.T) {
 					t.Fatal(e)
 				}
 			} else {
-				setup := xproto.Setup(c)
-				key := setup.MinKeycode
+				key := xproto.Keycode(keycodeFor(c, attendedStopKeysym))
 				mapping, e := xproto.GetKeyboardMapping(c, key, 1).Reply()
 				if e != nil {
 					t.Fatal(e)
 				}
-				if e := xproto.ChangeKeyboardMappingChecked(c, 1, key, mapping.KeysymsPerKeycode, mapping.Keysyms).Check(); e != nil {
+				other := make([]xproto.Keysym, len(mapping.Keysyms))
+				if e := xproto.ChangeKeyboardMappingChecked(c, 1, key, mapping.KeysymsPerKeycode, other).Check(); e != nil {
 					t.Fatal(e)
 				}
+				defer func() {
+					_ = xproto.ChangeKeyboardMappingChecked(c, 1, key, mapping.KeysymsPerKeycode, mapping.Keysyms).Check()
+				}()
 			}
 			waitSafetyStop(t, s)
 			if attendedSafetyAuthorized(s, func() bool { return true })() {
