@@ -1162,9 +1162,10 @@ func (w *whole) setUp(files string, c *wholeControl) {
 		if why := documentedRights(list); why != "" {
 			t.Errorf("%s: %s", path, why)
 		}
-		if owner != "BA" && owner != "SY" {
-			// An owner can always change the rights.
-			w.note("UNPROVEN: that %s belongs to the administrators: here it belongs to %s", path, owner)
+		if safe, who := ownerOf(owner); safe {
+			t.Logf("its owner is %s", who)
+		} else {
+			w.note("UNPROVEN: that %s belongs to the administrators: here it belongs to %s", path, who)
 		}
 	}
 	w.ordinaryWindow()
@@ -1268,6 +1269,20 @@ func rightsOf(path string) (owner string, list []string, err error) {
 		}
 	}
 	return strings.TrimPrefix(head, "O:"), list, nil
+}
+
+// ownerOf says who an owner is in SDDL, and whether that is as good as the
+// administrators. An owner can always change the rights.
+func ownerOf(owner string) (safe bool, who string) {
+	switch owner {
+	case "BA":
+		return true, "the administrators"
+	case "SY":
+		return true, "the system"
+	case "LA":
+		return true, "the built-in administrator, who made it. That is harmless: Windows gives all programs of that account an administrator's rights, unless a policy says otherwise"
+	}
+	return false, owner
 }
 
 // documentedRights is what is wrong with a list of rights, "" if it has what

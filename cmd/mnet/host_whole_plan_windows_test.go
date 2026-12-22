@@ -240,6 +240,14 @@ func TestDocumentedRightsAreAWholeList(t *testing.T) {
 	}
 }
 
+func TestOnlyAdministratorsAreGoodOwners(t *testing.T) {
+	for owner, want := range map[string]bool{"BA": true, "SY": true, "LA": true, "S-1-5-21-1-2-3-1001": false, "BU": false, "": false} {
+		if safe, _ := ownerOf(owner); safe != want {
+			t.Errorf("%q is a good owner: %v", owner, safe)
+		}
+	}
+}
+
 func TestWholeHostCleanUpRefusesElsewhere(t *testing.T) {
 	const script = "../../scripts/windows-whole-host-cleanup.ps1"
 	cmd := exec.Command(filepath.Join(os.Getenv("SystemRoot"), `System32\WindowsPowerShell\v1.0\powershell.exe`),
