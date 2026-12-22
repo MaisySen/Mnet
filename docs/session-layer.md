@@ -162,11 +162,19 @@ Live events also carry `button` `left`. The limits are ten fingers, and 1,000 UT
 **What a phone takes.** The control status has an `inputs` list: `touch`, `nav`, `text`. An Android host lists `touch` and `nav` while Mnet's Accessibility service is connected, and `text` too from Android 13 once Android has given the service its input method. The list is read when a viewer is served and at each control decision, and again when the service connects or goes (`RefreshControlInputs`); a change is sent as a new status revision. Unknown names are dropped. `SessionViewer.ControlInputs` gives the viewer the list, comma separated.
 
 **What a Windows computer takes.** `mnet session host` lists `touch` and `text`, never `nav`, which it drops.
-- One finger is the left mouse button: `down` presses, `move` drags, `up` releases. The first finger down counts; what any other does until it lifts is ignored, so there is no pinch.
-- A finger may roll by a hundredth of the picture's long side and still tap: the button then lifts where it went down. A second tap that close and within half a second lands on the same spot, as a double click must. A viewer that moves with no button held has a mouse, and gets neither.
-- An event against a picture of another size is dropped. An `up` or `cancel` still releases the button, where the mouse is. An event without `fw` and `fh` is taken as before.
-- Windows cannot call a press off, so a `cancel` can still click where the mouse is.
-- When nothing at all is heard for 2 seconds while a finger holds the button, the button is let go. That does not apply to a viewer that sends no `fw` and `fh`, which says nothing while its button is held still.
+- Fingers work one mouse. A finger does nothing when it lands, since the computer cannot know yet what it will be:
+  - **Tap** (lifts within half a second): a left click where it landed. A second tap close by and within half a second lands on the same spot, as a double click must.
+  - **Drag** (moves away, at once or after a rest): the left button goes down where the finger landed, and follows it until it lifts.
+  - **Long press** (rests for half a second or more, then lifts): a right click. It comes when the finger lifts, not before.
+  - **Two fingers**: they scroll, up and down or sideways, and the content follows them. Nothing is clicked until both are up, even when they never move.
+- A finger may roll by a hundredth of the picture's long side and still count as resting.
+- Two fingers scroll by the movement of the middle between them, so a pinch scrolls little or nothing. There is no zoom. A swipe over the picture's height is 12 wheel notches, about a screenful, in steps smaller than a notch. A scroll keeps the way it set out in. One finger can lift and land again, and the two go on. A third finger does nothing.
+- A second finger that lands after a drag began does nothing.
+- A `cancel` before the button is down clicks nothing. During a drag it lets the button go where the mouse is, and that can still click: Windows cannot call a press off.
+- An event against a picture of another size is dropped. An `up` against one counts as a `cancel`. An event without `fw` and `fh` is taken as before.
+- When nothing at all is heard for 2 seconds while a finger is down, the finger is forgotten: a held button is let go, and what was still waiting never clicks. That does not apply to a viewer that sends no `fw`, `fh` or `id`, which says nothing while its button is held still.
+- A viewer with a mouse shows it by moving with no button held, or by using another button than the left. Its buttons go down and up at once, and its wheel turns by whole notches. The same holds for a viewer that sends no `fw`, `fh` or `id`.
+- Every click and every turn of the wheel needs control to be allowed at that moment, not only when the finger landed.
 
 **Older apps.** An older host sends no `inputs`, so a new viewer sends it only whole clicks, as before. Linux hosts send none either. An older viewer ignores the field and sends what it always did; a new phone still takes its click and its fixed scroll. A pointer-only grant refuses `id`, `key`, `fw`, `fh`, text and button holds.
 
