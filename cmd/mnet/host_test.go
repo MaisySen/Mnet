@@ -987,6 +987,52 @@ func TestGivesUpAfterRepeatedFailures(t *testing.T) {
 	}
 }
 
+func TestAnAddressThatIsNotReadyIsWaitedFor(t *testing.T) {
+	notReady := errors.New("bind: not valid in its context")
+	newRig := func() *hostRig {
+		d := newFakeDaemon(t)
+		r := newHostRig(t, d.dir, d.dial, nil)
+		r.h.addressNotReady = func(err error) bool { return errors.Is(err, notReady) }
+		var clock atomic.Int64
+		r.h.now = func() time.Time { return time.Unix(1, clock.Load()) }
+		sleep := r.h.sleep
+		r.h.sleep = func(ctx context.Context, d time.Duration) bool { clock.Add(int64(d)); return sleep(ctx, d) }
+		return r
+	}
+
+	// More often than failures are allowed, said once and not as an error.
+	r := newRig()
+	ctx, cancel := context.WithCancel(t.Context())
+	r.serve = func(_ context.Context, n int, _ deskhost.Options) error {
+		if n > 2*hostGiveUp {
+			cancel()
+			return nil
+		}
+		return notReady
+	}
+	if err := r.run(t, ctx, strings.NewReader("")); err != nil {
+		t.Fatal(err)
+	}
+	if said := r.stdout.String(); strings.Count(said, "Waiting for this computer's Mnet address") != 1 || strings.Contains(said, "Sharing stopped") {
+		t.Errorf("said %q", said)
+	}
+	for _, d := range r.slept {
+		if d != hostAddressEvery {
+			t.Fatalf("waits %v", r.slept)
+		}
+	}
+
+	// One that never comes is a failure like others.
+	r = newRig()
+	r.serve = func(context.Context, int, deskhost.Options) error { return notReady }
+	if err := r.run(t, t.Context(), strings.NewReader("")); err == nil || !strings.Contains(err.Error(), "giving up") {
+		t.Fatalf("got %v", err)
+	}
+	if want := int(hostAddressMost/hostAddressEvery) + hostGiveUp; len(r.served) != want {
+		t.Errorf("tried %d times, want %d", len(r.served), want)
+	}
+}
+
 // Minutes of hosting that end in a screen change or at the lock screen are no
 // less good than those that end in an error.
 func TestAGoodRunClearsTheFailuresHoweverItEnds(t *testing.T) {

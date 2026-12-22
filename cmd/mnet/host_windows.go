@@ -57,7 +57,7 @@ func runSessionHost(o hostOptions) error {
 	h := newHost(newHostAPI(stateDir, dialDaemon(stateDir), verify), newHostOutput(os.Stdout, os.Stderr), messageBox)
 	h.devices = windowsDevices
 	h.screenChanged, h.secureDesktop = winscreen.ErrScreenChanged, winscreen.ErrSecureDesktop
-	h.listenTrouble = listenTrouble
+	h.listenTrouble, h.addressNotReady = listenTrouble, addressNotReady
 	// Closing the console window comes as SIGTERM, after which Windows gives
 	// five seconds, also when it comes while a sign-out is being handled.
 	ctx, stop, release := hostStop(signal.NotifyContext)
@@ -83,6 +83,9 @@ func listenTrouble(err error) string {
 	}
 	return ""
 }
+
+// addressNotReady is host's.
+func addressNotReady(err error) bool { return errors.Is(err, windows.WSAEADDRNOTAVAIL) }
 
 func windowsDevices() (hostDevices, error) {
 	capturer, err := winscreen.NewCapturer()

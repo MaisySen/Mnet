@@ -37,6 +37,10 @@ const (
 	hostRetryMost  = 30 * time.Second
 	hostGiveUp     = 8
 	hostWorked     = time.Minute
+	// hostAddressEvery is the wait while the system does not have the mesh
+	// address ready, which is no failure for up to hostAddressMost.
+	hostAddressEvery = 250 * time.Millisecond
+	hostAddressMost  = 15 * time.Second
 	// hostSettle is the wait after the screen changed size.
 	hostSettle = 250 * time.Millisecond
 	// hostStopWait bounds the wait for hosting to end once it was told to.
@@ -127,6 +131,9 @@ type host struct {
 	// listenTrouble says what is wrong when the mesh address cannot be
 	// listened on and trying again is no use, "" for any other error.
 	listenTrouble func(error) string
+	// addressNotReady is an error of listening on an address that the system
+	// is still setting up, as Windows does for some seconds.
+	addressNotReady func(error) bool
 	// screenChanged asks for new devices, and secureDesktop is what a capture
 	// gives while the secure desktop is in front.
 	screenChanged, secureDesktop error
@@ -143,7 +150,8 @@ type host struct {
 
 func newHost(api *hostAPI, out *hostOutput, box questionBox) *host {
 	h := &host{api: api, out: out, paths: &hostPaths{}, serve: deskhost.Serve, rests: deskhost.NewRests(),
-		now: time.Now, sleep: sessionConnectPause, every: hostEvery, stopWait: hostStopWait}
+		addressNotReady: func(error) bool { return false },
+		now:             time.Now, sleep: sessionConnectPause, every: hostEvery, stopWait: hostStopWait}
 	h.controls = &hostControls{say: out.line}
 	h.approver = &hostApprover{box: box, show: h.show}
 	return h
@@ -201,6 +209,7 @@ func (h *host) meshStatus(ctx context.Context) (*daemon.Status, error) {
 // goes wrong too often.
 func (h *host) loop(ctx context.Context) error {
 	failures, wait, waiting := 0, hostRetryFirst, false
+	var noAddress time.Time // since when, zero for not
 	for {
 		began := h.now()
 		err := h.attempt(ctx)
@@ -227,10 +236,22 @@ func (h *host) loop(ctx context.Context) error {
 				return nil
 			}
 			continue
+		case h.addressNotReady(err) && (noAddress.IsZero() || h.now().Sub(noAddress) < hostAddressMost):
+			if noAddress.IsZero() {
+				noAddress = h.now()
+				h.out.line("Waiting for this computer's Mnet address to be ready.")
+			}
+			if !h.sleep(ctx, hostAddressEvery) {
+				return nil
+			}
+			continue
 		case h.listenTrouble(err) != "":
 			return errors.New(h.listenTrouble(err))
 		}
 		waiting = false
+		if !h.addressNotReady(err) {
+			noAddress = time.Time{}
+		}
 		if failures++; failures >= hostGiveUp {
 			return fmt.Errorf("sharing failed %d times in a row, giving up: %w", failures, err)
 		}

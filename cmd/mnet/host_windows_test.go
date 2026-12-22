@@ -89,6 +89,17 @@ func TestListenTroubleIsExplained(t *testing.T) {
 	}
 }
 
+func TestAnAddressThatIsNotReadyIsRecognised(t *testing.T) {
+	// 192.0.2.0/24 is for documentation: no computer has it.
+	_, err := net.Listen("tcp4", "192.0.2.1:0")
+	if err == nil || !addressNotReady(fmt.Errorf("deskhost: listen: %w", err)) {
+		t.Errorf("an address that is not here gives %v", err)
+	}
+	if addressNotReady(windows.WSAEADDRINUSE) || addressNotReady(nil) {
+		t.Error("something else counts as an address that is not ready")
+	}
+}
+
 func TestSigningOutStopsTheHostAndWaitsForIt(t *testing.T) {
 	stopped, ended := make(chan struct{}), make(chan struct{})
 	window, err := newSessionEndWindow(func() { close(stopped); <-ended })
