@@ -6,9 +6,10 @@
 // daemon's session evidence names uniquely by name, address and key, and
 // that a workspace lets view. The person at the computer allows viewing,
 // and separately control, through an Approver; control means the whole
-// mouse and keyboard. Authorization is checked again every 125 ms, and a
-// session whose viewer lost its access ends. Input stops, and whatever the
-// viewer holds down is let go, as soon as control or the session ends.
+// mouse and keyboard, and a phone's finger is the left mouse button
+// (hold.go). Authorization is checked again every 125 ms, and a session whose
+// viewer lost its access ends. Input stops, and whatever the viewer holds
+// down is let go, as soon as control or the session ends.
 package deskhost
 
 import (
@@ -264,7 +265,7 @@ func newServer(opts Options) *server {
 	}
 	s.viewRest, s.controlRest = rests.view, rests.control
 	if opts.Injector != nil {
-		s.hands = &hands{inj: opts.Injector}
+		s.hands = &hands{inj: opts.Injector, now: func() time.Duration { return s.now() }}
 	}
 	return s
 }

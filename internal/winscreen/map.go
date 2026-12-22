@@ -10,7 +10,8 @@
 //   - A key event with an empty Action (or "click") types its Text: line
 //     breaks are Enter, tab is Tab, backspace is Backspace, other control
 //     characters are dropped, and the rest is typed as Unicode, at most
-//     1000 characters an event.
+//     1000 characters an event. A Key instead of Text is one key by name,
+//     "enter" or "backspace", as the phones send them.
 //   - A key event with Action "down" holds the keys of its Text down, and
 //     "up" releases them. A held key does not repeat.
 //
@@ -296,6 +297,21 @@ func textKeys(s string) ([]key, error) {
 	return out, nil
 }
 
+// eventKeys is the keys of a key event, which has a Text or a Key.
+func eventKeys(ev session.InputEvent) ([]key, error) {
+	switch {
+	case ev.Key == "":
+		return textKeys(ev.Text)
+	case ev.Text != "":
+		return nil, errors.New("winscreen: a key event with both text and a key")
+	case ev.Key == "enter":
+		return []key{{code: vkReturn}}, nil
+	case ev.Key == "backspace":
+		return []key{{code: vkBack}}, nil
+	}
+	return nil, fmt.Errorf("winscreen: unknown key %q", ev.Key)
+}
+
 // plan is the entries one viewer event becomes, given what is held.
 func plan(ev session.InputEvent, frameW, frameH int, desk func() (screen, error), h *held) ([]action, error) {
 	switch ev.Kind {
@@ -353,7 +369,7 @@ func planPointer(ev session.InputEvent, frameW, frameH int, desk func() (screen,
 }
 
 func planKey(ev session.InputEvent, h *held) ([]action, error) {
-	keys, err := textKeys(ev.Text)
+	keys, err := eventKeys(ev)
 	if err != nil {
 		return nil, err
 	}

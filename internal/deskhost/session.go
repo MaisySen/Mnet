@@ -57,7 +57,10 @@ func (s *server) run(ctx context.Context, a *admission, m *session.Mux, conn net
 	v.media.onPause, v.media.onResume = v.paused, v.resumed
 	var inj session.Injector
 	if s.hands != nil {
-		v.in = &input{hands: s.hands, gate: v.gate, may: v.mayInput}
+		w, h := s.opts.Capturer.Geometry()
+		v.in = &input{hands: s.hands, gate: v.gate, may: v.mayInput, hold: hold{w: w, h: h}}
+		// Never nav: a computer has no Back, Home or Recents.
+		v.gate.SetInputs([]string{session.ControlInputTouch, session.ControlInputText})
 		inj = v.in
 	}
 	// Input ends with the connection or the host, whatever the rest still

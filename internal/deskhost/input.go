@@ -20,6 +20,7 @@ type releaser interface{ ReleaseAll() error }
 // release never lets go of what a later session holds.
 type hands struct {
 	inj session.Injector
+	now func() time.Duration
 
 	mu    sync.Mutex
 	owner *input                        // whose input may be held
@@ -29,6 +30,9 @@ type hands struct {
 }
 
 func (h *hands) letGoLocked() error {
+	if h.owner != nil {
+		h.owner.hold.on, h.owner.hold.taps = false, false
+	}
 	if !h.dirty {
 		h.owed = false
 		return nil
@@ -56,7 +60,8 @@ func (h *hands) letGoLocked() error {
 	return nil
 }
 
-// retry tries owed releases again until quit closes.
+// retry tries owed releases again until quit closes, and lets go for a finger
+// that has gone silent.
 func (h *hands) retry(quit <-chan struct{}) {
 	tick := time.NewTicker(releaseAgain)
 	defer tick.Stop()
@@ -67,7 +72,7 @@ func (h *hands) retry(quit <-chan struct{}) {
 		case <-tick.C:
 		}
 		h.mu.Lock()
-		if h.owed {
+		if h.owed || h.owner != nil && h.owner.silent(h.now()) {
 			_ = h.letGoLocked() // refused: again at the next tick
 		}
 		h.mu.Unlock()
@@ -89,6 +94,15 @@ type input struct {
 	gate  *session.HostControl
 	may   func() bool
 	shut  atomic.Bool
+
+	hold  hold          // under hands.mu, as is
+	heard time.Duration // when the viewer last sent anything that counts
+}
+
+// silent reports whether the viewer holds a button with a finger and has said
+// nothing for too long.
+func (i *input) silent(now time.Duration) bool {
+	return i.hold.on && i.hold.live && now-i.heard >= touchSilence
 }
 
 func (i *input) Inject(ev session.InputEvent) error {
@@ -104,11 +118,31 @@ func (i *input) Inject(ev session.InputEvent) error {
 		}
 		h.owner = i
 	}
+	now := h.now()
+	i.heard = now
+	in, what := i.hold.read(ev, now)
+	switch what {
+	case drop:
+		return nil
+	case letGo:
+		return h.letGoLocked()
+	}
+	err := h.injectLocked(in)
+	switch {
+	case err == nil:
+		i.hold.done(ev, in, now)
+	case in.Action == "up":
+		h.owed = true // it may be down still, and the viewer will not lift it again
+	}
+	return err
+}
+
+func (h *hands) injectLocked(ev session.InputEvent) error {
 	if _, ok := h.inj.(releaser); ok {
 		h.dirty = true
 		return h.inj.Inject(ev)
 	}
-	k := ev.Kind + "\x00" + ev.Button + "\x00" + ev.Text
+	k := ev.Kind + "\x00" + ev.Button + "\x00" + ev.Text + "\x00" + ev.Key
 	switch ev.Action {
 	case "down":
 		if _, held := h.held[k]; !held && len(h.held) >= maxHeld {
