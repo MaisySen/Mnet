@@ -69,7 +69,7 @@ func (h *webHost) StopVideo()       {}
 func (h *webHost) Inject(ev session.InputEvent) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	ev.ControlSession, ev.ControlRequest = "", ""
+	ev.ControlSession, ev.ControlRequest, ev.Clock = "", "", 0
 	h.inputs = append(h.inputs, ev)
 	return nil
 }

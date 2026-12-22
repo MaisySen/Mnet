@@ -111,6 +111,9 @@ func TestFullSession(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	inj.mu.Lock()
+	for i := range inj.evs {
+		inj.evs[i].Clock = 0
+	}
 	if len(inj.evs) != 2 || inj.evs[0] != ev || inj.evs[1].Text != "hi" {
 		t.Fatalf("injected %+v", inj.evs)
 	}

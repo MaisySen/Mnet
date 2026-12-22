@@ -25,8 +25,8 @@ const ControlReasonHostSetting = "host-setting"
 func knownControlReason(reason string) bool { return reason == ControlReasonHostSetting }
 
 // The kinds of input a host can say it takes: live touch, navigation
-// (Back, Home, Recents, Notifications) and typed text. A host that says
-// nothing takes whatever older viewers send.
+// (Back, Home, Recents, Notifications) and typed text. ControlInputKeys is a
+// whole keyboard. A host that says nothing takes whatever older viewers send.
 const (
 	ControlInputTouch = "touch"
 	ControlInputNav   = "nav"
@@ -38,7 +38,7 @@ const (
 func cleanInputs(in []string) []string {
 	var out []string
 	for _, name := range in {
-		if name != ControlInputTouch && name != ControlInputNav && name != ControlInputText {
+		if name != ControlInputTouch && name != ControlInputNav && name != ControlInputText && name != ControlInputKeys {
 			continue
 		}
 		dup := false
@@ -176,7 +176,8 @@ func (c *HostControl) Snapshot() ControlStatus {
 	return c.status.copied()
 }
 
-// SetInputs says which kinds of input this host takes (touch, nav, text);
+// SetInputs says which kinds of input this host takes (touch, nav, text,
+// keys);
 // unknown names are dropped. It may be called before or after the channel
 // starts. When the set changes on a running channel the current status is
 // sent again, so a viewer already connected hears it. That raises the
@@ -202,7 +203,7 @@ func (c *HostControl) InputAllowed(ev InputEvent) bool {
 	}
 	switch c.status.Scope {
 	case "":
-		return true
+		return takesInput(c.status.Inputs, ev)
 	case ControlScopePointer:
 		return pointerScopeInput(ev)
 	default:
@@ -212,7 +213,7 @@ func (c *HostControl) InputAllowed(ev InputEvent) bool {
 
 // Reject mixed payloads too. Pointer scope has no remote held state to retire.
 func pointerScopeInput(ev InputEvent) bool {
-	if ev.Kind != "pointer" || ev.Text != "" || ev.ID != 0 || ev.Key != "" || ev.FW != 0 || ev.FH != 0 || ev.X < 0 || ev.Y < 0 {
+	if ev.Kind != "pointer" || ev.Text != "" || ev.ID != 0 || ev.Key != "" || ev.Mods != 0 || ev.FW != 0 || ev.FH != 0 || ev.X < 0 || ev.Y < 0 {
 		return false
 	}
 	switch ev.Action {
@@ -563,18 +564,26 @@ func (c *ViewerControl) Cancel() error {
 	}
 	return err
 }
+
+// bindLocked puts the grant on ev, unless the host would not take it.
+func (c *ViewerControl) bindLocked(ev *InputEvent) error {
+	if c.status.Scope == ControlScopePointer && !pointerScopeInput(*ev) {
+		return errors.New("input outside pointer-only permission")
+	}
+	if !takesInput(c.status.Inputs, *ev) {
+		return errors.New("the other device does not take this input")
+	}
+	ev.ControlSession = c.status.Session
+	ev.ControlRequest = c.status.Request
+	return nil
+}
 func (c *ViewerControl) BindInput(ev *InputEvent) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.status.State != "allowed" {
 		return errors.New("control is not granted")
 	}
-	if c.status.Scope == ControlScopePointer && !pointerScopeInput(*ev) {
-		return errors.New("input outside pointer-only permission")
-	}
-	ev.ControlSession = c.status.Session
-	ev.ControlRequest = c.status.Request
-	return nil
+	return c.bindLocked(ev)
 }
 func (c *ViewerControl) End() {
 	c.mu.Lock()
@@ -614,10 +623,5 @@ func (c *ViewerControl) bindInputFor(expected ControlStatus, ev *InputEvent) err
 	if c.ended || c.status.State != "allowed" || !c.status.Same(expected) {
 		return errors.New("exact control revision no longer granted")
 	}
-	if c.status.Scope == ControlScopePointer && !pointerScopeInput(*ev) {
-		return errors.New("input outside pointer-only permission")
-	}
-	ev.ControlSession = c.status.Session
-	ev.ControlRequest = c.status.Request
-	return nil
+	return c.bindLocked(ev)
 }
