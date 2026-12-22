@@ -192,6 +192,9 @@ func TestRealDesktopCaptureProducesJPEG(t *testing.T) {
 	if err != nil || len(again) == 0 {
 		t.Fatalf("second capture: %d bytes, %v", len(again), err)
 	}
+	// And not a black one: it shows a window.
+	parkPointer(t, c)
+	waitPattern(t, c, openWindow(t), "capture-jpeg")
 	c.SetQuality(5)
 	c.SetQuality(500)
 	if q := c.quality.Load(); q != 90 {

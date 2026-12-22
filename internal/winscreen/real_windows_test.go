@@ -44,15 +44,17 @@ var (
 	noBitBlt = gdi32.NewProc("BitBlt, which a test reached without needRealDesktop,")
 )
 
-// realDesktopWanted is the rule: both variables, with exactly these values.
-func realDesktopWanted(asked, onGitHub string) bool {
-	return asked == "1" && onGitHub == "true"
+// realDesktopWanted is the rule: all three variables, with exactly these
+// values. runner is what tells GitHub's own machines from a self-hosted one,
+// which may be somebody's computer.
+func realDesktopWanted(asked, onGitHub, runner string) bool {
+	return asked == "1" && onGitHub == "true" && runner == "github-hosted"
 }
 
 func needRealDesktop(t testing.TB) {
 	t.Helper()
-	if !realDesktopWanted(os.Getenv("MNET_REAL_DESKTOP"), os.Getenv("GITHUB_ACTIONS")) {
-		t.Skip("uses the real screen, mouse and keyboard: runs only on a GitHub Actions runner (GITHUB_ACTIONS=true) with MNET_REAL_DESKTOP=1")
+	if !realDesktopWanted(os.Getenv("MNET_REAL_DESKTOP"), os.Getenv("GITHUB_ACTIONS"), os.Getenv("RUNNER_ENVIRONMENT")) {
+		t.Skip("uses the real screen, mouse and keyboard: runs only on GitHub's own runners (GITHUB_ACTIONS=true, RUNNER_ENVIRONMENT=github-hosted) with MNET_REAL_DESKTOP=1")
 	}
 	t.Setenv("PATH", realPath)
 	procBitBlt = realBitBlt
@@ -61,15 +63,17 @@ func needRealDesktop(t testing.TB) {
 
 func TestRealDesktopIsOnlyForTheRunner(t *testing.T) {
 	for _, c := range []struct {
-		asked, onGitHub string
-		want            bool
+		asked, onGitHub, runner string
+		want                    bool
 	}{
-		{"1", "true", true},
-		{"", "", false}, {"1", "", false}, {"", "true", false},
-		{"0", "true", false}, {"true", "true", false}, {"1", "false", false}, {"1", "1", false}, {" 1", "true", false},
+		{"1", "true", "github-hosted", true},
+		{"", "", "", false}, {"1", "", "", false}, {"", "true", "github-hosted", false}, {"1", "", "github-hosted", false},
+		{"0", "true", "github-hosted", false}, {"true", "true", "github-hosted", false}, {" 1", "true", "github-hosted", false},
+		{"1", "false", "github-hosted", false}, {"1", "1", "github-hosted", false},
+		{"1", "true", "", false}, {"1", "true", "self-hosted", false}, {"1", "true", "true", false}, {"1", "true", "GitHub-hosted", false},
 	} {
-		if got := realDesktopWanted(c.asked, c.onGitHub); got != c.want {
-			t.Errorf("MNET_REAL_DESKTOP=%q GITHUB_ACTIONS=%q: %v, want %v", c.asked, c.onGitHub, got, c.want)
+		if got := realDesktopWanted(c.asked, c.onGitHub, c.runner); got != c.want {
+			t.Errorf("MNET_REAL_DESKTOP=%q GITHUB_ACTIONS=%q RUNNER_ENVIRONMENT=%q: %v, want %v", c.asked, c.onGitHub, c.runner, got, c.want)
 		}
 	}
 	// Without it nothing here reaches the screen. Nothing is tried: only that

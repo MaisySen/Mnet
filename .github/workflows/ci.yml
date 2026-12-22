@@ -177,7 +177,11 @@ jobs:
           log="$RUNNER_TEMP/mnet-x11-video.log"
           go test -race -count=1 -v -timeout=8m ./cmd/mnetd -run '^TestX11Video|^TestX11PointerMaps|^TestX11AttendedPointerMaps|^TestX11SessionThatEnds|^TestVideoIsOff|^TestAttendedDropsTheRelease' 2>&1 | tee "$log"
           if grep -e '--- SKIP' "$log"; then echo 'an X11 video test was skipped'; exit 1; fi
-          for part in TestX11VideoEndToEnd TestX11AttendedPointerMapsFromTheVideoSize; do
+          for part in TestX11VideoFallsBackWithoutFFmpeg TestX11VideoProbesAgainAfterAFailure TestX11VideoOff \
+            TestX11VideoProbeDoesNotDelayASession TestX11VideoStopsWithItsSessionAndItsHost \
+            TestX11VideoEndsWhenTheViewerLeaves TestX11VideoEndToEnd TestX11PointerMapsFromTheVideoSize \
+            TestX11AttendedPointerMapsFromTheVideoSize TestX11SessionThatEndsWhileVideoStarts \
+            TestVideoIsOffWhenAskedOrRecording TestAttendedDropsTheReleaseOfADroppedPress; do
             grep -q -e "^--- PASS: $part " "$log" || { echo "$part did not run"; exit 1; }
           done
       - name: actual readable-font prerequisite and home refusal

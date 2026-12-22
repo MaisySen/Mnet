@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -35,21 +36,28 @@ var (
 // These tests run on a computer someone may be using. No test may show it a
 // dialog: the real one is swapped out for the whole test binary, and for the
 // commands that tests run as processes of it, before any test runs. What
-// reaches it panics, and session host refuses to start.
+// reaches it panics, and session host refuses to start. The PATH is emptied,
+// so that no ffmpeg is found; no test here needs it, so it stays so.
 func TestMain(m *testing.M) {
 	procMessageBoxTimeoutW = noMessageBox
+	os.Setenv("PATH", "")
 	os.Exit(m.Run())
 }
 
-// realDesktopWanted is the rule: both variables, with exactly these values.
-func realDesktopWanted(asked, onGitHub string) bool {
-	return asked == "1" && onGitHub == "true"
+// realDesktopWanted is the rule: all three variables, with exactly these
+// values. runner is what tells GitHub's own machines from a self-hosted one,
+// which may be somebody's computer.
+func realDesktopWanted(asked, onGitHub, runner string) bool {
+	return asked == "1" && onGitHub == "true" && runner == "github-hosted"
 }
 
 func needRealDesktop(t *testing.T) {
 	t.Helper()
-	if !realDesktopWanted(os.Getenv("MNET_REAL_DESKTOP"), os.Getenv("GITHUB_ACTIONS")) {
-		t.Skip("uses the real screen, mouse and keyboard: runs only on a GitHub Actions runner (GITHUB_ACTIONS=true) with MNET_REAL_DESKTOP=1")
+	if !realDesktopWanted(os.Getenv("MNET_REAL_DESKTOP"), os.Getenv("GITHUB_ACTIONS"), os.Getenv("RUNNER_ENVIRONMENT")) {
+		t.Skip("uses the real screen, mouse and keyboard: runs only on GitHub's own runners (GITHUB_ACTIONS=true, RUNNER_ENVIRONMENT=github-hosted) with MNET_REAL_DESKTOP=1")
+	}
+	if procMessageBoxTimeoutW == realMessageBox {
+		return // given back already, and a dialog may be reading it
 	}
 	procMessageBoxTimeoutW = realMessageBox
 	t.Cleanup(func() { procMessageBoxTimeoutW = noMessageBox })
@@ -57,20 +65,25 @@ func needRealDesktop(t *testing.T) {
 
 func TestRealDesktopIsOnlyForTheRunner(t *testing.T) {
 	for _, c := range []struct {
-		asked, onGitHub string
-		want            bool
+		asked, onGitHub, runner string
+		want                    bool
 	}{
-		{"1", "true", true},
-		{"", "", false}, {"1", "", false}, {"", "true", false},
-		{"0", "true", false}, {"true", "true", false}, {"1", "false", false}, {"1", "1", false}, {" 1", "true", false},
+		{"1", "true", "github-hosted", true},
+		{"", "", "", false}, {"1", "", "", false}, {"", "true", "github-hosted", false}, {"1", "", "github-hosted", false},
+		{"0", "true", "github-hosted", false}, {"true", "true", "github-hosted", false}, {" 1", "true", "github-hosted", false},
+		{"1", "false", "github-hosted", false}, {"1", "1", "github-hosted", false},
+		{"1", "true", "", false}, {"1", "true", "self-hosted", false}, {"1", "true", "true", false}, {"1", "true", "GitHub-hosted", false},
 	} {
-		if got := realDesktopWanted(c.asked, c.onGitHub); got != c.want {
-			t.Errorf("MNET_REAL_DESKTOP=%q GITHUB_ACTIONS=%q: %v, want %v", c.asked, c.onGitHub, got, c.want)
+		if got := realDesktopWanted(c.asked, c.onGitHub, c.runner); got != c.want {
+			t.Errorf("MNET_REAL_DESKTOP=%q GITHUB_ACTIONS=%q RUNNER_ENVIRONMENT=%q: %v, want %v", c.asked, c.onGitHub, c.runner, got, c.want)
 		}
 	}
 	// Without it no dialog can show. None is tried.
 	if procMessageBoxTimeoutW.Find() == nil {
 		t.Error("a test can show a dialog without needRealDesktop")
+	}
+	if path, err := exec.LookPath("ffmpeg"); err == nil {
+		t.Errorf("a test can run %s", path)
 	}
 	// winscreen's capture and injector cannot be taken away from here, so no
 	// other test may name what leads to them, and every test here asks first.
@@ -153,6 +166,7 @@ type person struct {
 
 func atTheDesk(t *testing.T) *person {
 	t.Helper()
+	needRealDesktop(t)
 	winscreen.SetDPIAware() // as the command does, before any window
 	if !winscreen.OnInputDesktop() {
 		t.Fatal("this runner has no usable desktop: the one in front is not this session's")
@@ -192,7 +206,9 @@ func (p *person) clickOn(t *testing.T, window uintptr) {
 
 // press presses and releases keys as a keyboard does, by virtual key: the
 // injector's own typing sends characters instead.
-func (p *person) press(keys ...uintptr) {
+func (p *person) press(t *testing.T, keys ...uintptr) {
+	t.Helper()
+	needRealDesktop(t)
 	const extended, up = 1, 2
 	for _, vk := range keys {
 		var flags uintptr
@@ -527,7 +543,7 @@ var howToPressOK = []struct {
 	{"mouse", func(t *testing.T, p *person, dialog windows.HWND) { p.clickOn(t, button(t, dialog, boxOK)) }},
 	{"keyboard", func(t *testing.T, p *person, dialog windows.HWND) {
 		p.toFront(t, dialog)
-		p.press(vkLeft, vkReturn)
+		p.press(t, vkLeft, vkReturn)
 	}},
 }
 
@@ -578,7 +594,7 @@ func TestRealDesktopConsentTypedYAllowsNothing(t *testing.T) {
 	p.toFront(t, dialog)
 	time.Sleep(afterReading)
 	// The key, and the character as programs that type send it.
-	p.press(vkY)
+	p.press(t, vkY)
 	for _, text := range []string{"y", "Y"} {
 		if err := p.mouse.Inject(session.InputEvent{Kind: "key", Text: text}); err != nil {
 			t.Fatal(err)
@@ -590,6 +606,6 @@ func TestRealDesktopConsentTypedYAllowsNothing(t *testing.T) {
 		t.Fatalf("the dialog lost the keyboard; in front is %s", describeWindow(windows.GetForegroundWindow()))
 	}
 	// Enter alone refuses. That it arrives shows that the y did too.
-	p.press(vkReturn)
+	p.press(t, vkReturn)
 	q.want(t, 3*time.Second, false, boxAnswer{idCancel, true})
 }
