@@ -410,45 +410,124 @@ func TestPicturesWithoutVideo(t *testing.T) {
 	}
 }
 
+// webDirect is a page on a bridge that the test can look into, joined to h.
+func webDirect(t *testing.T, h *webHost) (*webBridge, *webTestPage) {
+	t.Helper()
+	s := startWebServer(t)
+	page, _, err := webConnect(s, s.origin, "", webProtocol, webToken(t, s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := s.wait(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := newWebBridge(conn, func() bool { return true }, time.Minute)
+	link, err := net.Dial("tcp4", h.ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _, err := session.DialHello(link, "laptop", nil, session.Hello{Codecs: []string{"h264"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		page.Close()
+		b.close("")
+		m.Close()
+		b.join()
+	})
+	b.attach(m)
+	p := &webTestPage{t: t, c: page}
+	p.say(map[string]any{"t": "hello", "video": true})
+	return b, p
+}
+
 // A page that stops confirming gets no more units, and goes on from a new
 // keyframe once it has caught up. Its host is never held up.
+//
+// On a slow computer the host may drop units as well, and ask for a keyframe
+// itself. It numbers only what it sends, so the test counts by the page's
+// numbers, and answers whoever asks for a keyframe.
 func TestSlowPageGoesOnFromAKeyframe(t *testing.T) {
 	h := startWebHost(t, nil)
 	go h.serve()
-	r := startWebRun(t, context.Background(), h, nil)
-	p := r.page(t, true)
-	p.until("the answer", func(s webSaid) bool { return s.T == "joined" })
-	sent := uint32(0)
-	send := func(key bool) {
-		h.send(session.VideoUnit{Data: []byte{0, 0, 0, 1, 0x65, 1, 2, 3}, Key: key})
-		sent++
+	b, p := webDirect(t, h)
+	begun, answered := false, int32(0)
+	send := func() {
+		keys := h.keys.Load()
+		h.send(session.VideoUnit{Data: []byte{0, 0, 0, 1, 0x65, 1, 2, 3}, Key: !begun || keys > answered})
+		begun, answered = true, keys
 	}
-	// arrives sends a unit and waits for it: one at a time, none is dropped.
-	arrives := func(key bool) {
+	// arrives sends units until one is there. The next goes only when a
+	// keyframe is asked for, so that none waits in the bridge.
+	arrives := func() webSaid {
 		t.Helper()
-		send(key)
-		if got := p.until("a unit", func(s webSaid) bool { return s.T == "unit" }); got.seq != sent || (got.flags == 1) != key {
-			t.Fatalf("unit %d, key %d, want %d", got.seq, got.flags, sent)
-		}
+		send()
+		there, done := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				select {
+				case <-there:
+					return
+				case <-time.After(5 * time.Millisecond):
+					if h.keys.Load() > answered {
+						send()
+					}
+				}
+			}
+		}()
+		s := p.until("a unit", func(s webSaid) bool { return s.T == "unit" })
+		close(there)
+		<-done
+		return s
 	}
 	p.hold = true
-	for n := range webWindow {
-		arrives(n == 0)
+	last := uint32(0)
+	for range webWindow {
+		s := arrives()
+		if s.seq != last+1 || last == 0 && s.flags != 1 {
+			t.Fatalf("unit %d, key %d, after %d", s.seq, s.flags, last)
+		}
+		last = s.seq
 	}
-	last := sent
-	for sent < 2*webMostQueued { // twice what can wait
-		send(false)
+
+	dropped := func() (waiting, asked bool) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return b.screen.waiting, b.screen.askNext.After(time.Now())
+	}
+	webEventually(t, "the bridge dropped what the page does not take", func() bool {
+		send()
+		waiting, _ := dropped()
+		return waiting
+	})
+	for range 20 { // the host goes on, and nobody asks it for a keyframe
+		send()
 		time.Sleep(5 * time.Millisecond)
 	}
-	if h.keys.Load() != 0 {
-		t.Fatal("a keyframe was asked for while the page is behind")
+	if waiting, asked := dropped(); !waiting || asked {
+		t.Fatalf("the page is behind: video dropped %v, a keyframe asked for %v", waiting, asked)
 	}
+
 	p.hold = false
 	p.say(map[string]any{"t": "ack", "seq": last})
-	webEventually(t, "a keyframe was asked for", func() bool { return h.keys.Load() > 0 })
-	arrives(true)
+	webEventually(t, "the page caught up", func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return len(b.screen.flight) == 0
+	})
+	h.send(session.VideoUnit{Data: []byte{0, 0, 0, 1, 0x65, 1, 2, 3}}) // of no use without its keyframe
+	s := arrives()
+	if s.flags != 1 || s.seq <= last+1 {
+		t.Fatalf("went on from unit %d, key %d, after %d", s.seq, s.flags, last)
+	}
 	for range 20 {
-		arrives(false)
+		last = s.seq
+		if s = arrives(); s.seq != last+1 {
+			t.Fatalf("unit %d after %d", s.seq, last)
+		}
 	}
 }
 
