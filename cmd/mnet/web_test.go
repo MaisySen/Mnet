@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/url"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -427,7 +428,7 @@ func webDirect(t *testing.T, h *webHost) (*webBridge, *webTestPage) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, _, err := session.DialHello(link, "laptop", nil, session.Hello{Codecs: []string{"h264"}})
+	m, _, err := session.DialHello(link, "laptop", nil, session.Hello{Codecs: []string{"h264"}, ControlV1: h.control != nil})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -614,32 +615,153 @@ func TestInputFromPageReachesViewer(t *testing.T) {
 	}
 }
 
-// The attended Linux host answers a pointer-only request, and the page gets a
-// new chance after a no.
-func TestPointerScopeHostIsAskedForThePointerOnly(t *testing.T) {
+// webInjected fails the test unless exactly want was injected.
+func webInjected(t *testing.T, got, want []session.InputEvent) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Fatalf("injected\n%+v, want\n%+v", got, want)
+	}
+}
+
+// An attended Linux host can allow the pointer alone as well. The page asks it
+// for everything, as the phones do: its question names what that is, and the
+// person there decides. The page gets a new chance after a no.
+func TestHostWithPointerScopeIsAskedForEverything(t *testing.T) {
+	h := startWebHost(t, session.NewHostControlWithPointerScope(nil))
+	go h.serve()
+	r := startWebRun(t, context.Background(), h, nil)
+	p := r.page(t, true)
+	p.state("available")
+	for _, allow := range []bool{false, true} {
+		p.say(map[string]any{"t": "control", "on": true})
+		webEventually(t, "control was asked for", func() bool { return h.control.Snapshot().State == "pending" })
+		if scope := h.control.Snapshot().Scope; scope != "" {
+			t.Fatalf("asked for %q alone", scope)
+		}
+		if allow { // such a host says what it takes only now
+			h.control.SetInputs([]string{"touch", "text", "keys"})
+		}
+		webControl(t, h, allow)
+		if !allow {
+			if s := p.state("declined"); s.Can != nil {
+				t.Fatalf("abilities after a no: %+v", s.Can)
+			}
+		}
+	}
+	if s := p.state("allowed"); s.Can == nil || s.Can.Press != "live" || !s.Can.Right || !s.Can.Text || !s.Can.Tab || !s.Can.Shortcuts {
+		t.Fatalf("abilities %+v", s.Can)
+	}
+	p.input(map[string]any{"kind": "pointer", "action": "down", "x": 1, "y": 2, "button": "left", "fw": 64, "fh": 48})
+	p.input(map[string]any{"kind": "pointer", "action": "move", "x": 5, "y": 6, "button": "left", "fw": 64, "fh": 48})
+	p.input(map[string]any{"kind": "pointer", "action": "up", "x": 5, "y": 6, "button": "left", "fw": 64, "fh": 48})
+	p.input(map[string]any{"kind": "key", "text": "h\u00e9"})
+	p.input(map[string]any{"kind": "key", "key": "s", "mods": []string{"ctrl"}})
+	want := []session.InputEvent{
+		{Kind: "pointer", Action: "down", X: 1, Y: 2, Button: "left", FW: 64, FH: 48},
+		{Kind: "pointer", Action: "move", X: 5, Y: 6, Button: "left", FW: 64, FH: 48},
+		{Kind: "pointer", Action: "up", X: 5, Y: 6, Button: "left", FW: 64, FH: 48},
+		{Kind: "key", Text: "h\u00e9"},
+		{Kind: "key", Key: "s", Mods: session.ModCtrl},
+	}
+	webEventually(t, "all of it arrived", func() bool { return len(h.injected()) >= len(want) })
+	webInjected(t, h.injected(), want)
+	p.say(map[string]any{"t": "control", "on": false})
+	p.state("declined")
+	webEventually(t, "the host took control back", func() bool { return h.control.Snapshot().State == "declined" })
+}
+
+// webEverything is all that a page can try, and more than ours would under
+// any one grant.
+func webEverything() []map[string]any {
+	at := func(action, button string, more map[string]any) map[string]any {
+		e := map[string]any{"kind": "pointer", "action": action, "x": 5, "y": 6}
+		if button != "" {
+			e["button"] = button
+		}
+		for k, v := range more {
+			e[k] = v
+		}
+		return e
+	}
+	key := func(more map[string]any) map[string]any { more["kind"] = "key"; return more }
+	return []map[string]any{
+		at("move", "", nil),
+		at("click", "left", nil), at("click", "right", nil), at("click", "middle", nil),
+		at("click", "left", map[string]any{"mods": []string{"ctrl"}}),
+		at("down", "left", nil), at("move", "left", nil), at("up", "left", nil),
+		at("down", "left", nil), at("cancel", "left", nil),
+		at("scroll", "", map[string]any{"dy": 1}), at("scroll", "", map[string]any{"dy": -1}),
+		at("scroll", "", map[string]any{"dy": 3}), at("scroll", "", map[string]any{"dx": 1}),
+		at("scroll", "", map[string]any{"dy": 1, "mods": []string{"ctrl"}}),
+		key(map[string]any{"text": "a"}), key(map[string]any{"text": "\U0001F600"}),
+		key(map[string]any{"key": "enter"}), key(map[string]any{"key": "backspace"}),
+		key(map[string]any{"key": "left", "action": "down"}), key(map[string]any{"key": "left", "action": "up"}),
+		key(map[string]any{"key": "s", "mods": []string{"ctrl"}}),
+		{"kind": "nav", "key": "back"},
+		at("click", "left", nil), // taken everywhere: all before it has been dealt with
+	}
+}
+
+// webPointerAlone is what arrives of webEverything where only whole clicks,
+// moves and single steps of the wheel are taken.
+var webPointerAlone = []session.InputEvent{
+	{Kind: "pointer", Action: "move", X: 5, Y: 6},
+	{Kind: "pointer", Action: "click", X: 5, Y: 6, Button: "left"},
+	{Kind: "pointer", Action: "click", X: 5, Y: 6, Button: "right"},
+	{Kind: "pointer", Action: "click", X: 5, Y: 6, Button: "middle"},
+	{Kind: "pointer", Action: "scroll", DY: 1},
+	{Kind: "pointer", Action: "scroll", DY: -1},
+	{Kind: "pointer", Action: "click", X: 5, Y: 6, Button: "left"},
+}
+
+// An attended host of Mnet 0.11 allows everything too, and then says nothing
+// of what it takes. An event that it cannot do ends the session there: text
+// that its keyboard layout does not have, a sideways or an empty scroll, a
+// "cancel", and the release of a button that it let go of itself. Named keys do
+// nothing. So it gets nothing of these, and nothing that can stay held. One
+// case is left that ends the session: a click or a wheel step while the person
+// there holds that same button down.
+func TestAttendedHostOfElevenGetsWhatCannotEndTheSession(t *testing.T) {
 	h := startWebHost(t, session.NewHostControlWithPointerScope(nil))
 	go h.serve()
 	r := startWebRun(t, context.Background(), h, nil)
 	p := r.page(t, true)
 	p.state("available")
 	p.say(map[string]any{"t": "control", "on": true})
-	webControl(t, h, false)
-	p.state("declined")
-	p.say(map[string]any{"t": "control", "on": true})
-	webEventually(t, "the second request", func() bool { return h.control.Snapshot().State == "pending" })
-	if scope := h.control.Snapshot().Scope; scope != session.ControlScopePointer {
-		t.Fatalf("scope %q", scope)
+	webControl(t, h, true)
+	s := p.state("allowed")
+	if want := (webAbilities{Press: "only", Right: true, Hover: true, Wheel: 1, Steps: 1}); s.Can == nil || *s.Can != want {
+		t.Fatalf("abilities %+v, want %+v", s.Can, want)
+	}
+	for _, e := range webEverything() {
+		p.input(e)
+	}
+	webEventually(t, "what it takes arrived", func() bool { return len(h.injected()) >= len(webPointerAlone) })
+	webInjected(t, h.injected(), webPointerAlone)
+}
+
+// The page asks no host for the pointer alone. A grant of that kind still
+// gives it what it covers and nothing else, and the host refuses none of it.
+func TestPageWorksUnderAPointerGrant(t *testing.T) {
+	h := startWebHost(t, session.NewHostControlWithPointerScope(nil))
+	go h.serve()
+	b, p := webDirect(t, h)
+	p.state("available")
+	if err := b.control.RequestPointer(); err != nil {
+		t.Fatal(err)
 	}
 	webControl(t, h, true)
 	if s := p.state("allowed"); s.Can == nil || s.Can.Press != "only" || s.Can.Text {
 		t.Fatalf("abilities %+v", s.Can)
 	}
-	p.input(map[string]any{"kind": "pointer", "action": "click", "x": 5, "y": 6, "button": "left"})
-	p.input(map[string]any{"kind": "pointer", "action": "scroll", "dy": -1})
-	webEventually(t, "both arrived", func() bool { return len(h.injected()) == 2 })
-	p.say(map[string]any{"t": "control", "on": false})
-	p.state("declined")
-	webEventually(t, "the host took control back", func() bool { return h.control.Snapshot().State == "declined" })
+	if scope := h.control.Snapshot().Scope; scope != session.ControlScopePointer {
+		t.Fatalf("scope %q", scope)
+	}
+	for _, e := range webEverything() {
+		p.input(e)
+	}
+	webEventually(t, "what it covers arrived", func() bool { return len(h.injected()) >= len(webPointerAlone) })
+	webInjected(t, h.injected(), webPointerAlone)
 }
 
 // webLink passes one connection on to h, and can stop doing so for a while

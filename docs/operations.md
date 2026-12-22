@@ -15,7 +15,10 @@ Development only. These setup examples are not production certification. Check [
 | Set up read-only member sign-in | [OIDC setup](#sso-login-oidc), [account flow](#account-http-flow), [explicit grants](#operator-membership-management-verified-source) |
 | Inspect explicit account grants | [Private operator inspection](#operator-membership-inspection) |
 | Understand routes or network limits | [Subnet/exit scope](#exit-nodes-and-subnet-routes), [ingress limits](#reverse-proxies-and-admission-limits) |
-| Share a Windows computer's screen | [Sharing a Windows computer](#sharing-a-windows-computer) |
+| Share a Windows computer's screen | [Sharing a Windows computer](#sharing-a-windows-computer), and [trying it step by step](#trying-the-windows-host-step-by-step) |
+| Share a Linux computer's screen | [Controlling a Linux computer](#controlling-a-linux-computer) |
+| See and use a shared computer | [From a phone](#using-a-shared-computer-from-a-phone), [from a browser](#viewing-a-screen-in-a-browser) |
+| Get smooth video from a computer | [Installing ffmpeg](#smoother-video-installing-ffmpeg) |
 | Use Android hosting/control safely | [Current Android session limits](#android-session-operation-and-recovery), [framework coverage](../android/framework-tests/README.md) |
 | Check test methods and historical results | [Native/kernel validation](native-platform-validation.md), [release history](RELEASES.md) |
 
@@ -198,72 +201,181 @@ Measured on Linux with the real kernel interface on 2026-12-12: a device's addre
 
 ## Sharing a Windows computer
 
-New source adds `mnet session host`, which shares a Windows computer's screen, and its mouse and keyboard when the person there allows that too. **It has not been tried on a real desktop with a real viewer.** Its tests use stand-ins for the screen, input, encoder and dialogs.
+`mnet session host` shares a Windows computer's screen, and its mouse and keyboard when the person there allows that too. **Nobody has used it with a real phone or a second computer yet.** Its parts ran, one by one, on the desktop of a Windows computer at GitHub, where a test took the place of the viewer and of the person.
 
-It runs in the signed-in person's session, because the mnetd service has no desktop to see. It is Windows only: on Linux it points to the [attended X11 host](desktop-attended-host.md) of mnetd, and elsewhere it says it is not supported.
+It runs in the signed-in person's session, because the mnetd service has no desktop to see. It is for Windows only: on Linux it points to the [attended host](#controlling-a-linux-computer) of mnetd, and elsewhere it says it is not supported.
 
-1. Install and start mnetd as a service and join the network, as described under [Nodes](#nodes).
-2. In an ordinary window, not an Administrator one, name the service's state directory: `mnet --state C:\MnetState session host`. Keep that window open.
-3. On another device of the network, connect to this computer. A dialog here asks whether that device may see the screen, for 45 seconds. When it asks for control, a second dialog asks whether it may use the whole mouse and keyboard, for 30 seconds. Only OK allows anything. Cancel is the default, and closing the dialog or not answering refuses too. An OK counts only once the dialog has been visible, with the computer unlocked, for a second in which nobody used the keyboard or the mouse, so that keys meant for another window cannot allow anything. Before that the question comes again and says so. Refusing control leaves the viewing on.
-4. Type a letter in the window, then Enter: `r` takes control back, `e` ends the viewer's session, `q` stops sharing. Ctrl+C, closing the window, signing out and shutting down stop it as well, and let go of keys and buttons that the viewer held down.
+1. Install and start mnetd as a service and join the network, as described under [Nodes](#nodes). For smooth video, [install ffmpeg](#smoother-video-installing-ffmpeg) too.
+2. In an ordinary window, not an Administrator one, name the service's state directory: `mnet --state C:\MnetState session host`. When it says **Ready**, other devices can ask. Keep that window open.
+3. On another device of the network, connect to this computer, [from a phone](#using-a-shared-computer-from-a-phone) or [from a browser](#viewing-a-screen-in-a-browser).
+4. Answer the box that appears here. The first asks whether that device may see the screen, and waits 45 seconds. When the device asks for control, a second one asks whether it may use the whole mouse and keyboard, and waits 30 seconds.
+5. To stop, type a letter in the window, then Enter: `r` takes control back, `e` ends the viewer's session, `q` stops sharing. Ctrl+C, closing the window, signing out and shutting down stop it as well, and let go of keys and buttons that the viewer held down.
+
+**The boxes.** Only **OK** allows anything. **Cancel** is chosen when the box opens. Closing the box or not answering refuses too. Read the box and leave the mouse and the keyboard alone for a second, then press OK: an OK that comes sooner does not count, so that keys meant for another window cannot allow anything. The question then comes again and says so. Refusing control leaves the viewing on.
 
 What to know:
 
 - **Firewall.** Viewers connect to TCP port 5909 on this computer's mesh address. Windows Firewall blocks that until mnet.exe is allowed: answer its question when it appears, or run as Administrator, with the real path, `New-NetFirewallRule -DisplayName "Mnet screen sharing" -Direction Inbound -Program "C:\Mnet\mnet.exe" -Protocol TCP -LocalPort 5909 -Action Allow`. Mnet does not change the firewall itself.
 - **Port 5909 refused.** If the command says that Windows does not let it listen, another program has taken the port for itself alone, or Windows has reserved a range that includes it. `netsh interface ipv4 show excludedportrange protocol=tcp` lists the reserved ranges.
-- **From a phone.** With control allowed:
-  - tap to click, tap twice to double-click;
-  - drag to drag, or to select;
-  - press for half a second or longer and lift for a right click (the menu opens when the finger lifts);
-  - move two fingers to scroll, up and down or sideways. Pinching does not zoom.
-
-  The keyboard button types. This needs the phone app with live touch; an older one only clicks. Touch from a real phone has not been tried.
-- **From a browser.** `mnet session web <peer>` on another computer shows the screen in a page there. Click the picture, and typing and most shortcuts go to the shared computer.
-  - The browser and its system keep some for themselves, such as Ctrl+T, Ctrl+W, Ctrl+N, Alt+Tab and the Windows key, and Esc in full screen. The page's **Keys** button sends Esc, Tab, Alt+Tab, the Windows key, Ctrl+W, Ctrl+T, Ctrl+N, Alt+F4 and Print Screen.
-  - Press Ctrl+Alt+Shift together and let go to leave the picture with the keyboard. Esc goes to the shared computer. The page says this below the picture.
-  - On a Mac, Cmd works as Ctrl there, and the keys to leave are Control+Option+Shift.
-  - Ctrl+Alt+Delete and Windows+L never go through: Windows takes them from its own keyboard only.
-  - Ctrl, Alt and Shift go with a click, a drag and the wheel: Ctrl+click selects several, Ctrl and the wheel zooms there and not in the browser. The Windows key does not go with the mouse.
-  - Shortcuts with signs go too, such as Ctrl and plus. The shared computer finds the sign on its own keyboard layout, and does nothing if the layout has no key for it.
-  - On a Mac, Cmd+click works as Ctrl+click, and Control+click is a right click, as it is on a Mac.
-  - A phone, or a computer with an older Mnet, takes typing only. Esc leaves the picture then.
-- **Video.** With an `ffmpeg` on the PATH that can make H.264, viewers that can play it get video. Otherwise the screen goes as pictures. A viewer reached through the relay, or by an unknown path, is held to the relay's allowance.
-- **The secure desktop.** UAC prompts and the lock screen cannot be seen or used by the viewer: the picture stays as it was and input is dropped until they are gone. Windows also refuses the viewer's input in programs that run as Administrator.
-- **One viewer at a time**, and the primary monitor only. When that monitor changes size, sharing starts again by itself and the viewer has to ask again. After a no, or `e`, the same viewer has to wait 5 seconds, longer each time, before it can ask again. That wait goes on when sharing starts again by itself, and ends when the command does.
-- **The daemon is checked.** Before it sends anything to the local API, the command makes sure that the program which answers there is the process of the `mnetd` service, since another program could name anybody as an approved device. It refuses to share otherwise. `--allow-unverified-daemon` skips this for engineering runs of mnetd outside the service, and prints a warning.
+- **Administrator prompts and the lock screen** cannot be seen or used by the viewer. The picture stays as it was, and what the viewer does has no effect until they are gone. Windows also refuses the viewer's mouse and keys in programs that run as Administrator.
+- **Ctrl+Alt+Delete and Windows+L** never go through: Windows takes them from its own keyboard only.
+- **One viewer at a time**, and the primary monitor only. When that monitor changes size, sharing starts again by itself and the viewer has to ask again.
+- **After a no**, or `e` or `r`, the same viewer has to wait 5 seconds before it can ask for that again, and longer each time, up to 5 minutes. That wait goes on when sharing starts again by itself, and ends when the command does.
+- **The daemon is checked.** The command makes sure that the program which tells it about your devices is the `mnetd` service, since another program could name anybody as an approved device. It refuses to share otherwise. `--allow-unverified-daemon` skips this for engineering runs of mnetd outside the service, and prints a warning.
 
 ## Controlling a Linux computer
 
-A Linux computer on X11 takes a phone's fingers and typing, and the mouse and whole keyboard of a computer, in both of mnetd's host modes:
+A Linux computer on X11 can be viewed and controlled in both of mnetd's host modes. Start the one daemon of that computer with its usual `-state` and one of these:
 
-- `-session-host -session-attended -session-allow PEER`: a person at the computer answers a question about viewing and another about control. An Allow in the first second of a question does not count, and the question is asked again. See the [attended host](desktop-attended-host.md).
-- `-session-host -session-auto-accept`: nobody is asked. Every allowed viewer gets the mouse and the keyboard. Use it only for a computer without a person, with `-session-allow`, in a network joined with an invite; in a workspace network it admits nobody.
+- `-session-host -session-attended -session-allow PEER`: a person at the computer answers a question about viewing and another about control. An Allow in the first second of a question does not count, and the question is asked again. It needs the person's own desktop and Zenity; see the [attended host](desktop-attended-host.md).
+- `-session-host -session-auto-accept`: nobody is asked. Every allowed viewer gets the mouse and the keyboard as soon as it asks. Use it only for a computer without a person, with `-session-allow`, in a network joined with an invite; in a workspace network it admits nobody.
 
-With control allowed, from the phone app with live touch:
+**Name the devices** that may connect with `-session-allow`, with commas between them. Without it every device of the network may ask, and with `-session-auto-accept` every one gets in.
 
-- tap to click, tap twice to double-click;
-- drag to drag, or to select;
-- press for half a second or longer and lift for a right click;
-- move two fingers to scroll, up and down or sideways, one wheel notch at a time;
-- use the keyboard button to type, with Enter and Backspace.
+mnetd also needs the `DISPLAY` and `XAUTHORITY` of the desktop that is shared, and `sudo` often drops them. Stop the mnetd that runs already, then start it from a terminal on that desktop, for example:
 
-From a browser, `mnet session web <peer>` on another computer works as it does [with a Windows computer](#sharing-a-windows-computer): every key, shortcuts, and Ctrl, Alt and Shift with a click, a drag and the wheel. What differs on Linux:
+```sh
+sudo env DISPLAY="$DISPLAY" XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}" mnetd -state /var/lib/mnet -up -session-host -session-attended -session-allow PEER
+```
 
-- **Ctrl+Alt+F1 to F12 never go through.** They can switch the computer to another console, where Mnet shows nothing. Ctrl+Alt+Delete and Super+L do go through, and do what the desktop does for them. So does Ctrl+Alt+Backspace, which ends the X server where someone turned that on.
-- **Shortcuts with signs** go by the keyboard layout in use there. A sign that the layout has not, or only with AltGr, does nothing.
-- **A key held down** is pressed again and again, as the viewer repeats it. Text and lists do not notice. A game that wants a key held does.
-- **Keys that someone holds at the computer** stay theirs: Mnet neither presses them again nor lets go of them. On an attended host a key does nothing while someone there holds a Ctrl, Alt, Shift or Super that the viewer did not press too.
+What each viewer can do:
+
+| | With a person at the computer | Without one |
+| --- | --- | --- |
+| [Phone app](#using-a-shared-computer-from-a-phone) | click, drag, scroll and type | the same |
+| [Browser](#viewing-a-screen-in-a-browser) | everything: dragging, typing what the keyboard layout there has, every key and shortcuts | everything: dragging, typing, every key and shortcuts |
+
+A computer with a person at it that still has Mnet 0.11 gives the browser moves, clicks and the wheel only.
 
 What to know:
 
-- **On an attended host**, text goes only when the computer's keyboard layout has every character, plain or with Shift. An emoji or a letter of another alphabet types nothing, and the phone does not say so. Neither does text typed while someone holds Ctrl, Alt or another such key there. A headless host types other characters too, see `MNET_TEXT_MODE` in [the session layer](session-layer.md).
-- **A mouse button held at an attended computer** wins: the viewer's press of that same button does nothing, and works again once the person lets go. A viewer that was allowed the pointer alone loses the session, as before.
-- **A screen that changes size** while an attended host shares it: control cannot be allowed or resumed until the viewer connects again.
-- **When the phone goes silent** for 2 seconds with a finger down, or control ends, or mnetd stops, the computer lets go of the button and of the Ctrl, Alt or Shift that went with it.
-- **On Wayland** a phone can only watch, as before: the input tool there cannot hold a button and move reliably, so the host offers phones no control. Log in to an X11 session to control the computer.
-- **Older phone apps.** One from before live touch only clicks. On a headless host its person has to ask for control first, which is allowed at once.
+- **Ctrl+Alt+F1 to F12 never go through.** They can switch the computer to another console, where Mnet shows nothing. Ctrl+Alt+Delete and Super+L do go through, and do what the desktop does for them. So does Ctrl+Alt+Backspace, which ends the X server where someone turned that on.
+- **A key held down** is pressed again and again, as the viewer repeats it. Text and lists do not notice. A game that wants a key held does.
+- **Scrolling** goes one wheel notch at a time.
+- **Keys that someone holds at the computer** stay theirs: Mnet neither presses them again nor lets go of them. With a person at the computer, a key does nothing while they hold a Ctrl, Alt, Shift or Super that the viewer did not press too.
+- **Typing with a person at the computer** works only when the computer's keyboard layout has every character, plain or with Shift. An emoji or a letter of another alphabet types nothing, and the viewer does not say so. Neither does text typed while someone holds Ctrl, Alt or another such key there. A computer without a person types other characters too, see `MNET_TEXT_MODE` in [the session layer](session-layer.md#pieces).
+- **A mouse button that the person holds** wins: the viewer's press of that same button does nothing, and works again once the person lets go. A viewer that was allowed the pointer alone (`mnet session point`) loses the session.
+- **A screen that changes size** while a person shares it: control cannot be allowed or resumed until the viewer connects again.
+- **When the viewer goes silent** for 2 seconds with a button down, or control ends, or mnetd stops, the computer lets go of the button and of the Ctrl, Alt or Shift that went with it.
+- **On Wayland** a phone or a browser can only watch: the input tool there cannot hold a button and move reliably, so the host offers no control. Log in to an X11 session to control the computer.
 
 Tested with stand-in viewers against a private X server that shows nothing, not with a real phone and not on a real desktop.
+
+## Using a shared computer from a phone
+
+Open the computer in the Mnet app and ask to see its screen, then ask for control. Two things have to be right first:
+
+- **The same network.** A computer joins with an [invite link](#invite-links) only, and the network of a Multies workspace takes no invites. So a phone that joined with **Continue with Multies** does not see the computer. Sign out there (**Settings**, then **Sign out**), which takes it out of the workspace's network, and join with an invite link to the computer's network. To go back, sign out again and continue with Multies.
+- **A new app.** Touch and typing need an app built from this source. The published one only clicks.
+
+With control allowed:
+
+- tap to click, tap twice to double-click;
+- drag to drag, or to select;
+- press for half a second or longer and lift for a right click (the menu opens when the finger lifts);
+- move two fingers to scroll, up and down or sideways. Pinching does not zoom;
+- use the keyboard button to type, with Enter and Backspace. The apps have no other keys and no shortcuts yet.
+
+No real phone has done this yet, so how it feels is open.
+
+## Viewing a screen in a browser
+
+`mnet session web NAME` shows the screen of the device NAME, a phone or a computer, in the browser of the computer where you run it. It works on Windows, macOS and Linux. That computer must be on the same network as NAME, with mnetd running. A computer joins with an [invite link](#invite-links) only, so it does not see a phone that joined through Multies: see [the same network](#using-a-shared-computer-from-a-phone).
+
+- **On Windows**, in an ordinary window: `mnet --state C:\MnetState session web NAME`.
+- **On Linux and macOS**, as the account that runs mnetd, usually with `sudo`: `sudo mnet --state /var/lib/mnet session web NAME --no-open`. A browser often does not start as root, so `--no-open` only prints the page's address. Open it yourself in your own browser.
+
+The address works once, within a minute, and only on that computer. Do not pass it on. Closing the page ends the session. To come back, run the command again.
+
+- **Ask for control** in the bar at the top asks the other side. The same button then says **Stop control**. **Full screen** and **End** are beside it.
+- **Video.** A browser that says it cannot play H.264 gets pictures, without a message. If it says it can and then fails again and again, the session ends and the page says so: run the command again with `--no-video` to get pictures.
+
+What you can do depends on what is shared:
+
+- **A Windows computer, or a Linux X11 computer with or without a person at it:** the mouse with every button, dragging, the wheel, typing, every key and most shortcuts. Click the picture first. With a person at a Linux computer, typing is limited to [what its keyboard layout has](#controlling-a-linux-computer).
+- **A phone:** one finger, its Back, Home, Recents and Notifications buttons, and typing from Android 13.
+- **A device with an older Mnet:** a phone, or a Linux computer with a person at it, takes clicks and scrolling, no typing and no dragging. A Linux computer without a person can only be watched: it offers the browser no control until it has the new Mnet.
+
+For the first kind:
+
+- The browser and its system keep some shortcuts, such as Ctrl+T, Ctrl+W, Ctrl+N, Alt+Tab and the Windows key, and Esc in full screen. The page's **Keys** button sends Esc, Tab, Alt+Tab, the Windows key, Ctrl+W, Ctrl+T, Ctrl+N, Alt+F4 and Print Screen.
+- Press Ctrl+Alt+Shift together and let go to leave the picture with the keyboard. The page says this below the picture. For the other kinds, Esc does it.
+- Ctrl, Alt and Shift go with a click, a drag and the wheel: Ctrl+click selects several, Ctrl and the wheel zooms there and not in your browser. Hold them before you press the button. One that you press or let go in the middle of a drag is not passed on. The Windows key does not go with the mouse.
+- Shortcuts with signs go too, such as Ctrl and plus. The shared computer finds the sign on its own keyboard layout, and does nothing if the layout has no key for it, or only with AltGr.
+- On a Mac, Cmd works as Ctrl there, with keys and with the mouse. Control+click is a right click, and Control+Option+Shift leaves the picture.
+- In Firefox, Shift and the right button open Firefox's own menu.
+- Pasting into the page does nothing: the clipboard is not shared.
+
+It was tried in Chrome only, by a program and not by a person.
+
+## Smoother video: installing ffmpeg
+
+Windows and Linux X11 computers use the program ffmpeg to send their screen as video. Mnet does not bring it along. **Without it everything still works**, but the screen goes as single pictures, fewer each second: at most 15 on Windows and 8 on Linux. Only the computer that shares its screen needs it.
+
+- **Windows:** `winget install --id Gyan.FFmpeg -e`. Then open a new window, check with `ffmpeg -version`, and start `mnet session host` again: it looks for ffmpeg only when it starts. That can take up to half a minute, and nobody can connect before it says Ready. If it says "The screen goes as pictures", it found no ffmpeg, or one that cannot make video here, and says which.
+- **Debian and Ubuntu:** `sudo apt-get install ffmpeg`. Other systems have a package of the same name or a similar one. It has to be version 4.4 or later, on the PATH of mnetd and not only on yours. There is no need to restart mnetd: when it found no ffmpeg 5 minutes ago or more, the next session has it look again, and the one after that gets video. The log of mnetd says what it uses, or why there is no video.
+- To turn video off on Linux, set `MNET_VIDEO=off` in the environment of mnetd. A computer that records its sessions, and one on Wayland, sends pictures too.
+
+The viewer has to play video as well: the browser viewer and the phone apps with video do, older ones get pictures. When two devices reach each other only through the relay, Mnet holds the screen to about 1 Mbit/s, with video and with pictures.
+
+## Trying the Windows host, step by step
+
+You need a Windows computer that may be used for a test, with this repository and Go on it, and a second device. Have nothing important open. The second device is one of these:
+
+- another computer with `mnet` and `mnetd` built from this source (a Windows one by steps 1 to 5 below), for the [browser viewer](#viewing-a-screen-in-a-browser). `mnet session connect` only views, so it does not do for control;
+- a phone with an app built from this source. The published app only clicks.
+
+Both devices must join the same network with an [invite link](#invite-links) each. The network of a Multies workspace takes no invites, so a phone that joined with **Continue with Multies** has to [sign out and join with an invite link](#using-a-shared-computer-from-a-phone) first.
+
+**Set up.** In PowerShell as Administrator, in the folder of the repository:
+
+1. Make a folder that only administrators can change. The service runs with the highest rights from there, and in a plain new folder on `C:\` every signed-in account could replace the program:
+
+   ```powershell
+   New-Item -ItemType Directory C:\Mnet
+   icacls C:\Mnet /reset
+   icacls C:\Mnet /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX"
+   icacls C:\Mnet
+   Test-Path C:\MnetState
+   ```
+
+   The last `icacls` should list three entries and no other: the system and the administrators with `(F)`, and the users with `(RX)`. If it lists more, do not go on.
+
+   The last line should say `False`. Do not make `C:\MnetState` yourself: it will hold this computer's keys, and mnetd makes it closed to other accounts.
+
+   If it says `True`, Mnet is probably set up on this computer already, and that folder holds its keys. Do not delete it: use another computer for this test, or take Mnet off first as under **Undo**, with the paths you installed it with.
+
+   If the first command says that `C:\Mnet` exists already, find out what is in it, remove it, and run all the lines again. Do not go on without that: `go build` would make the folder again, open to every account.
+2. `go build -o C:\Mnet\mnet.exe ./cmd/mnet`, then `go build -o C:\Mnet\mnetd.exe ./cmd/mnetd`
+3. Copy the 64-bit (amd64) `wintun.dll` from wintun.net into `C:\Mnet`. Copy it and do not move it: a moved file can keep the permissions of its old folder.
+4. Join once. Run `C:\Mnet\mnetd.exe -state C:\MnetState` and leave it running. In a second Administrator window run `C:\Mnet\mnet.exe --state C:\MnetState up "INVITE-LINK"`. When it says Connected, press Ctrl+C in the first window.
+5. `C:\Mnet\mnetd.exe -state C:\MnetState -service install`, then `sc.exe start mnetd`
+6. `New-NetFirewallRule -DisplayName "Mnet screen sharing" -Direction Inbound -Program "C:\Mnet\mnet.exe" -Protocol TCP -LocalPort 5909 -Action Allow`
+7. For video, [install ffmpeg](#smoother-video-installing-ffmpeg), in an ordinary window.
+
+**Share.** In a new ordinary window, not an Administrator one:
+
+8. `C:\Mnet\mnet.exe --state C:\MnetState status` should begin with `status:  up`. Just after step 5 that can take a moment.
+9. `C:\Mnet\mnet.exe --state C:\MnetState session host` should say Ready.
+
+**Check.** Each refusal makes the other device wait longer before it can ask again: 5 seconds, then 10, then 20. An OK that counts ends that. For an OK that counts, leave the mouse and the keyboard alone for more than a second before you press it. With the browser viewer, connecting again means running its command again.
+
+10. Connect from the other device. The box should be in front, with Cancel chosen. Press Cancel: the other device is refused, and until the wait is over it is refused without a question.
+11. After the wait connect again and do nothing for 45 seconds. The box should close by itself, and the other device is refused.
+12. After the wait connect again, and give up on the other device while the box is open. The box should close within a second.
+13. After the wait connect again and press OK. The screen should appear there. Ask for control and press Cancel: the picture should go on. After the wait ask again, press OK, and try the mouse and the keyboard, or a phone's fingers.
+14. Type `r` and Enter: control ends and the picture stays. Type `e` and Enter: the session ends.
+15. After the wait connect again and press OK. Open something that asks for an administrator: the picture should stand still until you have answered. Then lock the screen and unlock it: the same.
+16. Ask for control and press OK. Click the title bar of this window here, then hold an arrow key on the other device. While it is held, press Ctrl+C here. Sharing stops, and nothing should stay pressed: the cursor in another window should not move by itself. A phone has no key to hold: drag over the empty desktop instead, leave the finger there, and come back to this window with Alt+Tab before you press Ctrl+C.
+17. Start sharing again as in step 9, connect, and allow viewing and control. Hold the key or the finger as before, and close this window with Alt+F4 instead of Ctrl+C. Again nothing should stay pressed.
+18. Open an ordinary window and start sharing again. Change the display resolution: the window should say that the screen changed size, and be Ready again. Connect, press OK, and change the resolution back: the session ends, and the window should be Ready again.
+
+**Undo.** Stop sharing with `q` and Enter. Then, in the Administrator window, in the folder of the repository:
+
+1. `C:\Mnet\mnet.exe --state C:\MnetState leave` takes this computer out of the network.
+2. `sc.exe stop mnetd`, then `C:\Mnet\mnetd.exe -service remove`
+3. `Remove-NetFirewallRule -DisplayName "Mnet screen sharing"`
+4. `Remove-Item -Recurse -Force C:\Mnet, C:\MnetState` deletes the programs and this computer's keys. If Windows says that a file is in use, wait a moment and run it again.
 
 ## Android session operation and recovery
 
@@ -271,8 +383,8 @@ These behaviors describe newer source, not the older published APK. Check [STATU
 
 1. Connect the mesh before starting hosting or opening a viewer. Projection consent is single-use; start sharing again after Android ends capture. A process restart does not replay consent.
 2. Auto-accept applies only to the next explicitly selected hosting run. Otherwise answer the current request; an old dialog cannot approve a replacement request.
-3. Viewer touch control starts only after a decoded frame. A completed stationary release sends one click. Drag, multitouch and held-down control are unsupported; canceled or margin touches do not become clicks.
-4. If the host reports that the display changed, stop and start sharing again, with fresh capture consent, before controlling again. Input stays refused after a width/height/rotation mismatch. There is no dynamic rotation/capture-resize implementation.
+3. Viewer touch control starts only after a decoded frame. To a device that takes live touch, fingers go as they move, up to ten at once. To one with an older Mnet, a finger that lifts where it landed sends one click, and dragging does nothing. Canceled or margin touches do not become clicks.
+4. While the screen goes as video, it turns with the phone and control goes on. While it goes as pictures, a change of size or rotation stops control: stop and start sharing again, with fresh capture consent, before controlling again.
 5. A disconnected viewer clears its old frame and retries with capped backoff while open. Leaving it closes owned connection state. This has source/simulation/native transport evidence, not physical Android reconnect proof.
 
 Malformed, unsupported or out-of-capture-frame pointer events are refused. Go omitted zero coordinates remain valid. Accessibility must be enabled by the user. Earlier permission/gesture fixtures passed on API34/36 at their dated revisions. Newer private DNS and separate-control/revoke fixtures are not a passing matrix; see [current status](STATUS.md). Physical-phone behavior remains a validation gap. See [current Android evidence](android-submission-evidence.md), including prior intermittent startup failures.
@@ -766,7 +878,7 @@ Nothing about the viewer file stops the local API or a rotation of the full capa
 
 On Windows the viewer file's DACL adds read (FILE_GENERIC_READ) for INTERACTIVE (S-1-5-4) to the private grants, so programs in a signed-in person's session, such as `mnet session host`, read the peer list, and how long ago the control server last answered (the `X-Mnet-Confirmed-For` response header, in seconds), without an elevated console. The state directory keeps its private DACL: opening a file by its full path needs only traverse, which Windows grants to everyone by default. A native test reads the file with this account's own SID and Administrators made deny-only, and finds the directory listing and the full capability closed to that token; a second real account and a SYSTEM-owned service directory have not been checked. On Unix the viewer file has the same owner and mode as the full one, so it gives nobody new access there, and the CLI never uses it.
 
-The CLI uses the full capability. Only on Windows, and only when Windows denies the person access to that file, it uses the viewer one instead. A full capability file that is missing, a link or not a regular file, held open by another program with no sharing, or on Unix readable by other users or owned by another account, is refused, and the viewer one is not tried. With the viewer capability a command that needs more, such as `mnet up`, `down` or `leave`, then stops with "this needs an administrator: run the command elevated" without contacting the daemon. A full capability file that can be read but is damaged is reported as damaged, with the file to remove, and the viewer one is not tried. Status read with the viewer capability leaves out the approval link, which can carry the device's enrollment token, and `mnet status` then says "Run mnet status as an administrator to see the approval link."
+The CLI uses the full capability. Only on Windows, and only when Windows denies the person access to that file, it uses the viewer one instead. In the private state directory Windows does not let such a person look at the file at all, so it does not matter whether it is a link or held open by another program. For a person who has access to it, a full capability file that is a link or not a regular file, or that another program holds open with no sharing, is refused, and the viewer one is not tried. One that is missing is refused for everybody, as is one that on Unix is readable by other users or owned by another account. One exception: on older versions of Windows, and on some file systems, a file that is being deleted while another program still holds it reports access denied too, and then the viewer one is used. With the viewer capability a command that needs more, such as `mnet up`, `down` or `leave`, then stops with "this needs an administrator: run the command elevated" without contacting the daemon. A full capability file that can be read but is damaged is reported as damaged, with the file to remove, and the viewer one is not tried. Status read with the viewer capability leaves out the approval link, which can carry the device's enrollment token, and `mnet status` then says "Run mnet status as an administrator to see the approval link."
 
 Everyone signed in to a Windows computer can read, with the viewer capability, everything else that status and the session peers hold:
 

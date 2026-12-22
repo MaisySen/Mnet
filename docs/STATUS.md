@@ -1,5 +1,49 @@
 # Mnet project status
 
+## Computers share their screen, and a viewer in the browser, 23 December 2026
+
+Source on `claude/realtime-computers` ([pull request 19](https://github.com/MaisySen/Mnet/pull/19), built on `claude/realtime-control`), not released. To try it, build `mnet` and `mnetd` from this source; a new phone app is needed for touch and typing. The steps are in [operations](operations.md#trying-the-windows-host-step-by-step).
+
+**Changed.**
+- **Windows computers can share their screen.** `mnet session host` runs in the signed-in person's session, asks there before a device sees the screen, and again before it uses the mouse and keyboard. Cancel is the default, and an OK in the first second does not count.
+- **A browser can be the viewer.** `mnet session web <peer>` shows a phone's or a computer's screen in a page that is served to this computer only, and sends the mouse and the keyboard back.
+- **Computers send H.264 video** at up to 60 pictures a second, from an installed ffmpeg, on Windows and on Linux X11. Without ffmpeg the screen goes as pictures, as before.
+- **Computers take a phone's touch and typing.** Tap, double tap, drag, long press for a right click, and two fingers to scroll, on Windows and on Linux X11, in both Linux host modes.
+- **Computers take the whole mouse and keyboard:** every named key, shortcuts with letters and signs, and Ctrl, Alt and Shift with a click, a drag and the wheel. From the browser that works on a Windows host and on a Linux X11 host, with or without a person there.
+- On an attended Linux host an Allow in the first second of a question does not count either.
+- Every viewer tells its decoder that no picture is reordered. A decoder that was not told held about four pictures back.
+- Programs of a signed-in Windows person can read the daemon's status and device list without an elevated window, through a second, read-only capability.
+- Details are in the [session layer](session-layer.md#computers-as-hosts-and-the-browser-viewer-23-december-2026).
+
+**Tested.**
+- **GitHub's Windows runner, on its own desktop** (one monitor, no graphics card). The parts of the host ran one by one, with a test in the place of the viewer and the person: capture; video with `gdigrab` and `libx264`; mouse, wheel, drags and Unicode text; a phone's tap, long press and two-finger scroll, sent as events; every named key, shortcuts, Ctrl+click, Shift+drag and signs; letting go; and the question, answered with mouse and keyboard. All of this and all five hosted jobs, macOS included, pass in [51153450447](https://github.com/MaisySen/Mnet/actions/runs/51153450447) at `85c2fdc7`. The video, of that runner's 1024x768 screen, ran there at about 32 pictures a second, the first one after 184 ms. An earlier run, [51002987738](https://github.com/MaisySen/Mnet/actions/runs/51002987738), measured about 33 and 204 ms on the same size. In that run the Windows, macOS and session-validation jobs failed, on Windows in three checks of the question; all are fixed.
+- The final hosted run, with the last Linux work:
+
+HOSTED-RUN-FINAL
+
+- **Linux, under Xvfb in WSL** (a private X server that shows nothing), at `2149d60c`: the `cmd/mnetd` suite, 400 passed and 61 skipped, and the 33 X server tests that only run when switched on, pass; no race found in `cmd/mnetd`, `internal/session` and `internal/fingers`. The scripts that drive the real question windows (Zenity) were not run there; the hosted run has to show them.
+- **Video under Xvfb in WSL**, ffmpeg 4.4.2 with `libx264`, a moving rectangle, one run each over loopback: 60 pictures a second at 1920x1080 and at 2560x1440 (sent at 1920 wide), the first about 0.1 s after the session starts, the longest gap 30 ms. With the path marked as relayed the rate went down to 975 and 1011 kbit/s, and the pictures stayed at 60 a second.
+- **The browser page in headless Chrome 159** on a Windows PC, against a stand-in host on the same PC with video encoded beforehand, 1920x1080: about 60 pictures a second, drawn 2 to 17 ms (median) after the host handed them over. That leaves out encoding, the network and the display. With the PC under load it was 37 to 54 a second. Before the reordering change the median was 72 to 84 ms.
+- **One Windows 11 PC with an Intel graphics card**, ffmpeg 8.1, capture and encoding only, with no session: `ddagrab` with `h264_qsv` gave 60 pictures a second, the first after 2 to 3 seconds.
+- **On Windows**, `go test ./...` passes but for two tests that fail there without this work too: `TestInviteCannotBeWrittenIntoAServiceDefinition` and `TestEndpointChangesFromOneDeviceAreRateLimited`. The page's own rules pass in Node.
+
+**Not established.**
+- **No real phone, no second computer and no person has driven any of this**, and nothing ran on a real Linux desktop. How the finger rules feel is open.
+- **`mnet session host` has not run as a whole:** not against the real mnetd service, over a real Mnet connection or through Windows Firewall. Only its parts ran, one by one.
+- **On Windows:** UAC prompts and the lock screen, several monitors, scaled displays, and two people signed in to one computer.
+- **Encoders:** NVIDIA's and AMD's have not run. Intel's ran on the one PC above.
+- **The browser:** Safari and Firefox, and Chrome on macOS and Linux.
+- **Typing:** input methods for Chinese, Japanese and Korean, and real keyboards of other layouts.
+- **The network:** the live relay, and any path that is not on one computer.
+- **Wayland** has not been tried with the new viewers. It takes no control from them.
+
+**Known limits.**
+- From the browser, an attended Linux host with Mnet 0.11 gets only clicks, moves and the wheel: no typing, dragging or shortcuts. The phone apps have no keys but Enter and Backspace.
+- A modifier that is pressed or let go in the middle of a drag is not passed on.
+- On Linux a held key arrives as repeated presses, which a game notices.
+- One viewer at a time on Windows, and the primary monitor only. When the screen changes size, the viewer has to ask again.
+- There is no sound, no shared clipboard, and macOS shares no screen. The Windows host is a command, without an installer or a start at sign-in, and keeps no audit log.
+
 ## Full control of a shared phone, 22 December 2026
 
 Source on `claude/realtime-control` (built on pull requests 15 and 16), not released. New Android and TestFlight builds are needed to try it.
@@ -27,7 +71,7 @@ Source on `claude/realtime-control` (built on pull requests 15 and 16), not rele
 Source on `claude/realtime-video` (built on `claude/realtime-screen`, pull request 15), not released. A new Android build and a new TestFlight build are needed to try it; the 0.11.0 apps keep getting JPEG pictures.
 
 **Changed.**
-- An Android phone sharing its screen sends H.264 from its hardware encoder, at the screen's shape in multiples of 16, to a viewer that lists `h264` in its hello. The Android viewer decodes it with MediaCodec into a SurfaceView, the iPhone viewer with VideoToolbox through `AVSampleBufferDisplayLayer`. Computers, older apps and sessions with a recorder keep JPEG.
+- An Android phone sharing its screen sends H.264 from its hardware encoder, at the screen's shape in multiples of 16, to a viewer that lists `h264` in its hello. The Android viewer decodes it with MediaCodec into a SurfaceView, the iPhone viewer with VideoToolbox through `AVSampleBufferDisplayLayer`. Older apps and sessions with a recorder keep JPEG. Computers did too then; since 23 December they send video as well ([above](#computers-share-their-screen-and-a-viewer-in-the-browser-23-december-2026)).
 - The bitrate follows the viewer's acknowledgements (2 Mbit/s at most to start, 150 kbit/s to 12 Mbit/s, never above 85% of the relay's allowance). When acknowledgements fall behind, the host drops video, waits until the link has caught up, and resumes from one keyframe, so lag does not build up.
 - A viewer whose decoder falls behind or fails asks the phone for a keyframe. The phone sends a "screen is off" notice as a still and a keyframe when the screen is back.
 - The picture turns with the phone and control keeps working; a phone that runs one encoder at a time releases the old one before starting the new, and ends the session for a resume only if that also fails.

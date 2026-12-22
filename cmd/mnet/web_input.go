@@ -48,7 +48,14 @@ func webAbilitiesFor(st session.ControlStatus) *webAbilities {
 	if st.State != "allowed" {
 		return nil
 	}
-	if st.Scope == session.ControlScopePointer {
+	if st.Scope == session.ControlScopePointer || st.PointerV1 && len(st.Inputs) == 0 {
+		// The pointer alone. The second is an attended Linux computer of Mnet
+		// 0.11 or older, which allows everything and says nothing of what it
+		// takes. An event it cannot do ends the session there: a character that
+		// its keyboard layout lacks, or the release of a button that it let go
+		// of itself. So it gets nothing that can stay held, and only one thing
+		// that can still end the session: a click or a wheel step while the
+		// person there holds that same button down.
 		return &webAbilities{Press: "only", Right: true, Hover: true, Wheel: 1, Steps: 1}
 	}
 	var touch, nav, text, keys bool

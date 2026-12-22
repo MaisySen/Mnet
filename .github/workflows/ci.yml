@@ -314,9 +314,87 @@ jobs:
           go-version-file: go.mod
       - name: native build
         run: go build ./...
+      # The Windows desktop comes first, since it takes the longest to put right.
+      # The whole host is also tried when the desktop checks failed, and the CLI
+      # package when either did; the job is red all the same.
+      - name: ffmpeg for the real Windows desktop checks
+        if: runner.os == 'Windows'
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          if ! command -v ffmpeg; then
+            choco install ffmpeg --version=8.1.2 --yes --no-progress || choco install ffmpeg --version=8.1.2 --yes --no-progress
+          fi
+          ffmpeg -hide_banner -version
+      # These take over the runner's own screen, mouse and keyboard. They skip
+      # anywhere else, so a skip here means that nothing was checked.
+      - name: real Windows desktop of this runner (consent box, capture, video, input)
+        if: runner.os == 'Windows'
+        timeout-minutes: 12
+        shell: bash
+        env:
+          MNET_REAL_DESKTOP: '1'
+          MNET_REAL_DESKTOP_PICTURES: ${{ runner.temp }}/mnet-real-desktop
+        run: |
+          log="$RUNNER_TEMP/mnet-real-desktop.log"
+          trap 'echo "Parts that ran:"; grep -E "^ *--- (PASS|FAIL|SKIP)" "$log"' EXIT
+          # One package at a time (-p=1): there is only one screen.
+          go test -race -count=1 -v -p=1 -timeout=5m ./cmd/mnet ./internal/winscreen ./internal/ffvideo -run '^TestRealDesktop' 2>&1 | tee "$log"
+          if grep -q -e '--- SKIP' "$log"; then echo 'a real desktop check was skipped'; exit 1; fi
+          for part in ConsentShowsAndClosesWhenItIsOver ConsentCancelRefuses ConsentTimeoutRefuses \
+            ConsentOKAfterAQuietSecondAllows ConsentOKTooSoonAsksAgain ConsentTypedYAllowsNothing \
+            CaptureShowsAWindowAtItsPixels VideoBeginsWithAKeyThatShowsTheScreen InputReachesAWindow \
+            KeysAndShortcutsReachAWindow CaptureProducesJPEG CaptureLeavesNoGDIObjects FFmpeg; do
+            grep -q -e "^--- PASS: TestRealDesktop$part " "$log" || { echo "TestRealDesktop$part did not run"; exit 1; }
+          done
+      # What the owner puts into C:\Mnet, and a control server.
+      - name: programs and Wintun for the whole Windows host
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          files="$RUNNER_TEMP/mnet-whole-host"
+          mkdir -p "$files" "$RUNNER_TEMP/mnet-wintun"
+          go build -o "$files/mnet.exe" ./cmd/mnet
+          go build -o "$files/mnetd.exe" ./cmd/mnetd
+          go build -o "$files/mnet-control.exe" ./cmd/mnet-control
+          cd "$RUNNER_TEMP/mnet-wintun"
+          curl --fail --silent --show-error --location --proto '=https' --retry 3 --max-time 60 -o wintun.zip https://www.wintun.net/builds/wintun-0.14.1.zip
+          echo '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51 *wintun.zip' | sha256sum --check --strict
+          unzip -j -o wintun.zip wintun/bin/amd64/wintun.dll -d "$files"
+      # Installs the service, the adapter and a firewall rule on this runner, as
+      # docs/operations.md tells the owner to, and shares its screen.
+      - name: whole session host of this Windows runner, viewed over Mnet
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        timeout-minutes: 8
+        shell: bash
+        env:
+          MNET_REAL_DESKTOP: '1'
+          MNET_REAL_DESKTOP_PICTURES: ${{ runner.temp }}/mnet-real-desktop
+          MNET_WHOLE_HOST: ${{ runner.temp }}/mnet-whole-host
+        run: |
+          log="$RUNNER_TEMP/mnet-whole-host.log"
+          go test -count=1 -v -timeout=6m ./cmd/mnet -run '^TestWholeHost$' 2>&1 | tee "$log"
+          grep -q -e '^--- PASS: TestWholeHost ' "$log" || { echo 'TestWholeHost did not run'; exit 1; }
+      - name: remove what the whole Windows host left, also after a failure
+        if: always() && runner.os == 'Windows'
+        timeout-minutes: 3
+        shell: pwsh
+        env:
+          MNET_REAL_DESKTOP: '1'
+        run: ./scripts/windows-whole-host-cleanup.ps1
+      - name: retain pictures of the runner's own desktop
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-real-desktop
+          retention-days: 7
+          if-no-files-found: ignore
+          path: ${{ runner.temp }}/mnet-real-desktop/*.jpg
       - name: native private state and local API lifecycle
         run: go test -race -count=1 -timeout=5m ./internal/privatefs ./internal/localapi
       - name: native CLI package (three repetitions)
+        if: ${{ !cancelled() }}
         run: go test -race -count=3 -timeout=5m ./cmd/mnet
       - name: native invite link rules
         run: go test -race -count=3 -timeout=3m ./internal/invite
@@ -387,44 +465,6 @@ jobs:
           go build -o "$env:RUNNER_TEMP/mnetd-scm.exe" ./cmd/mnetd
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./scripts/windows-service-validation.ps1 -BinaryPath "$env:RUNNER_TEMP/mnetd-scm.exe"
-      - name: ffmpeg for the real Windows desktop checks
-        if: runner.os == 'Windows'
-        timeout-minutes: 6
-        shell: bash
-        run: |
-          if ! command -v ffmpeg; then
-            choco install ffmpeg --version=8.1.2 --yes --no-progress || choco install ffmpeg --version=8.1.2 --yes --no-progress
-          fi
-          ffmpeg -hide_banner -version
-      # These take over the runner's own screen, mouse and keyboard. They skip
-      # anywhere else, so a skip here means that nothing was checked.
-      - name: real Windows desktop of this runner (consent box, capture, video, input)
-        if: runner.os == 'Windows'
-        timeout-minutes: 12
-        shell: bash
-        env:
-          MNET_REAL_DESKTOP: '1'
-          MNET_REAL_DESKTOP_PICTURES: ${{ runner.temp }}/mnet-real-desktop
-        run: |
-          log="$RUNNER_TEMP/mnet-real-desktop.log"
-          trap 'echo "Parts that ran:"; grep -E "^ *--- (PASS|FAIL|SKIP)" "$log"' EXIT
-          # One package at a time (-p=1): there is only one screen.
-          go test -race -count=1 -v -p=1 -timeout=5m ./cmd/mnet ./internal/winscreen ./internal/ffvideo -run '^TestRealDesktop' 2>&1 | tee "$log"
-          if grep -q -e '--- SKIP' "$log"; then echo 'a real desktop check was skipped'; exit 1; fi
-          for part in ConsentShowsAndClosesWhenItIsOver ConsentCancelRefuses ConsentTimeoutRefuses \
-            ConsentOKAfterAQuietSecondAllows ConsentOKTooSoonAsksAgain ConsentTypedYAllowsNothing \
-            CaptureShowsAWindowAtItsPixels VideoBeginsWithAKeyThatShowsTheScreen InputReachesAWindow \
-            KeysAndShortcutsReachAWindow CaptureProducesJPEG CaptureLeavesNoGDIObjects FFmpeg; do
-            grep -q -e "^--- PASS: TestRealDesktop$part " "$log" || { echo "TestRealDesktop$part did not run"; exit 1; }
-          done
-      - name: retain pictures of the runner's own desktop
-        if: always() && runner.os == 'Windows'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: windows-real-desktop
-          retention-days: 7
-          if-no-files-found: ignore
-          path: ${{ runner.temp }}/mnet-real-desktop/*.jpg
 
   kernel-vpn:
     runs-on: ubuntu-latest

@@ -17,7 +17,10 @@ import (
 // A person the file's DACL denies is told so by the open, or already by Lstat
 // when the folder does not let them list it either, as the private state
 // directory does not. Every other failure, a file held with no sharing
-// included, is not a denial.
+// included, is not a denial. One is told as a denial without being one: on
+// older Windows, and on some file systems, a file that is being deleted while
+// another program still holds it. Then the viewer capability is used too,
+// which opens no more than it does anyway.
 func readTokenFile(path string, size int) ([]byte, error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {

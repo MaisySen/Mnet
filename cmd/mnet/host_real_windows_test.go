@@ -30,6 +30,7 @@ import (
 // needRealDesktop gives it back.
 var (
 	realMessageBox = procMessageBoxTimeoutW
+	realPath       = os.Getenv("PATH") // for the programs that TestWholeHost starts
 	noMessageBox   = hostUser32.NewProc("MessageBoxTimeoutW, which a test reached without needRealDesktop,")
 )
 
@@ -37,8 +38,13 @@ var (
 // dialog: the real one is swapped out for the whole test binary, and for the
 // commands that tests run as processes of it, before any test runs. What
 // reaches it panics, and session host refuses to start. The PATH is emptied,
-// so that no ffmpeg is found; no test here needs it, so it stays so.
+// so that no ffmpeg is found; only TestWholeHost gives it back.
+//
+// TestWholeHost also runs this binary as a part of itself (wholePart).
 func TestMain(m *testing.M) {
+	if part := os.Getenv(wholePartEnv); part != "" {
+		os.Exit(wholePart(part))
+	}
 	procMessageBoxTimeoutW = noMessageBox
 	os.Setenv("PATH", "")
 	os.Exit(m.Run())
@@ -91,25 +97,27 @@ func TestRealDesktopIsOnlyForTheRunner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	guarded := 0
+	guarded := map[string]int{"host_real_windows_test.go": 0, "host_whole_windows_test.go": 0}
 	for _, name := range names {
 		file, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if name == "host_real_windows_test.go" {
-			guarded = checkGuards(t, file)
+		if _, ok := guarded[name]; ok {
+			guarded[name] = checkGuards(t, file)
 			continue
 		}
 		ast.Inspect(file, func(n ast.Node) bool {
 			if id, ok := n.(*ast.Ident); ok && slices.Contains([]string{"winscreen", "windowsDevices", "runSessionHost", "messageBox"}, id.Name) {
-				t.Errorf("%s uses %s, which belongs in host_real_windows_test.go", name, id.Name)
+				t.Errorf("%s uses %s, which belongs in host_real_windows_test.go or host_whole_windows_test.go", name, id.Name)
 			}
 			return true
 		})
 	}
-	if guarded == 0 {
-		t.Error("no test found to check")
+	for name, n := range guarded {
+		if n == 0 {
+			t.Errorf("no test found to check in %s", name)
+		}
 	}
 }
 
@@ -238,7 +246,7 @@ func (p *person) toFront(t *testing.T, dialog windows.HWND) {
 		return
 	}
 	t.Logf("the dialog did not take the keyboard by itself: in front is %s; clicking its text", describeWindow(windows.GetForegroundWindow()))
-	text := child(uintptr(dialog), "Static", func(s string) bool { return s != "" })
+	text := childOf(processOf(dialog), uintptr(dialog), "Static", func(s string) bool { return s != "" })
 	if text == 0 {
 		t.Fatal("the dialog has no text to click on")
 	}
@@ -260,22 +268,28 @@ func describeWindow(window windows.HWND) string {
 	}
 	var class [64]uint16
 	_, _ = windows.GetClassName(window, &class[0], int32(len(class)))
-	var pid uint32
-	_, _ = windows.GetWindowThreadProcessId(window, &pid)
-	return fmt.Sprintf("window %#x of class %q, process %d (this one is %d), at %+v", window, windows.UTF16ToString(class[:]), pid, os.Getpid(), rectOf(uintptr(window)))
+	return fmt.Sprintf("window %#x of class %q, process %d (this one is %d), at %+v", window, windows.UTF16ToString(class[:]), processOf(window), os.Getpid(), rectOf(uintptr(window)))
 }
 
-// child is the first window of a class in parent (0 for the desktop) that is
-// this process's own and whose text is right, or 0.
+func processOf(window windows.HWND) (pid uint32) {
+	_, _ = windows.GetWindowThreadProcessId(window, &pid)
+	return pid
+}
+
+// child is childOf this process.
 func child(parent uintptr, class string, right func(text string) bool) uintptr {
+	return childOf(uint32(os.Getpid()), parent, class, right)
+}
+
+// childOf is the first window of a class in parent (0 for the desktop) that
+// belongs to a process and whose text is right, or 0.
+func childOf(process uint32, parent uintptr, class string, right func(text string) bool) uintptr {
 	class16 := windows.StringToUTF16Ptr(class)
 	for w := uintptr(0); ; {
 		if w, _, _ = procFindWindowExW.Call(parent, w, uintptr(unsafe.Pointer(class16)), 0); w == 0 {
 			return 0
 		}
-		var pid uint32
-		_, _ = windows.GetWindowThreadProcessId(windows.HWND(w), &pid)
-		if pid == uint32(os.Getpid()) && right(windowText(w)) {
+		if processOf(windows.HWND(w)) == process && right(windowText(w)) {
 			return w
 		}
 	}
