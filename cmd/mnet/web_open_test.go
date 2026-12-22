@@ -63,8 +63,13 @@ func TestNoCommandLineShowsTheToken(t *testing.T) {
 			if want := map[string]string{"darwin": "/usr/bin/open"}[system]; len(args) != 2 || want != "" && args[0] != want || want == "" && args[0] != "xdg-open" {
 				t.Fatalf("command %q", args)
 			}
-			if line := strings.Join(args, " "); strings.Contains(line, webTestToken) || strings.Contains(line, "4711") {
-				t.Fatalf("the command line gives the address away: %q", line)
+			// The folder has a random number in its name, which can have the
+			// digits of the port in it, but no colon and no dot.
+			line := strings.Join(args, " ")
+			for _, secret := range []string{webTestToken, "127.0.0.1", ":4711"} {
+				if strings.Contains(line, secret) {
+					t.Fatalf("the command line gives %q away: %q", secret, line)
+				}
 			}
 			file := args[1]
 			// Browsers in a snap or flatpak see neither /tmp nor hidden folders.

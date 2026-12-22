@@ -478,10 +478,9 @@ func TestSlowPageGoesOnFromAKeyframe(t *testing.T) {
 				}
 			}
 		}()
-		s := p.until("a unit", func(s webSaid) bool { return s.T == "unit" })
-		close(there)
-		<-done
-		return s
+		// Also when until ends the test: nothing may report to it afterwards.
+		defer func() { close(there); <-done }()
+		return p.until("a unit", func(s webSaid) bool { return s.T == "unit" })
 	}
 	p.hold = true
 	last := uint32(0)

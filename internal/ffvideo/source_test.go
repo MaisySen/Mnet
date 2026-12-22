@@ -556,7 +556,8 @@ func TestMissingFFmpegMeansNoVideo(t *testing.T) {
 		t.Errorf("Available without ffmpeg: %q %v", enc, ok)
 	}
 	_, err := New(Options{FFmpeg: missing, Platform: "windows", ScreenW: 1920, ScreenH: 1080})
-	if err == nil || !strings.Contains(err.Error(), "ffmpeg") {
+	// Not "ffmpeg" alone, which the path in the error has anyway.
+	if err == nil || !strings.Contains(err.Error(), "ffmpeg not found") {
 		t.Errorf("New without ffmpeg: %v", err)
 	}
 
