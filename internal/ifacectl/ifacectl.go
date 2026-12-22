@@ -67,7 +67,12 @@ func configure(goos string, run runner, ifname, addr string, mtu int) error {
 		// address, so that no connection begins with that. For IPv4 alone:
 		// Mnet carries no IPv6, and where that is off the command would fail.
 		// Not kept by Windows, since each start makes a new adapter.
-		if err := run("netsh", "interface", "ipv4", "set", "interface", "interface="+ifname, fmt.Sprintf("mtu=%d", mtu), "store=active"); err != nil {
+		//
+		// Without dadtransmits=0 Windows asks the network for some seconds
+		// whether another has the address, and lets no program listen on it
+		// until then. Nobody could answer: the control plane gives each address
+		// once, and only Mnet's own packets pass the adapter.
+		if err := run("netsh", "interface", "ipv4", "set", "interface", "interface="+ifname, fmt.Sprintf("mtu=%d", mtu), "dadtransmits=0", "store=active"); err != nil {
 			size = &PacketSizeError{ifname, mtu, err}
 		}
 		cmds = [][]string{

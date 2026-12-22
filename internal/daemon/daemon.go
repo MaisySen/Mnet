@@ -158,6 +158,7 @@ type Daemon struct {
 	// run. Protected by mu. ask makes the poll ask at once.
 	answeredAt time.Duration
 	answered   bool
+	dnsAgain   chan struct{} // the DNS listener did not start: see dnsLoop
 	ask        chan struct{}
 	forcing    bool      // such a poll is wanted or on its way
 	forcedAt   time.Time // when the last one was begun
@@ -204,6 +205,7 @@ func New(cfg Config) (*Daemon, error) {
 		peers:      map[string]*peerTrack{},
 		sharing:    OpenSharing(cfg.StateDir),
 		ask:        make(chan struct{}, 1),
+		dnsAgain:   make(chan struct{}, 1),
 	}
 	d.stopSharing = d.sharing.OnChange(d.reguard)
 	return d, nil
@@ -458,6 +460,35 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 
 	// DNS listener readiness is separate from a locally active tunnel. Mobile
 	// installs this address as its resolver and must stop if it is unavailable.
+	if d.cfg.ManagedIface && d.localDNS == nil {
+		d.applyMu.Lock()
+		if err := d.listenDNSLocked(m.Self.IPv4); err != nil {
+			log.Printf("mnetd: private DNS listener not started; trying again, details stay in local status")
+		} else {
+			d.dns.Update(m)
+		}
+		d.applyMu.Unlock()
+	} else {
+		d.startOtherDNS(m)
+	}
+
+	d.mu.Lock()
+	d.status = "up"
+	if m.Self.KeyExpired() {
+		d.status = "key-expired"
+	}
+	d.mu.Unlock()
+
+	for _, loop := range append(d.watchNetworkChanges(), d.mapLoop, d.endpointLoop, d.pathLoop, d.relayLoop, d.expiryLoop, d.trustLoop, d.dnsLoop) {
+		d.loops.Add(1)
+		go func(f func(context.Context)) { defer d.loops.Done(); f(ctx) }(loop)
+	}
+	return nil
+}
+
+// startOtherDNS starts the DNS listener of a node that has no interface of
+// its own making: in the tunnel for a phone, once and for good.
+func (d *Daemon) startOtherDNS(m *netmap.Map) {
 	dnsAddress := m.Self.IPv4
 	if d.localDNS != nil {
 		dnsAddress = dns.LocalIPv4
@@ -475,28 +506,15 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 		d.applyMu.Lock()
 		d.dns = dnsSrv
 		d.applyMu.Unlock()
-	} else {
-		if dnsSrv != nil {
-			dnsSrv.Close()
-		}
-		d.mu.Lock()
-		d.dnsErr = dnsErr.Error()
-		d.mu.Unlock()
-		log.Printf("mnetd: private DNS listener unavailable; details stay in local status")
+		return
 	}
-
+	if dnsSrv != nil {
+		dnsSrv.Close()
+	}
 	d.mu.Lock()
-	d.status = "up"
-	if m.Self.KeyExpired() {
-		d.status = "key-expired"
-	}
+	d.dnsErr = dnsErr.Error()
 	d.mu.Unlock()
-
-	for _, loop := range append(d.watchNetworkChanges(), d.mapLoop, d.endpointLoop, d.pathLoop, d.relayLoop, d.expiryLoop, d.trustLoop) {
-		d.loops.Add(1)
-		go func(f func(context.Context)) { defer d.loops.Done(); f(ctx) }(loop)
-	}
-	return nil
+	log.Printf("mnetd: private DNS listener unavailable; details stay in local status")
 }
 
 // watchNetworkChanges installs this start's network-change feed and returns

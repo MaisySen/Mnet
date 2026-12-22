@@ -173,11 +173,12 @@ func dnsFailureCategory(detail string) string {
 	switch {
 	case detail == "":
 		return "none"
-	case strings.Contains(detail, "permission denied") || strings.Contains(detail, "operation not permitted"):
+	case strings.Contains(detail, "permission denied") || strings.Contains(detail, "operation not permitted") ||
+		strings.Contains(detail, "forbidden by its access permissions"): // the second line is Windows, as below
 		return "permission"
-	case strings.Contains(detail, "cannot assign requested address"):
+	case strings.Contains(detail, "cannot assign requested address") || strings.Contains(detail, "address is not valid in its context"):
 		return "address"
-	case strings.Contains(detail, "address already in use"):
+	case strings.Contains(detail, "address already in use") || strings.Contains(detail, "Only one usage of each socket address"):
 		return "occupied"
 	default:
 		return "other"

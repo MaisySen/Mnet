@@ -21,7 +21,7 @@ func recorder(failing string) (runner, *[]string) {
 }
 
 const (
-	windowsSize    = "netsh interface ipv4 set interface interface=mnet0 mtu=1280 store=active"
+	windowsSize    = "netsh interface ipv4 set interface interface=mnet0 mtu=1280 dadtransmits=0 store=active"
 	windowsAddress = "netsh interface ip set address name=mnet0 static 100.64.0.5 255.192.0.0"
 )
 
