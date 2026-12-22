@@ -489,6 +489,21 @@ func TestControlEndingInTheMiddle(t *testing.T) {
 	}
 }
 
+// What the session layer still passes on after a session's end does nothing,
+// though control was never taken back.
+func TestNothingPassesAfterTheEnd(t *testing.T) {
+	log, clock := &mouseLog{}, newClock()
+	h := &hands{inj: log, now: clock.now}
+	in := allowedInput(t, h, func() bool { return true })
+	in.send(t, finger("down", 0, 100, 100))
+	in.end()
+	in.send(t, finger("up", 0, 100, 100))
+	in.send(t, `{"kind":"key","text":"a"}`)
+	if got := log.got(); len(got) != 0 {
+		t.Fatalf("after the end: %q", got)
+	}
+}
+
 // An injector with a plain wheel gets whole notches.
 type plainWheel struct{ *mouseLog }
 

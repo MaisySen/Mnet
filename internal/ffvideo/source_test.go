@@ -1549,8 +1549,6 @@ func TestContextEndsEverything(t *testing.T) {
 	}
 }
 
-// A launcher's child that holds the output open must not hold up a stop: the
-// start hears of its context itself.
 // A session's context ends only its own start. The source goes on: the next
 // start works, and video that runs is not that context's any more.
 func TestStartVideoContext(t *testing.T) {
@@ -1588,20 +1586,6 @@ func TestStartVideoContext(t *testing.T) {
 	}
 }
 
-// The source's own context ends every start.
-func TestSourceContextEndsStartVideoContext(t *testing.T) {
-	f := newFixture(t, "linux", "SILENT", "1")
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	f.src.ctx = ctx
-	time.AfterFunc(200*time.Millisecond, cancel)
-	start := time.Now()
-	if _, _, err := f.src.StartVideoContext(t.Context(), "h264", 2_000_000); err == nil || time.Since(start) > time.Second {
-		t.Errorf("after %v: %v", time.Since(start), err)
-	}
-	f.noProcessLeft()
-}
-
 // A viewer who leaves while the first capture is tried again says nothing
 // about that capture: the next start tries it again, and as briefly.
 func TestStartThatEndsKeepsTheFallback(t *testing.T) {
@@ -1635,6 +1619,9 @@ func TestStartThatEndsKeepsTheFallback(t *testing.T) {
 	}
 }
 
+// A launcher's child that holds the output open must not hold up a stop: the
+// start hears of the Source's context itself, also one with
+// a context of its own.
 func TestContextEndsAStartBehindALauncher(t *testing.T) {
 	f := newFixture(t, "linux", "SILENT", "1", "SHIM", "1")
 	t.Cleanup(func() {
@@ -1652,7 +1639,7 @@ func TestContextEndsAStartBehindALauncher(t *testing.T) {
 	f.src.ctx = ctx
 	result := make(chan error, 1)
 	go func() {
-		_, _, err := f.src.StartVideo("h264", 2_000_000)
+		_, _, err := f.src.StartVideoContext(t.Context(), "h264", 2_000_000)
 		result <- err
 	}()
 	for deadline := time.Now().Add(5 * time.Second); len(runs(t, f.rec)) < before+2; time.Sleep(10 * time.Millisecond) {
