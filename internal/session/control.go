@@ -25,8 +25,8 @@ const ControlReasonHostSetting = "host-setting"
 func knownControlReason(reason string) bool { return reason == ControlReasonHostSetting }
 
 // The kinds of input a host can say it takes: live touch, navigation
-// (Back, Home, Recents) and typed text. A host that says nothing takes
-// whatever older viewers send.
+// (Back, Home, Recents, Notifications) and typed text. A host that says
+// nothing takes whatever older viewers send.
 const (
 	ControlInputTouch = "touch"
 	ControlInputNav   = "nav"
@@ -179,7 +179,9 @@ func (c *HostControl) Snapshot() ControlStatus {
 // SetInputs says which kinds of input this host takes (touch, nav, text);
 // unknown names are dropped. It may be called before or after the channel
 // starts. When the set changes on a running channel the current status is
-// sent again, so a viewer already connected hears it.
+// sent again, so a viewer already connected hears it. That raises the
+// revision: viewers bind their grant again to the new one, so do not call it
+// in the middle of a gesture.
 func (c *HostControl) SetInputs(inputs []string) {
 	inputs = cleanInputs(inputs)
 	c.mu.Lock()

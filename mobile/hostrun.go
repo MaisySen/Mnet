@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log"
 	"net"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -720,6 +719,10 @@ func (s *serial) drain() {
 	s.mu.Unlock()
 }
 
+// maxHeldPointers is how many fingers (or, from an older viewer, the button)
+// one viewer can hold down: more than any phone takes at once.
+const maxHeldPointers = 32
+
 type authorizedHostCallbacks struct {
 	HostCallbacks
 	access     *activeSessionAccess
@@ -727,9 +730,9 @@ type authorizedHostCallbacks struct {
 	conn       *hostConn   // nil in tests of access alone
 
 	mu   sync.Mutex
-	held map[string]session.InputEvent // what the viewer holds down
-	shut bool                          // the connection ended
-	sent bool                          // this connection has had a picture
+	held map[int]session.InputEvent // the pointers the viewer holds down, by id
+	shut bool                       // the connection ended
+	sent bool                       // this connection has had a picture
 
 	video    *videoOwner // the run's encoder; nil in tests of access alone
 	vmu      sync.Mutex  // video state, below
@@ -799,27 +802,23 @@ func (c *authorizedHostCallbacks) Inject(event string) {
 	if c.shut || c.conn.paused.Load() || c.access.revoked.Load() {
 		return
 	}
-	if known && (ev.Action == "down" || ev.Action == "up" || ev.Action == "cancel") {
-		key := heldKey(ev)
-		if ev.Action != "down" {
-			delete(c.held, key)
-		} else if len(c.held) < 32 {
-			if c.held == nil {
-				c.held = map[string]session.InputEvent{}
+	// Only a pointer is held. The app acts on a key or nav event whatever its
+	// action says, so letting go of one would do it a second time.
+	if known && ev.Kind == "pointer" {
+		switch ev.Action {
+		case "down":
+			if _, again := c.held[ev.ID]; !again && len(c.held) >= maxHeldPointers {
+				return // it could not be let go of later
 			}
-			c.held[key] = ev
+			if c.held == nil {
+				c.held = map[int]session.InputEvent{}
+			}
+			c.held[ev.ID] = ev
+		case "up", "cancel":
+			delete(c.held, ev.ID)
 		}
 	}
 	c.HostCallbacks.Inject(event)
-}
-
-// heldKey names what an event holds down: a pointer by its id, anything
-// else by what is pressed.
-func heldKey(ev session.InputEvent) string {
-	if ev.Kind == "pointer" {
-		return ev.Kind + "#" + strconv.Itoa(ev.ID)
-	}
-	return ev.Kind + ev.Button + ev.Text
 }
 
 // splitInputs reads the app's comma separated list of inputs it takes.
@@ -833,7 +832,7 @@ func splitInputs(list string) []string {
 	return out
 }
 
-// release lets go of what the viewer holds down.
+// release lets go of every pointer the viewer holds down.
 func (c *authorizedHostCallbacks) release() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -842,13 +841,10 @@ func (c *authorizedHostCallbacks) release() {
 		c.shut = true
 	default:
 	}
-	for key, ev := range c.held {
-		delete(c.held, key)
-		ev.Action = "up"
-		if ev.Kind == "pointer" {
-			// A finger that is lifted would still tap; a cancelled one does not.
-			ev.Action = "cancel"
-		}
+	for id, ev := range c.held {
+		delete(c.held, id)
+		// A finger that is lifted would still tap; a cancelled one does not.
+		ev.Action = "cancel"
 		b, _ := json.Marshal(ev)
 		c.HostCallbacks.Inject(string(b))
 	}

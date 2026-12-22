@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"strings"
 	"sync"
@@ -146,6 +147,98 @@ func TestUpAndCancelRetireAHeldPointer(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if n := len(app.events()); n != 4 {
 		t.Fatalf("nothing should be released, got %d events", n)
+	}
+}
+
+// The app acts on a key or a navigation event whatever its action says, so one
+// that says down is not held: sent again as an up it would run a second time,
+// after its viewer has gone.
+var pressedKeys = []string{
+	`{"kind":"key","action":"down","text":"a"}`,
+	`{"kind":"key","action":"down","key":"enter"}`,
+	`{"kind":"nav","action":"down","key":"back"}`,
+}
+
+func TestKeysAndNavigationAreNotReplayedAfterALinkDrop(t *testing.T) {
+	r := newWorkspaceRig(t)
+	v, _ := r.admitted(true)
+	letGoOfOneFinger(t, r, v, func() { r.lose(v) })
+}
+
+func TestKeysAndNavigationAreNotReplayedWhenTheViewerGoesAway(t *testing.T) {
+	r := newWorkspaceRig(t)
+	v, _ := r.admitted(true)
+	letGoOfOneFinger(t, r, v, v.Away)
+}
+
+// letGoOfOneFinger has the viewer send the pressed keys and one finger down,
+// and leave: the finger's cancel is all the phone hears after it.
+func letGoOfOneFinger(t *testing.T, r *workspaceRig, v *SessionViewer, leave func()) {
+	t.Helper()
+	for _, ev := range append([]string{`{"kind":"pointer","action":"down","id":4,"x":3,"y":4}`}, pressedKeys...) {
+		if err := v.SendInputJSON(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sent := 1 + len(pressedKeys)
+	inputs := func() []string {
+		r.app.mu.Lock()
+		defer r.app.mu.Unlock()
+		return append([]string(nil), r.app.inputs...)
+	}
+	r.eventually("the input does not arrive", 5*time.Second, func() bool { return len(inputs()) == sent })
+	leave()
+	r.eventually("the finger stays down", 5*time.Second, func() bool { return len(inputs()) > sent })
+	time.Sleep(200 * time.Millisecond)
+	after := inputs()[sent:]
+	if len(after) != 1 || !strings.Contains(after[0], `"kind":"pointer"`) || !strings.Contains(after[0], `"action":"cancel"`) || !strings.Contains(after[0], `"id":4`) {
+		t.Fatalf("after the viewer left the phone was sent %v", after)
+	}
+}
+
+// A finger the host has no room to remember could never be let go of, so its
+// down is not passed on. One that is held already may go down again.
+func TestADownPastTheCapIsNotForwarded(t *testing.T) {
+	app := &inputApp{}
+	owner, v, request := controlPair(t, app)
+	send := func(action string, id int) {
+		t.Helper()
+		if err := v.SendInputJSON(fmt.Sprintf(`{"kind":"pointer","action":%q,"id":%d,"x":1,"y":1}`, action, id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id := 1; id <= maxHeldPointers; id++ {
+		send("down", id)
+	}
+	send("down", maxHeldPointers+1)
+	send("down", 1)
+	send("up", 2)
+	send("down", maxHeldPointers+2)
+	n := maxHeldPointers + 3
+	ev := waitEvents(t, app, n)
+	for i, want := range []struct {
+		action string
+		id     int
+	}{{"down", 1}, {"up", 2}, {"down", maxHeldPointers + 2}} {
+		if got := ev[maxHeldPointers+i]; got.Action != want.action || got.ID != want.id {
+			t.Fatalf("event %d after the table filled is %+v, wanted %s of %d", i, got, want.action, want.id)
+		}
+	}
+	if owner.RevokeSessionControl(request.Session, request.Request) != nil {
+		t.Fatal("revoke failed")
+	}
+	time.Sleep(200 * time.Millisecond)
+	// Every finger that went down is let go of, and no other.
+	down := map[int]bool{}
+	for _, e := range app.events() {
+		if e.Action == "down" {
+			down[e.ID] = true
+		} else {
+			delete(down, e.ID)
+		}
+	}
+	if len(down) != 0 || len(app.events()) != n+maxHeldPointers {
+		t.Fatalf("still down: %v after %d events", down, len(app.events()))
 	}
 }
 

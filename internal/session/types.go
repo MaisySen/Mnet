@@ -46,7 +46,7 @@ type InputEvent struct {
 	X              int    `json:"x,omitempty"`
 	Y              int    `json:"y,omitempty"`
 	Button         string `json:"button,omitempty"` // "left", "right", "middle"
-	Action         string `json:"action,omitempty"` // "down", "up", "move", "click", "scroll"
+	Action         string `json:"action,omitempty"` // "down", "up", "move", "cancel", "click", "scroll"
 	DX             int    `json:"dx,omitempty"`     // scroll delta
 	DY             int    `json:"dy,omitempty"`
 	Text           string `json:"text,omitempty"` // for kind=key
