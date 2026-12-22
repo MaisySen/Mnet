@@ -32,6 +32,13 @@ func startListenerFixture(t *testing.T, helloBudget time.Duration, ui attendedUI
 // capture and input backends, before the loop starts.
 func startListenerFixtureWith(t *testing.T, helloBudget time.Duration, ui attendedUI, configure func(*sessionHost)) (*sessionHost, net.Addr) {
 	t.Helper()
+	host, addr, _ := serveListenerFixture(t, helloBudget, ui, configure)
+	return host, addr
+}
+
+// serveListenerFixture also tells when the loop has returned.
+func serveListenerFixture(t *testing.T, helloBudget time.Duration, ui attendedUI, configure func(*sessionHost)) (*sessionHost, net.Addr, <-chan struct{}) {
+	t.Helper()
 	var encoded bytes.Buffer
 	if err := jpeg.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 16, 16)), nil); err != nil {
 		t.Fatal(err)
@@ -82,7 +89,7 @@ func startListenerFixtureWith(t *testing.T, helloBudget time.Duration, ui attend
 			time.Sleep(time.Millisecond)
 		}
 	})
-	return host, ln.Addr()
+	return host, ln.Addr(), done
 }
 
 func dialListenerFixture(t *testing.T, addr net.Addr, from string) net.Conn {

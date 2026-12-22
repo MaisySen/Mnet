@@ -21,8 +21,24 @@ type liveInjector interface {
 // liveInputs is what a viewer hears that a host with a liveInjector takes.
 var liveInputs = []string{session.ControlInputTouch, session.ControlInputText}
 
-// inputRefused is an injector's word that it did nothing for an event: it
-// asked for something this computer cannot do. The grant goes on.
+// authorizedInjector is an injector that asks live again while it works, and
+// stops when it says no.
+type authorizedInjector interface {
+	InjectAuthorized(ev session.InputEvent, live func() bool) error
+}
+
+// injectWhile is inj's Inject, for as long as live says so.
+func injectWhile(inj session.Injector, live func() bool) func(session.InputEvent) error {
+	if checked, ok := inj.(authorizedInjector); ok {
+		return func(ev session.InputEvent) error { return checked.InjectAuthorized(ev, live) }
+	}
+	return inj.Inject
+}
+
+// inputRefused is an injector's word that it did not do what an event asks,
+// as this computer cannot, or not now, and that it holds nothing for it. The
+// grant goes on. The first characters of a text, or notches of a scroll, may
+// have been done, when someone at the computer came between.
 type inputRefused string
 
 func (r inputRefused) Error() string { return string(r) }
@@ -157,20 +173,20 @@ type grantedInput struct {
 	inj  liveInjector
 	gate *session.HostControl
 	may  func() bool
-	gone <-chan struct{} // the viewer
 	quit chan struct{}
 	done chan struct{}
 	once sync.Once
 	err  error
 
-	mu   sync.Mutex
-	hand *hand
+	mu      sync.Mutex
+	hand    *hand
+	unbound bool // something may be held from before the viewer asked
 }
 
 // grantControl offers m's viewer control through inj. The session closes the
 // input it returns, and inj with it.
 func grantControl(m *session.Mux, inj liveInjector, size func() (int, int), may func() bool) *grantedInput {
-	g := &grantedInput{inj: inj, may: may, gone: m.Closed(), quit: make(chan struct{}), done: make(chan struct{}), hand: newHand(size, inj.ReleaseAll)}
+	g := &grantedInput{inj: inj, may: may, quit: make(chan struct{}), done: make(chan struct{}), hand: newHand(size, inj.ReleaseAll)}
 	g.gate = session.NewGrantedHostControl(g.changed, may)
 	g.gate.SetInputs(liveInputs)
 	g.gate.Start(m)
@@ -183,6 +199,12 @@ func (g *grantedInput) changed(s session.ControlStatus) {
 	switch s.State {
 	case "pending": // after control was taken away; the viewer's access decides
 		_ = g.gate.Decide(s.Session, s.Request, g.may())
+	case "allowed": // its input counts under the grant now, that from before no more
+		g.mu.Lock()
+		if g.unbound {
+			g.letGoUnbound()
+		}
+		g.mu.Unlock()
 	case "declined":
 		g.release()
 	}
@@ -194,13 +216,25 @@ func (g *grantedInput) Inject(ev session.InputEvent) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if ev.ControlSession == "" && ev.ControlRequest == "" && g.gate.Snapshot().Request == "" {
-		g.hand.dirty = true // for when the viewer goes
+		g.unbound = true
 		return g.inj.Inject(ev)
 	}
 	if !g.allows(ev) {
 		return nil
 	}
-	return g.hand.use(ev, bootclock.Running(), func() bool { return g.allows(ev) }, g.inj.Inject)
+	if g.unbound {
+		g.letGoUnbound()
+	}
+	allowed := func() bool { return g.allows(ev) }
+	// A long text ends also for a viewer that holds something and goes silent.
+	typing := func() bool { return allowed() && !g.hand.silent(bootclock.Running()) }
+	return g.hand.use(ev, bootclock.Running(), allowed, injectWhile(g.inj, typing))
+}
+
+// letGoUnbound lets go, once, of what the viewer held before it asked.
+func (g *grantedInput) letGoUnbound() {
+	g.unbound, g.hand.dirty = false, true
+	_ = g.hand.letGo() // refused: watch goes on
 }
 
 func (g *grantedInput) release() {
@@ -210,20 +244,16 @@ func (g *grantedInput) release() {
 }
 
 // watch ends control when the viewer may no longer have it, and sees to it
-// that nothing stays held, until the input is closed.
+// that nothing stays held, until the input is closed, which is as soon as the
+// viewer goes.
 func (g *grantedInput) watch() {
 	defer close(g.done)
 	tick := time.NewTicker(handTick)
 	defer tick.Stop()
-	gone := g.gone
 	for {
 		select {
 		case <-g.quit:
 			return
-		case <-gone:
-			gone = nil
-			g.release()
-			continue
 		case <-tick.C:
 		}
 		if s := g.gate.Snapshot(); s.State == "allowed" && !g.may() {

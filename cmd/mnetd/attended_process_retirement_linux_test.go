@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,6 +37,12 @@ func TestAttendedProcessRetirementProtocolChild(t *testing.T) {
 			if os.WriteFile(os.Getenv("MNET_RETIRE_PROTOCOL_MARKER"), []byte("received"), 0600) != nil {
 				os.Exit(2)
 			}
+			if after, err := time.ParseDuration(os.Getenv("MNET_RETIRE_PROTOCOL_ANSWER")); err == nil {
+				time.Sleep(after)
+				if json.NewEncoder(out).Encode(attendedProcessReply{Kind: "input", ID: command.ID, OK: true}) != nil {
+					os.Exit(2)
+				}
+			}
 		}
 	}
 	if scanner.Err() != nil {
@@ -43,6 +50,35 @@ func TestAttendedProcessRetirementProtocolChild(t *testing.T) {
 	}
 	os.Exit(0)
 }
+
+// The process gets longer for a long text, and no longer than before for
+// anything else.
+func TestAttendedProcessGetsTimeForALongText(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		ev   session.InputEvent
+		ok   bool
+	}{
+		{"a text of 1000 characters", session.InputEvent{Kind: "key", Text: strings.Repeat("a", 1000)}, true},
+		{"one character", session.InputEvent{Kind: "key", Text: "a"}, false},
+		{"a click", session.InputEvent{Kind: "pointer", Action: "click", Button: "left"}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			command := exec.Command(os.Args[0], "-test.run=^TestAttendedProcessRetirementProtocolChild$")
+			command.Env = append(os.Environ(), "MNET_RETIRE_PROTOCOL_CHILD=1", "MNET_RETIRE_PROTOCOL_MARKER="+filepath.Join(t.TempDir(), "received"), "MNET_RETIRE_PROTOCOL_ANSWER=3s")
+			p, err := newAttendedProcessInjector(command)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Close()
+			if err := p.InjectAuthorized(c.ev, func() bool { return true }); (err == nil) != c.ok {
+				t.Fatalf("answered after 3 seconds: %v", err)
+			}
+		})
+	}
+}
+
 func TestAttendedProcessInFlightRetirementReturnsTypedErrorAndJoins(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "received")
 	command := exec.Command(os.Args[0], "-test.run=^TestAttendedProcessRetirementProtocolChild$")

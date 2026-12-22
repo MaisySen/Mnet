@@ -40,6 +40,7 @@ type x11Host struct {
 	textMode  string
 	textKeys  []textKey   // spare keycodes bound for out-of-layout text
 	closing   atomic.Bool // Close was called: stop pacing text
+	live      func() bool // of the event at hand, or nil: whether to go on. Under inputMu.
 	// videoSize, for an injector whose session may send video, is the size of
 	// the video its viewer sees now, 0 by 0 for pictures. Under inputMu.
 	videoSize func() (int, int)
@@ -95,6 +96,9 @@ func capScale(w, h int) int {
 }
 
 func (x *x11Host) Geometry() (int, int) { return x.w / x.scale, x.h / x.scale }
+
+// ScreenSize is the size of the screen itself, of which Geometry's is a part.
+func (x *x11Host) ScreenSize() (int, int) { return x.w, x.h }
 
 // SetQuality adapts the JPEG encode quality to path conditions (the
 // session layer drives it from the measured round trip).
@@ -216,11 +220,27 @@ func downscale(src *image.RGBA, factor int) *image.RGBA {
 	return out
 }
 
-// Inject applies one viewer input event via XTEST. Coordinates arrive
-// in scaled frame space; multiply back to screen space.
+// Inject applies an event of a viewer without a grant. Such viewers do not
+// count notches: each of their wheel events is one, up or else down.
 func (x *x11Host) Inject(ev session.InputEvent) error {
+	if ev.Action == "scroll" {
+		if ev.DX = 0; ev.DY >= 0 {
+			ev.DY = 1
+		} else {
+			ev.DY = -1
+		}
+	}
+	return x.InjectAuthorized(ev, nil)
+}
+
+// InjectAuthorized applies one viewer input event via XTEST. Coordinates
+// arrive in scaled frame space; multiply back to screen space. A text ends
+// when live, unless it is nil, says that the viewer may no longer type.
+func (x *x11Host) InjectAuthorized(ev session.InputEvent, live func() bool) error {
 	x.inputMu.Lock()
 	defer x.inputMu.Unlock()
+	x.live = live
+	defer func() { x.live = nil }()
 	if x.conn == nil || x.closed.Load() {
 		return fmt.Errorf("injector not connected")
 	}

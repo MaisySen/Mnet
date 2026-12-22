@@ -75,20 +75,15 @@ func (i *attendedInput) Inject(ev session.InputEvent) error {
 		return nil
 	}
 	allowed := func() bool { return (i.live == nil || i.live()) && i.gate.InputAllowed(ev) }
-	inject := i.backend.Inject
-	if checked, ok := i.backend.(interface {
-		InjectAuthorized(session.InputEvent, func() bool) error
-	}); ok {
-		inject = func(in session.InputEvent) error { return checked.InjectAuthorized(in, allowed) }
-	}
+	inject := injectWhile(i.backend, allowed)
 	var err error
 	if i.hand != nil {
 		err = i.hand.use(ev, bootclock.Running(), allowed, inject)
 	} else {
 		err = inject(ev)
 	}
-	if errors.As(err, new(inputRefused)) {
-		return err // nothing happened, and nothing is held for it
+	if i.hand != nil && errors.As(err, new(inputRefused)) {
+		return err // nothing is held for it. A grant of the pointer alone ends.
 	}
 	if err != nil {
 		// A revoked in-flight event is not a device failure. It may already have
@@ -220,23 +215,44 @@ func (i *attendedInput) decide(s session.ControlStatus, allow bool) error {
 	}
 	return nil
 }
+
+// pause and revoke close the gate first. Inject holds the lock for as long as
+// a text is typed, and gives it up once the gate says no.
 func (i *attendedInput) pause() (session.ControlStatus, error) {
-	i.mu.Lock()
-	defer i.mu.Unlock()
 	s := i.gate.Snapshot()
-	err := i.gate.Pause(s.Session, s.Request)
-	if err != nil {
+	if err := i.gate.Pause(s.Session, s.Request); err != nil {
 		return s, err
 	}
-	i.closeLocked()
-	return i.gate.Snapshot(), nil
+	i.retire()
+	paused := i.gate.Snapshot()
+	if paused.State != "paused" {
+		return paused, errors.New("control ended while it was paused") // nothing to resume
+	}
+	return paused, nil
 }
 func (i *attendedInput) revoke() {
-	i.mu.Lock()
-	defer i.mu.Unlock()
 	s := i.gate.Snapshot()
 	_ = i.gate.Revoke(s.Session, s.Request)
-	i.closeLocked()
+	i.retire()
+}
+
+// retire closes the backend of a grant that is over. A new grant may be there
+// by the time the lock is; its decision has closed the old backend then.
+func (i *attendedInput) retire() {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.gate.Snapshot().State != "allowed" {
+		i.closeLocked()
+	}
+}
+
+// screenSize is the size of the screen that a capture shows, before it is
+// scaled down: screens of different sizes can make pictures of one size.
+func screenSize(capture session.Capturer) (int, int) {
+	if screen, ok := capture.(interface{ ScreenSize() (int, int) }); ok {
+		return screen.ScreenSize()
+	}
+	return capture.Geometry()
 }
 
 // Serve only after view approval and a fresh authorization check at admission.
@@ -263,9 +279,7 @@ func serveAttendedSession(parent context.Context, m *session.Mux, peer string, n
 		if s.State == "pending" {
 			offer(s)
 		} else {
-			input.mu.Lock()
-			input.closeLocked()
-			input.mu.Unlock()
+			input.retire()
 		}
 	})
 	live := func() bool {
@@ -285,7 +299,7 @@ func serveAttendedSession(parent context.Context, m *session.Mux, peer string, n
 			return backend, err
 		}
 		if geometry, ok := backend.(interface{ CheckCaptureGeometry(int, int) error }); ok {
-			w, h := capture.Geometry()
+			w, h := screenSize(capture)
 			if err = geometry.CheckCaptureGeometry(w, h); err != nil {
 				return backend, err // the grant owner joins/reports cleanup failure
 			}

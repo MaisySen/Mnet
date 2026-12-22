@@ -223,6 +223,7 @@ type inputRig struct {
 	ui     *fixtureAttendedUI                    // attended
 	active localPromptCall                       // attended
 	stop   func()                                // the host stops
+	served <-chan struct{}                       // headless: the host's loop has returned
 }
 
 func (r *inputRig) send(events ...string) {
@@ -257,12 +258,17 @@ func (r *inputRig) ended() bool {
 // control, as phones and the browser viewer do.
 func headlessRig(t *testing.T, hello session.Hello, listens bool, screen session.Capturer) *inputRig {
 	t.Helper()
+	return headlessRigWith(t, hello, listens, screen, func(l *inputLog) session.Injector { return l })
+}
+
+func headlessRigWith(t *testing.T, hello session.Hello, listens bool, screen session.Capturer, injector func(*inputLog) session.Injector) *inputRig {
+	t.Helper()
 	r := &inputRig{t: t, log: &inputLog{}, peers: &atomic.Pointer[[]daemon.SessionPeer]{}}
 	r.allow(access.Control)
-	host, addr := startListenerFixtureWith(t, 3*time.Second, nil, func(h *sessionHost) {
+	host, addr, served := serveListenerFixture(t, 3*time.Second, nil, func(h *sessionHost) {
 		h.peers = func() []daemon.SessionPeer { return *r.peers.Load() }
 		h.trusted = func(*daemon.Doubt, bool, time.Duration) bool { return true }
-		h.injector = func() (session.Injector, error) { return r.log, nil }
+		h.injector = func() (session.Injector, error) { return injector(r.log), nil }
 		plain := h.capturer
 		h.capturer = func(ctx context.Context, dir string) (session.Capturer, error) {
 			if screen != nil {
@@ -272,7 +278,7 @@ func headlessRig(t *testing.T, hello session.Hello, listens bool, screen session
 			return hdFixtureScreen{listenerFixtureScreen: c.(listenerFixtureScreen)}, err
 		}
 	})
-	r.stop = host.owner.Close
+	r.stop, r.served = host.owner.Close, served
 	conn := dialListenerFixture(t, addr, "127.0.0.1")
 	m, _, err := session.DialHello(conn, "viewer", nil, hello)
 	if err != nil {
@@ -298,11 +304,16 @@ func controlledHeadless(t *testing.T) *inputRig {
 // pointer alone or whole.
 func controlledAttended(t *testing.T, pointer bool) *inputRig {
 	t.Helper()
+	return controlledAttendedWith(t, pointer, func(l *inputLog) session.Injector { return l })
+}
+
+func controlledAttendedWith(t *testing.T, pointer bool, injector func(*inputLog) session.Injector) *inputRig {
+	t.Helper()
 	client, server := attendedPair(t, true)
 	ctx, stop := context.WithCancel(context.Background())
 	r := &inputRig{t: t, log: &inputLog{}, vc: session.NewViewerControl(nil), ui: &fixtureAttendedUI{make(chan localPromptCall, 8)}, stop: stop}
 	r.v = session.ConnectViewerWithOptions(client, session.ViewerOptions{Control: r.vc})
-	_, done := serveAttendedSession(ctx, server, "peer", true, r.ui, hdFixtureScreen{}, func() (session.Injector, error) { return r.log, nil }, func() bool { return true }, nil)
+	_, done := serveAttendedSession(ctx, server, "peer", true, r.ui, hdFixtureScreen{}, func() (session.Injector, error) { return injector(r.log), nil }, func() bool { return true }, nil)
 	t.Cleanup(func() { client.Close(); stop(); <-done })
 	r.active = takePrompt(t, r.ui, "active")
 	if got := waitAttended(t, r.vc, "available").Inputs; len(got) != 0 {
@@ -561,9 +572,10 @@ func TestHeadlessOlderViewerAsksItself(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "control", old.is("allowed"))
+	// Also when it does nothing more: what it held before is let go.
+	eventually(t, "the release", func() bool { return len(r.log.got()) == 2 })
 	tap := inputEvent(t, `{"kind":"pointer","x":30,"y":40,"button":"left","action":"click"}`)
-	// It has asked: from here on only what it does under the grant counts, and
-	// what it held before is let go.
+	// It has asked: from here on only what it does under the grant counts.
 	send(session.InputEvent{Kind: "key", Text: "unbound"})
 	tap.ControlSession, tap.ControlRequest = old.id, request
 	send(tap)
@@ -741,6 +753,124 @@ func TestRefusedReleaseIsOwed(t *testing.T) {
 	}
 }
 
+// slowRelease is an injector whose end takes its time, as an X server or a
+// tool can.
+type slowRelease struct {
+	*inputLog
+	until chan struct{}
+}
+
+func (s slowRelease) Close() error { <-s.until; return s.inputLog.Close() }
+
+// The process ends when the host's loop has returned, and what is still down
+// then stays down: the loop waits until each viewer's input is let go, also
+// that of a viewer that never asked for control.
+func TestHostStopWaitsForHeldInput(t *testing.T) {
+	for name, hello := range map[string]session.Hello{"with a grant": {ControlV1: true}, "without": {}} {
+		t.Run(name, func(t *testing.T) {
+			until := make(chan struct{})
+			release := sync.OnceFunc(func() { close(until) })
+			r := headlessRigWith(t, hello, hello.ControlV1, nil, func(l *inputLog) session.Injector { return slowRelease{l, until} })
+			t.Cleanup(release)
+			if hello.ControlV1 {
+				waitAttended(t, r.vc, "allowed")
+			}
+			r.send(finger("down", 0, 100, 100))
+			r.send(landed, finger("move", 0, 300, 100))
+			eventually(t, "the drag", func() bool { return len(r.log.got()) == 2 })
+			r.stop()
+			select {
+			case <-r.served:
+				t.Fatal("the host is gone and its button still down")
+			case <-time.After(200 * time.Millisecond):
+			}
+			release()
+			eventually(t, "the end of the host", func() bool {
+				select {
+				case <-r.served:
+					return true
+				default:
+					return false
+				}
+			})
+			if got := r.log.got(); got[len(got)-1] != "let go" {
+				t.Fatalf("injected %q", got)
+			}
+		})
+	}
+}
+
+// A capture that never ends holds up neither the release nor, for long, the
+// end of the process.
+func TestHostStopDoesNotWaitForeverForCapture(t *testing.T) {
+	until := make(chan struct{})
+	r := headlessRig(t, session.Hello{}, false, slowToClose{until: until})
+	t.Cleanup(func() { close(until) })
+	r.send(`{"kind":"pointer","action":"down","button":"left","x":5,"y":6}`)
+	eventually(t, "the press", func() bool { return len(r.log.got()) == 1 })
+	r.stop()
+	eventuallyIn(t, time.Second, "the release", func() bool { return len(r.log.got()) == 2 })
+	select {
+	case <-r.served:
+	case <-time.After(headlessStopLimit + 3*time.Second):
+		t.Fatal("the host waits for ever")
+	}
+}
+
+// slowTyper takes a text for as long as it may.
+type slowTyper struct{ *inputLog }
+
+func (s slowTyper) InjectAuthorized(ev session.InputEvent, live func() bool) error {
+	if ev.Text != "a long text" {
+		return s.inputLog.Inject(ev)
+	}
+	_ = s.inputLog.Inject(session.InputEvent{Kind: "key", Text: "begun"})
+	for end := time.Now().Add(20 * time.Second); live(); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			return nil
+		}
+	}
+	return errAttendedInputRetired
+}
+
+// A text can take seconds to type. The end of control does not wait for it,
+// and neither does the release of what the viewer holds.
+func TestEndOfControlInterruptsAText(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		attended bool
+		end      func(*inputRig)
+		state    string
+	}{
+		{"pause", true, func(r *inputRig) { r.active.answer <- "pause" }, "paused"},
+		{"revoke", true, func(r *inputRig) { r.active.answer <- "revoke" }, "revoked"},
+		{"withdrawn, attended", true, func(r *inputRig) { _ = r.vc.Withdraw() }, "declined"},
+		{"withdrawn, headless", false, func(r *inputRig) { _ = r.vc.Withdraw() }, "declined"},
+		{"access lowered", false, func(r *inputRig) { r.allow(access.View) }, "revoked"},
+		{"silence", false, func(*inputRig) { bootclock.Skip(fingers.Silence) }, "allowed"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			slow := func(l *inputLog) session.Injector { return slowTyper{l} }
+			var r *inputRig
+			if c.attended {
+				r = controlledAttendedWith(t, false, slow)
+			} else {
+				r = headlessRigWith(t, session.Hello{ControlV1: true}, true, nil, slow)
+				waitAttended(t, r.vc, "allowed")
+			}
+			r.send(finger("down", 0, 100, 100), landed, finger("move", 0, 300, 100), `{"kind":"key","text":"a long text"}`)
+			begun := stream("pointer down left 100,100", "pointer move left 300,100", `key "begun"`)
+			eventually(t, "the text", func() bool { return slices.Equal(r.log.got(), begun) })
+			c.end(r)
+			eventuallyIn(t, beforeSilence, "the release", func() bool { return slices.Equal(r.log.got(), append(begun, "let go")) })
+			waitAttended(t, r.vc, c.state)
+			if r.ended() {
+				t.Fatal("viewing ended with the text")
+			}
+		})
+	}
+}
+
 // slowToClose is a screen whose capture takes its time to end.
 type slowToClose struct {
 	hdFixtureScreen
@@ -749,23 +879,18 @@ type slowToClose struct {
 
 func (s slowToClose) Close() error { <-s.until; return nil }
 
-// The session ends its capture before its input. What a viewer held does not
-// wait for that.
+// What a viewer held does not wait for the end of the capture, and neither
+// does the end of its input.
 func TestViewerThatGoesHoldsNothingWhileCaptureEnds(t *testing.T) {
 	until := make(chan struct{})
 	r := headlessRig(t, session.Hello{ControlV1: true}, true, slowToClose{until: until})
-	ended := sync.OnceFunc(func() { close(until) })
-	t.Cleanup(ended) // before the host's, which waits for it
+	t.Cleanup(func() { close(until) }) // before the host's, which waits for it
 	waitAttended(t, r.vc, "allowed")
 	r.send(finger("down", 0, 100, 100), landed, finger("move", 0, 300, 100))
 	eventually(t, "the drag", func() bool { return len(r.log.got()) == 2 })
 	r.v.Mux.Close()
 	eventuallyIn(t, beforeSilence, "the release", func() bool { return slices.Equal(r.log.got()[2:], []string{"let go"}) })
 	closed := func() bool { r.log.mu.Lock(); defer r.log.mu.Unlock(); return r.log.closed }
-	if closed() {
-		t.Fatal("the capture was not waited for: this tests nothing")
-	}
-	ended()
 	eventually(t, "the end of the injector", closed)
 }
 
@@ -930,6 +1055,30 @@ func TestControlIsAskedForEachPart(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A person at the computer can hold the very button that a viewer presses.
+// Under a whole grant that press does nothing and the grant goes on. A grant
+// of the pointer alone ends, as it always has.
+func TestPressBesideAHeldButton(t *testing.T) {
+	r := controlledAttended(t, false)
+	r.log.soft = true
+	r.log.fail("click", "down", "up")
+	r.send(finger("down", 0, 50, 50), finger("up", 0, 50, 50))
+	r.send(finger("down", 0, 100, 100), landed, finger("move", 0, 300, 100), finger("up", 0, 300, 100))
+	r.send(`{"kind":"pointer","action":"down","button":"left","x":5,"y":6}`, `{"kind":"pointer","action":"up","button":"left","x":5,"y":6}`)
+	r.log.arrived(t, r.v)
+	r.log.fail()
+	r.send("+1s", finger("down", 0, 60, 60), finger("up", 0, 60, 60))
+	if got := r.log.take(t, r.v); !slices.Equal(got, stream("pointer click left 60,60")) {
+		t.Fatalf("injected %q", got)
+	}
+
+	r = controlledAttended(t, true)
+	r.log.soft = true
+	r.log.fail("click")
+	r.send(`{"kind":"pointer","action":"click","button":"left","x":5,"y":6}`)
+	eventually(t, "the end of a pointer grant", r.ended)
 }
 
 // refusingInput is an attended injector that says it did nothing for a text.

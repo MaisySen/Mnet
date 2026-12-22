@@ -3,11 +3,18 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -15,6 +22,7 @@ import (
 	"github.com/jezek/xgb/xproto"
 	"github.com/jezek/xgb/xtest"
 
+	"fintex.au/mnet/internal/daemon"
 	"fintex.au/mnet/internal/fingers"
 	"fintex.au/mnet/internal/session"
 )
@@ -158,21 +166,11 @@ func TestX11ProgramSeesAPhonesFingers(t *testing.T) {
 			var v *session.Viewer
 			vc := session.NewViewerControl(nil)
 			if attended {
-				client, server := attendedPair(t, true)
-				v = session.ConnectViewerWithOptions(client, session.ViewerOptions{Control: vc})
-				ui := &fixtureAttendedUI{make(chan localPromptCall, 8)}
 				screen, err := newX11Capturer()
 				if err != nil {
 					t.Fatal(err)
 				}
-				_, done := serveAttendedSession(context.Background(), server, "peer", true, ui, screen, func() (session.Injector, error) { return attendedChild(t), nil }, func() bool { return true }, nil)
-				defer func() { client.Close(); <-done }()
-				takePrompt(t, ui, "active")
-				waitAttended(t, vc, "available")
-				if err := vc.Request(); err != nil {
-					t.Fatal(err)
-				}
-				takePrompt(t, ui, "control").answer <- "allow"
+				v, vc = attendedOnX(t, screen, false)
 			} else {
 				_, addr := startListenerFixtureWith(t, 3*time.Second, nil, func(h *sessionHost) {
 					h.capturer = func(context.Context, string) (session.Capturer, error) { return newX11Capturer() }
@@ -277,7 +275,7 @@ func TestX11AttendedProcessLetsGoWhenTold(t *testing.T) {
 		program.lines = nil
 	}
 	// A pointer event that is refused still ends the grant, whatever refuses it.
-	for _, ev := range []string{`{"kind":"pointer","action":"down","button":"back","x":20,"y":20}`, `{"kind":"pointer","action":"up","button":"left","x":20,"y":20}`, `{"kind":"pointer","action":"click","button":"left","x":640,"y":20}`} {
+	for _, ev := range []string{`{"kind":"pointer","action":"down","button":"back","x":20,"y":20}`, `{"kind":"pointer","action":"click","button":"left","x":640,"y":20}`} {
 		p.Close()
 		p = attendedChild(t)
 		if err := p.InjectAuthorized(inputEvent(t, ev), func() bool { return true }); err == nil || errors.As(err, new(inputRefused)) {
@@ -294,6 +292,255 @@ func TestX11AttendedProcessLetsGoWhenTold(t *testing.T) {
 	}
 	program.read()
 	program.sees("nothing of these")
+}
+
+// The process that serves a headless host, stopped in the middle of a drag.
+// The button's state is the X server's and outlives the process.
+func TestX11HeadlessStopHarness(t *testing.T) {
+	dir := os.Getenv("MNET_HEADLESS_STOP_FIXTURE")
+	if dir == "" {
+		t.Skip("owned subprocess fixture only")
+	}
+	host := &sessionHost{
+		owner: newSessionHostOwner(), nodeName: "host", stateDir: dir, autoAccept: true, helloBudget: 3 * time.Second,
+		peers: func() []daemon.SessionPeer {
+			return []daemon.SessionPeer{{Name: "viewer", IPv4: "127.0.0.1", PublicKey: fixtureKey}}
+		},
+		audit:    &sessionLogger{path: filepath.Join(dir, "sessions.jsonl")},
+		capturer: func(context.Context, string) (session.Capturer, error) { return newX11Capturer() },
+		injector: newX11Injector,
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil || !host.owner.attachListener(ln) {
+		os.Exit(2)
+	}
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGTERM)
+	go func() { <-stop; host.owner.Close() }()
+	fmt.Printf("listening on %s\n", ln.Addr())
+	host.serve(ln)
+	os.Exit(0)
+}
+
+func TestX11HeadlessStopLeavesNoButtonDown(t *testing.T) {
+	for name, hello := range map[string]session.Hello{"with a grant": {ControlV1: true}, "without": {}} {
+		t.Run(name, func(t *testing.T) {
+			observer := startXvfb(t, 1280, 800)
+			command := exec.Command(os.Args[0], "-test.run=^TestX11HeadlessStopHarness$")
+			command.Env = append(os.Environ(), "MNET_HEADLESS_STOP_FIXTURE="+t.TempDir())
+			out, err := command.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := command.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer command.Process.Kill()
+			line, err := bufio.NewReader(out).ReadString('\n')
+			if err != nil {
+				t.Fatal(err)
+			}
+			addr, err := net.ResolveTCPAddr("tcp", strings.TrimSpace(strings.TrimPrefix(line, "listening on ")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			m, _, err := session.DialHello(dialListenerFixture(t, addr, "127.0.0.1"), "viewer", nil, hello)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer m.Close()
+			var vc *session.ViewerControl
+			if hello.ControlV1 {
+				vc = session.NewViewerControl(nil)
+			}
+			v := session.ConnectViewerWithOptions(m, session.ViewerOptions{Control: vc})
+			if vc != nil {
+				waitAttended(t, vc, "allowed")
+			}
+			held := func() bool { _, _, mask := rootPointer(t, observer); return mask&xproto.ButtonMask1 != 0 }
+			if err := v.SendInput(inputEvent(t, `{"kind":"pointer","action":"down","button":"left","x":20,"y":20}`)); err != nil {
+				t.Fatal(err)
+			}
+			eventually(t, "the button", held)
+			if err := command.Process.Signal(syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+			if err := command.Wait(); err != nil {
+				t.Fatal(err)
+			}
+			if held() {
+				t.Fatal("the process is gone and its button still down")
+			}
+		})
+	}
+}
+
+// Screens of different sizes can make pictures of one size. An input process
+// that finds another screen than the capture's gets no grant: every click
+// would land in the wrong place.
+func TestX11AttendedGrantNeedsTheSameScreen(t *testing.T) {
+	for _, sizes := range [][4]int{{1280, 800, 2560, 1600}, {1920, 1080, 2880, 1620}, {2560, 1600, 2560, 1600}} {
+		t.Run(fmt.Sprint(sizes), func(t *testing.T) {
+			startXvfb(t, sizes[0], sizes[1])
+			capture, err := newX11Capturer()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sizes[0] != sizes[2] {
+				startXvfb(t, sizes[2], sizes[3]) // the screen that is there by the time of the answer
+			}
+			want := "declined"
+			if sizes[0] == sizes[2] {
+				want = "allowed"
+			}
+			_, vc := attendedOnX(t, capture, false)
+			waitAttended(t, vc, want)
+		})
+	}
+}
+
+// attendedOnX is an attended session with the real input process, whose
+// person has allowed control.
+func attendedOnX(t *testing.T, capture session.Capturer, pointer bool) (*session.Viewer, *session.ViewerControl) {
+	t.Helper()
+	client, server := attendedPair(t, true)
+	vc := session.NewViewerControl(nil)
+	v := session.ConnectViewerWithOptions(client, session.ViewerOptions{Control: vc})
+	ui := &fixtureAttendedUI{make(chan localPromptCall, 8)}
+	_, done := serveAttendedSession(context.Background(), server, "peer", true, ui, capture, func() (session.Injector, error) { return attendedChild(t), nil }, func() bool { return true }, nil)
+	t.Cleanup(func() { client.Close(); <-done })
+	takePrompt(t, ui, "active")
+	waitAttended(t, vc, "available")
+	ask := vc.Request
+	if pointer {
+		ask = vc.RequestPointer
+	}
+	if err := ask(); err != nil {
+		t.Fatal(err)
+	}
+	takePrompt(t, ui, "control").answer <- "allow"
+	return v, vc
+}
+
+// A person at the computer holds the left button while a viewer taps.
+func TestX11AttendedTapBesideAHeldButton(t *testing.T) {
+	for _, pointer := range []bool{false, true} {
+		t.Run(map[bool]string{false: "whole grant", true: "pointer grant"}[pointer], func(t *testing.T) {
+			program := newXClient(t, startXvfb(t, 1280, 800))
+			capture, err := newX11Capturer()
+			if err != nil {
+				t.Fatal(err)
+			}
+			v, vc := attendedOnX(t, capture, pointer)
+			waitAttended(t, vc, "allowed")
+			at := func(action string, x, y int) string { return fingerOn(action, 0, x, y, 1280, 800) }
+			send := func(events ...string) {
+				t.Helper()
+				for _, e := range events {
+					if err := v.SendInput(inputEvent(t, e)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			person := func(press, button byte) {
+				t.Helper()
+				if err := xtest.FakeInputChecked(program.c, press, button, 0, program.setup.DefaultScreen(program.c).Root, 0, 0, 0).Check(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			person(xproto.ButtonPress, 1)
+			x, y, _ := rootPointer(t, program.c)
+			program.sees("the person's press", fmt.Sprintf("press 1 at %d,%d", x, y))
+			if pointer {
+				send(`{"kind":"pointer","action":"click","button":"left","x":30,"y":30}`)
+				eventually(t, "the end", func() bool {
+					select {
+					case <-v.Mux.Closed():
+						return true
+					default:
+						return false
+					}
+				})
+				person(xproto.ButtonRelease, 1)
+				program.sees("a pointer grant", fmt.Sprintf("release 1 at %d,%d", x, y))
+				return
+			}
+			send(at("down", 30, 30), at("up", 30, 30)) // a tap
+			send(at("down", 30, 30), at("move", 200, 30), at("up", 300, 30))
+			// A mouse of a viewer that says no picture size: a press, and its release.
+			send(`{"kind":"pointer","action":"down","button":"left","x":40,"y":40}`, `{"kind":"pointer","action":"up","button":"left","x":40,"y":40}`)
+			send(`{"kind":"key","text":"a"}`)
+			program.sees("beside the person's hand", "key a")
+			person(xproto.ButtonRelease, 1)
+			program.sees("the person lets go", fmt.Sprintf("release 1 at %d,%d", x, y))
+			send(at("down", 100, 100), at("up", 100, 100))
+			program.sees("the next tap", "move to 100,100", "press 1 at 100,100", "release 1 at 100,100")
+			// The wheel is buttons too.
+			person(xproto.ButtonPress, 5)
+			send(`{"kind":"pointer","action":"scroll","dy":1}`, `{"kind":"pointer","action":"scroll","dy":-1}`)
+			program.sees("a scroll beside a held wheel", "press 5 at 100,100", "press 4 at 100,100", "release 4 at 100,100")
+		})
+	}
+}
+
+// Text typed from spare keys is paced and can take seconds.
+func TestX11TextEndsWithItsGrant(t *testing.T) {
+	program := newXClient(t, startXvfb(t, 640, 480))
+	inj, err := newX11Injector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := inj.(*x11Host)
+	defer x.Close()
+	checked, ok := inj.(interface {
+		InjectAuthorized(session.InputEvent, func() bool) error
+	})
+	if !ok {
+		t.Fatal("nothing asks whether the grant still holds")
+	}
+	var text strings.Builder
+	for n := range 200 {
+		text.WriteRune(rune(0x4e00 + n))
+	}
+	began := time.Now()
+	err = checked.InjectAuthorized(session.InputEvent{Kind: "key", Text: text.String()}, func() bool { return time.Since(began) < 300*time.Millisecond })
+	if took := time.Since(began); err == nil || took > time.Second {
+		t.Fatalf("%v after %v", err, took)
+	}
+	// Characters of the layout need no pause: they are asked about one by one.
+	program.read()
+	program.lines = nil
+	asked := 0
+	err = checked.InjectAuthorized(session.InputEvent{Kind: "key", Text: "abcdef"}, func() bool { asked++; return asked <= 3 })
+	program.read()
+	if n := len(program.lines); err == nil || n < 1 || n > 3 {
+		t.Fatalf("%v, and the program saw %q", err, program.lines)
+	}
+	program.lines = nil
+	if err := x.Inject(session.InputEvent{Kind: "key", Text: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	program.sees("a text without a grant to end", "key a")
+}
+
+// A viewer that never asked for control gets the wheel it always had: one
+// notch for each event, down unless it says up, and never sideways.
+func TestX11WheelWithoutAGrant(t *testing.T) {
+	program := newXClient(t, startXvfb(t, 640, 480))
+	inj, err := newX11Injector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inj.(*x11Host).Close()
+	x, y, _ := rootPointer(t, program.c)
+	var want []string
+	for _, c := range []struct{ dx, dy, button int }{{0, 5, 5}, {0, 0, 5}, {0, -3, 4}, {2, 1, 5}} {
+		if err := inj.Inject(session.InputEvent{Kind: "pointer", Action: "scroll", DX: c.dx, DY: c.dy}); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, fmt.Sprintf("press %d at %d,%d", c.button, x, y), fmt.Sprintf("release %d at %d,%d", c.button, x, y))
+	}
+	program.sees("the wheel", want...)
 }
 
 // The server keeps down what a lost connection pressed, so another connection
@@ -356,7 +603,7 @@ func TestX11RefusesWhatItDoesNotKnow(t *testing.T) {
 	}
 	program.sees("a button without a name", "move to 20,20", "press 1 at 20,20", "release 1 at 20,20")
 	// One event cannot turn the wheel for ever.
-	if err := x.Inject(inputEvent(t, `{"kind":"pointer","action":"scroll","dx":-9223372036854775808,"dy":2000000000}`)); err != nil {
+	if err := x.InjectAuthorized(inputEvent(t, `{"kind":"pointer","action":"scroll","dx":-9223372036854775808,"dy":2000000000}`), func() bool { return true }); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "the wheel", func() bool { program.read(); return len(program.lines) >= 4*maxWheelTurns })

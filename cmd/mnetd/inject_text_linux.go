@@ -109,7 +109,7 @@ type textWave struct {
 
 var (
 	errTextTooVaried   = fmt.Errorf("text has more characters outside the keyboard layout than one event may bind (%d rounds); nothing typed", maxTextWaves)
-	errTextInterrupted = errors.New("text interrupted: injector closing")
+	errTextInterrupted = errors.New("text interrupted: control is over")
 )
 
 // planText turns the symbols of one text event into waves. layout holds the
@@ -278,7 +278,7 @@ func (x *x11Host) typeKeysyms(s string) error {
 		}
 		typed := false
 		for _, stroke := range wave.strokes {
-			if x.closing.Load() {
+			if x.interrupted() {
 				return errTextInterrupted
 			}
 			code := stroke.code
@@ -311,6 +311,11 @@ func (x *x11Host) typeKeysyms(s string) error {
 	return nil
 }
 
+// interrupted reports whether the text being typed should stop.
+func (x *x11Host) interrupted() bool {
+	return x.closing.Load() || x.live != nil && !x.live()
+}
+
 // bindTextKeys makes one wave's bindings. A key typed from recently is left
 // alone until clients have had remapSettle to read what was typed. A key the
 // session does not hold yet (index base and up) is taken from spare.
@@ -325,7 +330,7 @@ func (x *x11Host) bindTextKeys(binds []textBind, spare []byte, base, per int) er
 		}
 	}
 	for deadline := time.Now().Add(wait); ; {
-		if x.closing.Load() {
+		if x.interrupted() {
 			return errTextInterrupted
 		}
 		left := time.Until(deadline)

@@ -39,11 +39,15 @@ type attendedProcessReply struct {
 	Kind string
 	ID   uint64
 	OK   bool
-	// Refused goes with OK false: nothing was done, nothing is held for it
-	// and the process goes on. Any other refusal ends it.
+	// Refused goes with OK false, and means what inputRefused does: the
+	// process goes on. Any other refusal ends it.
 	Refused       bool `json:",omitempty"`
-	Width, Height int
+	Width, Height int  // of the screen, with "ready"
 }
+
+// errPreheld refuses a button that someone at the computer holds, and the
+// release that belongs to a press refused for that.
+const errPreheld = inputRefused("a button that is not this injector's to press or release")
 
 // Only fixed inherited descriptors cross this boundary. No TCP/socket path,
 // environment-selected executable, remote peer label or shell is involved.
@@ -119,7 +123,7 @@ func runAttendedProcess(in io.Reader, out io.Writer, lease time.Duration) (resul
 		}
 	}()
 	encoder := json.NewEncoder(out)
-	if encoder.Encode(attendedProcessReply{Kind: "ready", OK: true, Width: input.host.w / input.host.scale, Height: input.host.h / input.host.scale}) != nil {
+	if encoder.Encode(attendedProcessReply{Kind: "ready", OK: true, Width: input.host.w, Height: input.host.h}) != nil {
 		return errors.New("local input reply unavailable")
 	}
 	var last uint64
@@ -152,11 +156,13 @@ func runAttendedProcess(in io.Reader, out io.Writer, lease time.Duration) (resul
 				button := buttonCode(ev.Button)
 				// A release without a recorded press is never used to fix guessed state.
 				if ev.Action == "up" && !input.host.pressed[button] {
-					err = errors.New("unowned release")
+					err = errPreheld
 				} else if ev.Action != "up" {
 					p, e := xproto.QueryPointer(input.host.conn, input.host.root).Reply()
-					if e != nil || p.Mask&(uint16(1)<<uint(button+7)) != 0 {
-						err = errors.New("preheld input refused")
+					if e != nil {
+						err = errors.New("attended pointer state unavailable")
+					} else if p.Mask&(uint16(1)<<uint(button+7)) != 0 {
+						err = errPreheld
 					} else {
 						err = nil
 					}
@@ -170,9 +176,9 @@ func runAttendedProcess(in io.Reader, out io.Writer, lease time.Duration) (resul
 				err = input.InjectAuthorized(ev, live)
 			}
 			ok := err == nil
-			// A pointer event that is refused was made for another screen than
-			// this process sees, or against a button someone holds here.
-			refused := ev.Kind == "key" && errors.As(err, new(inputRefused))
+			// Any other pointer event that is refused was made for another
+			// screen than this process sees.
+			refused := errors.Is(err, errPreheld) || ev.Kind == "key" && errors.As(err, new(inputRefused))
 			if encoder.Encode(attendedProcessReply{Kind: "input", ID: command.ID, OK: ok, Refused: refused}) != nil {
 				return errors.New("local input reply unavailable")
 			}

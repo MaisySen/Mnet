@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -225,6 +226,7 @@ type sessionHost struct {
 	attendedBusy atomic.Bool
 	handlers     sync.WaitGroup // connections between accept and admission
 	attended     sync.WaitGroup // attended sessions, through local cleanup
+	headless     sync.WaitGroup // headless sessions, through their cleanup
 
 	mu           sync.Mutex
 	pending      map[string]int // connections still in hello, by source address
@@ -242,6 +244,11 @@ const (
 	maxPendingHelloPerSource = 2
 	maxHostSessions          = 4
 )
+
+// headlessStopLimit is how long a host that stops waits for its headless
+// sessions to clean up. Their input is let go first of all; a capture that
+// does not end must not keep the process.
+const headlessStopLimit = 5 * time.Second
 
 func sessionSource(addr net.Addr) string {
 	if tcp, ok := addr.(*net.TCPAddr); ok && tcp != nil {
@@ -293,14 +300,21 @@ func (s *sessionHost) releaseSession() {
 }
 
 // serve accepts connections until the owner closes, then ends everything the
-// host owns and joins pending hellos and attended local cleanup. Each
-// connection reads its hello on its own goroutine under its own deadline, so
+// host owns and joins pending hellos and local cleanup: the process may exit
+// when this returns, and what a viewer holds then stays down. Each connection reads its hello on its own goroutine under its own deadline, so
 // a socket that connects and says nothing delays no one else.
 func (s *sessionHost) serve(ln net.Listener) {
 	defer func() {
 		s.owner.Close()
 		s.handlers.Wait()
 		s.attended.Wait()
+		cleaned := make(chan struct{})
+		go func() { s.headless.Wait(); close(cleaned) }()
+		select {
+		case <-cleaned:
+		case <-time.After(headlessStopLimit):
+			log.Printf("mnetd: session host: a session did not clean up in %v", headlessStopLimit)
+		}
 	}()
 	listener := ownedSessionListener{ln, s.owner}
 	for {
@@ -524,6 +538,18 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 	if live, ok := inj.(liveInjector); ok && grantsControl {
 		inj = grantControl(m, live, shownSize(cap), func() bool { return mayControl(s.peers(), admittedKey) })
 	}
+	// What the viewer holds is let go as soon as the session is over, before
+	// its video and its capture end, which can take a while.
+	inputOver := make(chan struct{})
+	go func() {
+		defer close(inputOver)
+		<-m.Closed()
+		if c, ok := inj.(io.Closer); ok {
+			if err := c.Close(); err != nil {
+				log.Printf("mnetd: session host: input cleanup: %v", err)
+			}
+		}
+	}()
 	var rec *session.Recorder
 	recPath := ""
 	if s.recordDir != "" {
@@ -543,9 +569,11 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 	log.Printf("mnetd: session started for %s (%s)", viewer, viewerIP)
 	audit.log(sessionAudit{Event: "accept", Viewer: viewer, SourceIP: viewerIP, Reason: recPath})
 	sessionHeld = false // the session's own goroutine returns the place
+	s.headless.Add(1)
 	go func(viewer, viewerIP string, start time.Time, rec *session.Recorder, recPath string) {
+		defer s.headless.Done()
 		defer s.releaseSession()
-		<-m.Closed()
+		<-inputOver
 		h.Stop()
 		if rec != nil {
 			if err := rec.Close(); err != nil {

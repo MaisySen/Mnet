@@ -713,7 +713,7 @@ func TestX11AttendedPointerMapsFromTheVideoSize(t *testing.T) {
 			}
 			scale := capScale(sw, sh)
 			pw, ph := sw/scale, sh/scale
-			if err := p.CheckCaptureGeometry(pw, ph); err != nil {
+			if err := p.CheckCaptureGeometry(sw, sh); err != nil {
 				t.Fatal(err)
 			}
 			pictures := pointerCases(pw, ph, sw, sh, scale, false)

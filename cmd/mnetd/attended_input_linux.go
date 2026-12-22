@@ -37,9 +37,11 @@ func newAttendedX11Injector() (session.Injector, error) {
 	host.scale = capScale(host.w, host.h)
 	return &attendedX11Injector{host: host}, nil
 }
+
+// CheckCaptureGeometry takes the size of the captured screen, not of its
+// pictures.
 func (i *attendedX11Injector) CheckCaptureGeometry(width, height int) error {
-	w, h := i.host.Geometry()
-	if width != w || height != h {
+	if width != i.host.w || height != i.host.h {
 		return errors.New("attended input/capture geometry differs")
 	}
 	return nil
@@ -79,8 +81,11 @@ func (i *attendedX11Injector) InjectAuthorized(ev session.InputEvent, live func(
 			for _, button := range turns {
 				// X does not tell of buttons 6 and 7, the wheel sideways.
 				state, err := xproto.QueryPointer(x.conn, x.root).Reply()
-				if err != nil || button <= 5 && state.Mask&(uint16(1)<<uint(button+7)) != 0 {
-					return errors.New("preheld scroll refused")
+				if err != nil {
+					return errors.New("attended pointer state unavailable")
+				}
+				if button <= 5 && state.Mask&(uint16(1)<<uint(button+7)) != 0 {
+					return errPreheld
 				}
 				if !live() {
 					return errors.New("retired attended scroll")

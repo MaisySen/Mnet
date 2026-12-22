@@ -241,8 +241,9 @@ With control allowed, from the phone app with live touch:
 What to know:
 
 - **On an attended host**, text goes only when the computer's keyboard layout has every character, plain or with Shift. An emoji or a letter of another alphabet types nothing, and the phone does not say so. Neither does text typed while someone holds Ctrl, Alt or another such key there. A headless host types other characters too, see `MNET_TEXT_MODE` in [the session layer](session-layer.md).
-- **A mouse button held at an attended computer** while the viewer presses ends the session, as before.
-- **When the phone goes silent** for 2 seconds with a finger down, or control ends, the computer lets go of the button.
+- **A mouse button held at an attended computer** wins: the viewer's press of that same button does nothing, and works again once the person lets go. A viewer that was allowed the pointer alone loses the session, as before.
+- **A screen that changes size** while an attended host shares it: control cannot be allowed or resumed until the viewer connects again.
+- **When the phone goes silent** for 2 seconds with a finger down, or control ends, or mnetd stops, the computer lets go of the button.
 - **On Wayland** a phone can only watch, as before: the input tool there cannot hold a button and move reliably, so the host offers phones no control. Log in to an X11 session to control the computer.
 - **Older phone apps.** One from before live touch only clicks. On a headless host its person has to ask for control first, which is allowed at once.
 
