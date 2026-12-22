@@ -153,6 +153,53 @@ func TestInjectorSendsInputStructs(t *testing.T) {
 	}
 }
 
+// Programs that read scan codes get those of a keyboard: the arrow's own, with
+// the mark that tells it from the number pad's.
+func TestNamedKeysHaveTheirScanCodes(t *testing.T) {
+	var got []input
+	sendInput = func(in []input) (int, error) {
+		got = append(got, in...)
+		return len(in), nil
+	}
+	defer func() { sendInput = refuseInput }()
+	currentScreen = func() (screen, error) { return screen{w: 1920, h: 1080, vw: 1920, vh: 1080}, nil }
+	defer func() { currentScreen = primaryScreen }()
+	inj, err := NewInjector(1920, 1080)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]keybdInput{
+		"left":        {vk: 0x25, scan: 0x4b, flags: keyExtended},
+		"delete":      {vk: 0x2e, scan: 0x53, flags: keyExtended},
+		"escape":      {vk: 0x1b, scan: 0x01},
+		"f12":         {vk: 0x7b, scan: 0x58},
+		"meta":        {vk: 0x5b, scan: 0x5b, flags: keyExtended},
+		"printscreen": {vk: 0x2c, scan: 0x37, flags: keyExtended},
+	} {
+		got = nil
+		if err := inj.Inject(session.InputEvent{Kind: "key", Key: name}); err != nil || len(got) != 2 {
+			t.Errorf("%s: %v, %d entries", name, err, len(got))
+			continue
+		}
+		if down := *(*keybdInput)(unsafe.Pointer(&got[0].mi)); got[0].typ != inputKeyboard || down != want {
+			t.Errorf("%s pressed as %+v, want %+v", name, down, want)
+		}
+		want.flags |= keyUp
+		if up := *(*keybdInput)(unsafe.Pointer(&got[1].mi)); up != want {
+			t.Errorf("%s let go as %+v, want %+v", name, up, want)
+		}
+	}
+	got = nil
+	if err := inj.Inject(session.InputEvent{Kind: "key", Key: "tab", Mods: session.ModCtrl | session.ModAlt | session.ModShift}); err != nil || len(got) != 8 {
+		t.Fatalf("%v, %d entries", err, len(got))
+	}
+	for i, scan := range []uint16{0x1d, 0x38, 0x2a, 0x0f} {
+		if ki := (*keybdInput)(unsafe.Pointer(&got[i].mi)); ki.scan != scan || ki.flags != 0 {
+			t.Errorf("entry %d is %+v, want scan code %#x", i, ki, scan)
+		}
+	}
+}
+
 func TestRealDesktopCaptureProducesJPEG(t *testing.T) {
 	needRealDesktop(t)
 	c, err := NewCapturer()

@@ -11,9 +11,10 @@
 //     breaks are Enter, tab is Tab, backspace is Backspace, other control
 //     characters are dropped, and the rest is typed as Unicode, at most
 //     1000 characters an event. A Key instead of Text is one key by name,
-//     "enter" or "backspace", as the phones send them.
-//   - A key event with Action "down" holds the keys of its Text down, and
-//     "up" releases them. A held key does not repeat.
+//     alone or with modifiers: see session.CheckKey. Ctrl+Alt+Delete and
+//     Win+L are refused, since Windows takes them from a keyboard alone.
+//   - A key event with Action "down" holds its key, or the keys of its Text,
+//     and "up" releases them. Another "down" of a Key is its repeat.
 //
 // This file is the part that needs no Windows: the picture's size, the
 // mapping from a picture pixel to the numbers SendInput takes, and what the
@@ -42,7 +43,7 @@ const (
 	// maxTextRunes is the most characters one key event may type.
 	maxTextRunes = 1000
 	// maxHeldKeys is the most keys a viewer may hold down at once.
-	maxHeldKeys = 32
+	maxHeldKeys = session.MaxHeldKeys
 	// maxScrollSteps is the most wheel notches one scroll event may turn.
 	maxScrollSteps = 10
 	// wheelDelta is one wheel notch (WHEEL_DELTA).
@@ -63,8 +64,9 @@ const (
 	mouseVirtualDesk = 0x4000
 	mouseAbsolute    = 0x8000
 
-	keyUp      = 0x0002 // KEYEVENTF_KEYUP
-	keyUnicode = 0x0004 // KEYEVENTF_UNICODE
+	keyExtended = 0x0001 // KEYEVENTF_EXTENDEDKEY
+	keyUp       = 0x0002 // KEYEVENTF_KEYUP
+	keyUnicode  = 0x0004 // KEYEVENTF_UNICODE
 
 	vkBack   = 0x08
 	vkTab    = 0x09
@@ -154,8 +156,9 @@ type action struct {
 
 // key is a key the viewer can hold: a virtual key or a UTF-16 unit.
 type key struct {
-	unicode bool
-	code    uint16
+	unicode  bool
+	extended bool // KEYEVENTF_EXTENDEDKEY
+	code     uint16
 }
 
 func (k key) press(up bool) action {
@@ -166,7 +169,18 @@ func (k key) press(up bool) action {
 	if k.unicode {
 		return action{char: k.code, flags: f | keyUnicode}
 	}
+	if k.extended {
+		f |= keyExtended
+	}
 	return action{vk: k.code, flags: f}
+}
+
+// key is the key that a presses or lets go.
+func (a action) key() key {
+	if a.flags&keyUnicode != 0 {
+		return key{unicode: true, code: a.char}
+	}
+	return key{code: a.vk, extended: a.flags&keyExtended != 0}
 }
 
 // The mouse buttons, physical ones as SendInput sends them, in the order
@@ -225,10 +239,7 @@ func (h *held) record(as []action) {
 			}
 			continue
 		}
-		k := key{unicode: a.flags&keyUnicode != 0, code: a.vk}
-		if k.unicode {
-			k.code = a.char
-		}
+		k := a.key()
 		if a.flags&keyUp != 0 {
 			delete(h.keys, k)
 			continue
@@ -299,17 +310,17 @@ func textKeys(s string) ([]key, error) {
 
 // eventKeys is the keys of a key event, which has a Text or a Key.
 func eventKeys(ev session.InputEvent) ([]key, error) {
-	switch {
-	case ev.Key == "":
-		return textKeys(ev.Text)
-	case ev.Text != "":
-		return nil, errors.New("winscreen: a key event with both text and a key")
-	case ev.Key == "enter":
-		return []key{{code: vkReturn}}, nil
-	case ev.Key == "backspace":
-		return []key{{code: vkBack}}, nil
+	if err := session.CheckKey(ev); err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("winscreen: unknown key %q", ev.Key)
+	if ev.Key == "" {
+		return textKeys(ev.Text)
+	}
+	if err := keptByWindows(ev); err != nil {
+		return nil, err
+	}
+	k, err := namedKey(ev.Key)
+	return []key{k}, err
 }
 
 // plan is the entries one viewer event becomes, given what is held.
@@ -378,6 +389,9 @@ func planKey(ev session.InputEvent, h *held) ([]action, error) {
 	if err != nil {
 		return nil, err
 	}
+	if ev.Mods != 0 {
+		return planShortcut(ev, keys[0]), nil
+	}
 	var out []action
 	switch ev.Action {
 	case "", "click":
@@ -387,10 +401,12 @@ func planKey(ev session.InputEvent, h *held) ([]action, error) {
 	case "down":
 		pressed := make(map[key]bool)
 		for _, k := range keys {
-			if h.keys[k] || pressed[k] {
+			if ev.Key == "" && h.keys[k] || pressed[k] {
 				continue
 			}
-			pressed[k] = true
+			if !h.keys[k] {
+				pressed[k] = true
+			}
 			out = append(out, k.press(false))
 		}
 		if len(h.keys)+len(pressed) > maxHeldKeys {
@@ -404,8 +420,6 @@ func planKey(ev session.InputEvent, h *held) ([]action, error) {
 				out = append(out, k.press(true))
 			}
 		}
-	default:
-		return nil, fmt.Errorf("winscreen: unknown key action %q", ev.Action)
 	}
 	return out, nil
 }
@@ -439,7 +453,11 @@ func (c *controller) inject(ev session.InputEvent) error {
 	if err != nil {
 		return err
 	}
-	return c.sendLocked(as)
+	err = c.sendLocked(as)
+	if err != nil && ev.Mods != 0 {
+		c.undoLocked(as)
+	}
+	return err
 }
 
 // sendLocked sends as and records what Windows took. Taking fewer than all

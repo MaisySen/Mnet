@@ -96,6 +96,9 @@ func toInputs(as []action) []input {
 }
 
 func scanCode(vk uint16) uint16 {
+	if vk == vkSnapshot {
+		return 0x37 // Windows names the code of Alt+Print Screen, 0x54
+	}
 	if procMapVirtualKeyW.Find() != nil {
 		return 0
 	}
