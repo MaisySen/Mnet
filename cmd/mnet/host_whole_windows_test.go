@@ -37,6 +37,7 @@ import (
 	"fintex.au/mnet/internal/session"
 	"fintex.au/mnet/internal/winscreen"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 // TestWholeHost is mnet session host as a whole: set up as docs/operations.md
@@ -151,9 +152,7 @@ var (
 	hostAdvapi32 = windows.NewLazySystemDLL("advapi32.dll")
 	hostGdi32    = windows.NewLazySystemDLL("gdi32.dll")
 
-	procSaferCreateLevel           = hostAdvapi32.NewProc("SaferCreateLevel")
-	procSaferComputeTokenFromLevel = hostAdvapi32.NewProc("SaferComputeTokenFromLevel")
-	procSaferCloseLevel            = hostAdvapi32.NewProc("SaferCloseLevel")
+	procCreateRestrictedToken = hostAdvapi32.NewProc("CreateRestrictedToken")
 
 	procFreeConsole              = hostKernel32.NewProc("FreeConsole")
 	procAttachConsole            = hostKernel32.NewProc("AttachConsole")
@@ -176,32 +175,91 @@ var (
 	procDeleteObject     = hostGdi32.NewProc("DeleteObject")
 )
 
+const administrators = "S-1-5-32-544"
+
+// privilegedGroups are those that Windows takes from an administrator's
+// programs in an ordinary window.
+var privilegedGroups = []string{
+	administrators,
+	"S-1-5-114",    // local account and member of Administrators
+	"S-1-5-32-547", // Power Users
+	"S-1-5-32-548", // Account Operators
+	"S-1-5-32-549", // Server Operators
+	"S-1-5-32-550", // Print Operators
+	"S-1-5-32-551", // Backup Operators
+	"S-1-5-32-552", // Replicator
+	"S-1-5-32-556", // Network Configuration Operators
+	"S-1-5-32-569", // Cryptographic Operators
+	"S-1-5-32-578", // Hyper-V Administrators
+}
+
 // ordinaryToken is this process's token without its administrator's rights,
-// as a program has that is started from an ordinary window. Windows makes the
-// same kind for "runas /trustlevel".
-func ordinaryToken() (windows.Token, error) {
-	const (
-		scopeUser   = 2       // SAFER_SCOPEID_USER
-		levelNormal = 0x20000 // SAFER_LEVELID_NORMALUSER
-		levelOpen   = 1       // SAFER_LEVEL_OPEN
-	)
-	var level uintptr
-	if r, _, err := procSaferCreateLevel.Call(scopeUser, levelNormal, levelOpen, uintptr(unsafe.Pointer(&level)), 0); r == 0 {
-		return 0, fmt.Errorf("SaferCreateLevel: %w", err)
+// as a program has that is started from an ordinary window: the privileged
+// groups can only deny, the privileges are gone but for the one everybody
+// has, and the integrity is medium. Where UAC is off, as on GitHub's runners,
+// Windows keeps no such token ready, and the one that
+// SaferComputeTokenFromLevel makes there keeps the administrator's rights.
+func ordinaryToken() (windows.Token, error) { return tokenWithout(privilegedGroups) }
+
+func tokenWithout(groups []string) (token windows.Token, err error) {
+	var own windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(),
+		windows.TOKEN_DUPLICATE|windows.TOKEN_ASSIGN_PRIMARY|windows.TOKEN_QUERY|windows.TOKEN_ADJUST_DEFAULT, &own); err != nil {
+		return 0, fmt.Errorf("OpenProcessToken: %w", err)
 	}
-	defer procSaferCloseLevel.Call(level)
-	var token windows.Token
-	if r, _, err := procSaferComputeTokenFromLevel.Call(level, 0, uintptr(unsafe.Pointer(&token)), 0, 0); r == 0 {
-		return 0, fmt.Errorf("SaferComputeTokenFromLevel: %w", err)
+	defer own.Close()
+	deny := make([]windows.SIDAndAttributes, len(groups))
+	for i, g := range groups {
+		if deny[i].Sid, err = windows.StringToSid(g); err != nil {
+			return 0, err
+		}
 	}
+	const disableMaxPrivilege = 1
+	r, _, callErr := procCreateRestrictedToken.Call(uintptr(own), disableMaxPrivilege, uintptr(len(deny)), uintptr(unsafe.Pointer(&deny[0])),
+		0, 0, 0, 0, uintptr(unsafe.Pointer(&token)))
+	if r == 0 {
+		return 0, fmt.Errorf("CreateRestrictedToken: %w", callErr)
+	}
+	defer func() {
+		if err != nil {
+			token.Close()
+			token = 0
+		}
+	}()
 	medium, err := windows.CreateWellKnownSid(windows.WinMediumLabelSid)
-	if err == nil {
-		label := windows.Tokenmandatorylabel{Label: windows.SIDAndAttributes{Sid: medium, Attributes: windows.SE_GROUP_INTEGRITY}}
-		err = windows.SetTokenInformation(token, windows.TokenIntegrityLevel, (*byte)(unsafe.Pointer(&label)), label.Size())
-	}
 	if err != nil {
-		token.Close()
-		return 0, fmt.Errorf("medium integrity: %w", err)
+		return token, err
+	}
+	label := windows.Tokenmandatorylabel{Label: windows.SIDAndAttributes{Sid: medium, Attributes: windows.SE_GROUP_INTEGRITY}}
+	if err = windows.SetTokenInformation(token, windows.TokenIntegrityLevel, (*byte)(unsafe.Pointer(&label)), label.Size()); err != nil {
+		return token, fmt.Errorf("medium integrity: %w", err)
+	}
+	// What the program makes belongs to the user and not to the
+	// administrators, or it could not open its own things again.
+	user, err := own.GetTokenUser()
+	if err != nil {
+		return token, err
+	}
+	system, err := windows.CreateWellKnownSid(windows.WinLocalSystemSid)
+	if err != nil {
+		return token, err
+	}
+	var all []windows.EXPLICIT_ACCESS
+	for _, sid := range []*windows.SID{user.User.Sid, system} {
+		all = append(all, windows.EXPLICIT_ACCESS{AccessPermissions: windows.GENERIC_ALL, AccessMode: windows.GRANT_ACCESS,
+			Trustee: windows.TRUSTEE{TrusteeForm: windows.TRUSTEE_IS_SID, TrusteeValue: windows.TrusteeValueFromSID(sid)}})
+	}
+	acl, err := windows.ACLFromEntries(all, nil)
+	if err != nil {
+		return token, err
+	}
+	owner := struct{ sid *windows.SID }{user.User.Sid} // TOKEN_OWNER
+	if err = windows.SetTokenInformation(token, windows.TokenOwner, (*byte)(unsafe.Pointer(&owner)), uint32(unsafe.Sizeof(owner))); err != nil {
+		return token, fmt.Errorf("owner: %w", err)
+	}
+	dacl := struct{ acl *windows.ACL }{acl} // TOKEN_DEFAULT_DACL
+	if err = windows.SetTokenInformation(token, windows.TokenDefaultDacl, (*byte)(unsafe.Pointer(&dacl)), uint32(unsafe.Sizeof(dacl))); err != nil {
+		return token, fmt.Errorf("default DACL: %w", err)
 	}
 	return token, nil
 }
@@ -247,24 +305,85 @@ func wholePart(part string) int {
 	return fail(errors.New("no such part"))
 }
 
-// who is what an ordinary window's programs are and may do.
+// who is what a program is and may do.
 type who struct {
-	Elevated    bool // has an administrator's rights
-	Interactive bool // counts as a signed-in person's, who may read the viewer capability
-	CanWrite    bool // can put a file into the folder
+	Elevated       bool   // Windows says that it has an administrator's rights
+	Administrators string // that group in its token: enabled, deny only or absent
+	Interactive    bool   // counts as a signed-in person's, who may read the viewer capability
+	CanWrite       bool   // can put a file into the folder
+	Token          string // the rest, for the log
 }
 
-func whoAmI(dir string) (w who, err error) {
-	token := windows.GetCurrentProcessToken()
+// admin reports whether an administrator's rights are in effect. Elevated
+// alone does not say that.
+func (w who) admin() bool { return w.Administrators == "enabled" }
+
+// describeToken fills in all but CanWrite.
+func (w *who) describeToken(token windows.Token) error {
 	w.Elevated = token.IsElevated()
 	groups, err := token.GetTokenGroups()
 	if err != nil {
-		return w, err
+		return err
 	}
+	w.Administrators = "absent"
+	var say []string
 	for _, g := range groups.AllGroups() {
-		if g.Sid.IsWellKnown(windows.WinInteractiveSid) {
+		state := "off"
+		switch {
+		case g.Attributes&windows.SE_GROUP_USE_FOR_DENY_ONLY != 0:
+			state = "deny only"
+		case g.Attributes&windows.SE_GROUP_ENABLED != 0:
+			state = "enabled"
+		}
+		if g.Sid.String() == administrators {
+			w.Administrators = state
+		}
+		if g.Sid.IsWellKnown(windows.WinInteractiveSid) && state == "enabled" {
 			w.Interactive = true
 		}
+		say = append(say, g.Sid.String()+" "+state)
+	}
+	number := func(class uint32) string {
+		var n, size uint32
+		if err := windows.GetTokenInformation(token, class, (*byte)(unsafe.Pointer(&n)), 4, &size); err != nil {
+			return err.Error()
+		}
+		return strconv.Itoa(int(n))
+	}
+	integrity := ""
+	label := make([]uint64, 16) // Windows wants it aligned
+	var size uint32
+	if err := windows.GetTokenInformation(token, windows.TokenIntegrityLevel, (*byte)(unsafe.Pointer(&label[0])), uint32(8*len(label)), &size); err != nil {
+		integrity = err.Error()
+	} else {
+		integrity = (*windows.Tokenmandatorylabel)(unsafe.Pointer(&label[0])).Label.Sid.String()
+	}
+	privileges := ""
+	list := make([]uint64, 512)
+	if err := windows.GetTokenInformation(token, windows.TokenPrivileges, (*byte)(unsafe.Pointer(&list[0])), uint32(8*len(list)), &size); err != nil {
+		privileges = err.Error()
+	} else {
+		var names []string
+		for _, p := range (*windows.Tokenprivileges)(unsafe.Pointer(&list[0])).AllPrivileges() {
+			names = append(names, fmt.Sprintf("%d:%#x", p.Luid.LowPart, p.Attributes))
+		}
+		privileges = strings.Join(names, " ")
+	}
+	uac := "unknown"
+	if key, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`, registry.QUERY_VALUE); err == nil {
+		if n, _, err := key.GetIntegerValue("EnableLUA"); err == nil {
+			uac = strconv.FormatUint(n, 10)
+		}
+		key.Close()
+	}
+	w.Token = fmt.Sprintf("elevation type %s (1 default, 2 full, 3 limited), EnableLUA %s, integrity %s, privileges (number:attributes) %s, groups %s",
+		number(windows.TokenElevationType), uac, integrity, privileges, strings.Join(say, ", "))
+	return nil
+}
+
+func whoAmI(dir string) (w who, err error) {
+	if err := w.describeToken(windows.GetCurrentProcessToken()); err != nil {
+		return w, err
 	}
 	f, err := os.CreateTemp(dir, "ordinary-user-*")
 	if err == nil {
@@ -476,6 +595,7 @@ type whole struct {
 	person *person
 	env    []string      // of the programs it starts
 	token  windows.Token // an ordinary window's, 0 for this process's own
+	is     who           // what programs with token are
 	took   []string      // what a person wants to know, for the end
 }
 
@@ -1070,13 +1190,21 @@ func (w *whole) setUp(files string, c *wholeControl) {
 }
 
 // ordinaryWindow finds out whether programs can be started here as from an
-// ordinary window, and has the test use that.
+// ordinary window, and has the test use that. Where they cannot, the rest of
+// the test runs as Administrator and says so.
 func (w *whole) ordinaryWindow() {
 	t := w.t
 	t.Helper()
+	if err := w.is.describeToken(windows.GetCurrentProcessToken()); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("this test: %+v", w.is)
+	unproven := func(format string, args ...any) {
+		w.note("UNPROVEN: that session host works with an ordinary window's rights. It ran as Administrator, because "+format, args...)
+	}
 	token, err := ordinaryToken()
 	if err != nil {
-		t.Errorf("no ordinary window's token, so everything runs as Administrator: %v", err)
+		unproven("no such token could be made: %v", err)
 		return
 	}
 	t.Cleanup(func() { token.Close() })
@@ -1086,20 +1214,21 @@ func (w *whole) ordinaryWindow() {
 		err = json.Unmarshal([]byte(out), &is)
 	}
 	if err != nil {
-		t.Errorf("no program starts as from an ordinary window, so everything runs as Administrator: %v\n%s", err, out)
+		unproven("no program starts with such a token: %v %s", err, out)
 		return
 	}
 	t.Logf("an ordinary window's programs: %+v", is)
-	if is.Elevated {
-		t.Error("they have an administrator's rights")
+	if is.admin() {
+		unproven("the token made for it still has an administrator's rights")
+		return
 	}
 	if !is.Interactive {
-		t.Error("they do not count as a signed-in person's")
+		t.Error("an ordinary window's programs do not count as a signed-in person's")
 	}
 	if is.CanWrite {
-		t.Errorf("they can change %s, from which the service runs as SYSTEM", wholeDir)
+		t.Errorf("an ordinary window's programs can change %s, from which the service runs as SYSTEM", wholeDir)
 	}
-	w.token = token
+	w.token, w.is = token, is
 }
 
 // undo takes everything away again, as the documentation does, and looks
@@ -1242,8 +1371,10 @@ func TestWholeHost(t *testing.T) {
 		t.Fatal("the host does not get ready")
 	}
 	w.note("the host was ready %v after it was started", time.Since(from).Round(time.Millisecond))
-	if warned, _ := host.said("runs as Administrator", 0); warned && w.token != 0 {
-		t.Error("the host takes an ordinary window for an Administrator one")
+	if warned, _ := host.said("runs as Administrator", 0); warned != w.is.Elevated {
+		t.Errorf("the host warns of an Administrator window: %v, and Windows says elevated: %v", warned, w.is.Elevated)
+	} else if warned && w.token != 0 {
+		w.note("UNPROVEN: that the host does not warn in an ordinary window: Windows calls a program without the rights elevated here")
 	}
 	if pictures, _ := host.said("The screen goes as pictures", 0); pictures {
 		t.Error("the host has no video")

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"net/http/httptest"
@@ -81,15 +82,9 @@ func TestWholeHostPartsAreOnlyForTheRunner(t *testing.T) {
 	}
 }
 
-// asOrdinary runs the part "who" of this binary with the token that the test
-// gives to the host.
-func asOrdinary(t *testing.T, dir string) (is who) {
+// asWho runs the part "who" of this binary with a token.
+func asWho(t *testing.T, token windows.Token, dir string) (is who, err error) {
 	t.Helper()
-	token, err := ordinaryToken()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer token.Close()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -100,15 +95,25 @@ func asOrdinary(t *testing.T, dir string) (is who) {
 	out, err := cmd.Output()
 	var failed *exec.ExitError
 	if errors.As(err, &failed) {
-		t.Fatalf("%v: %s", err, failed.Stderr)
+		return is, fmt.Errorf("%w: %s", err, failed.Stderr)
 	}
 	if err == nil {
 		err = json.Unmarshal(out, &is)
 	}
-	if err != nil {
-		t.Fatalf("%v: %s", err, out)
+	return is, err
+}
+
+// rights runs icacls for a folder of the test's own. command names it as
+// wholeDir.
+func rights(t *testing.T, command, dir string) {
+	t.Helper()
+	command = strings.Replace(command, wholeDir, `"`+dir+`"`, 1)
+	cmd := exec.Command(filepath.Join(os.Getenv("SystemRoot"), "System32", "icacls.exe"))
+	// The quotes go on as they are.
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW, CmdLine: command}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v\n%s", command, err, out)
 	}
-	return is
 }
 
 func TestOrdinaryWindowAndTheDocumentedRights(t *testing.T) {
@@ -116,24 +121,72 @@ func TestOrdinaryWindowAndTheDocumentedRights(t *testing.T) {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	is := asOrdinary(t, dir)
-	t.Logf("before: %+v", is)
-	if is.Elevated {
-		t.Error("an ordinary window's program has an administrator's rights")
+	var self who
+	if err := self.describeToken(windows.GetCurrentProcessToken()); err != nil {
+		t.Fatal(err)
+	}
+	token, err := ordinaryToken()
+	var is who
+	if err == nil {
+		defer token.Close()
+		is, err = asWho(t, token, dir)
+	}
+	if err != nil || is.admin() {
+		say := fmt.Sprintf("no program without an administrator's rights starts here: %v\nthis one: %+v\nthat one: %+v", err, self, is)
+		if self.admin() {
+			// So it is where the account is an administrator and Windows gives
+			// no other token. TestWholeHost reports that in its result.
+			t.Skip("UNPROVEN: " + say)
+		}
+		t.Fatal(say)
 	}
 	if !is.CanWrite {
 		t.Error("it cannot write into its own temporary folder, so this test says nothing")
 	}
-	// The guide's command, for this folder. cmd passes the quotes on as they
-	// are.
-	command := strings.Replace(docRights, wholeDir, `"`+dir+`"`, 1)
-	cmd := exec.Command(filepath.Join(os.Getenv("SystemRoot"), "System32", "icacls.exe"))
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW, CmdLine: command}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%s: %v\n%s", command, err, out)
+	rights(t, docRights, dir)
+	after, err := asWho(t, token, dir)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if is = asOrdinary(t, dir); is.CanWrite {
+	if after.CanWrite {
 		t.Error("with the documented rights it can still write into the folder")
+	}
+	if t.Failed() || self.admin() {
+		t.Logf("this one: %+v\nthat one: %+v", self, is)
+	}
+}
+
+// Most computers have no administrator's token for ordinaryToken to restrict,
+// so the same is tried with a group that every program has.
+func TestTokenWithoutAGroupLosesItsRights(t *testing.T) {
+	const authenticated = "S-1-5-11"
+	dir := filepath.Join(t.TempDir(), "group")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rights(t, `icacls `+wholeDir+` /inheritance:r /grant:r "*`+authenticated+`:(OI)(CI)F"`, dir)
+	for _, c := range []struct {
+		without string
+		want    bool
+	}{{"S-1-5-32-547", true}, {authenticated, false}} {
+		token, err := tokenWithout([]string{c.without})
+		if err != nil {
+			t.Fatal(err)
+		}
+		is, err := asWho(t, token, dir)
+		token.Close()
+		if err != nil {
+			t.Fatalf("without %s: %v", c.without, err)
+		}
+		if is.CanWrite != c.want {
+			t.Errorf("without %s it can write: %v", c.without, is.CanWrite)
+		}
+		if denied := strings.Contains(is.Token, authenticated+" deny only"); denied == c.want {
+			t.Errorf("without %s the token is: %s", c.without, is.Token)
+		}
+		if !strings.Contains(is.Token, "integrity S-1-16-8192,") {
+			t.Errorf("not of medium integrity: %s", is.Token)
+		}
 	}
 }
 
