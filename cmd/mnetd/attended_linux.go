@@ -8,13 +8,30 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
 	"fintex.au/mnet/internal/session"
 )
 
-type zenityUI struct{ path string }
+type zenityUI struct{ path, display string }
+
+// zenityOn starts Zenity's window on the X screen named display, which is the
+// one that is shared: who looks there decides. GTK takes a Wayland desktop
+// first, and finds one without WAYLAND_DISPLAY too, so it is told to use X11
+// alone. Where it cannot, it ends with an error, and that is no yes.
+func zenityOn(ctx context.Context, path, display string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return name == "WAYLAND_DISPLAY" || name == "WAYLAND_SOCKET"
+	})
+	cmd.Env = append(cmd.Env, "DISPLAY="+display, "GDK_BACKEND=x11")
+	cmd.WaitDelay = time.Second
+	cmd.Stderr = io.Discard
+	return cmd
+}
 
 func newAttendedUI() (attendedUI, error) {
 	if onWayland() || os.Getenv("DISPLAY") == "" {
@@ -24,7 +41,7 @@ func newAttendedUI() (attendedUI, error) {
 	if err != nil {
 		return nil, errors.New("attended host requires Zenity; no automatic fallback")
 	}
-	return zenityUI{path}, nil
+	return zenityUI{path, os.Getenv("DISPLAY")}, nil
 }
 func attendedDialogArgs(p attendedPrompt) ([]string, error) {
 	var text string
@@ -94,11 +111,9 @@ func (z zenityUI) show(ctx context.Context, p attendedPrompt) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	cmd := exec.CommandContext(ctx, z.path, args...)
-	cmd.WaitDelay = time.Second
+	cmd := zenityOn(ctx, z.path, z.display, args...)
 	var result dialogResult
 	cmd.Stdout = &result
-	cmd.Stderr = io.Discard
 	err = cmd.Run()
 	// Zenity returns status 1 for extra buttons, the same as Cancel. Only the
 	// exact fixed active-window label plus that exit status can select an action.

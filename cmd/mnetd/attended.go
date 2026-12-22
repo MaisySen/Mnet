@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"log"
 	"net"
 	"strings"
 	"sync"
@@ -198,7 +200,10 @@ func (i *attendedInput) decide(s session.ControlStatus, allow bool) error {
 				}
 			}
 			_ = i.gate.Decide(s.Session, s.Request, false)
-			return errors.New("local input unavailable")
+			if err == nil {
+				err = errors.New("none was made")
+			}
+			return fmt.Errorf("local input unavailable: %w", err)
 		}
 		i.backend = backend
 		if live, ok := backend.(liveInjector); ok && s.Scope == "" {
@@ -369,7 +374,10 @@ func serveAttendedSession(parent context.Context, m *session.Mux, peer string, n
 				allow := err == nil && decisionCtx.Err() == nil && action == "allow"
 				stop()
 				<-watched
-				_ = input.decide(s, allow)
+				if err := input.decide(s, allow); err != nil && allow {
+					// The viewer hears no more than that it has no control.
+					log.Printf("mnetd: attended host: control was allowed here, but did not start: %v", err)
+				}
 			}
 		}
 	}()

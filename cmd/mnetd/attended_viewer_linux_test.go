@@ -345,6 +345,10 @@ func (c *observedViewCapture) CaptureDelta() ([]byte, []session.Tile, error) {
 	}
 	return full, tiles, err
 }
+
+// ScreenSize is what the input of this screen is checked against, which a
+// scaled picture of it is not.
+func (c *observedViewCapture) ScreenSize() (int, int) { return screenSize(c.Capturer) }
 func (c *observedViewCapture) Close() error {
 	if closer, ok := c.Capturer.(interface{ Close() error }); ok {
 		return closer.Close()
