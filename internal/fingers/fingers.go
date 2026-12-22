@@ -203,7 +203,6 @@ func (r *Reader) wait(ev session.InputEvent, id int, gone bool, now time.Duratio
 			r.tapped = false
 			return []session.InputEvent{mouse("down", "left", spot), mouse("up", "left", at)}
 		case now-r.since >= Hold:
-			r.tapped = false
 			return pass(mouse("click", "right", r.landed))
 		}
 		r.tapped, r.tapAt, r.tap = true, now, spot

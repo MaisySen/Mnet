@@ -101,6 +101,10 @@ func TestSmallRules(t *testing.T) {
 		ev.FW, ev.FH = 0, 0
 		return ev
 	}
+	low := func(ev session.InputEvent, y int) session.InputEvent {
+		ev.Y = y
+		return ev
+	}
 	for _, c := range []struct {
 		name string
 		do   []session.InputEvent
@@ -117,6 +121,20 @@ func TestSmallRules(t *testing.T) {
 		{"a numbered finger that moves is no mouse", []session.InputEvent{
 			ev("move", "", 1, 50), ev("down", "left", 0, 50), ev("up", "left", 0, 50),
 		}, []string{"click left 50"}},
+		{"two fingers are no first tap", []session.InputEvent{
+			ev("down", "left", 0, 50), ev("up", "left", 0, 50),
+			ev("down", "left", 0, 52), ev("down", "left", 1, 300), ev("up", "left", 1, 300), ev("up", "left", 0, 52),
+			ev("down", "left", 0, 55), ev("up", "left", 0, 55),
+		}, []string{"click left 50", "click left 55"}},
+		{"as far as a finger may roll", []session.InputEvent{
+			ev("down", "left", 0, 50), low(ev("move", "left", 0, 60), 60), low(ev("up", "left", 0, 60), 60),
+		}, []string{"click left 50"}},
+		{"down a little further", []session.InputEvent{
+			ev("down", "left", 0, 50), low(ev("move", "left", 0, 50), 61), low(ev("up", "left", 0, 50), 61),
+		}, []string{"down left 50", "move left 50", "up left 50"}},
+		{"a whole click during a drag", []session.InputEvent{
+			ev("down", "left", 0, 50), ev("move", "left", 0, 90), ev("click", "left", 0, 90), ev("up", "left", 0, 95),
+		}, []string{"down left 50", "move left 90", "up left 95"}},
 		{"nothing is there to call off", []session.InputEvent{
 			ev("cancel", "left", 0, 50), bare(ev("cancel", "left", 0, 50)),
 		}, nil},
