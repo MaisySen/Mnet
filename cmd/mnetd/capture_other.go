@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 
 	"fintex.au/mnet/internal/session"
@@ -10,6 +11,10 @@ import (
 
 func newCapturer(stateDir string) (session.Capturer, error) {
 	return nil, errors.New("no screen capture backend on this platform yet")
+}
+
+func hostCapturer(ctx context.Context, recording bool) (open func(string) (session.Capturer, error), stop func()) {
+	return newCapturer, func() {}
 }
 
 func newInjector() (session.Injector, error) {

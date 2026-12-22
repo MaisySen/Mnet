@@ -832,6 +832,22 @@ func (d *Daemon) PeerStatuses() []PeerStatus {
 	return renderPeerStatuses(d.currentMap(), d.stats(), time.Now())
 }
 
+// ReachedDirectly reports whether peers say that the peer at addr is reached
+// without the relay. A peer that is not there, or has no path yet, is not.
+func ReachedDirectly(peers []PeerStatus, addr net.Addr) bool {
+	tcp, ok := addr.(*net.TCPAddr)
+	if !ok || tcp == nil {
+		return false
+	}
+	ip := tcp.IP.String()
+	for _, p := range peers {
+		if p.IPv4 == ip && p.Endpoint != "" && !p.Relay {
+			return true
+		}
+	}
+	return false
+}
+
 // Render evidence, not assumed reachability. A missing device/stat entry has
 // no handshake age. Future timestamps after a wall-clock step cannot be called
 // online. Invalid map keys were never usable WG peers and must not panic here.

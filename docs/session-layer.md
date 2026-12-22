@@ -90,7 +90,7 @@ A phone that shares its screen can send hardware H.264 video instead of JPEG pic
 **Negotiation.**
 - A viewer lists the codecs it decodes in its hello (`codecs`, for example `["h264"]`; the match is exact and lower case). The Android viewer lists `h264` when the phone has an AVC decoder of any kind (the one it uses is the one MediaCodec picks for the type, on a phone its hardware decoder; telling hardware from software needs Android 10), unless that device's video already failed on it (below). The iPhone viewer always lists it.
 - A host uses video only for a viewer that says `screen_v2` and lists `h264`, only when its capturer can make video, and only after the encoder has started. The screen stream's OPEN then says `codec: "h264"` and carries the video's size. Its `fps` is the host's configured picture rate (20 on a phone), as for pictures; it is not the video's rate, which is up to 60 a second (30 at a size the encoder cannot run at 60).
-- Anything else gets JPEG exactly as in Screen v2: an older app, a computer host or viewer, an encoder that will not start, a session whose video never started (below), and a phone with Send screen as video turned off. A session that has a recorder stays JPEG, because the recorder is MJPEG.
+- Anything else gets JPEG exactly as in Screen v2: an older app, a computer host without video (Linux X11 hosts have it, below), an encoder that will not start, a session whose video never started (below), and a phone with Send screen as video turned off. A session that has a recorder stays JPEG, because the recorder is MJPEG.
 
 **Frames.** Flags in the version 2 frame header: 4 means video, an Annex-B access unit of the stream's codec; 8 means a keyframe, with its parameter sets (SPS and PPS) in front, where decoding can start. Flag 1 (a whole JPEG) may still appear in a video stream as a still: the "screen is off" notice, shown until the next keyframe. A viewer hands video units to the application in order, never joined or skipped, and none before the first keyframe. A still reaches the application in order with the video around it.
 
@@ -234,6 +234,18 @@ The greeting (`Hello`) has a field `user_verified`: the viewer's app confirmed i
   wlr-screencopy, GNOME above all; MNET_CAPTURE=portal forces the
   portal path. Input injects with ydotool (evdev level, compositor
   agnostic) on every Wayland backend.
+  X11 sessions, also attended ones, send H.264 video to a viewer that
+  plays it, from an `ffmpeg` of version 4.4 or later on mnetd's PATH
+  (h264_nvenc, else libx264). It captures with x11grab, at most 1920
+  pixels on the long side and 60 pictures a second. mnetd tries ffmpeg
+  out once, in the background, when hosting starts: sessions before the
+  answer, or without a usable ffmpeg, go as pictures, and one log line
+  says why. After installing ffmpeg, restart mnetd. MNET_VIDEO=off in
+  its environment keeps every session in pictures; a host that records
+  uses pictures too. While video runs, the viewer's positions refer to
+  the video's size and are mapped to the whole screen. A viewer reached
+  through the relay, or by an unknown path, is held to the relay's
+  allowance, with video and with pictures.
 - mnet session connect / mnet session send: terminal viewer with
   chat, frame saving, file push (implemented; see platform validation)
 - Android: HostSessionService (MediaProjection capture, consent

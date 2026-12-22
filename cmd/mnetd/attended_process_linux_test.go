@@ -226,7 +226,7 @@ func TestAttendedX11ProcessDeathRetiresIdleGrantedSession(t *testing.T) {
 			child <- p
 		}
 		return p, err
-	}, func() bool { return true })
+	}, func() bool { return true }, nil)
 	t.Cleanup(func() { client.Close(); <-done })
 	_ = takePrompt(t, ui, "active")
 	waitAttended(t, vc, "available")

@@ -39,6 +39,9 @@ type x11Host struct {
 	textMode  string
 	textKeys  []textKey   // spare keycodes bound for out-of-layout text
 	closing   atomic.Bool // Close was called: stop pacing text
+	// videoSize, for an injector whose session may send video, is the size of
+	// the video its viewer sees now, 0 by 0 for pictures. Under inputMu.
+	videoSize func() (int, int)
 }
 
 // remapSettle is how long clients get to read a key typed from a spare
@@ -220,16 +223,11 @@ func (x *x11Host) Inject(ev session.InputEvent) error {
 	if x.conn == nil || x.closed.Load() {
 		return fmt.Errorf("injector not connected")
 	}
-	scale, frameW, frameH := 1, 0, 0
-	if x.w > 0 && x.scale > 0 {
-		scale = x.scale
-		frameW, frameH = x.Geometry()
-	}
 	switch ev.Kind {
 	case "pointer":
 		switch ev.Action {
 		case "move", "down", "up", "click":
-			rootX, rootY, err := x11PointerTarget(ev, frameW, frameH, scale)
+			rootX, rootY, err := x.pointerTarget(ev)
 			if err != nil {
 				return err
 			}
@@ -266,6 +264,20 @@ func (x *x11Host) Inject(ev session.InputEvent) error {
 	}
 	x.conn.Sync()
 	return nil
+}
+
+// pointerTarget maps an event's position in the picture its viewer sees to
+// root coordinates.
+func (x *x11Host) pointerTarget(ev session.InputEvent) (int16, int16, error) {
+	if w, h := x.shownVideo(); w > 0 {
+		return x11VideoTarget(ev, w, h, x.w, x.h)
+	}
+	scale, frameW, frameH := 1, 0, 0
+	if x.w > 0 && x.scale > 0 {
+		scale = x.scale
+		frameW, frameH = x.Geometry()
+	}
+	return x11PointerTarget(ev, frameW, frameH, scale)
 }
 
 func buttonCode(name string) byte {
@@ -368,12 +380,25 @@ func x11PointerTarget(ev session.InputEvent, frameW, frameH, scale int) (int16, 
 	if addressable := math.MaxInt16/scale + 1; frameH < 1 || frameH > addressable {
 		frameH = addressable
 	}
+	x, y, err := x11PointerInside(ev, frameW, frameH)
+	if err != nil {
+		return 0, 0, err
+	}
+	return int16(x * scale), int16(y * scale), nil
+}
+
+// x11PointerInside is the event's position inside a frame, by the rules above.
+func x11PointerInside(ev session.InputEvent, frameW, frameH int) (int, int, error) {
 	x, y := ev.X, ev.Y
 	if x < 0 || y < 0 || x >= frameW || y >= frameH {
-		if ev.Action == "down" || ev.Action == "click" {
+		if pointerPress(ev) {
 			return 0, 0, fmt.Errorf("pointer press outside the %dx%d frame", frameW, frameH)
 		}
 		x, y = min(max(x, 0), frameW-1), min(max(y, 0), frameH-1)
 	}
-	return int16(x * scale), int16(y * scale), nil
+	return x, y, nil
+}
+
+func pointerPress(ev session.InputEvent) bool {
+	return ev.Kind == "pointer" && (ev.Action == "down" || ev.Action == "click")
 }

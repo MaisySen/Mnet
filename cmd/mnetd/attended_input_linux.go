@@ -52,8 +52,10 @@ func (i *attendedX11Injector) InjectAuthorized(ev session.InputEvent, live func(
 	if ev.Kind == "pointer" {
 		switch ev.Action {
 		case "move", "down", "up", "click":
+			// On a video, x11VideoTarget refuses a press outside it and holds a
+			// move or release at its edge.
 			w, h := i.host.Geometry()
-			if ev.X < 0 || ev.Y < 0 || ev.X >= w || ev.Y >= h {
+			if vw, _ := i.host.shownVideo(); vw == 0 && (ev.X < 0 || ev.Y < 0 || ev.X >= w || ev.Y >= h) {
 				return errors.New("attended pointer outside frame")
 			}
 			if ev.Action != "move" && ev.Button != "left" && ev.Button != "right" && ev.Button != "middle" {

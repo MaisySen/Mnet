@@ -30,12 +30,12 @@ func TestPicturesAreLimitedOnlyWhileTheViewerIsRelayed(t *testing.T) {
 	if asked != 1 {
 		t.Fatalf("asked for the path %d times within one interval", asked)
 	}
-	now = now.Add(pathCheckEvery)
+	now = now.Add(session.PathCheckEvery)
 	want("direct", 0)
 	viewer.Endpoint = ""
-	now = now.Add(pathCheckEvery)
+	now = now.Add(session.PathCheckEvery)
 	want("path unknown", session.RelayedScreenBytesPerSecond)
 	viewer.IPv4 = "100.64.0.77"
-	now = now.Add(pathCheckEvery)
+	now = now.Add(session.PathCheckEvery)
 	want("viewer not in the map", session.RelayedScreenBytesPerSecond)
 }

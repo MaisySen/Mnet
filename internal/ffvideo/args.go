@@ -27,6 +27,14 @@ const (
 	maxScreen = 16384
 )
 
+// The option that has ffmpeg hand pictures on as they are captured, with the
+// value vfr: ffmpeg 5.1 added -fps_mode and deprecated -vsync, the only one
+// before it.
+const (
+	rateFPSMode = "-fps_mode"
+	rateVsync   = "-vsync"
+)
+
 // The captures ffmpeg can use.
 const (
 	captureDDA = "ddagrab" // Windows Desktop Duplication
@@ -90,10 +98,10 @@ func pixelFormat(encoder string) string {
 	return "nv12"
 }
 
-// videoSize is the size of the video for a screen of w by h pixels: the long
+// VideoSize is the size of the video for a screen of w by h pixels: the long
 // side at most MaxLongSide, the shape kept, and both sides even. It is 0, 0
 // for a screen smaller than 2 by 2.
-func videoSize(w, h int) (int, int) {
+func VideoSize(w, h int) (int, int) {
 	if w < 2 || h < 2 {
 		return 0, 0
 	}
@@ -109,27 +117,29 @@ func videoSize(w, h int) (int, int) {
 // encoder at bitrate bits a second. platform is windows or linux, for the
 // platform's first capture, or the name of a capture: ddagrab, gdigrab or
 // x11grab. display is the X display x11grab captures and is not used
-// otherwise. The video's size is videoSize(w, h). Args returns nil for a
+// otherwise. The video's size is VideoSize(w, h). Args returns nil for a
 // capture or encoder it does not know, a bad size or bitrate, or x11grab
-// without a display.
+// without a display. The arguments are for ffmpeg 5.1 and newer; a Source
+// finds out whether its ffmpeg needs the older ones.
 func Args(platform, encoder string, w, h, bitrate int, display string) []string {
 	capture := platform
 	if c := captureOrder(platform); len(c) > 0 {
 		capture = c[0]
 	}
-	return captureArgs(capture, encoder, w, h, bitrate, display)
+	return captureArgs(capture, encoder, w, h, bitrate, display, rateFPSMode)
 }
 
-// captureArgs is Args for a named capture.
-func captureArgs(capture, encoder string, w, h, bitrate int, display string) []string {
+// captureArgs is Args for a named capture, with rateOption one of rateFPSMode
+// and rateVsync.
+func captureArgs(capture, encoder string, w, h, bitrate int, display, rateOption string) []string {
 	if w < 2 || h < 2 || w > maxScreen || h > maxScreen {
 		return nil
 	}
-	enc := encodeArgs(encoder, bitrate)
-	if enc == nil {
+	out := outputArgs(encoder, bitrate, rateOption)
+	if out == nil {
 		return nil
 	}
-	vw, vh := videoSize(w, h)
+	vw, vh := VideoSize(w, h)
 	// Every capture is scaled to exactly the size StartVideo reports, which
 	// the host maps the viewer's pointer with.
 	scale := fmt.Sprintf("scale=%d:%d:flags=bilinear,format=%s", vw, vh, pixelFormat(encoder))
@@ -159,31 +169,40 @@ func captureArgs(capture, encoder string, w, h, bitrate int, display string) []s
 	default:
 		return nil
 	}
+	return append(args, out...)
+}
+
+// outputArgs is everything after the pictures: how they are handed on, the
+// encoder, and raw H.264 on the standard output.
+func outputArgs(encoder string, bitrate int, rateOption string) []string {
+	enc := encodeArgs(encoder, bitrate)
+	if enc == nil {
+		return nil
+	}
 	// Pictures go to the encoder as they are captured. At a constant rate,
 	// the raw H.264 output's default, ffmpeg would fill the time the encoder
 	// takes to open with copies of the first picture, a burst of several
 	// times the bitrate at every start.
-	args = append(args, "-fps_mode", "vfr")
-	args = append(args, enc...)
+	args := append([]string{rateOption, "vfr"}, enc...)
 	// Each packet is written out at once rather than held in the muxer.
 	return append(args, "-flush_packets", "1", "-f", "h264", "-")
 }
 
 // trialArgs returns the arguments of a short encode of black pictures at the
-// video's size for a screen of w by h, with the options a capture would use.
-// It shows whether the encoder opens: ffmpeg lists the encoders it was built
-// with, also those the computer has no hardware for.
-func trialArgs(encoder string, w, h, bitrate int) []string {
-	enc := encodeArgs(encoder, bitrate)
-	vw, vh := videoSize(w, h)
-	if enc == nil || vw == 0 {
+// video's size for a screen of w by h. It shows whether the encoder opens:
+// ffmpeg lists the encoders it was built with, also those the computer has no
+// hardware for. Everything after the pictures is what a capture uses, so that
+// an option this ffmpeg does not know shows here and not in a session.
+func trialArgs(encoder string, w, h, bitrate int, rateOption string) []string {
+	out := outputArgs(encoder, bitrate, rateOption)
+	vw, vh := VideoSize(w, h)
+	if out == nil || vw == 0 {
 		return nil
 	}
 	args := commonArgs()
 	args = append(args, "-f", "lavfi", "-i", fmt.Sprintf("color=c=black:s=%dx%d:r=%d", vw, vh, FrameRate),
-		"-vf", "format="+pixelFormat(encoder), "-frames:v", "3")
-	args = append(args, enc...)
-	return append(args, "-f", "null", "-")
+		"-vf", "format="+pixelFormat(encoder), "-frames:v", "3", "-force_key_frames", forceKeys)
+	return append(args, out...)
 }
 
 // commonArgs keeps ffmpeg quiet but for errors, and away from the console's

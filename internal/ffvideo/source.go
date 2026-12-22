@@ -101,6 +101,8 @@ type Options struct {
 // StopVideo waits for a NextVideo, which returns within about its wait.
 type Source struct {
 	ffmpeg           string
+	ctx              context.Context // ends every ffmpeg
+	rateOption       string          // rateFPSMode or rateVsync, whichever ffmpeg knows
 	display          string
 	screenW, screenH int
 	width, height    int    // the video's size
@@ -149,7 +151,7 @@ func available(ffmpeg, platform string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	listed, err := listEncoders(path)
+	listed, err := listEncoders(context.Background(), path)
 	if err != nil {
 		return "", false
 	}
@@ -165,19 +167,26 @@ func available(ffmpeg, platform string) (string, bool) {
 // when there is no ffmpeg or no such encoder, and the screen then goes as
 // pictures.
 func New(opts Options) (*Source, error) {
-	return newWithin(opts, trialWait, trialTotal, trialReserve)
+	return NewContext(context.Background(), opts)
 }
 
-// newWithin is New with each trial encode bounded by each, all of them by
-// total, and the last reserve of total kept for the last candidate.
-func newWithin(opts Options, each, total, reserve time.Duration) (*Source, error) {
+// NewContext is New for a program that must be able to stop: when ctx ends,
+// so does New, and later every ffmpeg the Source runs. A StartVideo in
+// progress, NextVideo and every start after that then fail. StopVideo is still
+// what waits until the processes are gone.
+func NewContext(ctx context.Context, opts Options) (*Source, error) {
+	return newWithin(ctx, opts, trialWait, trialTotal, trialReserve)
+}
+
+// newWithin is NewContext with each trial encode bounded by each, all of them
+// by total, and the last reserve of total kept for the last candidate.
+func newWithin(ctx context.Context, opts Options, each, total, reserve time.Duration) (*Source, error) {
 	order := encoderOrder(opts.Platform)
 	if order == nil {
 		return nil, fmt.Errorf("ffvideo: no ffmpeg capture for %q (windows or linux)", opts.Platform)
 	}
-	w, h := videoSize(opts.ScreenW, opts.ScreenH)
-	if w == 0 || opts.ScreenW > maxScreen || opts.ScreenH > maxScreen {
-		return nil, fmt.Errorf("ffvideo: screen size %dx%d", opts.ScreenW, opts.ScreenH)
+	if err := checkScreen(opts.ScreenW, opts.ScreenH); err != nil {
+		return nil, err
 	}
 	display := opts.Display
 	if opts.Platform == "linux" && display == "" {
@@ -190,7 +199,7 @@ func newWithin(opts Options, each, total, reserve time.Duration) (*Source, error
 	if err != nil {
 		return nil, fmt.Errorf("ffvideo: ffmpeg not found; install it for H.264 video, the screen goes as pictures without it: %w", err)
 	}
-	listed, err := listEncoders(path)
+	listed, err := listEncoders(ctx, path)
 	if err != nil {
 		return nil, err
 	}
@@ -199,6 +208,7 @@ func newWithin(opts Options, each, total, reserve time.Duration) (*Source, error
 		return nil, fmt.Errorf("ffvideo: ffmpeg lists none of the H.264 encoders %s", strings.Join(order, ", "))
 	}
 	deadline := time.Now().Add(total)
+	rateOption := rateFPSMode
 	var errs []error
 	for i, enc := range candidates {
 		left := time.Until(deadline)
@@ -209,26 +219,66 @@ func newWithin(opts Options, each, total, reserve time.Duration) (*Source, error
 			errs = append(errs, fmt.Errorf("%s: not tried within %v", enc, total))
 			continue
 		}
-		if err := trial(path, enc, opts.ScreenW, opts.ScreenH, min(each, left)); err != nil {
+		wait := min(each, left)
+		err := trial(ctx, path, enc, opts.ScreenW, opts.ScreenH, rateOption, wait)
+		if err != nil && rateOption == rateFPSMode && unknownOption(err, rateOption) {
+			// Before 5.1. It refused at once, so wait is as good as unused.
+			rateOption = rateVsync
+			err = trial(ctx, path, enc, opts.ScreenW, opts.ScreenH, rateOption, wait)
+		}
+		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		return &Source{
+		s := &Source{
 			ffmpeg:     path,
+			ctx:        ctx,
+			rateOption: rateOption,
 			display:    display,
-			screenW:    opts.ScreenW,
-			screenH:    opts.ScreenH,
-			width:      w,
-			height:     h,
 			encoder:    enc,
 			captures:   captureOrder(opts.Platform),
-			now:        time.Now,
-			startWait:  startWait,
-			startTotal: startTotal,
-			retryWait:  retryWait,
-		}, nil
+		}
+		return s.ForScreen(opts.ScreenW, opts.ScreenH)
 	}
 	return nil, fmt.Errorf("ffvideo: no H.264 encoder that ffmpeg lists would open: %w", errors.Join(errs...))
+}
+
+// ForScreen returns another Source for a screen of w by h pixels, with the
+// ffmpeg, encoder and context of this one and no new probe. A Source runs one
+// video at a time: sessions that share a screen together each need their own.
+func (s *Source) ForScreen(w, h int) (*Source, error) {
+	if err := checkScreen(w, h); err != nil {
+		return nil, err
+	}
+	o := &Source{
+		ffmpeg:     s.ffmpeg,
+		ctx:        s.ctx,
+		rateOption: s.rateOption,
+		display:    s.display,
+		screenW:    w,
+		screenH:    h,
+		encoder:    s.encoder,
+		captures:   s.captures,
+		now:        time.Now,
+		startWait:  startWait,
+		startTotal: startTotal,
+		retryWait:  retryWait,
+	}
+	o.width, o.height = VideoSize(w, h)
+	return o, nil
+}
+
+func checkScreen(w, h int) error {
+	if vw, _ := VideoSize(w, h); vw == 0 || w > maxScreen || h > maxScreen {
+		return fmt.Errorf("ffvideo: screen size %dx%d", w, h)
+	}
+	return nil
+}
+
+// unknownOption reports whether a run failed because ffmpeg has no such
+// option, which it says before it opens anything.
+func unknownOption(err error, option string) bool {
+	return strings.Contains(err.Error(), "Unrecognized option '"+strings.TrimPrefix(option, "-")+"'")
 }
 
 func lookFFmpeg(name string) (string, error) {
@@ -239,8 +289,8 @@ func lookFFmpeg(name string) (string, error) {
 }
 
 // listEncoders runs ffmpeg -encoders and reads the video encoders' names.
-func listEncoders(ffmpeg string) ([]string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), probeWait)
+func listEncoders(ctx context.Context, ffmpeg string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, probeWait)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-encoders")
 	cmd.WaitDelay = time.Second
@@ -253,10 +303,10 @@ func listEncoders(ffmpeg string) ([]string, error) {
 
 // trial encodes a few black pictures with encoder to show that it opens,
 // within wait.
-func trial(ffmpeg, encoder string, w, h int, wait time.Duration) error {
-	ctx, cancel := context.WithTimeout(context.Background(), wait)
+func trial(ctx context.Context, ffmpeg, encoder string, w, h int, rateOption string, wait time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, ffmpeg, trialArgs(encoder, w, h, defaultBitrate)...)
+	cmd := exec.CommandContext(ctx, ffmpeg, trialArgs(encoder, w, h, defaultBitrate, rateOption)...)
 	errOut := &tail{}
 	cmd.Stderr = errOut
 	cmd.WaitDelay = time.Second
@@ -632,11 +682,11 @@ type proc struct {
 
 // spawn starts ffmpeg on a capture at bitrate.
 func (s *Source) spawn(capture string, bitrate int) (*proc, error) {
-	args := captureArgs(capture, s.encoder, s.screenW, s.screenH, bitrate, s.display)
+	args := captureArgs(capture, s.encoder, s.screenW, s.screenH, bitrate, s.display, s.rateOption)
 	if args == nil {
 		return nil, fmt.Errorf("ffvideo: no arguments for %s with %s", capture, s.encoder)
 	}
-	cmd := exec.Command(s.ffmpeg, args...)
+	cmd := exec.CommandContext(s.ctx, s.ffmpeg, args...)
 	p := &proc{
 		cmd:     cmd,
 		capture: capture,
