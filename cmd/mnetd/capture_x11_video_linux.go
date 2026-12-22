@@ -9,6 +9,7 @@ import (
 	"log"
 	"math"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,35 +29,55 @@ var errVideoProbing = errors.New("still finding out whether ffmpeg can make vide
 // sessions end with ctx, and what stops its video and waits until no ffmpeg
 // is left. MNET_VIDEO=off keeps every session in pictures. A recording is
 // made of pictures, so a host that records has no use for video either.
-func hostCapturer(ctx context.Context, recording bool) (open func(string) (session.Capturer, error), stop func()) {
-	if recording || onWayland() || os.Getenv("MNET_VIDEO") == "off" {
-		return newCapturer, func() {}
+func hostCapturer(ctx context.Context, recording bool) (open func(context.Context, string) (session.Capturer, error), stop func()) {
+	v := hostVideo(ctx, recording)
+	if v == nil {
+		return func(_ context.Context, stateDir string) (session.Capturer, error) { return newCapturer(stateDir) }, func() {}
 	}
-	v := newX11Video(ctx)
 	go v.prepare()
 	return v.capturer, v.Close
 }
 
+// hostVideo is the video of a host, or nil for one whose sessions all stay in
+// pictures.
+func hostVideo(ctx context.Context, recording bool) *x11Video {
+	if recording || onWayland() || os.Getenv("MNET_VIDEO") == "off" {
+		return nil
+	}
+	return newX11Video(ctx)
+}
+
+// probeAgain is how old a failed probe is before a session begins another:
+// ffmpeg may be installed by then, or a computer that was starting up be less
+// busy.
+const probeAgain = 5 * time.Minute
+
+// x11Probe is one look at whether ffmpeg can make video here.
+type x11Probe struct {
+	over chan struct{} // closed when it is over, and the rest set
+	// found makes every session's Source, unless err says why there is none.
+	found *ffvideo.Source
+	err   error
+	at    time.Time
+}
+
 // x11Video is what the sessions of one host share: the answer to whether
-// ffmpeg can make video here, asked once and in the background since it can
-// take 30 s, and the ffmpegs that run, one for each session with video.
+// ffmpeg can make video here, found in the background since it can take 30 s,
+// and the ffmpegs that run, one for each session with video.
 type x11Video struct {
 	ctx    context.Context // ends the probe and every ffmpeg
 	cancel context.CancelFunc
 	logf   func(string, ...any)
-	said   sync.Once // the one line about why there is no video
+	now    func() time.Time
 
 	mu      sync.Mutex
-	probed  chan struct{} // made when the probe begins, closed when it is over
+	probe   *x11Probe // the last one begun
 	running map[*ffvideo.Source]bool
-
-	// Set before probed closes.
-	found *ffvideo.Source
-	err   error
+	said    map[string]bool // the reasons for no video that the log has
 }
 
 func newX11Video(ctx context.Context) *x11Video {
-	v := &x11Video{logf: log.Printf, running: map[*ffvideo.Source]bool{}}
+	v := &x11Video{logf: log.Printf, now: time.Now, running: map[*ffvideo.Source]bool{}, said: map[string]bool{}}
 	v.ctx, v.cancel = context.WithCancel(ctx)
 	return v
 }
@@ -74,44 +95,68 @@ func (v *x11Video) prepare() {
 	v.begin(x.w, x.h)
 }
 
-// begin begins the probe unless it was begun, and returns the channel that
-// closes when it is over.
-func (v *x11Video) begin(w, h int) <-chan struct{} {
+// begin returns the host's probe, which may still run. It begins one when
+// there is none, or when the last one failed probeAgain ago or earlier: never
+// two at once.
+func (v *x11Video) begin(w, h int) *x11Probe {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.probed == nil {
-		probed := make(chan struct{})
-		v.probed = probed
-		go func() {
-			defer close(probed)
-			v.found, v.err = ffvideo.NewContext(v.ctx, ffvideo.Options{Platform: "linux", Display: os.Getenv("DISPLAY"), ScreenW: w, ScreenH: h})
-			v.explain(v.err)
-		}()
+	if last := v.probe; last != nil {
+		select {
+		case <-last.over:
+			if last.err == nil || v.ctx.Err() != nil || v.now().Sub(last.at) < probeAgain {
+				return last
+			}
+		default:
+			return last
+		}
 	}
-	return v.probed
+	p := &x11Probe{over: make(chan struct{})}
+	v.probe = p
+	go func() {
+		defer close(p.over)
+		p.found, p.err = ffvideo.NewContext(v.ctx, ffvideo.Options{Platform: "linux", Display: os.Getenv("DISPLAY"), ScreenW: w, ScreenH: h})
+		p.at = v.now()
+		if p.err != nil && v.ctx.Err() == nil {
+			v.explain(p.err)
+		}
+	}()
+	return p
 }
 
-// explain says once in the life of the host why the screen goes as pictures.
+// varying is what differs between two runs of ffmpeg that fail for the same
+// reason: addresses, process numbers and times.
+var varying = regexp.MustCompile(`0x[0-9a-fA-F]+|[0-9]+`)
+
+// explain says why the screen goes as pictures, each reason once in the life
+// of the host.
 func (v *x11Video) explain(err error) {
-	if err == nil || v.ctx.Err() != nil {
-		return
+	why := oneLine(err)
+	reason := varying.ReplaceAllString(why, "#")
+	v.mu.Lock()
+	said := v.said[reason]
+	v.said[reason] = true
+	v.mu.Unlock()
+	if !said {
+		v.logf("mnetd: session host: no H.264 video, the screen goes as pictures: %s", why)
 	}
-	v.said.Do(func() { v.logf("mnetd: session host: no H.264 video, the screen goes as pictures: %s", oneLine(err)) })
 }
 
 func oneLine(err error) string { return strings.ReplaceAll(err.Error(), "\n", "; ") }
 
-// start starts an ffmpeg of its own for a session on a screen of w by h.
-func (v *x11Video) start(w, h int, codec string, bitrate int) (src *ffvideo.Source, videoW, videoH int, err error) {
+// start starts an ffmpeg of its own for a session on a screen of w by h. It
+// ends with ctx, which is the session's.
+func (v *x11Video) start(ctx context.Context, w, h int, codec string, bitrate int) (src *ffvideo.Source, videoW, videoH int, err error) {
+	p := v.begin(w, h)
 	select {
-	case <-v.begin(w, h):
+	case <-p.over:
 	default:
 		return nil, 0, 0, errVideoProbing // never waited for: pictures now rather than video later
 	}
-	if v.err != nil {
-		return nil, 0, 0, v.err
+	if p.err != nil {
+		return nil, 0, 0, p.err
 	}
-	if src, err = v.found.ForScreen(w, h); err == nil {
+	if src, err = p.found.ForScreen(ctx, w, h); err == nil {
 		// Before the start, which Close must be able to wait for.
 		v.mu.Lock()
 		v.running[src] = true
@@ -121,7 +166,9 @@ func (v *x11Video) start(w, h int, codec string, bitrate int) (src *ffvideo.Sour
 		}
 		v.stopped(src)
 	}
-	v.explain(err)
+	if ctx.Err() == nil && v.ctx.Err() == nil {
+		v.explain(err)
+	}
 	return nil, 0, 0, err
 }
 
@@ -135,14 +182,14 @@ func (v *x11Video) stopped(src *ffvideo.Source) {
 func (v *x11Video) Close() {
 	v.cancel()
 	v.mu.Lock()
-	probed := v.probed
+	probe := v.probe
 	var running []*ffvideo.Source
 	for src := range v.running {
 		running = append(running, src)
 	}
 	v.mu.Unlock()
-	if probed != nil {
-		<-probed
+	if probe != nil {
+		<-probe.over
 	}
 	for _, src := range running {
 		src.StopVideo() // killed already by the context: this waits for it
@@ -150,7 +197,7 @@ func (v *x11Video) Close() {
 }
 
 // capturer opens the platform's capture, with video when it is an X11 one.
-func (v *x11Video) capturer(stateDir string) (session.Capturer, error) {
+func (v *x11Video) capturer(ctx context.Context, stateDir string) (session.Capturer, error) {
 	c, err := newCapturer(stateDir)
 	if err != nil {
 		return nil, err
@@ -159,7 +206,7 @@ func (v *x11Video) capturer(stateDir string) (session.Capturer, error) {
 	if !ok {
 		return c, nil
 	}
-	return &x11VideoCapturer{x11Host: x, x11SessionVideo: &x11SessionVideo{host: v, w: x.w, h: x.h}}, nil
+	return &x11VideoCapturer{x11Host: x, x11SessionVideo: &x11SessionVideo{host: v, ctx: ctx, w: x.w, h: x.h}}, nil
 }
 
 // x11VideoCapturer is the X11 capture of one session, with video.
@@ -177,13 +224,14 @@ var (
 // x11SessionVideo is one session's video of a screen of w by h.
 type x11SessionVideo struct {
 	host *x11Video
+	ctx  context.Context // ends with the session
 	w, h int
 	src  *ffvideo.Source // from a StartVideo that worked until StopVideo
 	size atomic.Uint64   // the video's width and height in 32 bits each, 0 without video
 }
 
 func (s *x11SessionVideo) StartVideo(codec string, bitrate int) (int, int, error) {
-	src, w, h, err := s.host.start(s.w, s.h, codec, bitrate)
+	src, w, h, err := s.host.start(s.ctx, s.w, s.h, codec, bitrate)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -195,7 +243,7 @@ func (s *x11SessionVideo) StartVideo(codec string, bitrate int) (int, int, error
 
 func (s *x11SessionVideo) NextVideo(wait time.Duration) (session.VideoUnit, error) {
 	u, err := s.src.NextVideo(wait)
-	if err != nil && s.host.ctx.Err() == nil {
+	if err != nil && s.ctx.Err() == nil && s.host.ctx.Err() == nil {
 		s.host.logf("mnetd: session host: the video ended: %s", oneLine(err)) // and the session with it
 	}
 	return u, err

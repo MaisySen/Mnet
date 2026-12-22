@@ -253,9 +253,11 @@ The greeting (`Hello`) has a field `user_verified`: the viewer's app confirmed i
   plays it, from an `ffmpeg` of version 4.4 or later on mnetd's PATH
   (h264_nvenc, else libx264). It captures with x11grab, at most 1920
   pixels on the long side and 60 pictures a second. mnetd tries ffmpeg
-  out once, in the background, when hosting starts: sessions before the
-  answer, or without a usable ffmpeg, go as pictures, and one log line
-  says why. After installing ffmpeg, restart mnetd. MNET_VIDEO=off in
+  out in the background when hosting starts: sessions before the answer,
+  or without a usable ffmpeg, go as pictures, and the log says why, once
+  for each reason. When that failed 5 minutes ago or more, the next
+  session goes as pictures too but has ffmpeg tried again, so after
+  installing ffmpeg no restart is needed. MNET_VIDEO=off in
   its environment keeps every session in pictures; a host that records
   uses pictures too. While video runs, the viewer's positions refer to
   the video's size and are mapped to the whole screen. A viewer reached

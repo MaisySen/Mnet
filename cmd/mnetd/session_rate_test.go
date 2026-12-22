@@ -104,7 +104,7 @@ func TestRelayedLinuxSessionIsHeldToTheRelayRate(t *testing.T) {
 			video := startRate{newRateFixtureVideo(t), make(chan int, 1)}
 			_, addr := startListenerFixtureWith(t, 3*time.Second, nil, func(h *sessionHost) {
 				h.paths = c.paths
-				h.capturer = func(string) (session.Capturer, error) { return video, nil }
+				h.capturer = func(context.Context, string) (session.Capturer, error) { return video, nil }
 			})
 			dialVideoViewer(t, addr, session.ViewerOptions{})
 			select {
@@ -128,7 +128,7 @@ func TestRelayedLinuxSessionIsHeldToTheRelayRate(t *testing.T) {
 				}
 				return []daemon.PeerStatus{direct}
 			}
-			h.capturer = func(string) (session.Capturer, error) { return video, nil }
+			h.capturer = func(context.Context, string) (session.Capturer, error) { return video, nil }
 		})
 		dialVideoViewer(t, addr, session.ViewerOptions{})
 		if got := <-video.at; got <= relayedBits {
@@ -167,4 +167,60 @@ func TestAttendedSessionIsHeldToItsScreenRate(t *testing.T) {
 		client.Close()
 		<-done
 	}
+}
+
+// sizedVideo is a screen whose video has a size, as the X11 one has.
+type sizedVideo struct{ *rateFixtureVideo }
+
+func (sizedVideo) VideoSize() (int, int) { return 48, 27 }
+
+// sizedInput keeps what it is told about the video's size.
+type sizedInput struct {
+	attendedFixtureInput
+	size chan func() (int, int)
+}
+
+func (i *sizedInput) SetVideoSize(size func() (int, int)) { i.size <- size }
+
+// Without this a viewer's click on a video lands where it would on a picture.
+func TestSessionInputFollowsTheVideoSize(t *testing.T) {
+	check := func(t *testing.T, in *sizedInput) {
+		t.Helper()
+		select {
+		case size := <-in.size:
+			if w, h := size(); w != 48 || h != 27 {
+				t.Errorf("the input was told of a video of %dx%d", w, h)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the input was not told of the video's size")
+		}
+	}
+	t.Run("headless", func(t *testing.T) {
+		in := &sizedInput{size: make(chan func() (int, int), 1)}
+		_, addr := startListenerFixtureWith(t, 3*time.Second, nil, func(h *sessionHost) {
+			h.capturer = func(context.Context, string) (session.Capturer, error) {
+				return sizedVideo{newRateFixtureVideo(t)}, nil
+			}
+			h.injector = func() (session.Injector, error) { return in, nil }
+		})
+		dialVideoViewer(t, addr, session.ViewerOptions{})
+		check(t, in)
+	})
+	t.Run("attended", func(t *testing.T) {
+		in := &sizedInput{size: make(chan func() (int, int), 1)}
+		client, server := attendedPair(t, true)
+		vc := session.NewViewerControl(nil)
+		session.ConnectViewerWithOptions(client, session.ViewerOptions{Control: vc})
+		ui := &fixtureAttendedUI{make(chan localPromptCall, 8)}
+		_, done := serveAttendedSession(context.Background(), server, "peer", true, ui, sizedVideo{newRateFixtureVideo(t)}, func() (session.Injector, error) { return in, nil }, func() bool { return true }, nil)
+		defer func() { client.Close(); <-done }()
+		takePrompt(t, ui, "active")
+		waitAttended(t, vc, "available")
+		if err := vc.Request(); err != nil {
+			t.Fatal(err)
+		}
+		takePrompt(t, ui, "control").answer <- "allow"
+		waitAttended(t, vc, "allowed")
+		check(t, in)
+	})
 }

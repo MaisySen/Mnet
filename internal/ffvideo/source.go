@@ -245,18 +245,30 @@ func newWithin(ctx context.Context, opts Options, each, total, reserve time.Dura
 			encoder:    enc,
 			captures:   captureOrder(opts.Platform),
 		}
-		return s.ForScreen(opts.ScreenW, opts.ScreenH)
+		return s.sized(opts.ScreenW, opts.ScreenH), nil
 	}
 	return nil, fmt.Errorf("ffvideo: no H.264 encoder that ffmpeg lists would open: %w", errors.Join(errs...))
 }
 
 // ForScreen returns another Source for a screen of w by h pixels, with the
-// ffmpeg, encoder and context of this one and no new probe. A Source runs one
-// video at a time: sessions that share a screen together each need their own.
-func (s *Source) ForScreen(w, h int) (*Source, error) {
+// ffmpeg and encoder of this one and no new probe. A Source runs one video at
+// a time: sessions that share a screen together each need their own. It ends
+// with ctx, which should be the session's, as well as with this one's context:
+// a start that waits for its first picture is then not waited for.
+func (s *Source) ForScreen(ctx context.Context, w, h int) (*Source, error) {
 	if err := checkScreen(w, h); err != nil {
 		return nil, err
 	}
+	o := s.sized(w, h)
+	var cancel context.CancelFunc
+	o.ctx, cancel = context.WithCancel(ctx)
+	release := context.AfterFunc(s.ctx, cancel)
+	context.AfterFunc(o.ctx, func() { release() })
+	return o, nil
+}
+
+// sized is a copy of s, without what s runs, for a screen of w by h pixels.
+func (s *Source) sized(w, h int) *Source {
 	o := &Source{
 		ffmpeg:     s.ffmpeg,
 		ctx:        s.ctx,
@@ -272,7 +284,7 @@ func (s *Source) ForScreen(w, h int) (*Source, error) {
 		retryWait:  retryWait,
 	}
 	o.width, o.height = VideoSize(w, h)
-	return o, nil
+	return o
 }
 
 func checkScreen(w, h int) error {
@@ -372,10 +384,13 @@ func (s *Source) StartVideo(codec string, bitrate int) (width, height int, err e
 			errs = append(errs, err)
 			continue
 		}
-		first, err := p.firstKey(wait)
+		first, err := p.firstKey(s.ctx, wait)
 		if err != nil {
 			p.stop()
 			errs = append(errs, err)
+			if s.ctx.Err() != nil {
+				break // not the capture's fault: another one would not do better
+			}
 			continue
 		}
 		now := s.now()
@@ -791,8 +806,9 @@ func (p *proc) ended() bool {
 	}
 }
 
-// firstKey waits for the process's first key.
-func (p *proc) firstKey(wait time.Duration) (unit, error) {
+// firstKey waits for the process's first key. It ends with ctx itself, not
+// only with the process that ctx kills, whose output a child of it may hold.
+func (p *proc) firstKey(ctx context.Context, wait time.Duration) (unit, error) {
 	t := time.NewTimer(wait)
 	defer t.Stop()
 	for {
@@ -801,7 +817,12 @@ func (p *proc) firstKey(wait time.Duration) (unit, error) {
 			if u.key {
 				return u, nil
 			}
+		case <-ctx.Done():
+			return unit{}, fmt.Errorf("ffvideo: ffmpeg (%s) stopped before its first picture: %w", p.capture, ctx.Err())
 		case <-p.done:
+			if ctx.Err() != nil {
+				continue // the context killed it
+			}
 			return unit{}, p.endErr()
 		case <-t.C:
 			return unit{}, fmt.Errorf("ffvideo: ffmpeg (%s) sent no picture within %v", p.capture, wait)

@@ -202,6 +202,9 @@ func maybeRunAttendedProcess() bool {
 type attendedProcessInjector struct {
 	width, height int
 	videoSize     func() (int, int) // nil without video; under eventMu
+	// Buttons the child holds, and those whose press never went to it, as
+	// their release must not then either. Under eventMu.
+	held, dropped map[string]bool
 	writer        *os.File
 	replies       chan attendedProcessReply
 	exit          chan struct{}
@@ -239,7 +242,7 @@ func newInputProcessWithInit(command *exec.Cmd, initial *attendedProcessCommand)
 	}
 	inRead.Close()
 	outWrite.Close()
-	p := &attendedProcessInjector{writer: inWrite, replies: make(chan attendedProcessReply, 2), exit: make(chan struct{}), terminal: make(chan struct{}), cmd: command}
+	p := &attendedProcessInjector{writer: inWrite, replies: make(chan attendedProcessReply, 2), exit: make(chan struct{}), terminal: make(chan struct{}), cmd: command, held: map[string]bool{}, dropped: map[string]bool{}}
 	go func() { p.err = command.Wait(); close(p.exit); p.retire() }()
 	go func() {
 		defer outRead.Close()
@@ -341,8 +344,18 @@ func (p *attendedProcessInjector) InjectAuthorized(ev session.InputEvent, live f
 	if p.videoSize != nil {
 		videoW, videoH = p.videoSize()
 	}
+	// The child takes a refusal for the end of its grant. So a press made on
+	// another picture is dropped here, and its release with it.
+	pointer := ev.Kind == "pointer"
+	if pointer && ev.Action == "up" && p.dropped[ev.Button] {
+		delete(p.dropped, ev.Button)
+		return nil
+	}
 	if videoW > 0 && otherPicture(ev, videoW, videoH) {
-		return nil // dropped: the child would take a refusal for the end of its grant
+		if ev.Action == "down" && !p.held[ev.Button] {
+			p.dropped[ev.Button] = true
+		}
+		return nil
 	}
 	p.id++
 	if p.send(attendedProcessCommand{Kind: "input", ID: p.id, Event: ev, VideoW: videoW, VideoH: videoH}) != nil {
@@ -359,6 +372,12 @@ func (p *attendedProcessInjector) InjectAuthorized(ev session.InputEvent, live f
 			if r.Kind != "input" || r.ID != p.id || !r.OK {
 				p.retire()
 				return errors.New("local input refused or retired")
+			}
+			if pointer && ev.Action == "down" {
+				p.held[ev.Button] = true
+				delete(p.dropped, ev.Button)
+			} else if pointer && ev.Action == "up" {
+				delete(p.held, ev.Button)
 			}
 			return nil
 		case <-tick.C:

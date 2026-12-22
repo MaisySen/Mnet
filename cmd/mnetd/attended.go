@@ -260,10 +260,11 @@ func serveAttendedSession(parent context.Context, m *session.Mux, peer string, n
 		return backend, nil
 	}
 	input = &attendedInput{gate: gate, create: createOwnedInput, live: live, fail: func() { m.Close() }}
-	h := session.ServeHostWithOptions(m, capture, input, 8, session.HostOptions{Control: gate, NegotiateControl: negotiate, Authorized: authorized, ScreenBytesPerSecond: screenRate})
 	peer = attendedPeerLabel(peer)
 	var wg sync.WaitGroup
 	wg.Add(2)
+	// The window with End is there before the session starts, since video can
+	// take many seconds to. Control is asked about only after that.
 	go func() {
 		defer wg.Done()
 		for {
@@ -286,6 +287,7 @@ func serveAttendedSession(parent context.Context, m *session.Mux, peer string, n
 			}
 		}
 	}()
+	h := session.ServeHostWithOptions(m, capture, input, 8, session.HostOptions{Control: gate, NegotiateControl: negotiate, Authorized: authorized, ScreenBytesPerSecond: screenRate})
 	go func() {
 		defer wg.Done()
 		for {

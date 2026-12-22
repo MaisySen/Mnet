@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -1548,12 +1549,57 @@ func TestContextEndsEverything(t *testing.T) {
 	}
 }
 
+// A launcher's child that holds the output open must not hold up a stop: the
+// start hears of its context itself.
+func TestContextEndsAStartBehindALauncher(t *testing.T) {
+	f := newFixture(t, "linux", "SILENT", "1", "SHIM", "1")
+	t.Cleanup(func() {
+		for _, r := range runs(t, f.rec) { // the child writes nothing, so it would not end by itself
+			if !processGone(r.Pid) {
+				if p, err := os.FindProcess(r.Pid); err == nil {
+					_ = p.Kill()
+				}
+			}
+		}
+	})
+	before := len(runs(t, f.rec))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.src.ctx = ctx
+	result := make(chan error, 1)
+	go func() {
+		_, _, err := f.src.StartVideo("h264", 2_000_000)
+		result <- err
+	}()
+	for deadline := time.Now().Add(5 * time.Second); len(runs(t, f.rec)) < before+2; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the launcher did not start its child")
+		}
+	}
+	cancel()
+	start := time.Now()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("the start failed with %v", err)
+		}
+		if took := time.Since(start); took > waitDelay+time.Second {
+			t.Errorf("the start ended %v after its context", took)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the start did not end")
+	}
+	f.noProcessLeft()
+}
+
 // Sessions that share a screen at the same time each run their own ffmpeg
 // from one probe.
 func TestForScreenSharesTheProbe(t *testing.T) {
 	f := newFixture(t, "linux", "UNKNOWN", "-fps_mode", "FAIL", "h264_nvenc")
 	probes := len(runs(t, f.rec))
-	other, err := f.src.ForScreen(3840, 2160)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	other, err := f.src.ForScreen(ctx, 3840, 2160)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1578,8 +1624,27 @@ func TestForScreenSharesTheProbe(t *testing.T) {
 	wantPair(t, last, "-c:v", "libx264")
 	wantPair(t, last, "-i", ":9")
 	for _, s := range [][2]int{{1, 1080}, {maxScreen + 1, 1080}} {
-		if _, err := f.src.ForScreen(s[0], s[1]); err == nil {
+		if _, err := f.src.ForScreen(context.Background(), s[0], s[1]); err == nil {
 			t.Errorf("a Source for %v", s)
 		}
+	}
+	// Its context is its own; the probe's ends it as well.
+	cancel()
+	if _, _, err := other.StartVideo("h264", 2_000_000); !errors.Is(err, context.Canceled) {
+		t.Errorf("a start after its context: %v", err)
+	}
+	f.unit()
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	f.src.ctx = ctx
+	third, err := f.src.ForScreen(context.Background(), 1920, 1080)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case <-third.ctx.Done():
+	case <-time.After(5 * time.Second):
+		t.Error("a Source outlives the context of its probe")
 	}
 }
