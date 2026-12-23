@@ -387,8 +387,9 @@ func TestNobodyWaitsForTheServerToBeAsked(t *testing.T) {
 }
 
 // A phone wakes a moment before its network does: the first poll of the doubt
-// fails, and the server is there a second later. The session goes on.
-func TestSessionOutlivesAPollThatFailed(t *testing.T) {
+// fails, and the server is there a second later. The session goes on. Not named
+// TestSession...: CI repeats those 30 times, and this one takes 8 seconds.
+func TestRunningSessionOutlivesAPollThatFailed(t *testing.T) {
 	r, proxy := newCutRig(t)
 	pass := aheadBy(t)
 	r.share("control")

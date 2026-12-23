@@ -19,7 +19,6 @@ package daemon
 import (
 	"context"
 	"math/rand/v2"
-	"sync"
 	"time"
 
 	"fintex.au/mnet/internal/bootclock"
@@ -53,15 +52,15 @@ func (d *Daemon) noteAnswered(sent time.Duration) {
 // ConfirmedFor is how long ago the poll the server last answered was sent, or
 // far too long when it has answered none in this run.
 func (d *Daemon) ConfirmedFor() time.Duration {
-	_, age := d.confirmed()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, age := d.confirmedLocked()
 	return age
 }
 
-// confirmed is ConfirmedFor and the moment it is true of, by one reading of
-// the clock: the device may fall asleep between two.
-func (d *Daemon) confirmed() (now, age time.Duration) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
+// confirmedLocked is ConfirmedFor and the moment it is true of, by one reading
+// of the clock: the device may fall asleep between two. Caller holds mu.
+func (d *Daemon) confirmedLocked() (now, age time.Duration) {
 	now = bootclock.Running()
 	if !d.answered {
 		return now, 1<<63 - 1
@@ -91,6 +90,10 @@ func spread(most time.Duration) time.Duration { return rand.N(most) }
 func (d *Daemon) AskNow() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	return d.askNowLocked()
+}
+
+func (d *Daemon) askNowLocked() bool {
 	if d.forcing || !d.forcedAt.IsZero() && time.Since(d.forcedAt) < forcedEvery {
 		return false
 	}
@@ -134,7 +137,8 @@ func (d *Daemon) stillAsked(sent time.Duration) bool {
 // takes the place of the ordinary poll and so goes out no sooner. A server that
 // stays silent gets at most five such polls for one doubt and device, the one
 // Trusted asks for and one after each retryEvery within ConfirmWait, and one
-// more for each change of network in that time.
+// more for each change of network in that time. Sessions that begin to doubt
+// together each have Trusted ask once: at most N + 4 polls for N of them.
 func (d *Daemon) doubted() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -165,10 +169,8 @@ func (d *Daemon) Confirm() bool {
 }
 
 // Doubt belongs to one running session: since when it goes by an answer that
-// is too old. Pictures, input and the watcher of a session look at the same
-// time; each look is made whole before the next.
+// is too old. The daemon's mu protects it.
 type Doubt struct {
-	mu    sync.Mutex
 	since time.Duration // by bootclock.Running, 0 without a doubt
 	asked bool          // a poll was asked for in this doubt
 }
@@ -181,10 +183,14 @@ type Doubt struct {
 // given a moment. Only a poll that fails is repeated (doubted), however many
 // look. ConfirmWait counts from the first look that finds the answer
 // too old, not from when the server is asked.
+//
+// Pictures, input and the watcher of a session look at the same time, while the
+// poll loop goes on. Each look is made whole in one hold of mu, so that neither
+// another look nor an answer comes between what it finds and what it does.
 func (d *Daemon) Trusted(doubt *Doubt, attended bool, admitted time.Duration) bool {
-	doubt.mu.Lock()
-	defer doubt.mu.Unlock()
-	now, age := d.confirmed()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	now, age := d.confirmedLocked()
 	limit := ConfirmLimit
 	if attended {
 		age, limit = min(age, now-admitted), AttendedConfirmLimit
@@ -195,12 +201,10 @@ func (d *Daemon) Trusted(doubt *Doubt, attended bool, admitted time.Duration) bo
 	}
 	if doubt.since == 0 {
 		doubt.since = max(now, 1)
-		d.mu.Lock()
 		d.doubtUntil = doubt.since + ConfirmWait
-		d.mu.Unlock()
 	}
 	if !doubt.asked {
-		doubt.asked = d.AskNow()
+		doubt.asked = d.askNowLocked()
 	}
 	return now-doubt.since < ConfirmWait
 }
