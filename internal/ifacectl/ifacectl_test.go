@@ -22,6 +22,7 @@ func recorder(failing string) (runner, *[]string) {
 
 const (
 	windowsSize    = "netsh interface ipv4 set interface interface=mnet0 mtu=1280 dadtransmits=0 store=active"
+	windowsRetry   = "netsh interface ipv4 set interface interface=mnet0 mtu=1280 store=active"
 	windowsAddress = "netsh interface ip set address name=mnet0 static 100.64.0.5 255.192.0.0"
 )
 
@@ -45,8 +46,18 @@ func TestWindowsGetsThePacketSizeBeforeTheAddress(t *testing.T) {
 		if !errors.As(err, &size) || !strings.Contains(err.Error(), "MTU 1280") || !strings.Contains(err.Error(), "refused") {
 			t.Errorf("%s: %v", name, err)
 		}
-		if len(*said) != 2 || (*said)[1] != windowsAddress {
-			t.Errorf("%s: without the size the address is not set: %q", name, *said)
+		if want := []string{windowsSize, windowsAddress, windowsRetry}; !slices.Equal(*said, want) {
+			t.Errorf("%s: without the size ran %q, want %q", name, *said, want)
+		}
+
+		// When it is the other setting that Windows refuses, the size is set and
+		// nothing is wrong with it.
+		run, said = recorder("dadtransmits")
+		if err := set(run); err != nil {
+			t.Errorf("%s: the size is said to be wrong, and only the other setting is: %v", name, err)
+		}
+		if want := []string{windowsSize, windowsAddress, windowsRetry}; !slices.Equal(*said, want) {
+			t.Errorf("%s: without the other setting ran %q, want %q", name, *said, want)
 		}
 
 		// Without the address there is no mesh, whatever became of the size.
