@@ -219,9 +219,11 @@ func (v *viewerSession) look() (daemon.SessionPeer, evidence, error) {
 // takeIn takes good evidence in, unless the server's silence ends the
 // session. That is the rule of daemon.Trusted for a session a person
 // allowed: in a workspace, the control server must have answered within
-// AttendedConfirmLimit, counted from the admission if that was later. A
-// computer that slept finds the answer too old when it wakes, so the daemon
-// gets ConfirmWait to have a new one.
+// AttendedConfirmLimit, counted from the admission if that was later. When that
+// answer gets too old, the daemon has ConfirmWait to get a new one. This is for
+// a server that was silent while the computer was awake. A session is not meant
+// to outlast a sleep: the evidence is then older than staleAfter, which ends it
+// at the next look.
 func (v *viewerSession) takeIn(peer daemon.SessionPeer, ev evidence) bool {
 	v.evMu.Lock()
 	defer v.evMu.Unlock()
