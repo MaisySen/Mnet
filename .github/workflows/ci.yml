@@ -195,6 +195,7 @@ jobs:
             TestX11SafetyLooksAtOneKeyboardAtATime TestX11SafetyNeedsItsShortcutOnEveryKeyboard \
             TestX11SafetyTakesAShortcutThatWorks TestX11SafetyWorksBesideAnOverviewKey TestX11SafetyKeepsToItsShortcut \
             TestX11SessionNamesTheShortcutThatStopsIt TestX11NoStopShortcutNoQuestion TestX11StopShortcutGoesWithItsQuestion \
+            TestX11RefusalIsNotRepeated \
             TestX11TextGivesUpAKeyThatALayoutTakes TestX11TextIsReadAfterTheNextOne TestX11TextLeavesALostKeyUntilItIsRead \
             TestX11SafetySkipsAKeyboardOutOfUse \
             TestX11MetaIsWhicheverSuperThereIs TestX11TextThatIsNotPastedIsTyped; do

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -26,6 +27,10 @@ import (
 )
 
 const sessionPort = 5909
+
+// refusalQuiet is how long the same reason for a refusal is not told again to
+// the person at the computer, however often a viewer tries.
+const refusalQuiet = 5 * time.Minute
 
 // allowedViewer applies the -session-allow list. An empty list allows
 // every verified mesh peer.
@@ -224,7 +229,6 @@ type sessionHost struct {
 	paths func() []daemon.PeerStatus
 
 	attendedBusy atomic.Bool
-	refusalShown atomic.Bool    // one window at a time says why
 	handlers     sync.WaitGroup // connections between accept and admission
 	attended     sync.WaitGroup // attended sessions, through local cleanup
 	headless     sync.WaitGroup // headless sessions, through their cleanup
@@ -233,6 +237,10 @@ type sessionHost struct {
 	pending      map[string]int // connections still in hello, by source address
 	pendingTotal int
 	sessions     int // admitted headless sessions
+	// refused has when the person was told of each reason to ask nothing, and
+	// closeRefusal ends the window with the newest one.
+	refused      map[string]time.Time
+	closeRefusal context.CancelFunc
 }
 
 // Admission limits of one session host. A connection that has not finished
@@ -389,19 +397,42 @@ func (s *sessionHost) screenRate(viewer net.Addr) func() int {
 	return session.RelayLimit(func() bool { return s.paths != nil && daemon.ReachedDirectly(s.paths(), viewer) }, time.Now)
 }
 
-// tellRefusal says on the console, and in a window, why nobody was asked. The
-// window keeps no connection waiting, and further refusals open no second one.
-func (s *sessionHost) tellRefusal(viewer string, why error) {
-	log.Printf("mnetd: attended host: refused %s without a question: %v", attendedPeerLabel(viewer), why)
-	if !s.refusalShown.CompareAndSwap(false, true) {
-		return
+// tellRefusal says on the console, and in a window, why nobody was asked, and
+// reports whether it did: a viewer can try again without end, so the same
+// reason is told once in refusalQuiet. Another one is told at once, in place of
+// the older window. The window keeps no connection waiting.
+func (s *sessionHost) tellRefusal(viewer string, why error) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	maps.DeleteFunc(s.refused, func(_ string, at time.Time) bool { return time.Since(at) >= refusalQuiet })
+	if _, told := s.refused[why.Error()]; told {
+		return false
 	}
+	if s.refused == nil {
+		s.refused = map[string]time.Time{}
+	}
+	s.refused[why.Error()] = time.Now()
+	log.Printf("mnetd: attended host: refused %s without a question: %v", attendedPeerLabel(viewer), why)
+	if s.closeRefusal != nil {
+		s.closeRefusal()
+	}
+	ctx, cancel := context.WithCancel(s.owner.ctx)
+	s.closeRefusal = cancel
 	s.attended.Add(1)
 	go func() {
 		defer s.attended.Done()
-		defer s.refusalShown.Store(false)
-		tellAttendedRefusal(s.owner.ctx, s.ui, viewer, why)
+		defer cancel()
+		tellAttendedRefusal(ctx, s.ui, viewer, why)
 	}()
+	return true
+}
+
+// forgetRefusals makes the next refusal news again, since nothing stood against
+// a question this time.
+func (s *sessionHost) forgetRefusals() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refused = nil
 }
 
 // admit runs one connection from hello to a served session. handshake performs
@@ -410,6 +441,7 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 	owner, ui, allow, audit := s.owner, s.ui, s.allow, s.audit
 	start := time.Now()
 	var viewer, viewerIP, refuseWhy string
+	toldBefore := false // the console and the person have this refusal already
 	admittedAttended := false
 	negotiateControl, grantsControl := false, false
 	var admittedKey string
@@ -466,10 +498,11 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 			held, err := s.safety()
 			if err != nil {
 				refuseWhy = "no local stop: " + err.Error()
-				s.tellRefusal(viewer, err)
+				toldBefore = !s.tellRefusal(viewer, err)
 				return false, "this computer cannot offer its local stop now, and says why on its own screen"
 			}
 			safety = held
+			s.forgetRefusals()
 			// Only an authenticated, allow-listed peer gets time for a local answer.
 			currentPeer := func() bool {
 				name, key, ok := daemon.MatchSessionPeer(s.peers(), viewer, admittedSource)
@@ -497,7 +530,9 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 			return
 		default:
 		}
-		log.Printf("mnetd: session host: %v", err)
+		if !toldBefore {
+			log.Printf("mnetd: session host: %v", err)
+		}
 		if viewer != "" && refuseWhy != "" {
 			audit.log(sessionAudit{Event: "refuse", Viewer: viewer, SourceIP: viewerIP, Reason: refuseWhy})
 		}

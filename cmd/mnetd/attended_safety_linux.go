@@ -21,6 +21,9 @@ type stopShortcut struct {
 	name      string
 	sym       xproto.Keysym
 	modifiers uint16
+	// everyKey passes it only where no key of its modifiers, on the left or on
+	// the right, changes the layout.
+	everyKey bool
 }
 
 // attendedStops are the shortcuts in the order in which they are tried. The
@@ -32,10 +35,10 @@ type stopShortcut struct {
 // second modifier beside Win, since a desktop that opens its overview with Win
 // alone keeps the key after it from every other program.
 var attendedStops = []stopShortcut{
-	{"Ctrl+Alt+Shift+F12", 0xffc9, xproto.ModMaskControl | xproto.ModMask1 | xproto.ModMaskShift},
-	{"Ctrl+Win+Delete", 0xffff, xproto.ModMaskControl | xproto.ModMask4},
-	{"Alt+Win+Delete", 0xffff, xproto.ModMask1 | xproto.ModMask4},
-	{"Shift+Win+Delete", 0xffff, xproto.ModMaskShift | xproto.ModMask4},
+	{name: "Ctrl+Alt+Shift+F12", sym: 0xffc9, modifiers: xproto.ModMaskControl | xproto.ModMask1 | xproto.ModMaskShift},
+	{name: "Ctrl+Win+Delete", sym: 0xffff, modifiers: xproto.ModMaskControl | xproto.ModMask4},
+	{name: "Alt+Win+Delete", sym: 0xffff, modifiers: xproto.ModMask1 | xproto.ModMask4},
+	{name: "Shift+Win+Delete", sym: 0xffff, modifiers: xproto.ModMaskShift | xproto.ModMask4},
 }
 
 const attendedInputOwnerAtom = "_MNET_NATIVE_INPUT_OWNER_V1"
@@ -87,9 +90,11 @@ func (s *x11AttendedSafety) release() error {
 
 func newAttendedSafety() (attendedSafety, error) { return newNativeInputSafety(attendedStops, nil) }
 
-// newNativeInputSafety reserves the first of the shortcuts that a person can
-// press here, for as long as it is there: when a new map takes that one away
-// the session ends, and no other takes its place unseen.
+// newNativeInputSafety reserves the first of the shortcuts that works with every
+// key of its modifiers, or else one that works with some of them, and says
+// so in its name. It holds that one for as long as it is what it was taken
+// as: when a new map changes that the session ends, and no other shortcut takes
+// its place unseen.
 func newNativeInputSafety(shortcuts []stopShortcut, mappingStillExact func(*xgb.Conn) bool) (attendedSafety, error) {
 	if onWayland() {
 		return nil, errors.New("attended safety requires X11")
@@ -110,14 +115,25 @@ func newNativeInputSafety(shortcuts []stopShortcut, mappingStillExact func(*xgb.
 	var key byte
 	var names, where []string
 	for _, shortcut = range shortcuts {
-		var without []string
-		if key, without = shortcut.keyOn(conn); key != 0 {
+		shortcut.everyKey = true
+		if key, _ = shortcut.keyOn(conn); key != 0 {
 			break
 		}
-		names = append(names, shortcut.name)
-		for _, keyboard := range without {
-			if keyboard = strconv.Quote(keyboard); !slices.Contains(where, keyboard) {
-				where = append(where, keyboard)
+	}
+	if key == 0 {
+		// The first comes last here: it takes three modifiers, and with a key
+		// among them that changes the layout few orders of its keys are left.
+		for _, shortcut = range slices.Concat(shortcuts[1:], shortcuts[:1]) {
+			var without []string
+			if key, without = shortcut.keyOn(conn); key != 0 {
+				shortcut.name += " (if that fails, with the keys of the other side)"
+				break
+			}
+			names = append(names, shortcut.name)
+			for _, keyboard := range without {
+				if keyboard = strconv.Quote(keyboard); !slices.Contains(where, keyboard) {
+					where = append(where, keyboard)
+				}
 			}
 		}
 	}
@@ -271,14 +287,28 @@ func (s stopShortcut) keyIn(mapping *xproto.GetKeyboardMappingReply, modifiers *
 		}
 		return mapping.Keysyms[at*per : (at+1)*per]
 	}
-	key := keycodeIn(mapping, first, s.sym)
-	if key == 0 || symsOf(xproto.Keycode(key))[0] != s.sym || slices.Contains(modifiers.Keycodes, xproto.Keycode(key)) {
+	// The key that is s.sym by itself. A layout can have the symbol on a deep
+	// level of a letter too, which does not count. Where two keys are it, only
+	// one of them could be reserved, and the person may press the other.
+	key := xproto.Keycode(0)
+	for code := int(first); code <= 255; code++ {
+		if all := symsOf(xproto.Keycode(code)); len(all) > 0 && all[0] == s.sym {
+			if key != 0 {
+				return 0
+			}
+			key = xproto.Keycode(code)
+		}
+	}
+	if key == 0 || slices.Contains(modifiers.Keycodes, key) {
 		return 0
 	}
 	switching, per := uint16(0), int(modifiers.KeycodesPerModifier)
 	for slot, syms := range map[int][]xproto.Keysym{0: {0xffe1, 0xffe2}, 2: {0xffe3, 0xffe4}, 3: {0xffe9, 0xffea}, 6: {0xffeb, 0xffec}} {
 		found, onlyThis := false, false
 		for _, code := range modifiers.Keycodes[slot*per : (slot+1)*per] {
+			if s.everyKey && s.modifiers>>slot&1 != 0 && slices.ContainsFunc(symsOf(code), switchesLayout) {
+				return 0
+			}
 			// Only what the key is by itself counts. The maps of XKB have an Alt
 			// with Shift on a keycode that no key has, and it stays in its place
 			// when both real ones have become something else.
@@ -297,13 +327,18 @@ func (s stopShortcut) keyIn(mapping *xproto.GetKeyboardMappingReply, modifiers *
 	// Where Alt+Shift, Ctrl+Shift or Ctrl+Alt change the layout, X does that
 	// with the second key, and does not count it as held. No order of the keys
 	// gives a shortcut with both then, and one with either of them is gone for
-	// as long as the viewer holds the other. A single one that changes the
-	// layout does so with its twin, the left Alt with the right one: whichever
-	// is held is on.
+	// as long as the viewer holds the other.
+	//
+	// This passes where only the left Alt does it, with the left Shift, say.
+	// The right Alt works then, if there is one: on many layouts it is AltGr.
+	// And no Alt does while the viewer holds Shift, if that comes first. So this
+	// alone is not enough while there is a shortcut that passes everyKey. It
+	// also passes a modifier that changes the layout with its own other key, as
+	// both Alt keys together can: whichever is pressed first is on.
 	if bits.OnesCount16(switching) > 1 && switching&s.modifiers != 0 {
 		return 0
 	}
-	return key
+	return byte(key)
 }
 
 // switchesLayout reports whether a symbol is one of ISO_Group_Latch to
