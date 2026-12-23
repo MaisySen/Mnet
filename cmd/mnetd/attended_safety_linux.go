@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -78,7 +79,7 @@ func newNativeInputSafety(mappingStillExact func(*xgb.Conn) bool) (attendedSafet
 	root := setup.DefaultScreen(conn).Root
 	key := attendedStopKey(conn)
 	if key == 0 {
-		return nil, errors.New("local stop key unavailable")
+		return nil, errors.New("local stop key unavailable: Ctrl+Alt+Shift+F12 cannot be pressed with this keyboard layout, or two of its keys change the layout")
 	}
 	atomReply, err := xproto.InternAtom(conn, false, uint16(len(attendedInputOwnerAtom)), attendedInputOwnerAtom).Reply()
 	if err != nil {
@@ -155,7 +156,7 @@ func newNativeInputSafety(mappingStillExact func(*xgb.Conn) bool) (attendedSafet
 				// keyboard to another, as when a viewer types after the person at
 				// the computer: XTEST has a keyboard of its own. What matters is
 				// that the reserved shortcut is still where it is grabbed.
-				if attendedStopKey(conn) == key && (mappingStillExact == nil || mappingStillExact(conn)) {
+				if stopStillThere(conn, key) && (mappingStillExact == nil || mappingStillExact(conn)) {
 					continue
 				}
 				s.interrupted.Store(true)
@@ -167,52 +168,94 @@ func newNativeInputSafety(mappingStillExact func(*xgb.Conn) bool) (attendedSafet
 	return s, nil
 }
 
+// attendedStopKey is the key of the stop shortcut, or 0 where a person could
+// not press it. It looks at each keyboard by itself, and at both of its maps:
+// the core requests tell of the keyboard that was used last, which can become
+// another one between two of them. The shortcut has to be there on all of
+// them, since any can be the one that a person reaches for.
+//
 // Refuse ambiguous/custom modifier layouts rather than advertising a shortcut
 // whose printed keys cannot produce our checked mask. A later map in which it
 // is another key, or none, terminates the session and requires a fresh
 // registration.
 func attendedStopKey(c *xgb.Conn) byte {
-	key := keycodeFor(c, attendedStopKeysym)
-	if key == 0 {
+	major, keyboards, err := xInputKeyboards(c)
+	if err != nil {
 		return 0
 	}
-	plain, err := xproto.GetKeyboardMapping(c, xproto.Keycode(key), 1).Reply()
-	if err != nil || len(plain.Keysyms) == 0 || plain.Keysyms[0] != attendedStopKeysym {
+	keyboards = slices.DeleteFunc(keyboards, func(k xInputDevice) bool { return k.master })
+	if len(keyboards) == 0 {
+		keyboards = []xInputDevice{{}} // the only one there is
+	}
+	var key byte
+	for n, keyboard := range keyboards {
+		mapping, err := keymapOf(c, major, keyboard.id)
+		if err != nil {
+			return 0
+		}
+		modifiers, err := modmapOf(c, major, keyboard.id)
+		if err != nil {
+			return 0
+		}
+		one := attendedStopKeyIn(mapping, modifiers, xproto.Setup(c).MinKeycode)
+		if one == 0 || n > 0 && one != key {
+			return 0
+		}
+		key = one
+	}
+	return key
+}
+
+func attendedStopKeyIn(mapping *xproto.GetKeyboardMappingReply, modifiers *xproto.GetModifierMappingReply, first xproto.Keycode) byte {
+	symsOf := func(code xproto.Keycode) []xproto.Keysym {
+		at, per := int(code)-int(first), int(mapping.KeysymsPerKeycode)
+		if at < 0 || per == 0 || (at+1)*per > len(mapping.Keysyms) {
+			return nil
+		}
+		return mapping.Keysyms[at*per : (at+1)*per]
+	}
+	key := keycodeIn(mapping, first, attendedStopKeysym)
+	if key == 0 || symsOf(xproto.Keycode(key))[0] != attendedStopKeysym || slices.Contains(modifiers.Keycodes, xproto.Keycode(key)) {
 		return 0
 	}
-	modifiers, err := xproto.GetModifierMapping(c).Reply()
-	if err != nil || modifiers.KeycodesPerModifier == 0 {
-		return 0
-	}
+	switching, per := 0, int(modifiers.KeycodesPerModifier)
 	for slot, syms := range map[int][]xproto.Keysym{0: {0xffe1, 0xffe2}, 2: {0xffe3, 0xffe4}, 3: {0xffe9, 0xffea}} {
-		found := false
-		for j := 0; j < int(modifiers.KeycodesPerModifier); j++ {
-			code := modifiers.Keycodes[slot*int(modifiers.KeycodesPerModifier)+j]
-			if code == 0 {
-				continue
-			}
-			mapping, err := xproto.GetKeyboardMapping(c, code, 1).Reply()
-			if err != nil {
-				return 0
-			}
-			for _, sym := range mapping.Keysyms {
-				for _, want := range syms {
-					if sym == want {
-						found = true
-					}
-				}
+		found, onlyThis := false, false
+		for _, code := range modifiers.Keycodes[slot*per : (slot+1)*per] {
+			// Only what the key is by itself counts. The maps of XKB have an Alt
+			// with Shift on a keycode that no key has, and it stays in its place
+			// when both real ones have become something else.
+			if all := symsOf(code); len(all) > 0 && slices.Contains(syms, all[0]) {
+				found = true
+				onlyThis = onlyThis || !slices.ContainsFunc(all, switchesLayout)
 			}
 		}
 		if !found {
 			return 0
 		}
-	}
-	for _, code := range modifiers.Keycodes {
-		if code == xproto.Keycode(key) {
-			return 0
+		if !onlyThis {
+			switching++
 		}
 	}
+	// Where Alt+Shift, Ctrl+Shift or Ctrl+Alt change the layout, X does that
+	// with the second key, and does not count it as held. No order of the keys
+	// gives the shortcut then, and with F12 what is left can be the one that
+	// changes to a text console.
+	if switching > 1 {
+		return 0
+	}
 	return key
+}
+
+// switchesLayout reports whether a symbol is one of ISO_Group_Latch to
+// ISO_Last_Group_Lock, which take another layout into use.
+func switchesLayout(sym xproto.Keysym) bool { return sym >= 0xfe06 && sym <= 0xfe0f }
+
+// stopStillThere reports whether the shortcut is still on the reserved key. A
+// map can change while it looks, or a keyboard be unplugged. So what is wrong
+// has to be wrong at a second look.
+func stopStillThere(c *xgb.Conn, key byte) bool {
+	return attendedStopKey(c) == key || attendedStopKey(c) == key
 }
 
 // closeForDeskHandoff joins actual stop-event processing before approving a new

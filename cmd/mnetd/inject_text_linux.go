@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -207,13 +208,12 @@ func (x *x11Host) TypeText(s string) error {
 func (x *x11Host) typeKeysyms(s string) error {
 	setup := xproto.Setup(x.conn)
 	first, last := int(setup.MinKeycode), int(setup.MaxKeycode)
-	mapping, err := x.keymap()
+	// A binding changes the key on every keyboard, so it has to be free on all.
+	every, err := x.keymapsForText()
 	if err != nil {
 		return fmt.Errorf("keyboard mapping: %w", err)
 	}
-	// A binding changes the key on every keyboard, so it has to be free on the
-	// one that the person used last too.
-	theirs, err := xproto.GetKeyboardMapping(x.conn, setup.MinKeycode, byte(last-first+1)).Reply()
+	mapping, err := x.keymap()
 	if err != nil {
 		return fmt.Errorf("keyboard mapping: %w", err)
 	}
@@ -245,8 +245,8 @@ func (x *x11Host) typeKeysyms(s string) error {
 				shift = byte(code)
 			}
 		}
-		for at := (code - first) * int(theirs.KeysymsPerKeycode); free && at < (code-first+1)*int(theirs.KeysymsPerKeycode); at++ {
-			free = theirs.Keysyms[at] == 0
+		for _, keyboard := range every {
+			free = free && !slices.ContainsFunc(keyboard.of(byte(code)), func(sym xproto.Keysym) bool { return sym != 0 })
 		}
 		if free && len(x.textKeys)+len(spare) < maxTextKeys {
 			spare = append(spare, byte(code))
@@ -322,6 +322,92 @@ func (x *x11Host) typeKeysyms(s string) error {
 		}
 	}
 	return nil
+}
+
+// boardKeymap is what the keys of one keyboard type.
+type boardKeymap struct {
+	major, id byte // as for keymapOf
+	first     byte
+	*xproto.GetKeyboardMappingReply
+}
+
+func (m boardKeymap) of(code byte) []xproto.Keysym {
+	per := int(m.KeysymsPerKeycode)
+	return m.Keysyms[int(code-m.first)*per : (int(code-m.first)+1)*per]
+}
+
+// everyKeymap are the maps of all keyboards, and of the one used last. One can
+// be unplugged after it was listed, so it asks a second time.
+func (x *x11Host) everyKeymap() (every []boardKeymap, err error) {
+	for range 2 {
+		if every, err = x.listKeymaps(); err == nil {
+			break
+		}
+	}
+	return every, err
+}
+
+func (x *x11Host) listKeymaps() ([]boardKeymap, error) {
+	major, keyboards, err := xInputKeyboards(x.conn)
+	if err != nil {
+		return nil, err
+	}
+	if len(keyboards) == 0 {
+		keyboards = []xInputDevice{{}} // the only one there is
+	}
+	var out []boardKeymap
+	for _, keyboard := range keyboards {
+		mapping, err := keymapOf(x.conn, major, keyboard.id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, boardKeymap{major, keyboard.id, byte(xproto.Setup(x.conn).MinKeycode), mapping})
+	}
+	return out, nil
+}
+
+// keymapsForText is everyKeymap, after a look at the keys that this session
+// has borrowed. One that has not the borrowed symbol on every keyboard any
+// more is given up: someone set another layout or plugged a keyboard in, and
+// the key may have a symbol there that is not ours to overwrite.
+func (x *x11Host) keymapsForText() ([]boardKeymap, error) {
+	every, err := x.everyKeymap()
+	if err != nil {
+		return nil, err
+	}
+	var kept, lost []textKey
+	for _, key := range x.textKeys {
+		if slices.ContainsFunc(every, func(k boardKeymap) bool { return !key.boundOn(k) }) {
+			lost = append(lost, key)
+		} else {
+			kept = append(kept, key)
+		}
+	}
+	if len(lost) == 0 {
+		return every, nil
+	}
+	x.textKeys = kept
+	if err := x.emptyTextKeys(lost, every); err != nil {
+		return nil, err
+	}
+	return x.everyKeymap()
+}
+
+func (key textKey) boundOn(keyboard boardKeymap) bool {
+	return key.sym != 0 && slices.Contains(keyboard.of(key.code), key.sym)
+}
+
+// emptyTextKeys hands borrowed keys back: on each keyboard that has the
+// borrowed symbol there, and on no other.
+func (x *x11Host) emptyTextKeys(keys []textKey, every []boardKeymap) (failed error) {
+	for _, key := range keys {
+		for _, keyboard := range every {
+			if key.boundOn(keyboard) {
+				failed = errors.Join(failed, emptyKey(x.conn, keyboard.major, keyboard.id, key.code))
+			}
+		}
+	}
+	return failed
 }
 
 // interrupted reports whether the text being typed should stop.
