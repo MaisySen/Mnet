@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"fintex.au/mnet/internal/daemon"
+	"fintex.au/mnet/internal/deskhost"
 	"fintex.au/mnet/internal/privatefs"
 	"fintex.au/mnet/internal/session"
 )
@@ -183,11 +184,65 @@ func (a *cliSessionAuthorization) helloFor() session.Hello {
 	return session.Hello{RequireAttendedView: a.requireAttended, ControlV1: a.requireAttended && a.pointerControl}
 }
 
+const (
+	// cliCheckEvery is how often a session asks whether it may go on.
+	cliCheckEvery = time.Second
+	// cliAnswerWait is how long the local daemon has to answer. With
+	// cliCheckEvery it bounds how long a session goes on after the last
+	// answer: 3 seconds.
+	cliAnswerWait = 2 * time.Second
+	// cliAskAgain is how soon after an answer that did not come it is asked
+	// for again.
+	cliAskAgain = 250 * time.Millisecond
+)
+
+// answer is what the daemon says of the current peers. An answer that does not
+// come is not a no: it is asked for again until cliAnswerWait after the first
+// question, also beside a question that hangs. Every other error is a no.
+func (a *cliSessionAuthorization) answer() ([]daemon.SessionPeer, error) {
+	type reply struct {
+		peers []daemon.SessionPeer
+		err   error
+	}
+	replies := make(chan reply, cliAnswerWait/cliAskAgain+1) // room for every question
+	over := time.NewTimer(cliAnswerWait)
+	defer over.Stop()
+	again := time.NewTicker(cliAskAgain)
+	defer again.Stop()
+	missed := error(deskhost.ErrNoAnswer)
+	waiting, asked := false, time.Time{}
+	for {
+		if !waiting || time.Since(asked) >= cliAnswerWait/2 {
+			waiting, asked = true, time.Now()
+			go func() {
+				peers, err := a.lookup()
+				replies <- reply{peers, err}
+			}()
+		}
+		select {
+		case r := <-replies:
+			if !errors.Is(r.err, deskhost.ErrNoAnswer) {
+				return r.peers, r.err
+			}
+			missed, waiting = r.err, false
+		case <-over.C:
+			return nil, missed
+		case <-again.C:
+			continue
+		}
+		select {
+		case <-over.C:
+			return nil, missed
+		case <-again.C:
+		}
+	}
+}
+
 func (a *cliSessionAuthorization) check() bool {
 	if a.denied.Load() {
 		return false
 	}
-	peers, err := a.lookup()
+	peers, err := a.answer()
 	name, key, ok := daemon.MatchSessionPeer(peers, a.peer.Name, &net.TCPAddr{IP: net.ParseIP(a.peer.IPv4)})
 	if err != nil || !ok || name != a.peer.Name || key != a.peer.PublicKey {
 		a.denied.Store(true)
@@ -196,7 +251,7 @@ func (a *cliSessionAuthorization) check() bool {
 	return !a.denied.Load()
 }
 func (a *cliSessionAuthorization) watch(m *session.Mux) {
-	ticker := time.NewTicker(time.Second)
+	ticker := time.NewTicker(cliCheckEvery)
 	defer ticker.Stop()
 	for {
 		select {
@@ -210,8 +265,11 @@ func (a *cliSessionAuthorization) watch(m *session.Mux) {
 		}
 	}
 }
+
+// readCLISessionPeers asks the local daemon once. When no answer came, or not
+// all of one, its error is a deskhost.ErrNoAnswer.
 func readCLISessionPeers(hc *http.Client) ([]daemon.SessionPeer, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), cliAnswerWait)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiBase()+"/localapi/session-peers", nil)
 	if err != nil {
@@ -219,6 +277,9 @@ func readCLISessionPeers(hc *http.Client) ([]daemon.SessionPeer, error) {
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
+		if unanswered(err) {
+			return nil, fmt.Errorf("local session authorization unavailable: %w", deskhost.ErrNoAnswer)
+		}
 		return nil, fmt.Errorf("local session authorization unavailable")
 	}
 	defer resp.Body.Close()
@@ -226,6 +287,9 @@ func readCLISessionPeers(hc *http.Client) ([]daemon.SessionPeer, error) {
 		return nil, fmt.Errorf("local session authorization unavailable (HTTP %d)", resp.StatusCode)
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, (4<<20)+1))
+	if err != nil && unanswered(err) {
+		return nil, fmt.Errorf("local session authorization unavailable: %w", deskhost.ErrNoAnswer)
+	}
 	if err != nil || len(b) > 4<<20 {
 		return nil, fmt.Errorf("invalid local session evidence")
 	}
@@ -286,7 +350,7 @@ func dialSessionTryAuthorizedContext(ctx context.Context, a *cliSessionAuthoriza
 	if err != nil {
 		return nil, err
 	}
-	m, err := dialAuthorizedCLIContextHello(ctx, conn, name, 70*time.Second, a.peer, a.lookup, a.helloFor())
+	m, err := dialAuthorizedCLIContextHello(ctx, conn, name, 70*time.Second, a.peer, a.answer, a.helloFor())
 	if err != nil {
 		if errors.Is(err, errCLISessionIdentity) {
 			a.denied.Store(true)

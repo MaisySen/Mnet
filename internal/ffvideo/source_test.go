@@ -1204,6 +1204,11 @@ func TestRestartsOneAtATimeWhenTwoCannotRun(t *testing.T) {
 		old := f.started()[len(f.started())-1]
 		if j == 0 {
 			old = f.started()[0]
+			f.clock.Add(3 * time.Second)
+			f.src.RequestKeyFrame()
+			if old.ended() {
+				t.Fatal("stopped the video for a keyframe that comes by itself sooner")
+			}
 		}
 		f.restartOneAtATime(old)
 	}
@@ -1216,8 +1221,8 @@ func TestRestartsOneAtATimeWhenTwoCannotRun(t *testing.T) {
 	f.unit()
 	f.failRestarts()
 	// And one at a time lasts oneAtATimeFor at most: a second before, it
-	// holds (restartOneAtATime moves the clock 3 s on).
-	f.clock.Add(oneAtATimeFor - 4*time.Second)
+	// holds (restartOneAtATime moves the clock 5 s on).
+	f.clock.Add(oneAtATimeFor - 6*time.Second)
 	running := f.started()[len(f.started())-restartTries-1]
 	f.restartOneAtATime(running)
 	f.clock.Add(2 * time.Second)
@@ -1272,10 +1277,14 @@ func (f *fixture) failRestarts() {
 // old before the new ffmpeg, whose key and units then come in order.
 func (f *fixture) restartOneAtATime(old *proc) {
 	f.t.Helper()
-	f.clock.Add(3 * time.Second)
 	n := len(f.started())
+	f.clock.Add(5 * time.Second)
+	f.src.SetBitrate(12_000_000) // a raise waits, also when a keyframe is made
 	f.src.RequestKeyFrame()
 	f.wantStarted(n + 1)
+	if got := f.started()[n].bitrate; got != old.bitrate {
+		f.t.Fatalf("restarted for a keyframe at %d, want %d", got, old.bitrate)
+	}
 	if !old.ended() {
 		f.t.Fatal("the old ffmpeg still runs: one at a time stops it first")
 	}

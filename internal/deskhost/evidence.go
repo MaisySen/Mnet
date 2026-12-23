@@ -13,7 +13,7 @@ import (
 
 // ErrNoAnswer is what an error of Options.Peers wraps when it says nothing
 // about the viewer: the daemon did not answer this time.
-var ErrNoAnswer = errors.New("deskhost: the daemon did not answer")
+var ErrNoAnswer = errors.New("the local daemon did not answer")
 
 var errNoEvidence = fmt.Errorf("%w in time", ErrNoAnswer)
 
