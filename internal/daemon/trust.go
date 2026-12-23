@@ -19,7 +19,7 @@ package daemon
 import (
 	"context"
 	"math/rand/v2"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"fintex.au/mnet/internal/bootclock"
@@ -50,12 +50,20 @@ func (d *Daemon) noteAnswered(sent time.Duration) {
 // ConfirmedFor is how long ago the poll the server last answered was sent, or
 // far too long when it has answered none in this run.
 func (d *Daemon) ConfirmedFor() time.Duration {
+	_, age := d.confirmed()
+	return age
+}
+
+// confirmed is ConfirmedFor and the moment it is true of, by one reading of
+// the clock: the device may fall asleep between two.
+func (d *Daemon) confirmed() (now, age time.Duration) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	now = bootclock.Running()
 	if !d.answered {
-		return 1<<63 - 1
+		return now, 1<<63 - 1
 	}
-	return bootclock.Running() - d.answeredAt
+	return now, now - d.answeredAt
 }
 
 const (
@@ -117,8 +125,12 @@ func (d *Daemon) Confirm() bool {
 }
 
 // Doubt belongs to one running session: since when it goes by an answer that
-// is too old.
-type Doubt struct{ since atomic.Int64 }
+// is too old. Pictures, input and the watcher of a session look at the same
+// time; each look is made whole before the next.
+type Doubt struct {
+	mu    sync.Mutex
+	since time.Duration // by bootclock.Running, 0 without a doubt
+}
 
 // Trusted reports whether a running session may go on, as far as the age of
 // the server's last answer goes. One a person allowed may outlive it longer,
@@ -126,18 +138,22 @@ type Doubt struct{ since atomic.Int64 }
 // allow it without the server. A device that slept finds the answer too old
 // when it wakes, so the server is asked, once, and given a moment.
 func (d *Daemon) Trusted(doubt *Doubt, attended bool, admitted time.Duration) bool {
-	now, age, limit := bootclock.Running(), d.ConfirmedFor(), ConfirmLimit
+	doubt.mu.Lock()
+	defer doubt.mu.Unlock()
+	now, age := d.confirmed()
+	limit := ConfirmLimit
 	if attended {
 		age, limit = min(age, now-admitted), AttendedConfirmLimit
 	}
 	if age < limit {
-		doubt.since.Store(0)
+		doubt.since = 0
 		return true
 	}
-	if doubt.since.CompareAndSwap(0, max(int64(now), 1)) {
+	if doubt.since == 0 {
+		doubt.since = max(now, 1)
 		d.AskNow()
 	}
-	return now-time.Duration(doubt.since.Load()) < ConfirmWait
+	return now-doubt.since < ConfirmWait
 }
 
 // trustLoop keeps Always allow suspended while the server is silent, and the

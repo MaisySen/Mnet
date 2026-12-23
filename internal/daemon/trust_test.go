@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -88,5 +90,70 @@ func TestTrustedAsksOncePerDoubt(t *testing.T) {
 			t.Fatal("goes on without an answer")
 		}
 		d.noteAnswered(bootclock.Running())
+	}
+}
+
+// newTrusted is a daemon that the server has just answered, and a way to
+// move the time its answer ages by.
+func newTrusted(t *testing.T) (*Daemon, func(time.Duration)) {
+	t.Helper()
+	d, err := New(Config{StateDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var moved time.Duration
+	t.Cleanup(func() { d.Close(); bootclock.Skip(-moved) })
+	d.noteAnswered(bootclock.Running())
+	return d, func(by time.Duration) { moved += by; bootclock.Skip(by) }
+}
+
+// The device falls asleep in the middle of a look at a running session, which
+// just then waits for the daemon's lock. The doubt begins when it is awake
+// again: the server still gets its moment.
+func TestSleepDuringALookLeavesTimeToAsk(t *testing.T) {
+	d, pass := newTrusted(t)
+	var doubt Doubt
+	first := make(chan bool)
+	d.mu.Lock()
+	go func() { first <- d.Trusted(&doubt, false, 0) }()
+	time.Sleep(50 * time.Millisecond) // it waits for the lock now
+	pass(ConfirmLimit)
+	d.mu.Unlock()
+	if !<-first || !d.Trusted(&doubt, false, 0) {
+		t.Fatal("ended before the server could answer")
+	}
+	pass(ConfirmWait)
+	if d.Trusted(&doubt, false, 0) {
+		t.Fatal("goes on without an answer")
+	}
+}
+
+// Pictures, taps and the watcher look at one session at the same time. The
+// answer comes while they doubt: one that finds it new does not end the
+// session for one that still found it old.
+func TestAnswerDuringSeveralLooksEndsNothing(t *testing.T) {
+	d, pass := newTrusted(t)
+	var doubt Doubt
+	for round, end := 1, time.Now().Add(time.Second); time.Now().Before(end); round++ {
+		pass(ConfirmLimit)
+		var ended atomic.Bool
+		var looks sync.WaitGroup
+		for range 8 {
+			looks.Go(func() {
+				for range 100 {
+					if !d.Trusted(&doubt, false, 0) {
+						ended.Store(true)
+					}
+				}
+			})
+		}
+		d.noteAnswered(bootclock.Running())
+		looks.Wait()
+		if ended.Load() {
+			t.Fatalf("round %d: ended although the server answered", round)
+		}
+		if !d.Trusted(&doubt, false, 0) {
+			t.Fatal("ended with a good answer")
+		}
 	}
 }
