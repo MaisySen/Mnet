@@ -9,6 +9,7 @@ import (
 	"net"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -288,4 +289,75 @@ func TestSessionHostAttendedPromptsOnlyOneKnownPeerAtATime(t *testing.T) {
 	prompt = takePrompt(t, ui, "view")
 	prompt.answer <- "deny"
 	refusal(again, "local viewing approval unavailable, declined or retired")
+}
+
+// Who is refused hears of it when the desktop is free again: the next viewer
+// may come at that moment, and must not hear of a session that there is not.
+// And what that viewer has taken by then stays with it.
+func TestRefusalLeavesTheDesktopToTheNextViewer(t *testing.T) {
+	for _, denied := range []bool{false, true} {
+		t.Run(map[bool]string{false: "no stop shortcut", true: "the person says no"}[denied], func(t *testing.T) {
+			ui := &fixtureAttendedUI{make(chan localPromptCall, 8)}
+			var missing atomic.Bool
+			missing.Store(!denied)
+			safeties := make(chan *fixtureSafety, 2)
+			host, _ := startListenerFixtureWith(t, 3*time.Second, ui, func(h *sessionHost) {
+				h.safety = func() (attendedSafety, error) {
+					if missing.Load() {
+						return nil, errors.New("no shortcut")
+					}
+					s := &fixtureSafety{stopped: make(chan struct{})}
+					safeties <- s
+					return s, nil
+				}
+			})
+			// viewer says what one hears, and keeps the answer on its way until
+			// sent is closed. Then its admission ends, and with it over.
+			viewer := func() (hears chan string, sent, over chan struct{}) {
+				hears, sent, over = make(chan string, 1), make(chan struct{}), make(chan struct{})
+				here, there := net.Pipe()
+				go func() {
+					defer close(over)
+					defer there.Close()
+					defer here.Close()
+					host.admit(func(accept func(session.Hello, net.Addr, net.Conn) (bool, string)) (*session.Mux, error) {
+						_, reason := accept(session.Hello{NodeName: "viewer"}, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}, here)
+						hears <- reason
+						<-sent
+						return nil, errors.New("refused")
+					})
+				}()
+				return
+			}
+			first, firstSent, firstOver := viewer()
+			if denied {
+				takePrompt(t, ui, "view").answer <- "deny"
+			} else {
+				takePrompt(t, ui, "refused")
+			}
+			<-first
+			if denied && !(<-safeties).closed.Load() {
+				t.Error("the stop shortcut is still reserved")
+			}
+			missing.Store(false)
+
+			second, secondSent, secondOver := viewer()
+			close(secondSent)
+			select {
+			case reason := <-second:
+				t.Errorf("the next viewer hears %q", reason)
+				close(firstSent)
+				<-firstOver
+				return
+			case question := <-ui.calls:
+				close(firstSent)
+				<-firstOver
+				if !host.attendedBusy.Load() || (<-safeties).closed.Load() {
+					t.Error("the first viewer gave back what the second one has")
+				}
+				question.answer <- "deny"
+				<-secondOver
+			}
+		})
+	}
 }

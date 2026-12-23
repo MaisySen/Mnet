@@ -470,6 +470,8 @@ func TestX11RefusalIsNotRepeated(t *testing.T) {
 			t.Fatalf("one more window: %+v", call.prompt)
 		case <-time.After(100 * time.Millisecond):
 		}
+		// The second line comes after the viewer has its answer.
+		eventually(t, "the console", func() bool { return len(said.about("refused")) >= lines })
 		if n := len(said.about("refused")); n != lines {
 			t.Errorf("%d lines on the console, want %d: %q", n, lines, said.about("refused"))
 		}
