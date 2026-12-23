@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1485,5 +1486,83 @@ func TestMissedPeersAreToldFromARefusal(t *testing.T) {
 			d := newFakeDaemon(t)
 			ask(t, newHostAPI(d.dir, d.dial, func(net.Conn) error { return fmt.Errorf("%w (why)", no) }), false)
 		})
+	}
+	for _, r := range rawReplies {
+		t.Run("reply: "+r.name, func(t *testing.T) {
+			ask(t, newHostAPI(newFakeDaemon(t).dir, answerRaw(t, r.reply), nil), r.missed)
+		})
+	}
+}
+
+// rawReplies are bytes for an answer, after which the connection closes.
+// Nothing at all, or the start of a good answer, is no answer. What cannot be
+// read is one.
+var rawReplies = []struct {
+	name, reply string
+	missed      bool
+}{
+	{"nothing", "", true},
+	{"the head is cut after a line", "HTTP/1.1 200 OK\r\nContent-Length: 30\r\n", true},
+	{"the body is cut", "HTTP/1.1 200 OK\r\nContent-Length: 30\r\n\r\n[{", true},
+	{"a chunk is cut", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\n[{", true},
+	{"garbage", "hello\r\n\r\n", false},
+	{"bytes", "\x00\x01\x02", false},
+	{"a bad status line", "HTTP/1.1 abc OK\r\n\r\n", false},
+	{"a broken header", "HTTP/1.1 200 OK\r\nbroken header\r\n\r\n[]", false},
+	{"a bad length", "HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\n[]", false},
+	{"two lengths", "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\n[]", false},
+	{"a broken chunk", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n[]\r\n", false},
+	{"garbage that names a closed connection", "http: server closed idle connection\r\n\r\n", false},
+}
+
+// answerRaw is a dial to a program that reads a request, writes reply and
+// closes the connection.
+func answerRaw(t *testing.T, reply string) func(context.Context) (net.Conn, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Read(make([]byte, 4096))
+			io.WriteString(c, reply)
+			c.Close()
+		}
+	}()
+	return func(ctx context.Context) (net.Conn, error) { return dialTo(ctx, ln.Addr().String()) }
+}
+
+// closedConn is a connection that the other side has closed.
+type closedConn struct{ net.Conn }
+
+func (closedConn) Read([]byte) (int, error) { return 0, io.EOF }
+func (closedConn) Write([]byte) (int, error) {
+	return 0, &net.OpError{Op: "write", Net: "tcp", Err: syscall.ECONNRESET}
+}
+func (closedConn) Close() error { return nil }
+
+// A daemon that stops may close a connection before the request is on it. What
+// net/http says of that depends on who comes first, and one of its errors has
+// no name to compare with. All of them are no answer.
+func TestConnectionClosedAtOnceIsNoAnswer(t *testing.T) {
+	seen := map[string]int{}
+	for range 300 {
+		hc := &http.Client{Transport: &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+			return closedConn{}, nil
+		}}}
+		_, _, err := getLocal(context.Background(), hc, "/localapi/session-peers")
+		if err == nil || !unanswered(err) {
+			t.Fatalf("%v: counts as an answer", err)
+		}
+		seen[err.Error()]++
+	}
+	t.Log(seen)
+	if !unanswered(errors.New(serverClosedIdle)) {
+		t.Error("the error without a name counts as an answer")
 	}
 }

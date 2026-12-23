@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -165,6 +166,19 @@ func TestCLIMissedPeersAreToldFromARefusal(t *testing.T) {
 			var internal *url.Error
 			if errors.As(err, &internal) || err != nil && strings.Contains(err.Error(), "/localapi/") {
 				t.Errorf("%v shows the internal address", err)
+			}
+		})
+	}
+}
+
+// The same for replies that are not HTTP, or not all of it.
+func TestCLIUnreadableReplyIsARefusal(t *testing.T) {
+	for _, r := range rawReplies {
+		t.Run(r.name, func(t *testing.T) {
+			dial := answerRaw(t, r.reply)
+			_, err := readCLISessionPeers(&http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return dial(ctx) }}})
+			if err == nil || errors.Is(err, deskhost.ErrNoAnswer) != r.missed {
+				t.Errorf("%v: missed %v, want %v", err, !r.missed, r.missed)
 			}
 		})
 	}

@@ -171,19 +171,33 @@ func (a *hostAPI) confirmedFor() time.Duration {
 	return a.confirmed + max(a.now()-a.at, 0)
 }
 
-// unanswered reports whether err, of getLocal, only says that no answer came,
-// or not all of one. A no is not that: a credential that is refused or cannot
-// be read, a program that is not the daemon, and any error of the daemon's own.
+// unanswered reports whether err, of a question to the local API, only says
+// that no answer came, or not all of one: a timeout, a connection that failed,
+// one that closed. Everything else is an answer and so a no: a credential that
+// is refused or cannot be read, a program that is not the daemon, an error of
+// the daemon's own, and a reply that is not HTTP.
+//
+// io.ErrUnexpectedEOF is a reply that was in order as far as it came. A daemon
+// that is stopped while it answers leaves that, and what came says nothing
+// about the viewer. A reply cut inside a line of its head is taken for a
+// malformed one by net/http, and so here: too rare to tell apart.
 func unanswered(err error) bool {
-	for _, no := range []error{localapi.ErrCredential, localapi.ErrDamagedCredential, localapi.ErrNeedsAdministrator, errOtherDaemon, errNoDaemonService} {
-		if errors.Is(err, no) {
-			return false
-		}
-	}
 	var request *url.Error
-	var transport net.Error
-	return errors.As(err, &request) || errors.As(err, &transport) || errors.Is(err, io.ErrUnexpectedEOF)
+	if errors.As(err, &request) {
+		err = request.Err // a net.Error itself, whatever it holds
+	}
+	var timeout net.Error
+	var network *net.OpError
+	return errors.As(err, &timeout) && timeout.Timeout() ||
+		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+		errors.As(err, &network) || errors.Is(err, errNotReached) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		err != nil && err.Error() == serverClosedIdle
 }
+
+// serverClosedIdle is all of the error net/http gives when it sees that a
+// connection has closed before it wrote the question. It exports no value.
+const serverClosedIdle = "http: server closed idle connection"
 
 // hostRequestError keeps the reasons this command adds to daemonRequestError.
 func hostRequestError(err error) error {
