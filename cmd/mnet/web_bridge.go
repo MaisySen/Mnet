@@ -66,7 +66,7 @@ type webBridge struct {
 	silent  time.Duration
 
 	hello chan bool     // whether the browser decodes video, once
-	first chan struct{} // closed when there is something to show
+	first chan struct{} // closed when the page has a picture to draw
 	over  chan struct{} // closed when the page is gone or done; why says which
 	todo  chan webRequest
 	news  chan struct{} // the grant changed
@@ -198,8 +198,14 @@ func (b *webBridge) onScreen(fr session.ScreenFrame) {
 	b.mu.Lock()
 	b.screen.push(fr, time.Now())
 	b.mu.Unlock()
-	b.showing.Do(func() { close(b.first) })
 	nudge(b.wake)
+}
+
+// sentVideo reports whether there has been video for the page.
+func (b *webBridge) sentVideo() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.screen.video
 }
 
 // onControl tells the page what it may do now. The grant itself stays here:
@@ -248,6 +254,8 @@ func (b *webBridge) read() {
 			b.screen.lost(time.Now())
 			b.mu.Unlock()
 			nudge(b.wake)
+		case "shown":
+			b.showing.Do(func() { close(b.first) })
 		case "input", "control":
 			if r.T == "input" && r.E.late() && len(b.todo) >= webMovesMost {
 				continue

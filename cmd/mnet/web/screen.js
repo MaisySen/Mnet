@@ -27,6 +27,17 @@ export class Screen {
     this.unseen = 0; // and since something came out
     this.still = null; // the next picture to decode
     this.busy = false;
+    this.told = false; // the server knows that there was a picture
+  }
+
+  // Hands a picture over to be drawn. The server ends a session without one,
+  // and units that it sent and this page confirmed are none yet. Not told by
+  // what draws: a page behind another tab draws nothing.
+  show(image, width, height) {
+    this.picture.show(image, width, height);
+    if (this.told) return;
+    this.told = true;
+    this.say({t: 'shown'});
   }
 
   video(seq, key, data) {
@@ -81,7 +92,7 @@ export class Screen {
     this.failures = this.owed = this.unseen = 0;
     // A still shows until the next keyframe.
     if (frame.timestamp / 1000 < this.drawFrom) frame.close();
-    else this.picture.show(frame, frame.displayWidth, frame.displayHeight);
+    else this.show(frame, frame.displayWidth, frame.displayHeight);
   }
 
   confirm() {
@@ -127,7 +138,7 @@ export class Screen {
       const bitmap = await createImageBitmap(new Blob([now.data], {type: 'image/jpeg'})).catch(() => null);
       this.say({t: 'ack', seq: now.seq});
       // Video may have gone on from a keyframe meanwhile.
-      if (bitmap && this.drawFrom === Infinity) this.picture.show(bitmap, bitmap.width, bitmap.height);
+      if (bitmap && this.drawFrom === Infinity) this.show(bitmap, bitmap.width, bitmap.height);
       else bitmap?.close();
     }
     this.busy = false;

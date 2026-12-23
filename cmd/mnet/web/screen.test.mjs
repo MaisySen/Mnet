@@ -43,6 +43,7 @@ globalThis.EncodedVideoChunk = class { constructor(c) { Object.assign(this, c); 
 
 const frame = timestamp => ({timestamp, displayWidth: 64, displayHeight: 48, closed: 0, close() { this.closed++; }});
 const sps = level => new Uint8Array([0, 0, 0, 1, 0x67, 100, 0, level, 1, 2, 3, 0, 0, 0, 1, 0x65, 0x88]);
+const BARE = new Uint8Array([0, 0, 0, 1, 0x65, 0x88]); // a key without its parameter set
 const KEY = sps(42), DELTA = new Uint8Array([0, 0, 0, 1, 0x41, 0x9a]);
 const settle = () => new Promise(r => setTimeout(r, 5));
 
@@ -55,7 +56,8 @@ function start() {
     screen, said, shown,
     seqs: () => shown.map(s => s.image.timestamp / 1000),
     acks: () => said.filter(m => m.t === 'ack').map(m => m.seq),
-    asks: () => said.filter(m => m.t !== 'ack').map(m => m.t),
+    asks: () => said.filter(m => m.t !== 'ack' && m.t !== 'shown').map(m => m.t),
+    told: () => said.filter(m => m.t === 'shown').length,
     watch: ms => { for (let t = 0; t < ms; t += WATCH_MS) screen.watch(); },
   };
 }
@@ -92,6 +94,30 @@ test('nothing is decoded before a keyframe, and the server still hears of it', (
   p.screen.video(1, false, DELTA);
   assert.equal(decoders.length, 0);
   assert.deepEqual(p.said, [{t: 'ack', seq: 1}]);
+});
+
+test('the first picture there is to draw is told, once', async () => {
+  const p = start();
+  p.screen.video(1, true, BARE);
+  p.screen.video(2, false, DELTA);
+  assert.equal(decoders.length, 0);
+  assert.deepEqual(p.acks(), [1, 2]);
+  p.screen.video(3, true, KEY);
+  decoders[0].take();
+  assert.equal(p.told(), 0); // taken is not shown
+  decoders[0].give();
+  assert.equal(p.told(), 1);
+  p.screen.video(4, false, DELTA);
+  decoders[0].take();
+  decoders[0].give();
+  const still = {width: 10, height: 20, closed: 0, close() { this.closed++; }};
+  globalThis.createImageBitmap = async () => still;
+  await p.screen.image(5, new Uint8Array(3));
+  assert.equal(p.shown.length, 3);
+  assert.equal(p.told(), 1);
+  const q = start();
+  await q.screen.image(1, new Uint8Array(3));
+  assert.equal(q.told(), 1);
 });
 
 test('a failed decoder is replaced at the next keyframe', () => {
