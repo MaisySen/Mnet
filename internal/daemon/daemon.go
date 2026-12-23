@@ -162,6 +162,9 @@ type Daemon struct {
 	ask        chan struct{}
 	forcing    bool      // such a poll is wanted or on its way
 	forcedAt   time.Time // when the last one was begun
+	// doubtUntil is when, by bootclock.Running, the last doubt of a session
+	// is over; 0 once the server has answered. Protected by mu.
+	doubtUntil time.Duration
 	// ownPrefixes lists this device's interface addresses; tests replace it.
 	ownPrefixes func() ([]net.Addr, error)
 	// stopSharing ends this node's part in sharing.

@@ -44,6 +44,9 @@ const (
 func (d *Daemon) noteAnswered(sent time.Duration) {
 	d.mu.Lock()
 	d.answeredAt, d.answered = sent, true
+	if bootclock.Running()-sent < ConfirmLimit {
+		d.doubtUntil = 0
+	}
 	d.mu.Unlock()
 }
 
@@ -70,6 +73,9 @@ const (
 	// forcedEvery is the shortest time between two polls that do not wait
 	// their turn, whoever wants them and however many do.
 	forcedEvery = time.Second
+	// retryEvery is the shortest time from a poll that failed to the next,
+	// unless the network changes or somebody new asks.
+	retryEvery = 2 * time.Second
 	// forcedSpread and retrySpread are how far such a poll, and a poll after
 	// a failed one, is put off at random: a server that comes back must not
 	// meet every phone in the same moment.
@@ -122,6 +128,27 @@ func (d *Daemon) stillAsked(sent time.Duration) bool {
 	return false
 }
 
+// doubted is for the poll that follows one that failed or was cut short by a
+// change of network. While a session doubts it must want an answer at once: an
+// ordinary one waits for a change of the map, longer than the doubt lasts. It
+// takes the place of the ordinary poll and so goes out no sooner. A server that
+// stays silent gets at most five such polls for one doubt and device, the one
+// Trusted asks for and one after each retryEvery within ConfirmWait, and one
+// more for each change of network in that time.
+func (d *Daemon) doubted() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if bootclock.Running() >= d.doubtUntil {
+		return false
+	}
+	select {
+	case <-d.ask: // the same poll answers whoever has just asked
+	default:
+	}
+	d.forcing = true
+	return true
+}
+
 // Confirm reports whether the server has answered within ConfirmLimit. When
 // it has not, it is asked now and waited for up to ConfirmWait: a phone that
 // only slept gets its answer, and the map with it, before anything is decided.
@@ -151,7 +178,8 @@ type Doubt struct {
 // and counts from when they did, admitted by bootclock.Running: they can
 // allow it without the server. A device that slept finds the answer too old
 // when it wakes, so the server is asked, once, as soon as AskNow takes it, and
-// given a moment. ConfirmWait counts from the first look that finds the answer
+// given a moment. Only a poll that fails is repeated (doubted), however many
+// look. ConfirmWait counts from the first look that finds the answer
 // too old, not from when the server is asked.
 func (d *Daemon) Trusted(doubt *Doubt, attended bool, admitted time.Duration) bool {
 	doubt.mu.Lock()
@@ -167,6 +195,9 @@ func (d *Daemon) Trusted(doubt *Doubt, attended bool, admitted time.Duration) bo
 	}
 	if doubt.since == 0 {
 		doubt.since = max(now, 1)
+		d.mu.Lock()
+		d.doubtUntil = doubt.since + ConfirmWait
+		d.mu.Unlock()
 	}
 	if !doubt.asked {
 		doubt.asked = d.AskNow()

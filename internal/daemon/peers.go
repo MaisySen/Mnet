@@ -443,6 +443,7 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 				// The poll was waiting on the network the machine has left,
 				// where it would have stayed until its timeout. Ask again
 				// now. This cannot spin: changes arrive a settle time apart.
+				now = d.doubted()
 				continue
 			}
 			if errors.Is(err, controlclient.ErrForbidden) {
@@ -460,7 +461,8 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 			if controlclient.Transport(err) {
 				cc.ResetConnections()
 			}
-			_, now = d.untilAsked(ctx, changes, func(ctx context.Context) { waitContext(ctx, 2*time.Second+spread(retrySpread)) })
+			_, now = d.untilAsked(ctx, changes, func(ctx context.Context) { waitContext(ctx, retryEvery+spread(retrySpread)) })
+			now = now || d.doubted()
 			continue
 		}
 		d.setPaused(false)

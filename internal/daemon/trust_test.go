@@ -44,9 +44,11 @@ func TestAskNowIsBounded(t *testing.T) {
 	}
 }
 
-// A session that doubts asks once; a fresh answer ends the doubt, and the
-// next doubt asks again. The age of an answer counts from the question.
-func TestTrustedAsksOncePerDoubt(t *testing.T) {
+// A session that doubts asks once, however many look. While that fails the
+// poll is repeated at the retry pace, so a silent server gets five polls for
+// one doubt. A fresh answer ends the doubt, and the next doubt asks again. The
+// age of an answer counts from the question.
+func TestDoubtAsksOnceAndRepeatsAFailedPollFourTimes(t *testing.T) {
 	d, err := New(Config{StateDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
@@ -67,25 +69,30 @@ func TestTrustedAsksOncePerDoubt(t *testing.T) {
 			t.Fatal("ended with a good answer")
 		}
 		pass(ConfirmLimit)
-		asks := 0
-		for i := 0; i < 1000; i++ {
-			if !d.Trusted(&doubt, false, 0) {
-				t.Fatal("ended before the server could answer")
+		polls := 0
+		for again := true; again; again = d.doubted() {
+			if polls > 0 {
+				polls++ // the poll loop repeats it
 			}
-			select {
-			case <-d.ask:
-				asks++
-				d.forcedDone()
-				d.mu.Lock()
-				d.forcedAt = time.Time{}
-				d.mu.Unlock()
-			default:
+			for i := 0; i < 1000; i++ {
+				if !d.Trusted(&doubt, false, 0) {
+					t.Fatal("ended before the server could answer")
+				}
+				select {
+				case <-d.ask:
+					polls++
+				default:
+				}
 			}
+			d.forcedDone() // it failed
+			d.mu.Lock()
+			d.forcedAt = time.Time{}
+			d.mu.Unlock()
+			pass(retryEvery)
 		}
-		if asks != 1 {
-			t.Fatalf("round %d: asked %d times", round, asks)
+		if polls != 5 {
+			t.Fatalf("round %d: %d polls", round, polls)
 		}
-		pass(ConfirmWait)
 		if d.Trusted(&doubt, false, 0) {
 			t.Fatal("goes on without an answer")
 		}
@@ -185,7 +192,16 @@ func TestOldAnswerIsNotWhatWasAskedFor(t *testing.T) {
 	d, pass := newTrusted(t)
 	d.AskNow()
 	<-d.ask
+	var doubt Doubt
+	pass(ConfirmLimit)
+	if !d.Trusted(&doubt, false, 0) || !d.doubted() {
+		t.Fatal("a failed poll is not repeated while a session doubts")
+	}
 	sent := bootclock.Running()
+	d.noteAnswered(sent)
+	if d.doubted() {
+		t.Fatal("the doubt outlives a new answer")
+	}
 	if d.stillAsked(sent) || d.forcing {
 		t.Fatal("asks again after a new answer")
 	}
