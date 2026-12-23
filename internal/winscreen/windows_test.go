@@ -570,3 +570,24 @@ func TestCheckNoticesAnotherSize(t *testing.T) {
 		t.Fatalf("an unknown size gives %v", err)
 	}
 }
+
+// Look says what Capture would, and takes no picture: BitBlt panics here.
+func TestLookNeedsNoPicture(t *testing.T) {
+	real, front := currentScreen, true
+	defer func() { currentScreen, inFront = real, OnInputDesktop }()
+	now := screen{w: 1920, h: 1080}
+	currentScreen = func() (screen, error) { return now, nil }
+	inFront = func() bool { return front }
+	c := &Capturer{screenW: 1920, screenH: 1080, frameW: 1920, frameH: 1080}
+	if err := c.Look(); err != nil {
+		t.Fatal(err)
+	}
+	front = false
+	if err := c.Look(); !errors.Is(err, ErrSecureDesktop) {
+		t.Fatalf("behind the secure desktop: %v", err)
+	}
+	front, now.w = true, 1280
+	if err := c.Look(); !errors.Is(err, ErrScreenChanged) {
+		t.Fatalf("another size gives %v", err)
+	}
+}

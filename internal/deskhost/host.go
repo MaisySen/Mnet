@@ -80,7 +80,8 @@ type Options struct {
 	// sees anything, with the controls for the person at this computer. It
 	// must not block.
 	Started func(Session)
-	// Capturer takes the pictures and says the screen's size.
+	// Capturer takes the pictures and says the screen's size. One that is a
+	// Looker is not asked for a picture while video goes.
 	Capturer session.Capturer
 	// Injector applies the viewer's mouse and keyboard once control is
 	// allowed; nil hosts the screen for viewing only. When it has a
@@ -102,6 +103,11 @@ type Options struct {
 	// with new devices.
 	PauseErrors []error
 }
+
+// Looker is a Capturer that can say, without taking a picture, what Capture
+// would fail with now: one of Options.PauseErrors, a screen that changed size,
+// or nil. The host asks it between two units of video, so it must be quick.
+type Looker interface{ Look() error }
 
 // Session is what the person at this computer can do about a viewer's
 // session. Both may be called from any goroutine, also from Tell and Started,
@@ -139,7 +145,7 @@ const (
 	// hostFPS is the most pictures a second when the screen goes as JPEG.
 	hostFPS = 15
 	// probeEvery is how often the screen is looked at while video goes, for
-	// the secure desktop, which only a capture tells of; probePaused while
+	// the secure desktop, which the video does not tell of; probePaused while
 	// it is in front.
 	probeEvery  = time.Second
 	probePaused = 250 * time.Millisecond
@@ -857,17 +863,8 @@ func (m *media) capture(probe bool) ([]byte, bool, error) {
 		return nil, false, errSessionOver
 	}
 	img, changed, err := m.cap.Capture()
-	if err != nil {
-		if m.pausing(err) {
-			if m.paused.CompareAndSwap(false, true) && m.onPause != nil {
-				m.onPause()
-			}
-			return nil, false, nil
-		}
-		return nil, false, m.fail(err)
-	}
-	if m.paused.CompareAndSwap(true, false) && m.onResume != nil {
-		m.onResume()
+	if secure, err := m.found(err); secure || err != nil {
+		return nil, false, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -876,6 +873,36 @@ func (m *media) capture(probe bool) ([]byte, bool, error) {
 		m.news = changed && probe
 	}
 	return img, changed, nil
+}
+
+// found takes in what a capture or a look failed with, nil when it did not:
+// the secure desktop pauses the session, and anything else ends it.
+func (m *media) found(err error) (secure bool, _ error) {
+	switch {
+	case err == nil:
+		if m.paused.CompareAndSwap(true, false) && m.onResume != nil {
+			m.onResume()
+		}
+		return false, nil
+	case m.pausing(err):
+		if m.paused.CompareAndSwap(false, true) && m.onPause != nil {
+			m.onPause()
+		}
+		return true, nil
+	}
+	return false, m.fail(err)
+}
+
+// look finds out what a capture would, without the picture when the capturer
+// can: a large one takes a tenth of a second, in which no video goes.
+func (m *media) look() error {
+	l, ok := m.cap.(Looker)
+	if !ok {
+		_, _, err := m.capture(true)
+		return err
+	}
+	_, err := m.found(l.Look())
+	return err
 }
 
 // screen passes a session's calls on to the computer's capturer, but its
@@ -1021,8 +1048,8 @@ func (m *media) restart() error {
 	return nil
 }
 
-// probe looks at the screen now and then while video goes: only a capture
-// tells of the secure desktop. Under owner.mu.
+// probe looks at the screen now and then while video goes, which does not
+// tell of the secure desktop. Under owner.mu.
 func (m *media) probe() error {
 	every := probeEvery
 	if m.paused.Load() {
@@ -1033,7 +1060,7 @@ func (m *media) probe() error {
 	}
 	m.probedAt = time.Now()
 	was := m.paused.Load()
-	if _, _, err := m.capture(true); err != nil {
+	if err := m.look(); err != nil {
 		return err
 	}
 	if was && !m.paused.Load() {

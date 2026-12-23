@@ -1084,3 +1084,90 @@ func TestViewYesClearsOnlyWhenItCounts(t *testing.T) {
 		t.Fatalf("a yes that counted leaves a wait of %v", got.wait)
 	}
 }
+
+// slowCapturer takes a picture as slowly as a large screen does, and can say
+// without one what stands in the way.
+type slowCapturer struct {
+	fakeCapturer
+	takes time.Duration
+	looks atomic.Int32
+}
+
+func (c *slowCapturer) Capture() ([]byte, bool, error) {
+	time.Sleep(c.takes)
+	return c.fakeCapturer.Capture()
+}
+
+func (c *slowCapturer) Look() error {
+	c.looks.Add(1)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
+}
+
+// Looking for the secure desktop must not hold the video up: a picture taken
+// for that alone would stop it for as long as the picture takes.
+func TestLookingForTheSecureDesktopMakesNoGap(t *testing.T) {
+	leakCheck(t)
+	cap := &slowCapturer{takes: 300 * time.Millisecond}
+	m := newMedia(t.Context(), cap, &fakeVideo{}, &videoOwner{}, []error{errSecureFake})
+	vs := m.screen().(session.VideoSource)
+	if _, _, err := vs.StartVideo("h264", 1_000_000); err != nil {
+		t.Fatal(err)
+	}
+	defer vs.StopVideo()
+	units, gap := 0, time.Duration(0)
+	for last, end := time.Now(), time.Now().Add(2500*time.Millisecond); time.Now().Before(end); {
+		u, err := vs.NextVideo(100 * time.Millisecond)
+		if err != nil || len(u.Data) == 0 {
+			t.Fatalf("unit %d: %+v, %v", units, u, err)
+		}
+		units++
+		gap, last = max(gap, time.Since(last)), time.Now()
+	}
+	t.Logf("%d units, the longest gap %v", units, gap)
+	if n := cap.captures(); n != 0 {
+		t.Errorf("%d pictures taken while video went", n)
+	}
+	if n := cap.looks.Load(); n < 2 || n > 4 {
+		t.Errorf("looked at the desktop %d times in 2.5 s, want about once a second", n)
+	}
+	if gap >= cap.takes {
+		t.Errorf("a gap of %v in the video", gap)
+	}
+}
+
+// What a look finds counts as what a capture finds.
+func TestLookPausesAndEndsVideo(t *testing.T) {
+	leakCheck(t)
+	cap, video := &slowCapturer{}, &fakeVideo{}
+	opts := defaultOptions(newPeers(viewerPeer()), newApprover(t), nil, &fakeInjector{})
+	opts.Capturer, opts.Video, opts.PauseErrors = cap, video, []error{errSecureFake}
+	r := startHost(t, opts, nil)
+	vw := r.admit(t, "viewer", "127.0.0.1", "h264")
+	nextUnit(t, vw)
+
+	cap.setErr(fmt.Errorf("look: %w", errSecureFake))
+	r.ap.waitState(t, StateSecureDesktop)
+	time.Sleep(150 * time.Millisecond)
+	drain(vw.video)
+	select {
+	case u := <-vw.video:
+		t.Fatalf("video came during the secure desktop: %+v", u)
+	case <-time.After(400 * time.Millisecond):
+	}
+	cap.setErr(nil)
+	r.ap.waitState(t, StateSharing)
+	if u := nextUnit(t, vw); !u.Key {
+		t.Fatal("video after the secure desktop did not begin with a key")
+	}
+	if n := cap.captures(); n != 0 {
+		t.Fatalf("%d pictures taken while video went", n)
+	}
+
+	changed := errors.New("size changed")
+	cap.setErr(changed)
+	if err := r.waitServe(t); !errors.Is(err, changed) {
+		t.Fatalf("Serve returned %v", err)
+	}
+}

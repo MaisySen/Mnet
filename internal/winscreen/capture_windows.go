@@ -314,6 +314,18 @@ func (c *Capturer) Check() error {
 	return fmt.Errorf("%w: %dx%d, was %dx%d", ErrScreenChanged, s.w, s.h, c.screenW, c.screenH)
 }
 
+// Look returns what Capture would fail with now, without taking a picture:
+// ErrSecureDesktop, or what Check returns.
+func (c *Capturer) Look() error {
+	if !inFront() {
+		return ErrSecureDesktop
+	}
+	return c.Check()
+}
+
+// inFront is OnInputDesktop, replaced in tests.
+var inFront = OnInputDesktop
+
 // SetQuality sets the JPEG quality, held to 20 to 90.
 func (c *Capturer) SetQuality(q int) {
 	c.quality.Store(int32(min(max(q, 20), 90)))
