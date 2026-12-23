@@ -458,14 +458,19 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 	// An attended one holds the desktop and its stop shortcut, from before the
 	// question, so that nobody is asked where nobody could stop it.
 	var safety attendedSafety
+	// A refusal gives both back before the viewer hears of it, since the next
+	// one may come at once. After that they can be the next one's, so a second
+	// call does nothing.
 	giveBackDesktop := func() {
 		if safety != nil {
 			if err := safety.Close(); err != nil {
 				log.Printf("mnetd: attended safety cleanup failed: %v", err)
 				owner.Close()
 			}
+			safety = nil
 		}
 		if admittedAttended {
+			admittedAttended = false
 			s.attendedBusy.Store(false)
 		}
 	}
@@ -504,6 +509,7 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 			if err != nil {
 				refuseWhy = "no local stop: " + err.Error()
 				toldBefore = !s.tellRefusal(viewer, err)
+				giveBackDesktop()
 				return false, "this computer cannot offer its local stop now; the reason is shown or logged there"
 			}
 			safety = held
@@ -515,6 +521,7 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 			}
 			if !approveAttendedConnection(owner.ctx, ui, viewer, conn, attendedSafetyAuthorized(safety, currentPeer)) {
 				refuseWhy = "local viewing approval unavailable, declined or retired"
+				giveBackDesktop()
 				return false, refuseWhy
 			}
 			negotiateControl = h.ControlV1 && mayControl(s.peers(), key)
