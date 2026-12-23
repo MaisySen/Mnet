@@ -921,7 +921,7 @@ func (w *whole) answer(host *program, title string, how int) time.Time {
 			childOf(pid, uintptr(dialog), "Static", func(s string) bool { return strings.Contains(s, `"`+wholeViewer+`"`) }) != 0
 	}) {
 		keepDesktop(t, "whole-no-question")
-		t.Fatalf("no question %q that names the device; in front is %s", title, describeWindow(windows.GetForegroundWindow()))
+		t.Fatalf("no question %q that names the device; %s; in front is %s", title, describeBoxes(pid), describeWindow(windows.GetForegroundWindow()))
 	}
 	t.Logf("%q shows after %v: %s", title, time.Since(from).Round(time.Millisecond), describeWindow(dialog))
 	time.Sleep(afterReading)
@@ -929,7 +929,7 @@ func (w *whole) answer(host *program, title string, how int) time.Time {
 	howToPressOK[how].press(t, w.person, dialog)
 	pressed := time.Now()
 	if !w.until(3*time.Second, func() bool { return !windows.IsWindow(dialog) }) {
-		t.Fatalf("OK by %s does not close the question; in front is %s", howToPressOK[how].name, describeWindow(windows.GetForegroundWindow()))
+		t.Fatalf("OK by %s does not close the question; %s; in front is %s", howToPressOK[how].name, describeBoxes(pid), describeWindow(windows.GetForegroundWindow()))
 	}
 	return pressed
 }

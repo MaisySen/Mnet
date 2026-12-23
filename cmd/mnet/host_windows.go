@@ -39,6 +39,12 @@ var (
 	procDispatchMessageW    = hostUser32.NewProc("DispatchMessageW")
 	procPostQuitMessage     = hostUser32.NewProc("PostQuitMessage")
 	procGetLastInputInfo    = hostUser32.NewProc("GetLastInputInfo")
+	procGetWindowLongW      = hostUser32.NewProc("GetWindowLongW")
+	procSetWindowPos        = hostUser32.NewProc("SetWindowPos")
+	procGetDlgItem          = hostUser32.NewProc("GetDlgItem")
+	procGetWindowRect       = hostUser32.NewProc("GetWindowRect")
+	procWindowFromPoint     = hostUser32.NewProc("WindowFromPoint")
+	procGetAncestor         = hostUser32.NewProc("GetAncestor")
 	procGetTickCount        = hostKernel32.NewProc("GetTickCount")
 	procGetModuleHandleW    = hostKernel32.NewProc("GetModuleHandleW")
 	procGetExtendedTCPTable = hostIphlpapi.NewProc("GetExtendedTcpTable")
@@ -215,8 +221,8 @@ const (
 //
 // The question can be read while its dialog is visible and this session's own
 // desktop is in front. That, and when the keyboard or the mouse was last used,
-// is looked at every 50 ms. Another window that stays on top may still cover
-// it.
+// is looked at every 50 ms, and an ordinary window that covers the question goes
+// behind it again. Another window that stays on top may still cover it.
 func messageBox(ctx context.Context, title, text string) (code int, read bool) {
 	title16, err := windows.UTF16PtrFromString(title)
 	if err != nil {
@@ -255,6 +261,7 @@ func messageBox(ctx context.Context, title, text string) (code int, read bool) {
 		case <-tick.C:
 		}
 		if ctx.Err() == nil {
+			keepOnTop(id)
 			r.look(dialogShows(id), winscreen.OnInputDesktop(), sinceInput(), time.Now())
 			continue
 		}
@@ -298,6 +305,78 @@ func dialogShows(thread uint32) bool {
 		}
 	}
 	return false
+}
+
+// keepOnTop puts a thread's message box above the ordinary windows again when
+// it is not. Windows should keep it there, but one was seen to end up behind
+// the window that was clicked just as it came. The keyboard stays where it is.
+func keepOnTop(thread uint32) {
+	for _, window := range threadDialogs(thread) {
+		if windows.IsWindowVisible(window) && buried(window) {
+			raise(window)
+		}
+	}
+}
+
+// buried reports whether a message box does not stay on top, or has an ordinary
+// window over its middle or its OK button. One that stays on top may lie there:
+// it can be a menu the person has open, and two such windows would take turns.
+func buried(window windows.HWND) bool {
+	if !staysOnTop(window) {
+		return true
+	}
+	ok, _, _ := procGetDlgItem.Call(uintptr(window), boxOK)
+	for _, part := range []windows.HWND{window, windows.HWND(ok)} {
+		if over := windowOver(part); over != 0 && over != window && !staysOnTop(over) {
+			return true
+		}
+	}
+	return false
+}
+
+func staysOnTop(window windows.HWND) bool {
+	const (
+		exStyle = -20 // GWL_EXSTYLE
+		topmost = 0x8 // WS_EX_TOPMOST
+	)
+	at := exStyle
+	style, _, _ := procGetWindowLongW.Call(uintptr(window), uintptr(at))
+	return style&topmost != 0
+}
+
+// raise puts a window above all that do not stay on top, without giving it the
+// keyboard, and without waiting for the thread that it belongs to.
+func raise(window windows.HWND) {
+	const (
+		onTop = ^uintptr(0) // HWND_TOPMOST
+		// SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE and SWP_ASYNCWINDOWPOS
+		flags = 0x0001 | 0x0002 | 0x0010 | 0x4000
+	)
+	procSetWindowPos.Call(uintptr(window), onTop, 0, 0, 0, 0, flags)
+}
+
+func rectOf(window windows.HWND) (r windows.Rect) {
+	procGetWindowRect.Call(uintptr(window), uintptr(unsafe.Pointer(&r)))
+	return r
+}
+
+// windowOver is the top-level window that a click on the middle of a window or
+// button reaches, 0 for none.
+func windowOver(window windows.HWND) windows.HWND {
+	const root = 2 // GA_ROOT
+	r := rectOf(window)
+	if r == (windows.Rect{}) {
+		return 0
+	}
+	x, y := (r.Left+r.Right)/2, (r.Top+r.Bottom)/2
+	// A POINT by value: two arguments, or both halves in one of 64 bits.
+	point := []uintptr{uintptr(uint32(x)), uintptr(uint32(y))}
+	if unsafe.Sizeof(uintptr(0)) == 8 {
+		point = []uintptr{uintptr(uint64(uint32(x)) | uint64(uint32(y))<<32)}
+	}
+	at, _, _ := procWindowFromPoint.Call(point...)
+	top, _, _ := procGetAncestor.Call(at, root)
+	return windows.HWND(top)
 }
 
 // dialogs is what collectDialog found, under its lock.

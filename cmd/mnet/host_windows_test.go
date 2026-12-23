@@ -180,6 +180,33 @@ func TestMootDialogIsCancelled(t *testing.T) {
 	}
 }
 
+// Again a window that never shows. How a box comes back over another window is
+// for the runner's desktop.
+func TestAQuestionIsPutOnTopWithoutTheKeyboard(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	w, _, err := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(dialogClass))), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+	if w == 0 {
+		t.Fatal(err)
+	}
+	defer procDestroyWindow.Call(w)
+	dialog := windows.HWND(w)
+	if staysOnTop(dialog) || !buried(dialog) {
+		t.Fatal("an ordinary window counts as one that stays on top")
+	}
+	keepOnTop(windows.GetCurrentThreadId())
+	if staysOnTop(dialog) {
+		t.Error("a dialog that does not show was touched")
+	}
+	raise(dialog)
+	if !staysOnTop(dialog) || buried(dialog) {
+		t.Error("the dialog does not stay on top")
+	}
+	if windows.IsWindowVisible(dialog) || windows.GetForegroundWindow() == dialog {
+		t.Error("the dialog shows or has the keyboard")
+	}
+}
+
 // Only that it is there: no test calls it outside GitHub's runner.
 func TestTimedMessageBoxExists(t *testing.T) {
 	if err := realMessageBox.Find(); err != nil {
