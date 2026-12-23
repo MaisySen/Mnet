@@ -600,17 +600,17 @@ var howToPressOK = []struct {
 	}},
 }
 
-// pressUntilGone presses until the box has gone, and again after each pause in
-// which it has not. lost counts the presses that did nothing. It fails when the
-// box is there at limit, or when a press ends after that.
-func pressUntilGone(press func(), gone func() bool, limit time.Time, pause time.Duration) (lost int, ok bool) {
+// pressUntil presses until that has worked, and again after each pause in which
+// it has not. lost counts the presses that did nothing. It fails when none has
+// worked at limit, or when a press ends after that.
+func pressUntil(press func(), worked func() bool, limit time.Time, pause time.Duration) (lost int, ok bool) {
 	for {
 		press()
 		pressed := time.Now()
 		if !pressed.Before(limit) {
 			return lost, false
 		}
-		for !gone() {
+		for !worked() {
 			if time.Since(pressed) >= pause {
 				lost++
 				if !time.Now().Before(limit) {
@@ -620,7 +620,7 @@ func pressUntilGone(press func(), gone func() bool, limit time.Time, pause time.
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
-		if gone() {
+		if worked() {
 			return lost, true
 		}
 	}
@@ -636,7 +636,7 @@ func (q *question) okTooSoon(t *testing.T, p *person, how int, dialog windows.HW
 	if how != 0 {
 		pause = hostReadTime // keys are pressed once: the box has the keyboard by then
 	}
-	lost, ok := pressUntilGone(func() {
+	lost, ok := pressUntil(func() {
 		if presses++; presses > 1 {
 			q.stillOpen(t, "after a click that did not reach the box")
 			t.Logf("click %d on OK did not reach the box; %s; in front is %s", presses-1, describeCover(dialog), describeWindow(windows.GetForegroundWindow()))
@@ -686,6 +686,25 @@ func TestRealDesktopConsentOKTooSoonAsksAgain(t *testing.T) {
 	}
 }
 
+// holdsKeyboard makes sure that a box of this process has the keyboard. It never
+// clicks, as toFront does: a click can fall through a box that has just opened,
+// and the window behind it is then where the person worked last.
+func holdsKeyboard(t *testing.T, dialog windows.HWND) {
+	t.Helper()
+	from, asked := time.Now(), false
+	for windows.GetForegroundWindow() != dialog {
+		switch waited := time.Since(from); {
+		case waited > 500*time.Millisecond:
+			t.Fatalf("the dialog does not get the keyboard: %s has it", describeWindow(windows.GetForegroundWindow()))
+		case waited > 150*time.Millisecond && !asked:
+			asked = true
+			t.Logf("the dialog did not take the keyboard by itself: in front is %s", describeWindow(windows.GetForegroundWindow()))
+			procSetForegroundWindow.Call(uintptr(dialog))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 // toTheDesktop gives the keyboard to the desktop, and returns that window.
 func toTheDesktop(t *testing.T) windows.HWND {
 	t.Helper()
@@ -701,6 +720,12 @@ func toTheDesktop(t *testing.T) windows.HWND {
 
 // Whoever typed in a window before the question types there again after it.
 // Somebody who has gone to another window stays there.
+//
+// A click that falls through the box to the window behind it is, for Windows and
+// so for the command, a click in that window: the person has gone there. So
+// nothing here clicks a box that has just opened. The OK that comes too soon is
+// typed, and the keys go to the box, which has the keyboard by then.
+// ConsentOKTooSoonAsksAgain clicks it.
 func TestRealDesktopConsentGivesTheKeyboardBack(t *testing.T) {
 	needRealDesktop(t)
 	p := atTheDesk(t)
@@ -730,12 +755,12 @@ func TestRealDesktopConsentGivesTheKeyboardBack(t *testing.T) {
 			q := ask(t, messageBox, false, 30*time.Second)
 			dialog := q.dialog(t, `"Test phone"`)
 			seen := time.Now()
-			p.toFront(t, dialog)
+			holdsKeyboard(t, dialog)
 			if c.moves {
 				want = toTheDesktop(t)
 			}
 			if !c.boxes[0].read {
-				dialog = q.okTooSoon(t, p, 0, dialog, seen)
+				dialog = q.okTooSoon(t, p, 1, dialog, seen)
 			}
 			time.Sleep(afterReading)
 			c.end(t, q, dialog)

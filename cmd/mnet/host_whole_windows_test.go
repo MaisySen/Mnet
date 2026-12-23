@@ -809,8 +809,14 @@ func (w *whole) showWindow(token windows.Token) *testWindow {
 func (w *whole) workIn(tw *testWindow) {
 	w.t.Helper()
 	_, mark := tw.since(0)
-	w.person.clickOn(w.t, uintptr(tw.window))
-	w.expect(tw.ear, mark, "the person's own click", []string{"left"}, func(h []windowSaid) bool { return len(h) == 2 })
+	heard := func() []windowSaid { h, _ := tw.since(mark, "left"); return h }
+	// The window may have just opened, and a click then can fall through it.
+	lost, ok := pressUntil(func() { w.person.clickOn(w.t, uintptr(tw.window)) }, func() bool { return len(heard()) >= 2 }, time.Now().Add(5*time.Second), time.Second)
+	if !ok || len(heard()) != 2 {
+		w.t.Errorf("the person's own click: the window heard %+v, and %d clicks did nothing; in front is %s", heard(), lost, describeFront())
+	} else {
+		w.t.Logf("the person's own click arrived; lost before it: %d", lost)
+	}
 	w.keyboardIn(tw.window, "after the person's own click")
 }
 

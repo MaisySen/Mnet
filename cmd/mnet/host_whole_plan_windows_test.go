@@ -88,7 +88,7 @@ func TestWholeHostPartsAreOnlyForTheRunner(t *testing.T) {
 	}
 }
 
-func TestALostClickIsRepeatedWithinTheQuietSecond(t *testing.T) {
+func TestALostClickIsRepeatedWithinItsTime(t *testing.T) {
 	const pause = 20 * time.Millisecond
 	for name, c := range map[string]struct {
 		works int           // the press that closes the box, 0 for none
@@ -103,7 +103,7 @@ func TestALostClickIsRepeatedWithinTheQuietSecond(t *testing.T) {
 		"the runner stalls": {1, 2 * pause, pause, 0, false},
 	} {
 		presses := 0
-		lost, ok := pressUntilGone(func() { presses++; time.Sleep(c.takes) }, func() bool { return c.works > 0 && presses >= c.works }, time.Now().Add(c.limit), pause)
+		lost, ok := pressUntil(func() { presses++; time.Sleep(c.takes) }, func() bool { return c.works > 0 && presses >= c.works }, time.Now().Add(c.limit), pause)
 		if ok != c.ok || lost != c.lost && (c.lost >= 0 || lost < 1) {
 			t.Errorf("%s: %d lost of %d, reached %v", name, lost, presses, ok)
 		}
