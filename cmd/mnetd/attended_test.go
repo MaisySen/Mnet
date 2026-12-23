@@ -43,6 +43,17 @@ func (u *fixtureAttendedUI) Ask(ctx context.Context, p attendedPrompt) (string, 
 		return "", ctx.Err()
 	}
 }
+
+// fixtureSafety is the attended owner's emergency stop.
+type fixtureSafety struct {
+	stopped chan struct{}
+	closed  atomic.Bool
+}
+
+func (s *fixtureSafety) Stopped() <-chan struct{} { return s.stopped }
+func (s *fixtureSafety) Shortcut() string         { return "Ctrl+Fixture" }
+func (s *fixtureSafety) Close() error             { s.closed.Store(true); return nil }
+
 func takePrompt(t *testing.T, u *fixtureAttendedUI, kind string) localPromptCall {
 	t.Helper()
 	select {

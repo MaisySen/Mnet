@@ -61,9 +61,15 @@ func attendedDialogArgs(p attendedPrompt) ([]string, error) {
 		}
 		text = p.Peer + " requests keyboard and pointer control.\n\nAllow it to use the pointer and the whole keyboard here, live, with shortcuts?\nAllow only if you trust this peer.\nViewing alone does not grant control.\nUse the session window to pause, revoke or end."
 		args = append(args, "--title=Mnet: allow control?", "--ok-label=Allow control", "--cancel-label=View only")
+	case "refused":
+		args = []string{"--warning", "--no-markup", "--width=480", "--title=Mnet: viewing refused", "--ok-label=Close"}
+		text = p.Peer + " wanted to view this desktop and was refused, since nobody here could stop the session with the keyboard.\n\nWhy: " + p.Reason + "."
 	case "active":
+		if p.Stop == "" {
+			return nil, errors.New("no local stop shortcut to name")
+		}
 		args = []string{"--info", "--no-markup", "--width=480"}
-		text = p.Peer + " can view this desktop.\n\nControl needs a separate local approval.\nPause stops control before asking to resume.\nRevoke returns to view only.\nClosing this window ends sharing.\nLocal stop shortcut: Ctrl+Alt+Shift+F12.\nRequires this app and the X server to be responsive.\n\nFiles and recording are unavailable."
+		text = p.Peer + " can view this desktop.\n\nControl needs a separate local approval.\nPause stops control before asking to resume.\nRevoke returns to view only.\nClosing this window ends sharing.\nLocal stop shortcut: " + p.Stop + ".\nRequires this app and the X server to be responsive.\n\nFiles and recording are unavailable."
 		args = append(args, "--title=Mnet: desktop sharing", "--ok-label=End session", "--extra-button=Pause control", "--extra-button=Revoke control")
 	default:
 		return nil, errors.New("unknown local prompt")
@@ -92,13 +98,13 @@ func (r *dialogResult) Write(p []byte) (int, error) {
 const attendedReadTime = time.Second
 
 // Ask asks until there is an answer that counts, for as long as ctx lasts. A
-// no counts at once, and so do the buttons of the window of a session. Zenity
+// no counts at once, and so do the buttons of a window that asks nothing. Zenity
 // does not say when its window shows, so the time runs from its start.
 func (z zenityUI) Ask(ctx context.Context, p attendedPrompt) (string, error) {
 	for {
 		began := time.Now()
 		answer, err := z.show(ctx, p)
-		if err != nil || p.Kind == "active" || time.Since(began) >= attendedReadTime {
+		if err != nil || p.Kind == "active" || p.Kind == "refused" || time.Since(began) >= attendedReadTime {
 			return answer, err
 		}
 		p.TooSoon = true
@@ -130,6 +136,9 @@ func (z zenityUI) show(ctx context.Context, p attendedPrompt) (string, error) {
 	if p.Kind != "active" {
 		if text != "" {
 			return "", errors.New("unexpected dialog result")
+		}
+		if p.Kind == "refused" {
+			return "", nil // nothing was asked, so nothing is allowed
 		}
 		return "allow", nil
 	}

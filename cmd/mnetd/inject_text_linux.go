@@ -367,17 +367,25 @@ func (x *x11Host) listKeymaps() ([]boardKeymap, error) {
 }
 
 // keymapsForText is everyKeymap, after a look at the keys that this session
-// has borrowed. One that has not the borrowed symbol on every keyboard any
-// more is given up: someone set another layout or plugged a keyboard in, and
-// the key may have a symbol there that is not ours to overwrite.
+// has borrowed. One is given up that types something else by now, or that has
+// a symbol on some keyboard that is not ours to overwrite: someone set another
+// layout or plugged a keyboard in. Where a keyboard has nothing on it all is
+// well: no new map reaches one that is switched off.
 func (x *x11Host) keymapsForText() ([]boardKeymap, error) {
 	every, err := x.everyKeymap()
 	if err != nil {
 		return nil, err
 	}
+	mapping, err := x.keymap()
+	if err != nil {
+		return nil, err
+	}
+	pressed := boardKeymap{first: byte(xproto.Setup(x.conn).MinKeycode), GetKeyboardMappingReply: mapping}
 	var kept, lost []textKey
 	for _, key := range x.textKeys {
-		if slices.ContainsFunc(every, func(k boardKeymap) bool { return !key.boundOn(k) }) {
+		ours := pressed.of(key.code)
+		foreign := func(sym xproto.Keysym) bool { return sym != 0 && !slices.Contains(ours, sym) }
+		if !key.boundOn(pressed) || slices.ContainsFunc(every, func(k boardKeymap) bool { return slices.ContainsFunc(k.of(key.code), foreign) }) {
 			lost = append(lost, key)
 		} else {
 			kept = append(kept, key)
@@ -385,6 +393,11 @@ func (x *x11Host) keymapsForText() ([]boardKeymap, error) {
 	}
 	if len(lost) == 0 {
 		return every, nil
+	}
+	if waited, err := x.settle(lost); err != nil {
+		return nil, err
+	} else if waited {
+		return x.keymapsForText() // the maps can be others by now
 	}
 	x.textKeys = kept
 	if err := x.emptyTextKeys(lost, every); err != nil {
@@ -415,28 +428,42 @@ func (x *x11Host) interrupted() bool {
 	return x.closing.Load() || x.live != nil && !x.live()
 }
 
-// bindTextKeys makes one wave's bindings. A key typed from recently is left
-// alone until clients have had remapSettle to read what was typed. A key the
+// settle leaves keys alone that were typed from recently, until clients have
+// had remapSettle to read what was typed. waited is whether they had not yet.
+func (x *x11Host) settle(keys []textKey) (waited bool, err error) {
+	var last time.Time
+	for _, key := range keys {
+		if key.used.After(last) {
+			last = key.used
+		}
+	}
+	for {
+		if x.interrupted() {
+			return waited, errTextInterrupted
+		}
+		left := remapSettle - time.Since(last)
+		if left <= 0 {
+			return waited, nil
+		}
+		waited = true
+		time.Sleep(min(left, 10*time.Millisecond))
+	}
+}
+
+// bindTextKeys makes one wave's bindings, once settle allows it. A key the
 // session does not hold yet (index base and up) is taken from spare.
 func (x *x11Host) bindTextKeys(binds []textBind, spare []byte, base, per int) error {
 	if len(binds) == 0 {
 		return nil
 	}
-	var wait time.Duration
+	var again []textKey
 	for _, bind := range binds {
 		if bind.key < len(x.textKeys) {
-			wait = max(wait, remapSettle-time.Since(x.textKeys[bind.key].used))
+			again = append(again, x.textKeys[bind.key])
 		}
 	}
-	for deadline := time.Now().Add(wait); ; {
-		if x.interrupted() {
-			return errTextInterrupted
-		}
-		left := time.Until(deadline)
-		if left <= 0 {
-			break
-		}
-		time.Sleep(min(left, 10*time.Millisecond))
+	if _, err := x.settle(again); err != nil {
+		return err
 	}
 	for _, bind := range binds {
 		if bind.key == len(x.textKeys) && bind.key-base < len(spare) {

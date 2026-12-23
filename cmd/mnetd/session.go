@@ -224,6 +224,7 @@ type sessionHost struct {
 	paths func() []daemon.PeerStatus
 
 	attendedBusy atomic.Bool
+	refusalShown atomic.Bool    // one window at a time says why
 	handlers     sync.WaitGroup // connections between accept and admission
 	attended     sync.WaitGroup // attended sessions, through local cleanup
 	headless     sync.WaitGroup // headless sessions, through their cleanup
@@ -388,6 +389,21 @@ func (s *sessionHost) screenRate(viewer net.Addr) func() int {
 	return session.RelayLimit(func() bool { return s.paths != nil && daemon.ReachedDirectly(s.paths(), viewer) }, time.Now)
 }
 
+// tellRefusal says on the console, and in a window, why nobody was asked. The
+// window keeps no connection waiting, and further refusals open no second one.
+func (s *sessionHost) tellRefusal(viewer string, why error) {
+	log.Printf("mnetd: attended host: refused %s without a question: %v", attendedPeerLabel(viewer), why)
+	if !s.refusalShown.CompareAndSwap(false, true) {
+		return
+	}
+	s.attended.Add(1)
+	go func() {
+		defer s.attended.Done()
+		defer s.refusalShown.Store(false)
+		tellAttendedRefusal(s.owner.ctx, s.ui, viewer, why)
+	}()
+}
+
 // admit runs one connection from hello to a served session. handshake performs
 // the hello exchange and calls the admission decision it is given.
 func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Conn) (bool, string)) (*session.Mux, error)) {
@@ -402,6 +418,20 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 	// A headless session holds one of the host's places from admission until
 	// its resources are released; every earlier exit returns it here.
 	sessionHeld := false
+	// An attended one holds the desktop and its stop shortcut, from before the
+	// question, so that nobody is asked where nobody could stop it.
+	var safety attendedSafety
+	giveBackDesktop := func() {
+		if safety != nil {
+			if err := safety.Close(); err != nil {
+				log.Printf("mnetd: attended safety cleanup failed: %v", err)
+				owner.Close()
+			}
+		}
+		if admittedAttended {
+			s.attendedBusy.Store(false)
+		}
+	}
 	defer func() {
 		if sessionHeld {
 			s.releaseSession()
@@ -433,12 +463,19 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 				return false, refuseWhy
 			}
 			admittedAttended = true
+			held, err := s.safety()
+			if err != nil {
+				refuseWhy = "no local stop: " + err.Error()
+				s.tellRefusal(viewer, err)
+				return false, "this computer cannot offer its local stop now, and says why on its own screen"
+			}
+			safety = held
 			// Only an authenticated, allow-listed peer gets time for a local answer.
 			currentPeer := func() bool {
 				name, key, ok := daemon.MatchSessionPeer(s.peers(), viewer, admittedSource)
 				return ok && name == viewer && key == admittedKey && allowedViewer(allow, viewer)
 			}
-			if !approveAttendedConnection(owner.ctx, ui, viewer, conn, currentPeer) {
+			if !approveAttendedConnection(owner.ctx, ui, viewer, conn, attendedSafetyAuthorized(safety, currentPeer)) {
 				refuseWhy = "local viewing approval unavailable, declined or retired"
 				return false, refuseWhy
 			}
@@ -454,9 +491,7 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 		return true, ""
 	})
 	if err != nil {
-		if admittedAttended {
-			s.attendedBusy.Store(false)
-		}
+		giveBackDesktop()
 		select {
 		case <-owner.ctx.Done():
 			return
@@ -477,21 +512,9 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 		return false
 	}
 	if !authorized() {
-		if admittedAttended {
-			s.attendedBusy.Store(false)
-		}
+		giveBackDesktop()
 		m.Close()
 		return
-	}
-	var safety attendedSafety
-	if ui != nil {
-		safety, err = s.safety()
-		if err != nil {
-			log.Printf("mnetd: attended host: %v", err)
-			m.Close()
-			s.attendedBusy.Store(false)
-			return
-		}
 	}
 	// Starting video can take many seconds, all of them inside
 	// ServeHostWithOptions: this is what ends it when the viewer leaves, its
@@ -503,22 +526,14 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 	}()
 	cap, capErr := s.capturer(sessionCtx, s.stateDir)
 	if capErr != nil {
-		if safety != nil {
-			if err := safety.Close(); err != nil {
-				log.Printf("mnetd: attended safety cleanup failed: %v", err)
-				owner.Close()
-			}
-		}
 		log.Printf("mnetd: session host: capture unavailable: %v", capErr)
-		if admittedAttended {
-			s.attendedBusy.Store(false)
-		}
+		giveBackDesktop()
 		m.Close()
 		return
 	}
 	if ui != nil {
 		authorized = attendedSafetyAuthorized(safety, authorized)
-		_, sessionDone := serveAttendedSession(owner.ctx, m, viewer, negotiateControl, ui, cap, newAttendedInjector, authorized, s.screenRate(admittedSource))
+		_, sessionDone := serveAttendedSession(owner.ctx, m, viewer, negotiateControl, namesStop{ui, safety.Shortcut()}, cap, newAttendedInjector, authorized, s.screenRate(admittedSource))
 		attendedDone := bindAttendedSafety(owner.ctx, m, safety, sessionDone, func(err error) { log.Printf("mnetd: attended safety cleanup failed: %v", err); owner.Close() })
 		s.attended.Add(1)
 		go func(done <-chan struct{}, viewer, source string, start time.Time) {
@@ -527,6 +542,7 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 			s.attendedBusy.Store(false)
 			audit.log(sessionAudit{Event: "attended-end", Viewer: viewer, SourceIP: source, Duration: time.Since(start).Round(time.Second).String()})
 		}(attendedDone, viewer, viewerIP, start)
+		log.Printf("mnetd: attended host: %s views this desktop; %s stops that", attendedPeerLabel(viewer), safety.Shortcut())
 		audit.log(sessionAudit{Event: "attended-view", Viewer: viewer, SourceIP: viewerIP})
 		return
 	}

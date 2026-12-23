@@ -193,7 +193,10 @@ jobs:
             TestX11QuestionsOpenOnTheSharedScreen TestX11SafetyOutlivesASwitchOfKeyboards TestX11SafetyEndsWithItsShortcut \
             TestX11KeysGoByTheLayoutOfXTEST TestX11ModifiersAreThoseOfXTEST TestX11KeyboardOfXTESTIsFound TestX11TextBorrowsNoKeyOfThePerson \
             TestX11SafetyLooksAtOneKeyboardAtATime TestX11SafetyNeedsItsShortcutOnEveryKeyboard \
-            TestX11SafetyKnowsWhetherItsShortcutWorks TestX11TextGivesUpAKeyThatALayoutTakes \
+            TestX11SafetyTakesAShortcutThatWorks TestX11SafetyWorksBesideAnOverviewKey TestX11SafetyKeepsToItsShortcut \
+            TestX11SessionNamesTheShortcutThatStopsIt TestX11NoStopShortcutNoQuestion TestX11StopShortcutGoesWithItsQuestion \
+            TestX11TextGivesUpAKeyThatALayoutTakes TestX11TextIsReadAfterTheNextOne TestX11TextLeavesALostKeyUntilItIsRead \
+            TestX11SafetySkipsAKeyboardOutOfUse \
             TestX11MetaIsWhicheverSuperThereIs TestX11TextThatIsNotPastedIsTyped; do
             grep -q -e "^--- PASS: $part " "$log" || { echo "$part did not run"; exit 1; }
           done

@@ -242,7 +242,7 @@ func builtNativeViewerFixture(t *testing.T, pointer bool) {
 	if negotiateControl != pointer {
 		t.Fatalf("built viewer advertised control_v1=%v for pointer=%v", negotiateControl, pointer)
 	}
-	_, sessionDone := serveAttendedSession(ctx, host, fixturePeer, negotiateControl, ui, capture, func() (session.Injector, error) {
+	_, sessionDone := serveAttendedSession(ctx, host, fixturePeer, negotiateControl, namesStop{ui, safety.Shortcut()}, capture, func() (session.Injector, error) {
 		injected.Add(1)
 		if pointer {
 			backend, err := testAttendedProcessInjector()

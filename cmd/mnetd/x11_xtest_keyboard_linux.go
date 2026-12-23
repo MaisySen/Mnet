@@ -18,16 +18,17 @@ import (
 // whoever asks about a person's keys looks at every keyboard by itself.
 //
 // Only the XInput extension tells of one keyboard, and xgb has no package for
-// it. These are the four requests of its version 1 that are needed here, by
-// their numbers in XIproto.h.
+// it. These are the four requests that are needed here, by their numbers in
+// XIproto.h and XI2proto.h.
 const (
 	xInputExtension          = "XInputExtension"
-	xInputListDevices        = 2
 	xInputGetKeyMapping      = 24
 	xInputChangeKeyMapping   = 25
 	xInputGetModifierMapping = 26
+	xInputQueryDevice        = 48
 
-	xInputMasterKeyboard = 1 // the use of a device: IsXKeyboard in XI.h
+	xInputMasterKeyboard = 2 // the use of a device, in XI2.h
+	xInputSlaveKeyboard  = 4
 
 	xtestKeyboardName = "Virtual core XTEST keyboard"
 )
@@ -76,6 +77,7 @@ type xInputDevice struct {
 	id     byte
 	name   string
 	master bool // has no keys of its own, but the map of the one used last
+	inUse  bool // switched on, and one of those that type on the desktop
 }
 
 // xInputKeyboards lists the devices that have keys. major is 0 without the
@@ -85,37 +87,43 @@ func xInputKeyboards(c *xgb.Conn) (major byte, keyboards []xInputDevice, err err
 	if err != nil || !extension.Present {
 		return 0, nil, err
 	}
-	reply, err := xInputRequest(c, extension.MajorOpcode, xInputListDevices)
+	reply, err := xInputRequest(c, extension.MajorOpcode, xInputQueryDevice, 0, 0, 0, 0) // of all devices
 	if err != nil {
 		return 0, nil, err
 	}
-	// Eight bytes for each device, then a list of classes for each, then a
-	// name for each. The lengths come from the server, and are not believed.
+	// Twelve bytes for each device, then its name, filled up to four, and its
+	// classes. The lengths come from the server, and are not believed.
 	malformed := errors.New("list of input devices malformed")
-	devices := int(reply[8])
-	at := 32 + 8*devices
-	if len(reply) < at {
-		return 0, nil, malformed
-	}
-	keys := make([]bool, devices)
-	for n := range devices {
-		for range reply[32+8*n+5] {
-			if at+1 >= len(reply) || reply[at+1] == 0 {
-				return 0, nil, malformed
-			}
-			keys[n] = keys[n] || reply[at] == 0 // KeyClass
-			at += int(reply[at+1])
-		}
-	}
-	for n := range devices {
-		if at >= len(reply) || at+1+int(reply[at]) > len(reply) {
+	var main uint16 // the first keyboard that is no device, whose keys are the desktop's
+	at := 32
+	for range xgb.Get16(reply[8:]) {
+		if at+12 > len(reply) {
 			return 0, nil, malformed
 		}
-		end := at + 1 + int(reply[at])
-		if keys[n] {
-			keyboards = append(keyboards, xInputDevice{reply[32+8*n+4], string(reply[at+1 : end]), reply[32+8*n+6] == xInputMasterKeyboard})
+		device, name := reply[at:], at+12
+		id, use, attached := xgb.Get16(device), xgb.Get16(device[2:]), xgb.Get16(device[4:])
+		length := int(xgb.Get16(device[8:]))
+		at = name + (length+3)/4*4
+		if at > len(reply) {
+			return 0, nil, malformed
 		}
-		at = end
+		keys := false
+		for range xgb.Get16(device[6:]) {
+			if at+4 > len(reply) || xgb.Get16(reply[at+2:]) == 0 {
+				return 0, nil, malformed
+			}
+			keys = keys || xgb.Get16(reply[at:]) == 0 // XIKeyClass
+			at += 4 * int(xgb.Get16(reply[at+2:]))
+		}
+		if main == 0 && use == xInputMasterKeyboard {
+			main = id
+		}
+		if keys {
+			keyboards = append(keyboards, xInputDevice{
+				id: byte(id), name: string(reply[name : name+length]), master: use == xInputMasterKeyboard,
+				inUse: device[10] != 0 && (id == main || use == xInputSlaveKeyboard && attached == main),
+			})
+		}
 	}
 	return extension.MajorOpcode, keyboards, nil
 }

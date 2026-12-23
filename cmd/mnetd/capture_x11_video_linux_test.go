@@ -866,12 +866,6 @@ func TestX11VideoEndToEnd(t *testing.T) {
 	}
 }
 
-// fixtureSafety is the attended owner's emergency stop.
-type fixtureSafety struct{ stopped chan struct{} }
-
-func (s *fixtureSafety) Stopped() <-chan struct{} { return s.stopped }
-func (s *fixtureSafety) Close() error             { return nil }
-
 // A start waits up to 12 s for ffmpeg's first picture. A session that ends
 // meanwhile must not keep ffmpeg reading the screen, nor its place.
 func TestX11SessionThatEndsWhileVideoStarts(t *testing.T) {
@@ -891,7 +885,7 @@ func TestX11SessionThatEndsWhileVideoStarts(t *testing.T) {
 			fakeFFmpeg(t, "SILENT", "1")
 			waitProbe(t, v, 2560, 1440)
 			picture := newRateFixtureVideo(t).listenerFixtureScreen
-			safety := &fixtureSafety{make(chan struct{})}
+			safety := &fixtureSafety{stopped: make(chan struct{})}
 			var allowed atomic.Bool
 			allowed.Store(true)
 			var ui attendedUI

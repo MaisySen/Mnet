@@ -6,6 +6,7 @@ import (
 	"context"
 	"fintex.au/mnet/internal/session"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -82,15 +83,19 @@ func TestAttendedX11SafetyOwnerAndRelease(t *testing.T) {
 func TestAttendedX11SafetyGrabConflictRollsBack(t *testing.T) {
 	c := requireSafetyDisplay(t)
 	root := xproto.Setup(c).DefaultScreen(c).Root
-	key := xproto.Keycode(keycodeFor(c, attendedStopKeysym))
+	key := xproto.Keycode(keycodeFor(c, attendedStops[0].sym))
 	// Conflict late in modifier enumeration, proving partial grabs roll back too.
 	mods := uint16(255)
 	if e := xproto.GrabKeyChecked(c, false, root, mods, key, xproto.GrabModeAsync, xproto.GrabModeAsync).Check(); e != nil {
 		t.Fatal(e)
 	}
+	// No other shortcut takes its place: the person who knows the first one
+	// would press what another program has.
 	if s, e := newAttendedSafety(); e == nil {
 		s.Close()
 		t.Fatal("conflicting reserved shortcut accepted")
+	} else if !strings.Contains(e.Error(), "another program has the stop shortcut Ctrl+Alt+Shift+F12") {
+		t.Fatal("the refusal does not say what to change:", e)
 	}
 	// Reply round trip lets the failed connection's asynchronous close settle.
 	deadline := time.Now().Add(time.Second)
@@ -104,10 +109,10 @@ func TestAttendedX11SafetyGrabConflictRollsBack(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if e := xproto.GrabKeyChecked(c, false, root, attendedStopModifiers, key, xproto.GrabModeAsync, xproto.GrabModeAsync).Check(); e != nil {
+	if e := xproto.GrabKeyChecked(c, false, root, attendedStops[0].modifiers, key, xproto.GrabModeAsync, xproto.GrabModeAsync).Check(); e != nil {
 		t.Fatal("partial shortcut leaked", e)
 	}
-	xproto.UngrabKey(c, key, root, attendedStopModifiers)
+	xproto.UngrabKey(c, key, root, attendedStops[0].modifiers)
 	xproto.UngrabKey(c, key, root, mods)
 	c.Sync()
 	s, e := newAttendedSafety()
@@ -130,7 +135,7 @@ func TestAttendedX11SafetyOwnerLossAndMapChange(t *testing.T) {
 					t.Fatal(e)
 				}
 			} else {
-				key := xproto.Keycode(keycodeFor(c, attendedStopKeysym))
+				key := xproto.Keycode(keycodeFor(c, attendedStops[0].sym))
 				mapping, e := xproto.GetKeyboardMapping(c, key, 1).Reply()
 				if e != nil {
 					t.Fatal(e)
