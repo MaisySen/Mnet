@@ -157,6 +157,21 @@ func TestHumanStatusShowsAPendingStartRetry(t *testing.T) {
 	}
 }
 
+// The log sends people to the status for what is wrong with private DNS.
+func TestHumanStatusSaysWhatIsWrongWithPrivateDNS(t *testing.T) {
+	st := &daemon.Status{Status: "up", NodeName: "pc", IPv4: "100.64.0.1", DNSError: "DNS UDP bind: the port is taken"}
+	var out bytes.Buffer
+	writeHumanStatus(&out, st)
+	if !strings.Contains(out.String(), "\nprivate DNS: not working: DNS UDP bind: the port is taken\n") {
+		t.Errorf("status says %q", out.String())
+	}
+	st.DNSError = ""
+	out.Reset()
+	if writeHumanStatus(&out, st); strings.Contains(out.String(), "DNS") {
+		t.Errorf("without trouble status says %q", out.String())
+	}
+}
+
 func TestAWarningIsNoFailedJoin(t *testing.T) {
 	st := &daemon.Status{Status: "up", Network: "home", NodeName: "pc", IPv4: "100.64.0.1", Warning: "large transfers may stall"}
 	verdict, said := (&upWatch{before: daemon.Status{Status: "down"}, network: "home"}).observe(st, 0)

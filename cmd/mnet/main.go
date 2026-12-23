@@ -277,6 +277,9 @@ func writeHumanStatus(out io.Writer, st *daemon.Status) {
 	if st.Interface != "" {
 		fmt.Fprintf(out, "interface: %s\n", st.Interface)
 	}
+	if st.DNSError != "" {
+		fmt.Fprintf(out, "private DNS: not working: %s\n", st.DNSError)
+	}
 	if st.ApprovalURL != "" {
 		fmt.Fprintf(out, "\napprove this device here:\n%s\n", st.ApprovalURL)
 		return
