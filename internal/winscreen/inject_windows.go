@@ -147,9 +147,11 @@ func layoutSign(sign rune) (vk uint16, shift bool, err error) {
 // down; ReleaseAll and Close let go of them, and what Windows refuses to
 // let go stays held for the next ReleaseAll or Close.
 //
-// Windows refuses input to the secure desktop (UAC prompts, the lock screen)
-// and to windows of a higher integrity level than this program's; Inject
-// then returns an error and holds nothing it was refused.
+// Windows refuses input to the secure desktop (UAC prompts, the lock screen);
+// Inject then returns an error and holds nothing it was refused. It also refuses
+// input to windows of a higher integrity level than this program's, and as
+// Microsoft documents SendInput does not say that this is why. Do not count on
+// an error there.
 type Injector struct {
 	c *controller
 }

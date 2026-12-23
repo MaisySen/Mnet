@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -158,7 +159,7 @@ func TestMootDialogIsCancelled(t *testing.T) {
 	if windows.IsWindowVisible(windows.HWND(dialog)) || windows.IsWindowVisible(windows.HWND(other)) {
 		t.Fatal("a window shows")
 	}
-	if shows, covered, _ := keepOnTop(windows.GetCurrentThreadId()); shows || covered {
+	if shows, covered := keepOnTop(windows.GetCurrentThreadId()); shows || covered {
 		t.Fatal("a dialog that does not show counts as shown")
 	}
 	cancelDialog(windows.GetCurrentThreadId())
@@ -180,15 +181,31 @@ func TestMootDialogIsCancelled(t *testing.T) {
 	}
 }
 
+// A good OK closes the box while it is looked at. What was behind it did not
+// cover it, and the OK counts.
+func TestABoxThatClosesWhileLookedAtWasNotCovered(t *testing.T) {
+	covered := func() (bool, bool) { return true, true }
+	for name, c := range map[string]struct {
+		visible []bool
+		shows   bool
+	}{"closed before": {[]bool{false}, false}, "closed meanwhile": {[]bool{true, false}, false}, "open": {[]bool{true, true}, true}} {
+		asked := 0
+		shows, over, ordinary := lookAtBox(func() bool { asked++; return c.visible[asked-1] }, covered)
+		if shows != c.shows || over != c.shows || ordinary != c.shows {
+			t.Errorf("%s: shows %v, covered %v, by an ordinary window %v", name, shows, over, ordinary)
+		}
+	}
+}
+
 // Again windows that never show. The box has to stay on top without asking for
 // it: whether raise is allowed depends on who is in front, and on GitHub's runner
 // it is not.
 func TestAQuestionStaysOnTopFromTheStart(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	owner := newBoxOwner(windows.StringToUTF16Ptr("Mnet"))
-	if owner == 0 {
-		t.Fatal("no window to own the dialog")
+	owner, err := newBoxOwner(windows.StringToUTF16Ptr("Mnet"))
+	if err != nil {
+		t.Fatal("no window to own the dialog:", err)
 	}
 	defer procDestroyWindow.Call(owner)
 	window := func(owner uintptr) windows.HWND {
@@ -210,13 +227,48 @@ func TestAQuestionStaysOnTopFromTheStart(t *testing.T) {
 	if staysOnTop(alone) {
 		t.Error("a dialog that does not show was touched")
 	}
-	err := raise(alone)
+	err = raise(alone)
 	var front uint32
 	_, _ = windows.GetWindowThreadProcessId(windows.GetForegroundWindow(), &front)
 	t.Logf("raise gives %v, and the window stays on top: %v; in front is process %d, this is %d", err, staysOnTop(alone), front, os.Getpid())
 	for _, w := range []windows.HWND{windows.HWND(owner), dialog, alone} {
 		if windows.IsWindowVisible(w) || windows.GetForegroundWindow() == w {
 			t.Error("a window shows or has the keyboard")
+		}
+	}
+}
+
+// After a question the person types where they typed before, unless they have
+// gone elsewhere meanwhile.
+func TestTheKeyboardGoesBackAfterAQuestion(t *testing.T) {
+	const none, box, owner, editor, browser, taskbar, gone = 0, 1, 2, 3, 4, 5, 6
+	among := func(all ...windows.HWND) func(windows.HWND) bool {
+		return func(w windows.HWND) bool { return slices.Contains(all, w) }
+	}
+	ours, usable, onTop := among(box, owner), among(box, owner, editor, browser, taskbar), among(box, owner, taskbar)
+	for name, c := range map[string]struct {
+		inFront     []windows.HWND // before the question, then at each look
+		after, want windows.HWND
+	}{
+		"as before":                        {[]windows.HWND{editor, box, box}, owner, editor},
+		"the box itself has it still":      {[]windows.HWND{editor, box}, box, editor},
+		"over before the first look":       {[]windows.HWND{editor}, owner, editor},
+		"the box never had it":             {[]windows.HWND{editor, editor}, editor, none},
+		"went elsewhere at the end":        {[]windows.HWND{editor, box}, browser, none},
+		"went elsewhere, then answered":    {[]windows.HWND{editor, box, browser, box}, owner, browser},
+		"came by the taskbar":              {[]windows.HWND{editor, editor, taskbar, none, box}, owner, editor},
+		"one that stays on top, as before": {[]windows.HWND{taskbar, box}, owner, taskbar},
+		"closed meanwhile":                 {[]windows.HWND{gone, box}, owner, none},
+		"nothing before":                   {[]windows.HWND{none, box}, owner, none},
+		"nothing after":                    {[]windows.HWND{editor, box}, none, none},
+		"the last question's":              {[]windows.HWND{owner, box}, owner, none},
+	} {
+		worked := c.inFront[0]
+		for _, front := range c.inFront[1:] {
+			worked = workedIn(worked, front, ours, onTop)
+		}
+		if got := goesBackTo(c.after, worked, ours, usable); got != c.want {
+			t.Errorf("%s: the keyboard goes to %d, want %d", name, got, c.want)
 		}
 	}
 }

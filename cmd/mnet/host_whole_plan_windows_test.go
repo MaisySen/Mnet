@@ -81,10 +81,19 @@ func TestWholeHostPartsAreOnlyForTheRunner(t *testing.T) {
 	if realDesktopWanted(os.Getenv("MNET_REAL_DESKTOP"), os.Getenv("GITHUB_ACTIONS"), os.Getenv("RUNNER_ENVIRONMENT")) {
 		t.Fatal("the guard is open")
 	}
-	for _, part := range []string{"window", "ctrl-c", "ask"} {
+	for _, part := range []string{"window", "ctrl-c", "ask", "push"} {
 		if code := wholePart(part); code != 2 {
 			t.Errorf("%s gives exit code %d", part, code)
 		}
+	}
+}
+
+func TestTheRightsOfAProcess(t *testing.T) {
+	if got := processRights(uint32(os.Getpid())); !strings.Contains(got, "integrity S-1-16-") {
+		t.Error("of this one:", got)
+	}
+	if got := processRights(0); !strings.HasPrefix(got, "OpenProcess: ") {
+		t.Error("of none:", got)
 	}
 }
 
