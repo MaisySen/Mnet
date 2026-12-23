@@ -72,7 +72,7 @@ func TestStunProbeReachesLiteralServerWithoutResolver(t *testing.T) {
 	defer b.Close()
 	d := &Daemon{bind: b, state: &State{}, stunTx: map[stun.TxID]time.Time{}}
 	request, _ := stun.NewRequest()
-	d.sendStunProbes(context.Background(), request)
+	d.sendStunProbes(context.Background(), request, nil)
 	_ = server.SetReadDeadline(time.Now().Add(2 * time.Second))
 	packet := make([]byte, 64)
 	n, _, err := server.ReadFromUDP(packet)

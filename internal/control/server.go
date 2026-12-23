@@ -63,6 +63,10 @@ type Server struct {
 
 	relayAttaching func() // tests only: runs between relay authorization and attach
 
+	// punch asks two devices talking through the relay to try a direct path
+	// at the same moment (punch.go).
+	punch *punchBook
+
 	multies        *multiesBridge // nil: enrollment through Multies is off
 	multiesLim     *ipLimiters    // enrollment begin and finish, per address
 	serviceAuthLim *ipLimiters    // failed Multies service authentication, per address
@@ -147,6 +151,7 @@ func NewServerWithOptions(store *Store, hub *relay.Hub, publicBase, adminPasswor
 		origin:     origin,
 		store:      store,
 		hub:        hub,
+		punch:      newPunchBook(),
 		relayURL:   strings.TrimRight(publicBase, "/") + "/api/relay/ws",
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(*http.Request) bool { return true },
@@ -420,8 +425,18 @@ func (s *Server) handleMap(w http.ResponseWriter, r *http.Request) {
 	if v := r.URL.Query().Get("since"); v != "" {
 		fmt_Sscanf(v, &since)
 	}
+	// A device that can punch says so on every map request. Its long poll
+	// also ends when it is asked to punch; nobody else's does.
+	punch := r.URL.Query().Get(netmap.PunchParam) == "1"
 	if wait := r.URL.Query().Get("wait"); wait == "1" {
-		s.store.WaitForChangeContext(r.Context(), node.NetworkID, since, 50*time.Second)
+		ctx := r.Context()
+		if punch {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithCancel(ctx)
+			defer cancel()
+			defer s.punch.poll(node.NetworkID, node.PubKey, cancel)()
+		}
+		s.store.WaitForChangeContext(ctx, node.NetworkID, since, 50*time.Second)
 		if r.Context().Err() != nil {
 			return
 		}
@@ -459,6 +474,12 @@ func (s *Server) handleMap(w http.ResponseWriter, r *http.Request) {
 		online := s.hub.OnlineNodes()
 		for i := range m.Seen {
 			m.Seen[i].Online = online[m.Seen[i].NodeID]
+		}
+	}
+	if punch {
+		m.Punch = s.punch.take(node.NetworkID, node.PubKey)
+		if r.URL.Query().Get("wait") != "1" {
+			s.punch.poll(node.NetworkID, node.PubKey, func() {})()
 		}
 	}
 	m.RelayURL = s.relayURL + "?node_id=" + node.ID + "&token=" + r.URL.Query().Get("token")
@@ -607,7 +628,7 @@ func (s *Server) handleRelayWS(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, startingMessage)
 		return
 	}
-	ws, err := s.upgrader.Upgrade(w, r, nil)
+	ws, err := relay.Upgrade(&s.upgrader, w, r)
 	if err != nil {
 		log.Printf("relay upgrade: %v", err)
 		return
@@ -622,7 +643,9 @@ func (s *Server) handleRelayWS(w http.ResponseWriter, r *http.Request) {
 	admitted := func() bool { return s.store.RelayAdmitted(node.ID, node.NetworkID, node.PubKey) }
 	s.hub.AttachScopedChecked(node.ID, node.NetworkID, node.PubKey, ws, admitted, func(src, dst string, payload []byte) {
 		if s.store.RelayAllowed(node.ID, dst) && s.store.ChargeRelay(node.ID, len(payload)+relay.KeyLen) {
-			s.hub.ForwardScopedChecked(node.NetworkID, src, dst, payload, func() bool { return s.store.RelayAllowed(node.ID, dst) })
+			if s.hub.ForwardScopedChecked(node.NetworkID, src, dst, payload, func() bool { return s.store.RelayAllowed(node.ID, dst) }) {
+				s.punch.relayed(node.NetworkID, src, dst, len(payload))
+			}
 		}
 	})
 }

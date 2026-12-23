@@ -124,6 +124,24 @@ type Map struct {
 	Access int `json:"access,omitempty"`
 	// Seen lists devices this one may know about but not open.
 	Seen []SeenDevice `json:"seen,omitempty"`
+	// Punch asks this device to try a direct path to these peers now. It is
+	// sent only to a device whose map request carried PunchParam, and only
+	// once: the peer was asked at the same moment.
+	Punch []Punch `json:"punch,omitempty"`
+}
+
+// PunchParam is the map request parameter ("punch=1") a device sends when
+// it can take a Punch. A device that does not send it is never asked, and
+// its peers are not asked about it.
+const PunchParam = "punch"
+
+// Punch is one request to probe a peer's direct addresses now. Traffic
+// between the two goes through the relay; both were asked at once, so their
+// probes cross NATs and firewalls that let a path through only when both
+// sides send at about the same moment.
+type Punch struct {
+	Peer string `json:"peer"` // the peer's WireGuard public key
+	ID   int64  `json:"id"`   // distinct for each request the server makes
 }
 
 // JoinRequest is what a client sends to join a network.

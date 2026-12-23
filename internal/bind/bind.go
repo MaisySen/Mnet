@@ -3,6 +3,10 @@
 // direct and relayed paths the same way WireGuard roams between networks.
 // STUN answers on the same socket are intercepted and handed to the
 // daemon, so endpoint discovery and WireGuard share one NAT mapping.
+//
+// UDP is two sockets on one port: IPv4 and, where the machine has it, IPv6.
+// Phones on mobile data usually have a global IPv6 address while their IPv4
+// sits behind the carrier's NAT, so IPv6 is often the only direct path.
 package bind
 
 import (
@@ -49,16 +53,43 @@ func IsStunMessage(msg []byte) bool {
 		msg[4] == 0x21 && msg[5] == 0x12 && msg[6] == 0xa4 && msg[7] == 0x42
 }
 
+// PacketConn is one UDP socket of the bind. *net.UDPConn is one; tests put
+// a NAT or a firewall in front of it.
+type PacketConn interface {
+	ReadFromUDPAddrPort(b []byte) (int, netip.AddrPort, error)
+	WriteToUDPAddrPort(b []byte, addr netip.AddrPort) (int, error)
+	SetReadDeadline(t time.Time) error
+	LocalAddr() net.Addr
+	Close() error
+}
+
+// ListenFunc opens one UDP socket, network "udp4" or "udp6", on port (0
+// for any).
+type ListenFunc func(network string, port uint16) (PacketConn, error)
+
+// ListenUDP is the ListenFunc of a real machine.
+func ListenUDP(network string, port uint16) (PacketConn, error) {
+	c, err := net.ListenUDP(network, &net.UDPAddr{Port: int(port)})
+	if err != nil {
+		return nil, err // never a nil *UDPConn inside a non-nil PacketConn
+	}
+	return c, nil
+}
+
 // Bind multiplexes UDP and relay transport.
 type Bind struct {
 	mu     sync.Mutex
-	udp    *net.UDPConn
+	listen ListenFunc
+	udp    PacketConn // IPv4
+	udp6   PacketConn // IPv6; nil on a machine without it
 	send   RelaySender
 	stun   StunHandler
 	recv   chan relayPacket
 	done   chan struct{}
 	closed bool
 	port   uint16
+	// copies passes only the first copy of an initiation (copies.go).
+	copies seenInitiations
 }
 
 type relayPacket struct {
@@ -71,6 +102,20 @@ var _ conn.Bind = (*Bind)(nil)
 // New makes a bind. Open it before handing it to the device.
 func New() *Bind {
 	return &Bind{closed: true}
+}
+
+// SetListen replaces how the bind opens its sockets, for the next Open.
+func (b *Bind) SetListen(f ListenFunc) {
+	b.mu.Lock()
+	b.listen = f
+	b.mu.Unlock()
+}
+
+// HasIPv6 reports whether the bind has an IPv6 socket open.
+func (b *Bind) HasIPv6() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.udp6 != nil
 }
 
 // SetRelaySender installs the relay sender.
@@ -116,7 +161,8 @@ func decodeKey(s string) ([]byte, error) {
 	return b, nil
 }
 
-// Open starts the UDP socket and returns the receive functions.
+// Open starts the UDP sockets and returns the receive functions: IPv4,
+// relay and, when the machine has IPv6, IPv6, in that order.
 // wireguard-go closes and reopens the bind on Up and on listen port
 // changes, so Open must work again after Close: reset the lifecycle.
 func (b *Bind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
@@ -125,7 +171,11 @@ func (b *Bind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 	if b.udp != nil {
 		return nil, 0, conn.ErrBindAlreadyOpen
 	}
-	u, err := net.ListenUDP("udp4", &net.UDPAddr{Port: int(port)})
+	listen := b.listen
+	if listen == nil {
+		listen = ListenUDP
+	}
+	u, u6, err := openPair(listen, port)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -133,16 +183,53 @@ func (b *Bind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 	// Returned callbacks capture that generation, never mutable b.udp/b.recv.
 	done := make(chan struct{})
 	recv := make(chan relayPacket, 256)
-	b.closed, b.done, b.recv, b.udp = false, done, recv, u
+	b.closed, b.done, b.recv, b.udp, b.udp6 = false, done, recv, u, u6
 	b.port = uint16(u.LocalAddr().(*net.UDPAddr).Port)
-	return []conn.ReceiveFunc{
+	fns := []conn.ReceiveFunc{
 		func(packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
 			return b.receiveUDP(u, done, packets, sizes, eps)
 		},
 		func(packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
 			return receiveRelay(recv, done, packets, sizes, eps)
 		},
-	}, b.port, nil
+	}
+	if u6 != nil {
+		fns = append(fns, func(packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
+			return b.receiveUDP(u6, done, packets, sizes, eps)
+		})
+	}
+	return fns, b.port, nil
+}
+
+// pairAttempts bounds the search for a port free in both families.
+const pairAttempts = 10
+
+// openPair opens IPv4 on port and IPv6 on the same port. IPv4 is required.
+// IPv6 is left out when the machine cannot open any IPv6 socket; when only
+// the chosen port is taken for IPv6, and the caller let the bind choose,
+// both move to another port, so a peer can reach the device at one port in
+// either family.
+func openPair(listen ListenFunc, port uint16) (PacketConn, PacketConn, error) {
+	for attempt := 0; ; attempt++ {
+		u, err := listen("udp4", port)
+		if err != nil {
+			return nil, nil, err
+		}
+		chosen := uint16(u.LocalAddr().(*net.UDPAddr).Port)
+		u6, err := listen("udp6", chosen)
+		if err == nil {
+			return u, u6, nil
+		}
+		if port != 0 || attempt+1 == pairAttempts {
+			return u, nil, nil
+		}
+		anywhere, probe := listen("udp6", 0)
+		if probe != nil {
+			return u, nil, nil // no IPv6 on this machine
+		}
+		anywhere.Close()
+		u.Close()
+	}
 }
 
 // Port is the bound UDP port, for endpoint reporting and STUN.
@@ -152,23 +239,47 @@ func (b *Bind) Port() uint16 {
 	return b.port
 }
 
-// WriteStun sends a STUN request from the WireGuard socket.
+// WriteStun sends a STUN request from the WireGuard socket of the server's
+// family. A literal address is used as it is; a name is resolved here.
 func (b *Bind) WriteStun(msg []byte, server string) error {
-	b.mu.Lock()
-	u := b.udp
-	b.mu.Unlock()
-	if u == nil {
-		return errors.New("bind not open")
+	to, err := netip.ParseAddrPort(server)
+	if err != nil {
+		raddr, rerr := net.ResolveUDPAddr("udp", server)
+		if rerr != nil {
+			return rerr
+		}
+		to = raddr.AddrPort()
 	}
-	raddr, err := net.ResolveUDPAddr("udp4", server)
+	u, to, err := b.socketFor(to)
 	if err != nil {
 		return err
 	}
-	_, err = u.WriteToUDP(msg, raddr)
+	_, err = u.WriteToUDPAddrPort(msg, to)
 	return err
 }
 
-func (b *Bind) receiveUDP(u *net.UDPConn, done <-chan struct{}, packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
+// errNoIPv6 refuses a send to an IPv6 address on a machine without IPv6.
+var errNoIPv6 = errors.New("no IPv6 socket")
+
+// socketFor picks the socket for a destination and writes the destination
+// the way that socket takes it: an IPv4-mapped address goes over IPv4.
+func (b *Bind) socketFor(to netip.AddrPort) (PacketConn, netip.AddrPort, error) {
+	b.mu.Lock()
+	u, u6, closed := b.udp, b.udp6, b.closed
+	b.mu.Unlock()
+	if u == nil || closed {
+		return nil, to, net.ErrClosed
+	}
+	if a := to.Addr().Unmap(); a.Is4() {
+		return u, netip.AddrPortFrom(a, to.Port()), nil
+	}
+	if u6 == nil {
+		return nil, to, errNoIPv6
+	}
+	return u6, to, nil
+}
+
+func (b *Bind) receiveUDP(u PacketConn, done <-chan struct{}, packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
 	if len(packets) == 0 {
 		return 0, nil
 	}
@@ -179,7 +290,7 @@ func (b *Bind) receiveUDP(u *net.UDPConn, done <-chan struct{}, packets [][]byte
 		default:
 		}
 		_ = u.SetReadDeadline(time.Now().Add(time.Second))
-		n, src, err := u.ReadFromUDP(packets[0])
+		n, src, err := u.ReadFromUDPAddrPort(packets[0])
 		if err != nil {
 			if ne, ok := err.(net.Error); ok && ne.Timeout() {
 				continue
@@ -208,8 +319,11 @@ func (b *Bind) receiveUDP(u *net.UDPConn, done <-chan struct{}, packets [][]byte
 			}
 			continue
 		}
+		if !b.copies.first(msg, time.Now()) {
+			continue
+		}
 		sizes[0] = n
-		eps[0] = &conn.StdNetEndpoint{AddrPort: src.AddrPort()}
+		eps[0] = &conn.StdNetEndpoint{AddrPort: netip.AddrPortFrom(src.Addr().Unmap(), src.Port())}
 		return 1, nil
 	}
 }
@@ -248,17 +362,21 @@ func (b *Bind) Close() error {
 		b.closed = true
 		close(b.done)
 	}
-	u := b.udp
-	b.udp = nil
+	u, u6 := b.udp, b.udp6
+	b.udp, b.udp6 = nil, nil
 	b.port = 0
 	b.mu.Unlock()
 	if already {
 		return nil
 	}
-	if u != nil {
-		return u.Close()
+	var err error
+	if u6 != nil {
+		err = u6.Close()
 	}
-	return nil
+	if u != nil {
+		err = errors.Join(u.Close(), err)
+	}
+	return err
 }
 
 // SetMark is a no-op for the plain socket.
@@ -282,14 +400,11 @@ func (b *Bind) Send(bufs [][]byte, ep conn.Endpoint) error {
 			}
 			err = send(e.Pubkey, buf)
 		case *conn.StdNetEndpoint:
-			b.mu.Lock()
-			u := b.udp
-			closed := b.closed
-			b.mu.Unlock()
-			if u == nil || closed {
-				return net.ErrClosed
+			u, to, serr := b.socketFor(e.AddrPort)
+			if serr != nil {
+				return serr
 			}
-			_, err = u.WriteTo(buf, net.UDPAddrFromAddrPort(e.AddrPort))
+			_, err = u.WriteToUDPAddrPort(buf, to)
 		default:
 			return conn.ErrWrongEndpointType
 		}

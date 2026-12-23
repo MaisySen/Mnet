@@ -11,12 +11,17 @@ package daemon
 import (
 	"net"
 	"net/netip"
+	"slices"
 )
 
-// maxLocalEndpoints is how many local addresses one report offers. The
-// control plane keeps 16 endpoints for a device, the first 16 in sorted
-// order, so a longer list could push out the public address STUN found.
-const maxLocalEndpoints = 8
+// maxLocalEndpoints is how many local IPv4 addresses one report offers, and
+// maxLocalIPv6Endpoints how many IPv6 ones. The control plane keeps 16
+// endpoints for a device, so a longer list could push out the public
+// addresses STUN found (see maxReportedEndpoints).
+const (
+	maxLocalEndpoints     = 8
+	maxLocalIPv6Endpoints = 4
+)
 
 // meshPrefix is the mesh's own address range. A peer never sends to an
 // endpoint inside it (endpointRouteFilter), and an address there is this
@@ -27,8 +32,8 @@ var meshPrefix = netip.MustParsePrefix("100.64.0.0/10")
 // networks it is connected to, one literal address each. The phone app calls
 // it before Start and again whenever they change. From the first call the
 // list replaces the interface list, including when it is empty: a phone
-// with no network has no local address to offer. Only IPv4 addresses a peer
-// could use are kept (see offerable); anything else is dropped. It may be
+// with no network has no local address to offer. Only addresses a peer
+// could use are kept (see parseLocal); anything else is dropped. It may be
 // called from any goroutine.
 func (d *Daemon) SetLocalAddresses(addrs []string) {
 	kept := make([]string, 0, len(addrs))
@@ -40,11 +45,10 @@ func (d *Daemon) SetLocalAddresses(addrs []string) {
 	d.localAddrs.Store(&kept)
 }
 
-// localEndpoints lists this device's local addresses as endpoints on port:
-// the app's list when it gave one, else the interface list. The mesh
-// address and anything else a peer cannot use is left out, duplicates once,
-// at most maxLocalEndpoints in the order found.
-func (d *Daemon) localEndpoints(port int, meshIP string) []string {
+// localAddresses is this device's local addresses: the app's list when it
+// gave one, else the interface list, each a peer could use (parseLocal),
+// once, in the order found, the mesh address left out.
+func (d *Daemon) localAddresses(meshIP string) []netip.Addr {
 	var addrs []string
 	if given := d.localAddrs.Load(); given != nil {
 		addrs = *given
@@ -60,7 +64,7 @@ func (d *Daemon) localEndpoints(port int, meshIP string) []string {
 		addrs = found
 	}
 	mesh, _ := netip.ParseAddr(meshIP)
-	var out []string
+	var out []netip.Addr
 	seen := make(map[netip.Addr]bool)
 	for _, raw := range addrs {
 		a, ok := parseLocal(raw)
@@ -68,29 +72,105 @@ func (d *Daemon) localEndpoints(port int, meshIP string) []string {
 			continue
 		}
 		seen[a] = true
-		out = append(out, netip.AddrPortFrom(a, uint16(port)).String())
-		if len(out) == maxLocalEndpoints {
-			break
-		}
+		out = append(out, a)
 	}
 	return out
 }
 
+// localEndpoints lists local addresses as endpoints on port: at most
+// maxLocalEndpoints IPv4 ones and, when the bind has an IPv6 socket,
+// maxLocalIPv6Endpoints IPv6 ones, in the order found.
+func localEndpoints(addrs []netip.Addr, port int, ipv6 bool) []string {
+	var out []string
+	four, six := 0, 0
+	for _, a := range addrs {
+		switch {
+		case a.Is4() && four < maxLocalEndpoints:
+			four++
+		case a.Is6() && ipv6 && six < maxLocalIPv6Endpoints:
+			six++
+		default:
+			continue
+		}
+		out = append(out, netip.AddrPortFrom(a, uint16(port)).String())
+	}
+	return out
+}
+
+// localEndpoints is the package function for this device's own addresses.
+func (d *Daemon) localEndpoints(port int, meshIP string) []string {
+	return localEndpoints(d.localAddresses(meshIP), port, d.bind != nil && d.bind.HasIPv6())
+}
+
+// uniqueLocal is the IPv6 unique local range: addresses a network gives
+// itself, reachable only from inside it.
+var uniqueLocal = netip.MustParsePrefix("fc00::/7")
+
 // parseLocal reads one literal address and reports whether a peer could
-// send to it: IPv4, because the bind listens on IPv4 only, and not
-// loopback, link-local, multicast, broadcast, unspecified or in the mesh
-// range. Names, ports and interface zones are not addresses.
+// send to it: not loopback, link-local (it needs an interface named, which
+// a peer cannot know), multicast, broadcast, unspecified or in the mesh
+// range. An IPv4 address written as IPv6 is IPv4. Names, ports and
+// interface zones are not addresses.
 func parseLocal(raw string) (netip.Addr, bool) {
 	a, err := netip.ParseAddr(raw)
 	if err != nil || a.Zone() != "" {
 		return netip.Addr{}, false
 	}
 	a = a.Unmap()
-	if !a.Is4() || a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsMulticast() || a.IsUnspecified() ||
-		a == netip.AddrFrom4([4]byte{255, 255, 255, 255}) || meshPrefix.Contains(a) {
+	if a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsMulticast() || a.IsUnspecified() {
 		return netip.Addr{}, false
 	}
-	return a, true
+	if a.Is4() && (a == netip.AddrFrom4([4]byte{255, 255, 255, 255}) || meshPrefix.Contains(a)) {
+		return netip.Addr{}, false
+	}
+	return a, a.IsGlobalUnicast()
+}
+
+// lanPrefixesOf is the /64 of each unique local address in addrs: the
+// IPv6 networks of its own this device is on.
+func lanPrefixesOf(addrs []netip.Addr) []netip.Prefix {
+	var out []netip.Prefix
+	for _, a := range addrs {
+		if a.Is6() && uniqueLocal.Contains(a) {
+			if p := netip.PrefixFrom(a, 64).Masked(); !slices.Contains(out, p) {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// lanPrefixes is what the last discovery round found (lanPrefixesOf).
+func (d *Daemon) lanPrefixes() []netip.Prefix {
+	if p := d.lan.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
+// usableEndpoints keeps the endpoints of a peer this device could send to:
+// IPv4 ones, IPv6 ones only with an IPv6 socket, and of those a unique local
+// address only inside one of lan, the device's own unique local networks.
+// A link-local address is never usable. The order is kept.
+func usableEndpoints(endpoints []string, ipv6 bool, lan []netip.Prefix) []string {
+	var out []string
+	for _, raw := range endpoints {
+		ap, err := netip.ParseAddrPort(raw)
+		if err != nil {
+			continue
+		}
+		a := ap.Addr().Unmap()
+		if a.Is6() {
+			if !ipv6 || a.IsLinkLocalUnicast() || a.Zone() != "" {
+				continue
+			}
+			if uniqueLocal.Contains(a) && !slices.ContainsFunc(lan, func(p netip.Prefix) bool { return p.Contains(a) }) {
+				continue
+			}
+		}
+		out = append(out, raw)
+	}
+	return out
 }
 
 // systemInterfaceAddrs reads the addresses of the interfaces that are up,
