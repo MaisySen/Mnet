@@ -242,10 +242,14 @@ func (p *person) toFront(t *testing.T, dialog windows.HWND) {
 	if text == 0 {
 		t.Fatal("the dialog has no text to click on")
 	}
-	p.clickOn(t, text)
-	if !inFront(300 * time.Millisecond) {
-		t.Fatalf("the dialog does not come to the front: %s is", describeWindow(windows.GetForegroundWindow()))
+	for range 3 { // one can get lost, as in okTooSoon
+		p.clickOn(t, text)
+		if inFront(300 * time.Millisecond) {
+			return
+		}
+		t.Logf("that click did not bring it to the front: %s is", describeWindow(windows.GetForegroundWindow()))
 	}
+	t.Fatal("the dialog does not come to the front")
 }
 
 func windowText(window uintptr) string {
@@ -596,6 +600,60 @@ var howToPressOK = []struct {
 	}},
 }
 
+// pressUntilGone presses until the box has gone, and again after each pause in
+// which it has not. lost counts the presses that did nothing. It fails when the
+// box is there at limit, or when a press ends after that.
+func pressUntilGone(press func(), gone func() bool, limit time.Time, pause time.Duration) (lost int, ok bool) {
+	for {
+		press()
+		pressed := time.Now()
+		if !pressed.Before(limit) {
+			return lost, false
+		}
+		for !gone() {
+			if time.Since(pressed) >= pause {
+				lost++
+				if !time.Now().Before(limit) {
+					return lost, false
+				}
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if gone() {
+			return lost, true
+		}
+	}
+}
+
+// okTooSoon says OK within the quiet second that began at from, and returns the
+// box that asks again. A click in a box's first milliseconds may not reach it,
+// though it shows and nothing covers it. Such a click answers nothing and
+// leaves the question open, so the person clicks again.
+func (q *question) okTooSoon(t *testing.T, p *person, how int, dialog windows.HWND, from time.Time) windows.HWND {
+	t.Helper()
+	pause, presses := 200*time.Millisecond, 0
+	if how != 0 {
+		pause = hostReadTime // keys are pressed once: the box has the keyboard by then
+	}
+	lost, ok := pressUntilGone(func() {
+		if presses++; presses > 1 {
+			q.stillOpen(t, "after a click that did not reach the box")
+			t.Logf("click %d on OK did not reach the box; %s; in front is %s", presses-1, describeCover(dialog), describeWindow(windows.GetForegroundWindow()))
+		}
+		howToPressOK[how].press(t, p, dialog)
+	}, func() bool { return !windows.IsWindow(dialog) }, from.Add(hostReadTime), pause)
+	if !ok {
+		t.Fatalf("no OK by %s reached the box within its quiet second: %d of %d did nothing, %v have passed; the boxes gave %+v; %s; in front is %s", howToPressOK[how].name,
+			lost, presses, time.Since(from), q.answers(), describeBoxes(processOf(dialog)), describeWindow(windows.GetForegroundWindow()))
+	}
+	t.Logf("lost clicks on OK: %d", lost)
+	again := q.dialog(t, "That OK came too soon and did not count.")
+	q.stillOpen(t, "after an OK that came too soon")
+	t.Logf("the first box gave %+v", q.answers())
+	return again
+}
+
 func TestRealDesktopConsentOKAfterAQuietSecondAllows(t *testing.T) {
 	needRealDesktop(t)
 	for i, how := range howToPressOK {
@@ -619,14 +677,7 @@ func TestRealDesktopConsentOKTooSoonAsksAgain(t *testing.T) {
 			p := atTheDesk(t)
 			q := ask(t, messageBox, i == 1, 30*time.Second)
 			dialog := q.dialog(t, `"Test phone"`)
-			seen := time.Now()
-			how.press(t, p, dialog)
-			if d := time.Since(seen); d >= hostReadTime {
-				t.Fatalf("the runner took %v to press OK, longer than the quiet second", d)
-			}
-			dialog = q.dialog(t, "That OK came too soon and did not count.")
-			q.stillOpen(t, "after an OK that came too soon")
-			t.Logf("the first box gave %+v", q.answers())
+			dialog = q.okTooSoon(t, p, i, dialog, time.Now())
 			time.Sleep(afterReading)
 			q.stillOpen(t, "while the second dialog is read")
 			how.press(t, p, dialog)
@@ -684,11 +735,7 @@ func TestRealDesktopConsentGivesTheKeyboardBack(t *testing.T) {
 				want = toTheDesktop(t)
 			}
 			if !c.boxes[0].read {
-				howToPressOK[0].press(t, p, dialog)
-				if d := time.Since(seen); d >= hostReadTime {
-					t.Fatalf("the runner took %v to press OK, longer than the quiet second", d)
-				}
-				dialog = q.dialog(t, "That OK came too soon and did not count.")
+				dialog = q.okTooSoon(t, p, 0, dialog, seen)
 			}
 			time.Sleep(afterReading)
 			c.end(t, q, dialog)
@@ -762,16 +809,10 @@ func TestRealDesktopConsentIsReadAgainOnceItIsBack(t *testing.T) {
 	if !bury(t, dialog) {
 		t.Fatal("the question does not come back")
 	}
-	back := time.Now()
-	howToPressOK[0].press(t, p, dialog)
-	if d := time.Since(back); d >= hostReadTime {
-		t.Fatalf("the runner took %v to press OK, longer than the quiet second", d)
-	}
-	dialog = q.dialog(t, "That OK came too soon and did not count.")
+	dialog = q.okTooSoon(t, p, 0, dialog, time.Now())
 	if child(uintptr(dialog), "Static", func(s string) bool { return strings.Contains(s, "If another window lies over") }) == 0 {
 		t.Error("the second question does not say that the first was covered")
 	}
-	q.stillOpen(t, "after an OK right after the question was back")
 	time.Sleep(afterReading)
 	howToPressOK[0].press(t, p, dialog)
 	q.want(t, 3*time.Second, true, boxAnswer{boxOK, false}, boxAnswer{boxOK, true})

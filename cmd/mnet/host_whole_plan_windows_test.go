@@ -88,6 +88,31 @@ func TestWholeHostPartsAreOnlyForTheRunner(t *testing.T) {
 	}
 }
 
+func TestALostClickIsRepeatedWithinTheQuietSecond(t *testing.T) {
+	const pause = 20 * time.Millisecond
+	for name, c := range map[string]struct {
+		works int           // the press that closes the box, 0 for none
+		takes time.Duration // a press
+		limit time.Duration
+		lost  int // -1 for at least one
+		ok    bool
+	}{
+		"the first works":   {1, 0, time.Minute, 0, true},
+		"the third works":   {3, 0, time.Minute, 2, true},
+		"none does":         {0, 0, 25 * pause, -1, false},
+		"the runner stalls": {1, 2 * pause, pause, 0, false},
+	} {
+		presses := 0
+		lost, ok := pressUntilGone(func() { presses++; time.Sleep(c.takes) }, func() bool { return c.works > 0 && presses >= c.works }, time.Now().Add(c.limit), pause)
+		if ok != c.ok || lost != c.lost && (c.lost >= 0 || lost < 1) {
+			t.Errorf("%s: %d lost of %d, reached %v", name, lost, presses, ok)
+		}
+		if c.ok && presses != c.works {
+			t.Errorf("%s: pressed %d times", name, presses)
+		}
+	}
+}
+
 func TestTheRightsOfAProcess(t *testing.T) {
 	if got := processRights(uint32(os.Getpid())); !strings.Contains(got, "integrity S-1-16-") {
 		t.Error("of this one:", got)
