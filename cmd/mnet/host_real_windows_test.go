@@ -635,6 +635,66 @@ func TestRealDesktopConsentOKTooSoonAsksAgain(t *testing.T) {
 	}
 }
 
+// toTheDesktop gives the keyboard to the desktop, and returns that window.
+func toTheDesktop(t *testing.T) windows.HWND {
+	t.Helper()
+	desktop := windows.GetShellWindow()
+	procSetForegroundWindow.Call(uintptr(desktop))
+	for deadline := time.Now().Add(2 * time.Second); windows.GetForegroundWindow() != desktop; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the desktop does not take the keyboard: %s has it", describeWindow(windows.GetForegroundWindow()))
+		}
+	}
+	return desktop
+}
+
+// Whoever typed in a window before the question types there again after it.
+// Somebody who has gone to another window stays there.
+func TestRealDesktopConsentGivesTheKeyboardBack(t *testing.T) {
+	needRealDesktop(t)
+	p := atTheDesk(t)
+	w := &whole{t: t, person: p, env: os.Environ()}
+	tw := w.showWindow(0)
+	left := func(_ *testing.T, q *question, _ windows.HWND) { q.approver.Tell(deskhost.StateEnded) }
+	for _, c := range []struct {
+		name  string
+		moves bool // to the desktop, while the question is open
+		end   func(*testing.T, *question, windows.HWND)
+		boxes []boxAnswer
+	}{
+		{"OK by mouse", false, func(t *testing.T, _ *question, d windows.HWND) { howToPressOK[0].press(t, p, d) }, []boxAnswer{{boxOK, true}}},
+		{"OK by keyboard", false, func(t *testing.T, _ *question, d windows.HWND) { howToPressOK[1].press(t, p, d) }, []boxAnswer{{boxOK, true}}},
+		{"Cancel", false, func(t *testing.T, _ *question, d windows.HWND) { p.clickOn(t, uncovered(t, d, idCancel)) }, []boxAnswer{{idCancel, true}}},
+		{"the viewer left", false, left, []boxAnswer{{idCancel, true}}},
+		{"elsewhere, then OK", true, func(t *testing.T, _ *question, d windows.HWND) { howToPressOK[0].press(t, p, d) }, []boxAnswer{{boxOK, true}}},
+		{"elsewhere, and the viewer left", true, left, []boxAnswer{{idCancel, true}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			whole := w.t
+			w.t = t // whose log and failure it is
+			defer func() { w.t = whole }()
+			w.workIn(tw)
+			want := tw.window
+			q := ask(t, messageBox, false, 30*time.Second)
+			dialog := q.dialog(t, `"Test phone"`)
+			p.toFront(t, dialog)
+			if c.moves {
+				want = toTheDesktop(t)
+			}
+			time.Sleep(afterReading)
+			c.end(t, q, dialog)
+			q.want(t, 3*time.Second, c.boxes[0].code == boxOK, c.boxes...)
+			w.keyboardIn(want, "after the question")
+			if c.moves {
+				return
+			}
+			_, mark := tw.since(0)
+			p.press(t, vkLeft)
+			w.expect(tw.ear, mark, "a key after the question", []string{"key"}, func(h []windowSaid) bool { return len(h) == 2 && h[0].N == vkLeft })
+		})
+	}
+}
+
 // bury puts a question behind the other windows, and reports whether it comes
 // back on top within a second.
 func bury(t *testing.T, dialog windows.HWND) bool {
@@ -669,13 +729,7 @@ func TestRealDesktopConsentComesBackOnTop(t *testing.T) {
 	dialog := q.dialog(t, `"Test phone"`)
 	uncovered(t, dialog, boxOK)
 
-	typing := windows.GetShellWindow()
-	hostUser32.NewProc("SetForegroundWindow").Call(uintptr(typing))
-	for deadline := time.Now().Add(2 * time.Second); windows.GetForegroundWindow() != typing; time.Sleep(5 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the desktop does not take the keyboard: %s has it", describeWindow(windows.GetForegroundWindow()))
-		}
-	}
+	typing := toTheDesktop(t)
 	if !bury(t, dialog) {
 		t.Fatal("the question does not come back")
 	}

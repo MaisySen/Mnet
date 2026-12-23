@@ -169,6 +169,7 @@ var (
 
 	procGetSystemMetrics = hostUser32.NewProc("GetSystemMetrics")
 	procGetAsyncKeyState = hostUser32.NewProc("GetAsyncKeyState")
+	procGetCursorPos     = hostUser32.NewProc("GetCursorPos")
 	procTranslateMessage = hostUser32.NewProc("TranslateMessage")
 	procClientToScreen   = hostUser32.NewProc("ClientToScreen")
 	procGetClientRect    = hostUser32.NewProc("GetClientRect")
@@ -301,6 +302,11 @@ func wholePart(part string) int {
 	case "ask":
 		askPart()
 		return 0
+	case "push":
+		if err := pushPart(os.Args[1:]); err != nil {
+			return fail(err)
+		}
+		return 0
 	case "ctrl-c":
 		pid, err := strconv.ParseUint(os.Args[1], 10, 32)
 		if err == nil {
@@ -359,14 +365,11 @@ func (w *who) describeToken(token windows.Token) error {
 		}
 		return strconv.Itoa(int(n))
 	}
-	integrity := ""
-	label := make([]uint64, 16) // Windows wants it aligned
-	var size uint32
-	if err := windows.GetTokenInformation(token, windows.TokenIntegrityLevel, (*byte)(unsafe.Pointer(&label[0])), uint32(8*len(label)), &size); err != nil {
+	integrity, err := integrityOf(token)
+	if err != nil {
 		integrity = err.Error()
-	} else {
-		integrity = (*windows.Tokenmandatorylabel)(unsafe.Pointer(&label[0])).Label.Sid.String()
 	}
+	var size uint32
 	privileges := ""
 	list := make([]uint64, 512)
 	if err := windows.GetTokenInformation(token, windows.TokenPrivileges, (*byte)(unsafe.Pointer(&list[0])), uint32(8*len(list)), &size); err != nil {
@@ -406,6 +409,83 @@ func whoAmI(dir string) (w who, err error) {
 	return w, nil
 }
 
+// integrityOf is a token's integrity level: S-1-16-8192 for an ordinary
+// program, S-1-16-12288 for an administrator's.
+func integrityOf(token windows.Token) (string, error) {
+	label := make([]uint64, 16) // Windows wants it aligned
+	var size uint32
+	if err := windows.GetTokenInformation(token, windows.TokenIntegrityLevel, (*byte)(unsafe.Pointer(&label[0])), uint32(8*len(label)), &size); err != nil {
+		return "", err
+	}
+	return (*windows.Tokenmandatorylabel)(unsafe.Pointer(&label[0])).Label.Sid.String(), nil
+}
+
+// processRights says what a process may do, or why this one is not told.
+func processRights(pid uint32) string {
+	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return fmt.Sprintf("OpenProcess: %v", err)
+	}
+	defer windows.CloseHandle(process)
+	var token windows.Token
+	if err := windows.OpenProcessToken(process, windows.TOKEN_QUERY, &token); err != nil {
+		return fmt.Sprintf("OpenProcessToken: %v", err)
+	}
+	defer token.Close()
+	integrity, err := integrityOf(token)
+	if err != nil {
+		return fmt.Sprintf("its integrity: %v", err)
+	}
+	return fmt.Sprintf("elevated %v, integrity %s", token.IsElevated(), integrity)
+}
+
+// describeFront says which window has the keyboard, and its program's rights.
+func describeFront() string {
+	front := windows.GetForegroundWindow()
+	return describeWindow(front) + ", " + processRights(processOf(front))
+}
+
+// pushed is one try to move the pointer.
+type pushed struct {
+	X, Y     int
+	Said     string // what Inject returned
+	From, To [2]int32
+	Front    string // as this program sees it
+}
+
+func (p pushed) moved() bool { return p.From != p.To }
+
+// pushPart moves the pointer to each "x,y" as the host does for a viewer, and
+// says what came of it (wholePart).
+func pushPart(places []string) error {
+	winscreen.SetDPIAware()
+	screenW, _, _ := procGetSystemMetrics.Call(0)
+	screenH, _, _ := procGetSystemMetrics.Call(1)
+	mouse, err := winscreen.NewInjector(int(screenW), int(screenH))
+	if err != nil {
+		return err
+	}
+	defer mouse.Close()
+	pointer := func() (at [2]int32) {
+		procGetCursorPos.Call(uintptr(unsafe.Pointer(&at)))
+		return at
+	}
+	for _, place := range places {
+		var p pushed
+		if _, err := fmt.Sscanf(place, "%d,%d", &p.X, &p.Y); err != nil {
+			return err
+		}
+		p.Front, p.From = describeFront(), pointer()
+		p.Said = fmt.Sprint(mouse.Inject(session.InputEvent{Kind: "pointer", Action: "move", X: p.X, Y: p.Y}))
+		time.Sleep(100 * time.Millisecond)
+		p.To = pointer()
+		if err := json.NewEncoder(os.Stdout).Encode(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // pressCtrlC does to a program's console what the keys do. It leaves this
 // process without a console.
 func pressCtrlC(pid uint32) error {
@@ -434,6 +514,7 @@ func ticks() time.Duration {
 
 // The window is in the corner of the screen, out of the way of the dialogs.
 const (
+	wholeWindowClass           = "MnetWholeHostTest"
 	wholeWindowX, wholeWindowY = 20, 20
 	wholeWindowW, wholeWindowH = 360, 240
 	wholeBarH                  = 16 // the strip that changes, at the bottom
@@ -517,7 +598,7 @@ func wholeWindow() error {
 		r, _, _ := procDefWindowProcW.Call(window, uintptr(message), wParam, lParam)
 		return r
 	})
-	name := windows.StringToUTF16Ptr("MnetWholeHostTest")
+	name := windows.StringToUTF16Ptr(wholeWindowClass)
 	instance, _, _ := procGetModuleHandleW.Call(0)
 	class := windowClass{proc: proc, instance: instance, className: name}
 	class.size = uint32(unsafe.Sizeof(class))
@@ -691,6 +772,103 @@ func (w *whole) part(token windows.Token, part string, args ...string) (string, 
 		w.t.Fatal(err)
 	}
 	return w.run(token, []string{wholePartEnv + "=" + part}, append([]string{self}, args...)...)
+}
+
+// testWindow is the test's window, in a program of its own.
+type testWindow struct {
+	*program
+	*ear
+	window windows.HWND
+	at     windowSaid
+}
+
+func (w *whole) showWindow(token windows.Token) *testWindow {
+	w.t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	tw := &testWindow{ear: &ear{}}
+	tw.program = w.start("window", windows.CREATE_NO_WINDOW, token, []string{wholePartEnv + "=window"}, tw.ear.hear, self)
+	if !w.until(20*time.Second, func() bool {
+		said, _ := tw.since(0, "window")
+		if len(said) > 0 {
+			tw.at = said[0]
+		}
+		return len(said) > 0
+	}) {
+		said, _ := tw.since(0)
+		w.t.Fatalf("the test's window does not show: %+v", said)
+	}
+	tw.window = windows.HWND(childOf(uint32(tw.cmd.Process.Pid), 0, wholeWindowClass, func(string) bool { return true }))
+	return tw
+}
+
+// workIn has the person click in the test's window, and so give it the
+// keyboard.
+func (w *whole) workIn(tw *testWindow) {
+	w.t.Helper()
+	_, mark := tw.since(0)
+	w.person.clickOn(w.t, uintptr(tw.window))
+	w.expect(tw.ear, mark, "the person's own click", []string{"left"}, func(h []windowSaid) bool { return len(h) == 2 })
+	w.keyboardIn(tw.window, "after the person's own click")
+}
+
+// keyboardIn checks which window has the keyboard.
+func (w *whole) keyboardIn(want windows.HWND, when string) {
+	w.t.Helper()
+	if !w.until(time.Second, func() bool { return windows.GetForegroundWindow() == want }) {
+		w.t.Errorf("%s the keyboard is in %s, and not in %s", when, describeFront(), describeWindow(want))
+		return
+	}
+	w.t.Logf("%s the keyboard is in %s", when, describeFront())
+}
+
+// refusedInput finds out what comes of the mouse of a program with an ordinary
+// window's rights, such as the host, while a window of an administrator's
+// program has the keyboard and while an ordinary one has it.
+func (w *whole) refusedInput() {
+	t := w.t
+	t.Helper()
+	if w.token == 0 {
+		return // the host has an administrator's rights itself
+	}
+	for _, c := range []struct {
+		name  string
+		token windows.Token
+	}{{"an administrator's window", 0}, {"an ordinary window", w.token}} {
+		tw := w.showWindow(c.token)
+		w.workIn(tw)
+		// Into the window, to where the runner's own terminal is, which is an
+		// administrator's, and from there back.
+		out, err := w.part(w.token, "push", "100,100", "700,400", "300,200")
+		if err != nil {
+			t.Errorf("the program that moves the pointer: %v\n%s", err, out)
+		}
+		moved, tries := 0, 0
+		for line := range strings.SplitSeq(out, "\n") {
+			var p pushed
+			if json.Unmarshal([]byte(line), &p) != nil {
+				t.Logf("it says %q", line)
+				continue
+			}
+			tries++
+			if p.moved() {
+				moved++
+			}
+			t.Logf("with %s in front: %+v", c.name, p)
+		}
+		w.note("with %s in front, a program without an administrator's rights moved the pointer %d times of %d", c.name, moved, tries)
+		if c.token != 0 && moved == 0 {
+			t.Error("Windows takes no input for an ordinary window either")
+		}
+		tw.in.Close()
+		select {
+		case <-tw.over:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the test's window does not close")
+		}
+	}
 }
 
 func (w *whole) until(within time.Duration, ok func() bool) bool {
@@ -915,8 +1093,8 @@ func (v *watching) send(in webInput) error {
 }
 
 // answer finds a question of the host's, reads it, and says OK. It returns
-// when that was.
-func (w *whole) answer(host *program, title string, how int) time.Time {
+// when that was. The person worked in the window worked until then.
+func (w *whole) answer(host *program, title string, how int, worked windows.HWND) time.Time {
 	t := w.t
 	t.Helper()
 	pid := uint32(host.cmd.Process.Pid)
@@ -942,6 +1120,7 @@ func (w *whole) answer(host *program, title string, how int) time.Time {
 	if !w.until(3*time.Second, func() bool { return !windows.IsWindow(dialog) }) {
 		t.Fatalf("OK by %s does not close the question; %s; in front is %s", howToPressOK[how].name, describeBoxes(pid), describeWindow(windows.GetForegroundWindow()))
 	}
+	w.keyboardIn(worked, fmt.Sprintf("after OK for %q", title))
 	return pressed
 }
 
@@ -949,7 +1128,7 @@ func (w *whole) answer(host *program, title string, how int) time.Time {
 func (w *whole) view(d *wholeDevice, peer daemon.SessionPeer, host *program, how int) *watching {
 	t := w.t
 	t.Helper()
-	dialed := time.Now()
+	dialed, worked := time.Now(), windows.GetForegroundWindow()
 	conn, err := d.dial(peer, 15*time.Second)
 	if err != nil {
 		t.Fatalf("the second device does not reach the host: %v", err)
@@ -965,7 +1144,7 @@ func (w *whole) view(d *wholeDevice, peer daemon.SessionPeer, host *program, how
 			session.Hello{ControlV1: true, Codecs: []string{"h264"}})
 		got <- joined{m, err}
 	}()
-	pressed := w.answer(host, "Mnet: see this screen?", how)
+	pressed := w.answer(host, "Mnet: see this screen?", how, worked)
 	var j joined
 	select {
 	case j = <-got:
@@ -1000,10 +1179,11 @@ func (w *whole) takeControl(v *watching, host *program, how int) {
 	if !w.until(10*time.Second, func() bool { return v.control.Snapshot().State == "available" }) {
 		t.Fatalf("control cannot be asked for: %+v", v.control.Snapshot())
 	}
+	worked := windows.GetForegroundWindow()
 	if err := v.control.Request(); err != nil {
 		t.Fatal(err)
 	}
-	pressed := w.answer(host, "Mnet: allow control?", how)
+	pressed := w.answer(host, "Mnet: allow control?", how, worked)
 	if !w.until(10*time.Second, func() bool { return v.control.Snapshot().State == "allowed" }) {
 		t.Fatalf("no control after OK: %+v", v.control.Snapshot())
 	}
@@ -1124,7 +1304,7 @@ func (w *whole) expect(e *ear, mark int, what string, kinds []string, right func
 	}) {
 		all, _ := e.since(mark)
 		keepDesktop(w.t, "whole-input-failed")
-		w.t.Errorf("%s: the window heard %+v; in front is %s", what, all, describeWindow(windows.GetForegroundWindow()))
+		w.t.Errorf("%s: the window heard %+v; in front is %s", what, all, describeFront())
 		return nil
 	}
 	w.t.Logf("%s: the window heard %d messages of it", what, len(heard))
@@ -1531,30 +1711,20 @@ func TestWholeHost(t *testing.T) {
 	w.firewall(second, peer)
 
 	// What the viewer sees.
-	heard := &ear{}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	w.start("window", windows.CREATE_NO_WINDOW, w.token, []string{wholePartEnv + "=window"}, heard.hear, self)
-	var at windowSaid
-	if !w.until(20*time.Second, func() bool {
-		said, _ := heard.since(0, "window")
-		if len(said) > 0 {
-			at = said[0]
-		}
-		return len(said) > 0
-	}) {
-		said, _ := heard.since(0)
-		t.Fatalf("the test's window does not show: %+v", said)
-	}
+	w.refusedInput()
+	t.Logf("before the test's window shows, in front is %s", describeFront())
+	tw := w.showWindow(w.token)
+	t.Logf("once it shows, in front is %s", describeFront())
+	heard, at := tw.ear, tw.at
 	screenW, _, _ := procGetSystemMetrics.Call(0) // SM_CXSCREEN
 	screenH, _, _ := procGetSystemMetrics.Call(1) // SM_CYSCREEN
 	t.Logf("a screen of %dx%d, with the test's window at (%d,%d), %dx%d", screenW, screenH, at.X, at.Y, at.N, at.M)
 
+	w.workIn(tw)
 	v := w.view(second, peer, host, 0)
 	w.takeControl(v, host, 0)
 	w.picture(v, at, int(screenW), int(screenH))
+	w.workIn(tw)
 	w.input(v, heard, at, int(screenW), int(screenH))
 
 	// The viewer leaves with a key down.
@@ -1573,8 +1743,10 @@ func TestWholeHost(t *testing.T) {
 
 	// Another session, this time answered with the keyboard, and Ctrl+C in the
 	// middle of a drag.
+	w.workIn(tw)
 	v = w.view(second, peer, host, 1)
 	w.takeControl(v, host, 1)
+	w.workIn(tw)
 	_, mark := heard.since(0)
 	x, y := pictureAt(v, at, int(screenW), int(screenH), 100, 60)
 	// The mouse has to move first in each session, or it is a finger.
