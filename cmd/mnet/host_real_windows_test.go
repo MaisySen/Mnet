@@ -347,8 +347,8 @@ func ask(t *testing.T, box questionBox, control bool, timeout time.Duration) *qu
 	q := &question{title: "Mnet: see this screen?", over: make(chan struct{})}
 	q.approver = &hostApprover{
 		show: func(string, string) {},
-		box: func(ctx context.Context, title, text string) (int, bool, bool) {
-			code, read, covered := box(ctx, title, text)
+		box: func(ctx context.Context, title, text string, at *workplace) (int, bool, bool) {
+			code, read, covered := box(ctx, title, text, at)
 			q.mu.Lock()
 			defer q.mu.Unlock()
 			q.boxes = append(q.boxes, boxAnswer{code, read})
@@ -575,8 +575,8 @@ func TestRealDesktopConsentTimeoutRefuses(t *testing.T) {
 	// Windows' own is for when closing the dialog does not work.
 	t.Run("the dialog's own", func(t *testing.T) {
 		atTheDesk(t)
-		q := ask(t, func(_ context.Context, title, text string) (int, bool, bool) {
-			return messageBox(neverOver{context.Background(), time.Now().Add(time.Second)}, title, text)
+		q := ask(t, func(_ context.Context, title, text string, at *workplace) (int, bool, bool) {
+			return messageBox(neverOver{context.Background(), time.Now().Add(time.Second)}, title, text, at)
 		}, false, 30*time.Second)
 		q.dialog(t, `"Test phone"`)
 		q.want(t, 5*time.Second, false, boxAnswer{boxTimedOut, true})
@@ -664,6 +664,7 @@ func TestRealDesktopConsentGivesTheKeyboardBack(t *testing.T) {
 	}{
 		{"OK by mouse", false, func(t *testing.T, _ *question, d windows.HWND) { howToPressOK[0].press(t, p, d) }, []boxAnswer{{boxOK, true}}},
 		{"OK by keyboard", false, func(t *testing.T, _ *question, d windows.HWND) { howToPressOK[1].press(t, p, d) }, []boxAnswer{{boxOK, true}}},
+		{"too soon, then OK", false, func(t *testing.T, _ *question, d windows.HWND) { howToPressOK[0].press(t, p, d) }, []boxAnswer{{boxOK, false}, {boxOK, true}}},
 		{"Cancel", false, func(t *testing.T, _ *question, d windows.HWND) { p.clickOn(t, uncovered(t, d, idCancel)) }, []boxAnswer{{idCancel, true}}},
 		{"the viewer left", false, left, []boxAnswer{{idCancel, true}}},
 		{"elsewhere, then OK", true, func(t *testing.T, _ *question, d windows.HWND) { howToPressOK[0].press(t, p, d) }, []boxAnswer{{boxOK, true}}},
@@ -677,9 +678,17 @@ func TestRealDesktopConsentGivesTheKeyboardBack(t *testing.T) {
 			want := tw.window
 			q := ask(t, messageBox, false, 30*time.Second)
 			dialog := q.dialog(t, `"Test phone"`)
+			seen := time.Now()
 			p.toFront(t, dialog)
 			if c.moves {
 				want = toTheDesktop(t)
+			}
+			if !c.boxes[0].read {
+				howToPressOK[0].press(t, p, dialog)
+				if d := time.Since(seen); d >= hostReadTime {
+					t.Fatalf("the runner took %v to press OK, longer than the quiet second", d)
+				}
+				dialog = q.dialog(t, "That OK came too soon and did not count.")
 			}
 			time.Sleep(afterReading)
 			c.end(t, q, dialog)
@@ -788,7 +797,7 @@ func askPart() {
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	code, read, _ := messageBox(ctx, askPartTitle, "Does this stay on top?")
+	code, read, _ := messageBox(ctx, askPartTitle, "Does this stay on top?", &workplace{})
 	fmt.Printf("the box gave %d, read %v\n", code, read)
 }
 

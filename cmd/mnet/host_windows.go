@@ -52,6 +52,8 @@ var (
 	procGetAncestor         = hostUser32.NewProc("GetAncestor")
 	procSetForegroundWindow = hostUser32.NewProc("SetForegroundWindow")
 	procIsIconic            = hostUser32.NewProc("IsIconic")
+	procIsWindowEnabled     = hostUser32.NewProc("IsWindowEnabled")
+	procGetLastActivePopup  = hostUser32.NewProc("GetLastActivePopup")
 	procGetTickCount        = hostKernel32.NewProc("GetTickCount")
 	procGetModuleHandleW    = hostKernel32.NewProc("GetModuleHandleW")
 	procGetExtendedTCPTable = hostIphlpapi.NewProc("GetExtendedTcpTable")
@@ -220,6 +222,10 @@ const (
 	wmCommand = 0x0111
 	// dialogClass is the window class of every message box.
 	dialogClass = "#32770"
+
+	// giveBackWait bounds how long a program that hangs could hold up an
+	// answer, should Windows ever wait for one to take the keyboard.
+	giveBackWait = 500 * time.Millisecond
 )
 
 // messageBox asks a question on top of everything else, with an OK and a
@@ -235,7 +241,7 @@ const (
 //
 // When it is over, the window that the person worked in has the keyboard again,
 // unless they have gone to another one.
-func messageBox(ctx context.Context, title, text string) (code int, read, covered bool) {
+func messageBox(ctx context.Context, title, text string, at *workplace) (code int, read, covered bool) {
 	title16, err := windows.UTF16PtrFromString(title)
 	if err != nil {
 		return 0, false, false
@@ -251,9 +257,9 @@ func messageBox(ctx context.Context, title, text string) (code int, read, covere
 	// The end of ctx closes the dialog. Its own time, a second longer, is for
 	// when that does not work.
 	left := uint32(max(time.Until(deadline), 0).Milliseconds() + 1000)
-	thread, answer := make(chan uint32, 1), make(chan int, 1)
+	thread, answer, over := make(chan uint32, 1), make(chan int, 1), make(chan struct{})
 	var worked atomic.Uintptr // the window the person works in
-	worked.Store(uintptr(windows.GetForegroundWindow()))
+	worked.Store(uintptr(workedInAtFirst(windows.HWND(at.window), windows.GetForegroundWindow(), ofThread(at.box), staysOnTop)))
 	go func() {
 		// Never unlocked: the thread, and what is left in its message
 		// queue, ends with the dialog.
@@ -269,15 +275,17 @@ func messageBox(ctx context.Context, title, text string) (code int, read, covere
 		}
 		r, _, _ := procMessageBoxTimeoutW.Call(owner, uintptr(unsafe.Pointer(text16)), uintptr(unsafe.Pointer(title16)),
 			mbOKCancel|mbIconQuestion|mbDefaultCancel|mbSetForeground|mbTopmost, 0, uintptr(left))
+		answer <- int(int32(r))
 		// Before the owner goes, or Windows gives the keyboard to a window of
-		// its own choice, and before a viewer who is let in can use it.
+		// its own choice.
 		giveBack(windows.HWND(worked.Load()))
 		if owner != 0 {
 			procDestroyWindow.Call(owner)
 		}
-		answer <- int(int32(r))
+		close(over)
 	}()
 	id := <-thread
+	ours := func(window windows.HWND) bool { return ofThread(id)(window) || ofThread(at.box)(window) }
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
 	var r reading
@@ -285,12 +293,15 @@ func messageBox(ctx context.Context, title, text string) (code int, read, covere
 	for {
 		select {
 		case code := <-answer:
-			// Not looked at again: the answer is itself the last input.
+			// Not looked at again: the answer is itself the last input. A
+			// viewer who is let in should find the keyboard in its place.
+			waitAtMost(over, giveBackWait)
+			at.window, at.box = worked.Load(), id
 			return code, r.done, r.covered
 		case <-tick.C:
 		}
 		if ctx.Err() == nil {
-			worked.Store(uintptr(workedIn(windows.HWND(worked.Load()), windows.GetForegroundWindow(), ofThread(id), staysOnTop)))
+			worked.Store(uintptr(workedIn(windows.HWND(worked.Load()), windows.GetForegroundWindow(), ours, staysOnTop)))
 			shows, covered := keepOnTop(id)
 			if behind++; !covered {
 				behind = 0
@@ -303,6 +314,15 @@ func messageBox(ctx context.Context, title, text string) (code int, read, covere
 		}
 		// Again until it is gone: the dialog may not have been made yet.
 		cancelDialog(id)
+	}
+}
+
+func waitAtMost(done <-chan struct{}, most time.Duration) {
+	limit := time.NewTimer(most)
+	defer limit.Stop()
+	select {
+	case <-done:
+	case <-limit.C:
 	}
 }
 
@@ -324,24 +344,76 @@ func workedIn(was, front windows.HWND, ours, onTop func(windows.HWND) bool) wind
 	return front
 }
 
+// workedInAtFirst is that as a box opens. last is from the question's box before
+// it, 0 for none: then whatever is in front is where the person works.
+func workedInAtFirst(last, front windows.HWND, ours, onTop func(windows.HWND) bool) windows.HWND {
+	if last == 0 && !ours(front) {
+		return front
+	}
+	return workedIn(last, front, ours, onTop)
+}
+
 // goesBackTo is the window that gets the keyboard when a question is over, 0 for
 // none: worked, but only from the question's own windows. In any other the
 // person is by choice.
-func goesBackTo(front, worked windows.HWND, ours, usable func(windows.HWND) bool) windows.HWND {
-	if front == 0 || !ours(front) || worked == 0 || ours(worked) || !usable(worked) {
+func goesBackTo(front, worked windows.HWND, ours func(windows.HWND) bool) windows.HWND {
+	if front == 0 || !ours(front) || ours(worked) {
 		return 0
 	}
 	return worked
 }
 
+// takesKeyboard is the window to give the keyboard to for one that the person
+// worked in, 0 for none: that one, or the dialog that it has opened since and
+// that keeps it from being used.
+func takesKeyboard(window windows.HWND, shows, enabled func(windows.HWND) bool, popup func(windows.HWND) windows.HWND) windows.HWND {
+	if !shows(window) {
+		return 0
+	}
+	if enabled(window) {
+		return window
+	}
+	if dialog := popup(window); dialog != 0 && shows(dialog) && enabled(dialog) {
+		return dialog
+	}
+	return 0
+}
+
+// showsToThePerson reports whether a window can be seen but for what lies over
+// it.
+func showsToThePerson(window windows.HWND) bool {
+	iconic, _, _ := procIsIconic.Call(uintptr(window))
+	return windows.IsWindowVisible(window) && iconic == 0 && !cloaked(window)
+}
+
+// cloaked reports whether Windows hides a window that counts as visible: the
+// closed Start menu, a suspended app, or one on another virtual desktop, to
+// which the keyboard would take the person.
+func cloaked(window windows.HWND) bool {
+	var why uint32
+	err := windows.DwmGetWindowAttribute(window, windows.DWMWA_CLOAKED, unsafe.Pointer(&why), uint32(unsafe.Sizeof(why)))
+	return err == nil && why != 0
+}
+
+func isEnabled(window windows.HWND) bool {
+	r, _, _ := procIsWindowEnabled.Call(uintptr(window))
+	return r != 0
+}
+
+// lastPopup is the window itself when it has none.
+func lastPopup(window windows.HWND) windows.HWND {
+	r, _, _ := procGetLastActivePopup.Call(uintptr(window))
+	return windows.HWND(r)
+}
+
 // giveBack does that, on the question's thread. This program may, as the one in
 // front. Should Windows refuse all the same, it chooses a window itself.
 func giveBack(worked windows.HWND) {
-	usable := func(window windows.HWND) bool {
-		iconic, _, _ := procIsIconic.Call(uintptr(window))
-		return windows.IsWindowVisible(window) && iconic == 0
+	to := goesBackTo(windows.GetForegroundWindow(), worked, ofThread(windows.GetCurrentThreadId()))
+	if to == 0 {
+		return
 	}
-	if to := goesBackTo(windows.GetForegroundWindow(), worked, ofThread(windows.GetCurrentThreadId()), usable); to != 0 {
+	if to = takesKeyboard(to, showsToThePerson, isEnabled, lastPopup); to != 0 {
 		procSetForegroundWindow.Call(uintptr(to))
 	}
 }

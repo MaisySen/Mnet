@@ -169,7 +169,7 @@ func (b *syncBuffer) String() string { b.mu.Lock(); defer b.mu.Unlock(); return 
 func newHostRig(t *testing.T, dir string, dial func(context.Context) (net.Conn, error), verify func(net.Conn) error) *hostRig {
 	t.Helper()
 	r := &hostRig{stdout: &syncBuffer{}}
-	r.h = newHost(newHostAPI(dir, dial, verify), newHostOutput(r.stdout, io.Discard), func(context.Context, string, string) (int, bool, bool) { return 0, false, false })
+	r.h = newHost(newHostAPI(dir, dial, verify), newHostOutput(r.stdout, io.Discard), func(context.Context, string, string, *workplace) (int, bool, bool) { return 0, false, false })
 	r.h.devices = func() (hostDevices, error) {
 		r.made.Add(1)
 		return hostDevices{capturer: deskCapturer{&r.closed}, check: func() error { return nil }}, nil
@@ -491,7 +491,7 @@ func TestMeshThatMovedIsNoticed(t *testing.T) {
 
 // approverFor asks through box. Every question counts as read.
 func approverFor(box func(context.Context, string, string) int) *hostApprover {
-	return &hostApprover{show: func(string, string) {}, box: func(ctx context.Context, title, text string) (int, bool, bool) {
+	return &hostApprover{show: func(string, string) {}, box: func(ctx context.Context, title, text string, _ *workplace) (int, bool, bool) {
 		return box(ctx, title, text), true, false
 	}}
 }
@@ -535,7 +535,12 @@ func TestOnlyOKApproves(t *testing.T) {
 func TestOKBeforeReadingIsAskedAgain(t *testing.T) {
 	read, covered := []bool{false, false, false, true}, []bool{false, true, false, false}
 	var texts []string
-	a := &hostApprover{show: func(string, string) {}, box: func(_ context.Context, _, text string) (int, bool, bool) {
+	a := &hostApprover{show: func(string, string) {}, box: func(_ context.Context, _, text string, at *workplace) (int, bool, bool) {
+		// Each box knows where the person worked before the first one.
+		if at.window != uintptr(len(texts)) {
+			t.Errorf("box %d is told of window %d", len(texts), at.window)
+		}
+		at.window++
 		texts = append(texts, text)
 		return boxOK, read[len(texts)-1], covered[len(texts)-1]
 	}}

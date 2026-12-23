@@ -28,8 +28,17 @@ const (
 
 // questionBox shows a question and returns the answer's code, and whether the
 // question had been read by then (reading), or was not because a window covered
-// it. It returns soon after ctx ends.
-type questionBox func(ctx context.Context, title, text string) (code int, read, covered bool)
+// it. It returns soon after ctx ends. at is the same for all boxes of one
+// question.
+type questionBox func(ctx context.Context, title, text string, at *workplace) (code int, read, covered bool)
+
+// workplace is where the person worked before a question, for the box to give
+// the keyboard back to. The next box of the same question can open before that
+// has happened, and could not find it out again.
+type workplace struct {
+	window uintptr // 0 for not known
+	box    uint32  // the thread of the last box
+}
 
 // reading finds out whether a question has been read: whether it was visible,
 // with the computer unlocked, for hostReadTime in which nobody touched the
@@ -125,9 +134,9 @@ func (a *hostApprover) ask(control bool, peer string, timeout time.Duration, tit
 	// The name is the other device's choice: it stands alone on a line, in
 	// quotes it cannot contain.
 	text := fmt.Sprintf("%s\n\n    \"%s\"\n\n%s\n\n%s Choose OK to allow, or Cancel to refuse.\n\nNo answer within %d seconds refuses.", who, name, what, question, int(timeout/time.Second))
-	again := ""
+	again, at := "", &workplace{}
 	for ctx.Err() == nil {
-		code, read, covered := a.box(ctx, title, text+again)
+		code, read, covered := a.box(ctx, title, text+again, at)
 		if code != boxOK || ctx.Err() != nil {
 			return false
 		}

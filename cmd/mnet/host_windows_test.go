@@ -241,35 +241,105 @@ func TestAQuestionStaysOnTopFromTheStart(t *testing.T) {
 // After a question the person types where they typed before, unless they have
 // gone elsewhere meanwhile.
 func TestTheKeyboardGoesBackAfterAQuestion(t *testing.T) {
-	const none, box, owner, editor, browser, taskbar, gone = 0, 1, 2, 3, 4, 5, 6
+	const none, box, owner, editor, browser, taskbar = 0, 1, 2, 3, 4, 5
 	among := func(all ...windows.HWND) func(windows.HWND) bool {
 		return func(w windows.HWND) bool { return slices.Contains(all, w) }
 	}
-	ours, usable, onTop := among(box, owner), among(box, owner, editor, browser, taskbar), among(box, owner, taskbar)
+	ours, onTop := among(box, owner), among(box, owner, taskbar)
 	for name, c := range map[string]struct {
-		inFront     []windows.HWND // before the question, then at each look
+		last        windows.HWND   // from the question's box before this one
+		inFront     []windows.HWND // as the box opens, then at each look
 		after, want windows.HWND
 	}{
-		"as before":                        {[]windows.HWND{editor, box, box}, owner, editor},
-		"the box itself has it still":      {[]windows.HWND{editor, box}, box, editor},
-		"over before the first look":       {[]windows.HWND{editor}, owner, editor},
-		"the box never had it":             {[]windows.HWND{editor, editor}, editor, none},
-		"went elsewhere at the end":        {[]windows.HWND{editor, box}, browser, none},
-		"went elsewhere, then answered":    {[]windows.HWND{editor, box, browser, box}, owner, browser},
-		"came by the taskbar":              {[]windows.HWND{editor, editor, taskbar, none, box}, owner, editor},
-		"one that stays on top, as before": {[]windows.HWND{taskbar, box}, owner, taskbar},
-		"closed meanwhile":                 {[]windows.HWND{gone, box}, owner, none},
-		"nothing before":                   {[]windows.HWND{none, box}, owner, none},
-		"nothing after":                    {[]windows.HWND{editor, box}, none, none},
-		"the last question's":              {[]windows.HWND{owner, box}, owner, none},
+		"as before":                         {none, []windows.HWND{editor, box, box}, owner, editor},
+		"the box itself has it still":       {none, []windows.HWND{editor, box}, box, editor},
+		"over before the first look":        {none, []windows.HWND{editor}, owner, editor},
+		"the box never had it":              {none, []windows.HWND{editor, editor}, editor, none},
+		"went elsewhere at the end":         {none, []windows.HWND{editor, box}, browser, none},
+		"went elsewhere, then answered":     {none, []windows.HWND{editor, box, browser, box}, owner, browser},
+		"came by the taskbar":               {none, []windows.HWND{editor, editor, taskbar, none, box}, owner, editor},
+		"one that stays on top, as before":  {none, []windows.HWND{taskbar, box}, owner, taskbar},
+		"nothing before the first box":      {none, []windows.HWND{none, box}, owner, none},
+		"nothing after":                     {none, []windows.HWND{editor, box}, none, none},
+		"asked again, nothing in front yet": {editor, []windows.HWND{none, box}, owner, editor},
+		"asked again, the last box's owner": {editor, []windows.HWND{owner, box}, owner, editor},
+		"asked again, already back":         {editor, []windows.HWND{editor, box}, owner, editor},
+		"asked again, went elsewhere":       {editor, []windows.HWND{browser, box}, owner, browser},
+		"asked again, on the taskbar":       {editor, []windows.HWND{taskbar, box}, owner, editor},
+		"an owner and nothing before":       {none, []windows.HWND{owner, box}, owner, none},
 	} {
-		worked := c.inFront[0]
+		worked := workedInAtFirst(c.last, c.inFront[0], ours, onTop)
 		for _, front := range c.inFront[1:] {
 			worked = workedIn(worked, front, ours, onTop)
 		}
-		if got := goesBackTo(c.after, worked, ours, usable); got != c.want {
+		if got := goesBackTo(c.after, worked, ours); got != c.want {
 			t.Errorf("%s: the keyboard goes to %d, want %d", name, got, c.want)
 		}
+	}
+}
+
+func TestOnlyAWindowThatCanBeSeenAndUsedGetsTheKeyboard(t *testing.T) {
+	const window, dialog = 1, 2
+	for name, c := range map[string]struct {
+		shows, enabled []windows.HWND
+		popup, want    windows.HWND
+	}{
+		"usable":                          {[]windows.HWND{window, dialog}, []windows.HWND{window, dialog}, dialog, window},
+		"hidden, minimized or cloaked":    {[]windows.HWND{dialog}, []windows.HWND{window, dialog}, dialog, 0},
+		"opened a dialog of its own":      {[]windows.HWND{window, dialog}, []windows.HWND{dialog}, dialog, dialog},
+		"its dialog does not show":        {[]windows.HWND{window}, []windows.HWND{dialog}, dialog, 0},
+		"its dialog is disabled too":      {[]windows.HWND{window, dialog}, nil, dialog, 0},
+		"disabled, and without a dialog":  {[]windows.HWND{window}, nil, window, 0},
+		"disabled, and Windows says none": {[]windows.HWND{window}, nil, 0, 0},
+	} {
+		among := func(all []windows.HWND) func(windows.HWND) bool {
+			return func(w windows.HWND) bool { return slices.Contains(all, w) }
+		}
+		if got := takesKeyboard(window, among(c.shows), among(c.enabled), func(windows.HWND) windows.HWND { return c.popup }); got != c.want {
+			t.Errorf("%s: %d, want %d", name, got, c.want)
+		}
+	}
+}
+
+// With a window that never shows, whatever is done to it.
+func TestACloakedWindowIsRecognised(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	w, _, err := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Static"))), 0, 0x80000000 /* WS_POPUP */, 0, 0, 0, 0, 0, 0, 0, 0)
+	if w == 0 {
+		t.Fatal(err)
+	}
+	defer procDestroyWindow.Call(w)
+	window := windows.HWND(w)
+	if cloaked(window) {
+		t.Error("an ordinary window counts as cloaked")
+	}
+	on := int32(1)
+	if err := windows.DwmSetWindowAttribute(window, windows.DWMWA_CLOAK, unsafe.Pointer(&on), 4); err != nil {
+		t.Fatal(err)
+	}
+	if !cloaked(window) {
+		t.Error("a cloaked window is not recognised")
+	}
+	if showsToThePerson(window) || !isEnabled(window) || lastPopup(window) != window {
+		t.Errorf("shows %v, enabled %v, its popup %#x of %#x", showsToThePerson(window), isEnabled(window), lastPopup(window), window)
+	}
+}
+
+// A program that hangs must not hold up an answer.
+func TestGivingTheKeyboardBackHoldsNoAnswerUp(t *testing.T) {
+	const most = 50 * time.Millisecond
+	done := make(chan struct{})
+	from := time.Now()
+	waitAtMost(done, most)
+	if took := time.Since(from); took < most || took > most+2*time.Second {
+		t.Errorf("waited %v for what never ends", took)
+	}
+	close(done)
+	from = time.Now()
+	waitAtMost(done, time.Minute)
+	if took := time.Since(from); took > 10*time.Second {
+		t.Errorf("waited %v for what was over", took)
 	}
 }
 
