@@ -347,12 +347,12 @@ func ask(t *testing.T, box questionBox, control bool, timeout time.Duration) *qu
 	q := &question{title: "Mnet: see this screen?", over: make(chan struct{})}
 	q.approver = &hostApprover{
 		show: func(string, string) {},
-		box: func(ctx context.Context, title, text string) (int, bool) {
-			code, read := box(ctx, title, text)
+		box: func(ctx context.Context, title, text string) (int, bool, bool) {
+			code, read, covered := box(ctx, title, text)
 			q.mu.Lock()
 			defer q.mu.Unlock()
 			q.boxes = append(q.boxes, boxAnswer{code, read})
-			return code, read
+			return code, read, covered
 		},
 	}
 	state, how := deskhost.StateAskingView, q.approver.AskView
@@ -517,7 +517,7 @@ func TestRealDesktopConsentShowsAndClosesWhenItIsOver(t *testing.T) {
 				b := uncovered(t, dialog, id)
 				t.Logf("button %d %q at %+v", id, windowText(b), rectOf(windows.HWND(b)))
 			}
-			if shows, covered, _ := keepOnTop(thread); !shows || covered {
+			if shows, covered := keepOnTop(thread); !shows || covered {
 				t.Errorf("the command sees its own dialog: %v, covered: %v; %s", shows, covered, describeCover(dialog))
 			}
 			time.Sleep(300 * time.Millisecond) // for the picture
@@ -575,7 +575,7 @@ func TestRealDesktopConsentTimeoutRefuses(t *testing.T) {
 	// Windows' own is for when closing the dialog does not work.
 	t.Run("the dialog's own", func(t *testing.T) {
 		atTheDesk(t)
-		q := ask(t, func(_ context.Context, title, text string) (int, bool) {
+		q := ask(t, func(_ context.Context, title, text string) (int, bool, bool) {
 			return messageBox(neverOver{context.Background(), time.Now().Add(time.Second)}, title, text)
 		}, false, 30*time.Second)
 		q.dialog(t, `"Test phone"`)
@@ -705,6 +705,9 @@ func TestRealDesktopConsentIsReadAgainOnceItIsBack(t *testing.T) {
 		t.Fatalf("the runner took %v to press OK, longer than the quiet second", d)
 	}
 	dialog = q.dialog(t, "That OK came too soon and did not count.")
+	if child(uintptr(dialog), "Static", func(s string) bool { return strings.Contains(s, "If another window lies over") }) == 0 {
+		t.Error("the second question does not say that the first was covered")
+	}
 	q.stillOpen(t, "after an OK right after the question was back")
 	time.Sleep(afterReading)
 	howToPressOK[0].press(t, p, dialog)
@@ -731,7 +734,7 @@ func askPart() {
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	code, read := messageBox(ctx, askPartTitle, "Does this stay on top?")
+	code, read, _ := messageBox(ctx, askPartTitle, "Does this stay on top?")
 	fmt.Printf("the box gave %d, read %v\n", code, read)
 }
 

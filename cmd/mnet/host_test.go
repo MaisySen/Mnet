@@ -169,7 +169,7 @@ func (b *syncBuffer) String() string { b.mu.Lock(); defer b.mu.Unlock(); return 
 func newHostRig(t *testing.T, dir string, dial func(context.Context) (net.Conn, error), verify func(net.Conn) error) *hostRig {
 	t.Helper()
 	r := &hostRig{stdout: &syncBuffer{}}
-	r.h = newHost(newHostAPI(dir, dial, verify), newHostOutput(r.stdout, io.Discard), func(context.Context, string, string) (int, bool) { return 0, false })
+	r.h = newHost(newHostAPI(dir, dial, verify), newHostOutput(r.stdout, io.Discard), func(context.Context, string, string) (int, bool, bool) { return 0, false, false })
 	r.h.devices = func() (hostDevices, error) {
 		r.made.Add(1)
 		return hostDevices{capturer: deskCapturer{&r.closed}, check: func() error { return nil }}, nil
@@ -491,8 +491,8 @@ func TestMeshThatMovedIsNoticed(t *testing.T) {
 
 // approverFor asks through box. Every question counts as read.
 func approverFor(box func(context.Context, string, string) int) *hostApprover {
-	return &hostApprover{show: func(string, string) {}, box: func(ctx context.Context, title, text string) (int, bool) {
-		return box(ctx, title, text), true
+	return &hostApprover{show: func(string, string) {}, box: func(ctx context.Context, title, text string) (int, bool, bool) {
+		return box(ctx, title, text), true, false
 	}}
 }
 
@@ -533,11 +533,11 @@ func TestOnlyOKApproves(t *testing.T) {
 // The dialog comes in front of whatever is being typed: keys meant for
 // another window must not let anybody in.
 func TestOKBeforeReadingIsAskedAgain(t *testing.T) {
-	read := []bool{false, false, true}
+	read, covered := []bool{false, false, false, true}, []bool{false, true, false, false}
 	var texts []string
-	a := &hostApprover{show: func(string, string) {}, box: func(_ context.Context, _, text string) (int, bool) {
+	a := &hostApprover{show: func(string, string) {}, box: func(_ context.Context, _, text string) (int, bool, bool) {
 		texts = append(texts, text)
-		return boxOK, read[len(texts)-1]
+		return boxOK, read[len(texts)-1], covered[len(texts)-1]
 	}}
 	a.Tell(deskhost.StateAskingView)
 	if !a.AskView("phone", 5*time.Second) || len(texts) != len(read) {
@@ -547,6 +547,11 @@ func TestOKBeforeReadingIsAskedAgain(t *testing.T) {
 	const why = "did not count"
 	if strings.Contains(texts[0], why) || !strings.Contains(texts[1], why) || strings.Count(texts[2], why) != 1 {
 		t.Fatalf("the questions: %q", texts)
+	}
+	for i, want := range []bool{false, false, true, false} {
+		if strings.Contains(texts[i], "If another window lies over this question, move it away first.") != want {
+			t.Errorf("question %d, after one that was covered %v: %q", i+1, want, texts[i])
+		}
 	}
 }
 
@@ -646,11 +651,14 @@ func TestACoveredQuestionHasToBeReadAgain(t *testing.T) {
 	if r.look(true, false, true, nobody, at(1100)); r.done {
 		t.Error("read as soon as it is back")
 	}
+	if !r.covered {
+		t.Error("the person is not told that a window covered it")
+	}
 	if r.look(true, false, true, nobody, at(2050)); r.done {
 		t.Error("read less than a second after it is back")
 	}
-	if r.look(true, false, true, nobody, at(2100)); !r.done {
-		t.Error("not read in a quiet second after it is back")
+	if r.look(true, false, true, nobody, at(2100)); !r.done || r.covered {
+		t.Errorf("a quiet second after it is back: %+v", r)
 	}
 	// The time under a window is not time to read.
 	r = reading{}

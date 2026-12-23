@@ -27,8 +27,9 @@ const (
 )
 
 // questionBox shows a question and returns the answer's code, and whether the
-// question had been read by then (reading). It returns soon after ctx ends.
-type questionBox func(ctx context.Context, title, text string) (code int, read bool)
+// question had been read by then (reading), or was not because a window covered
+// it. It returns soon after ctx ends.
+type questionBox func(ctx context.Context, title, text string) (code int, read, covered bool)
 
 // reading finds out whether a question has been read: whether it was visible,
 // with the computer unlocked, for hostReadTime in which nobody touched the
@@ -43,14 +44,16 @@ type questionBox func(ctx context.Context, title, text string) (code int, read b
 type reading struct {
 	quiet time.Time // since when it shows and nothing was touched; zero before it shows
 	done  bool
+	// covered says that a window lay over the question since it was last read.
+	covered bool
 }
 
 // look takes in, at now, whether the question shows, whether another window
-// covers it, whether this session's own desktop is in front, and how long ago the keyboard or the mouse was last
-// used.
+// covers it, whether this session's own desktop is in front, and how long ago
+// the keyboard or the mouse was last used.
 func (r *reading) look(shows, covered, unlocked bool, idle time.Duration, now time.Time) {
 	if !unlocked || covered {
-		*r = reading{}
+		*r = reading{covered: covered}
 		return
 	}
 	if !shows {
@@ -62,7 +65,9 @@ func (r *reading) look(shows, covered, unlocked bool, idle time.Duration, now ti
 	if last := now.Add(-idle); last.After(r.quiet) {
 		r.quiet = last
 	}
-	r.done = r.done || now.Sub(r.quiet) >= hostReadTime
+	if now.Sub(r.quiet) >= hostReadTime {
+		r.done, r.covered = true, false
+	}
 }
 
 // hostApprover is deskhost's Approver: dialogs for the questions, lines in
@@ -122,14 +127,18 @@ func (a *hostApprover) ask(control bool, peer string, timeout time.Duration, tit
 	text := fmt.Sprintf("%s\n\n    \"%s\"\n\n%s\n\n%s Choose OK to allow, or Cancel to refuse.\n\nNo answer within %d seconds refuses.", who, name, what, question, int(timeout/time.Second))
 	again := ""
 	for ctx.Err() == nil {
-		code, read := a.box(ctx, title, text+again)
+		code, read, covered := a.box(ctx, title, text+again)
 		if code != boxOK || ctx.Err() != nil {
 			return false
 		}
 		if read {
 			return true
 		}
-		again = "\n\nThat OK came too soon and did not count. Leave the keyboard and mouse alone for a second, then choose."
+		again = "\n\nThat OK came too soon and did not count. "
+		if covered {
+			again += "If another window lies over this question, move it away first. "
+		}
+		again += "Leave the keyboard and mouse alone for a second, then choose."
 	}
 	return false
 }

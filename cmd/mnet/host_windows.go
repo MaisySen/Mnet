@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/netip"
 	"os"
@@ -226,20 +227,20 @@ const (
 // desktop is in front. That, and when the keyboard or the mouse was last used,
 // is looked at every 50 ms. The question stays above ordinary windows from its
 // first moment (newBoxOwner). Should one cover it all the same, it goes above that
-// again if Windows lets it, and otherwise its taskbar button flashes. Another
-// window that stays on top may cover it. After either it has to be read anew.
-func messageBox(ctx context.Context, title, text string) (code int, read bool) {
+// again if Windows lets it. Another window that stays on top may cover it. While
+// either lasts the taskbar button flashes, and then it has to be read anew.
+func messageBox(ctx context.Context, title, text string) (code int, read, covered bool) {
 	title16, err := windows.UTF16PtrFromString(title)
 	if err != nil {
-		return 0, false
+		return 0, false, false
 	}
 	text16, err := windows.UTF16PtrFromString(text)
 	if err != nil {
-		return 0, false
+		return 0, false, false
 	}
 	deadline, ok := ctx.Deadline()
 	if !ok || ctx.Err() != nil {
-		return 0, false
+		return 0, false, false
 	}
 	// The end of ctx closes the dialog. Its own time, a second longer, is for
 	// when that does not work.
@@ -250,8 +251,11 @@ func messageBox(ctx context.Context, title, text string) (code int, read bool) {
 		// queue, ends with the dialog.
 		runtime.LockOSThread()
 		thread <- windows.GetCurrentThreadId()
-		owner := newBoxOwner(title16)
-		if owner != 0 {
+		owner, err := newBoxOwner(title16)
+		if err != nil {
+			// Elsewhere: a console in which text is being selected holds it up.
+			go log.Printf("mnet: the question may open behind other windows: no window to keep it on top: %v", err)
+		} else {
 			const withoutTheKeyboard = 8 // SW_SHOWNA
 			procShowWindow.Call(owner, withoutTheKeyboard)
 			defer procDestroyWindow.Call(owner)
@@ -269,12 +273,12 @@ func messageBox(ctx context.Context, title, text string) (code int, read bool) {
 		select {
 		case code := <-answer:
 			// Not looked at again: the answer is itself the last input.
-			return code, r.done
+			return code, r.done, r.covered
 		case <-tick.C:
 		}
 		if ctx.Err() == nil {
-			shows, covered, ordinary := keepOnTop(id)
-			if behind++; !ordinary {
+			shows, covered := keepOnTop(id)
+			if behind++; !covered {
 				behind = 0
 			}
 			if behind == 4 {
@@ -316,35 +320,52 @@ func cancelDialog(thread uint32) {
 }
 
 // newBoxOwner makes the window that a message box belongs to, of no size and not
-// shown yet, or gives 0. A window that belongs to one that stays on top does so
+// shown yet. A window that belongs to one that stays on top does so
 // itself, from the start. MB_TOPMOST alone comes a moment after the box shows, and
 // is asked of SetWindowPos, which wants the right to take the foreground: a person
 // who clicks in another program just then has it, and this program has not. Once
 // shown, the owner is also what gives the box a button in the taskbar.
-func newBoxOwner(title *uint16) uintptr {
+func newBoxOwner(title *uint16) (uintptr, error) {
 	const (
 		topmost = 0x8        // WS_EX_TOPMOST
 		popup   = 0x80000000 // WS_POPUP
 	)
-	owner, _, _ := procCreateWindowExW.Call(topmost, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Static"))), uintptr(unsafe.Pointer(title)), popup, 0, 0, 0, 0, 0, 0, 0, 0)
-	return owner
+	owner, _, err := procCreateWindowExW.Call(topmost, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Static"))), uintptr(unsafe.Pointer(title)), popup, 0, 0, 0, 0, 0, 0, 0, 0)
+	if owner == 0 {
+		return 0, err
+	}
+	return owner, nil
 }
 
 // keepOnTop reports whether a thread's message box is visible, and whether
-// another window covers it, and an ordinary one. The box then goes above that
-// again, unless Windows refuses. The keyboard stays where it is.
-func keepOnTop(thread uint32) (shows, covered, ordinary bool) {
+// another window covers it. The box goes above an ordinary one again, unless
+// Windows refuses. The keyboard stays where it is.
+func keepOnTop(thread uint32) (shows, covered bool) {
 	for _, window := range threadDialogs(thread) {
-		if !windows.IsWindowVisible(window) {
+		visible, over, ordinary := lookAtBox(func() bool { return windows.IsWindowVisible(window) }, func() (bool, bool) { return coverOf(window) })
+		if !visible {
 			continue
 		}
-		over, byOrdinary := coverOf(window)
-		shows, covered, ordinary = true, covered || over, ordinary || byOrdinary
-		if byOrdinary || !staysOnTop(window) {
+		shows, covered = true, covered || over
+		if ordinary || !staysOnTop(window) {
 			_ = raise(window) // the next look tells
 		}
 	}
-	return shows, covered, ordinary
+	return shows, covered
+}
+
+// lookAtBox asks what covers a box that is visible before and after. One that
+// an OK closes in between has what was behind it in its place, which covered
+// nothing.
+func lookAtBox(visible func() bool, cover func() (covered, ordinary bool)) (shows, covered, ordinary bool) {
+	if !visible() {
+		return false, false, false
+	}
+	covered, ordinary = cover()
+	if !visible() {
+		return false, false, false
+	}
+	return true, covered, ordinary
 }
 
 // coverOf reports whether a click on a message box's middle or OK button does

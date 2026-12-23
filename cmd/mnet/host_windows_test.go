@@ -158,7 +158,7 @@ func TestMootDialogIsCancelled(t *testing.T) {
 	if windows.IsWindowVisible(windows.HWND(dialog)) || windows.IsWindowVisible(windows.HWND(other)) {
 		t.Fatal("a window shows")
 	}
-	if shows, covered, _ := keepOnTop(windows.GetCurrentThreadId()); shows || covered {
+	if shows, covered := keepOnTop(windows.GetCurrentThreadId()); shows || covered {
 		t.Fatal("a dialog that does not show counts as shown")
 	}
 	cancelDialog(windows.GetCurrentThreadId())
@@ -180,15 +180,31 @@ func TestMootDialogIsCancelled(t *testing.T) {
 	}
 }
 
+// A good OK closes the box while it is looked at. What was behind it did not
+// cover it, and the OK counts.
+func TestABoxThatClosesWhileLookedAtWasNotCovered(t *testing.T) {
+	covered := func() (bool, bool) { return true, true }
+	for name, c := range map[string]struct {
+		visible []bool
+		shows   bool
+	}{"closed before": {[]bool{false}, false}, "closed meanwhile": {[]bool{true, false}, false}, "open": {[]bool{true, true}, true}} {
+		asked := 0
+		shows, over, ordinary := lookAtBox(func() bool { asked++; return c.visible[asked-1] }, covered)
+		if shows != c.shows || over != c.shows || ordinary != c.shows {
+			t.Errorf("%s: shows %v, covered %v, by an ordinary window %v", name, shows, over, ordinary)
+		}
+	}
+}
+
 // Again windows that never show. The box has to stay on top without asking for
 // it: whether raise is allowed depends on who is in front, and on GitHub's runner
 // it is not.
 func TestAQuestionStaysOnTopFromTheStart(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	owner := newBoxOwner(windows.StringToUTF16Ptr("Mnet"))
-	if owner == 0 {
-		t.Fatal("no window to own the dialog")
+	owner, err := newBoxOwner(windows.StringToUTF16Ptr("Mnet"))
+	if err != nil {
+		t.Fatal("no window to own the dialog:", err)
 	}
 	defer procDestroyWindow.Call(owner)
 	window := func(owner uintptr) windows.HWND {
@@ -210,7 +226,7 @@ func TestAQuestionStaysOnTopFromTheStart(t *testing.T) {
 	if staysOnTop(alone) {
 		t.Error("a dialog that does not show was touched")
 	}
-	err := raise(alone)
+	err = raise(alone)
 	var front uint32
 	_, _ = windows.GetWindowThreadProcessId(windows.GetForegroundWindow(), &front)
 	t.Logf("raise gives %v, and the window stays on top: %v; in front is process %d, this is %d", err, staysOnTop(alone), front, os.Getpid())
