@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -49,6 +50,8 @@ var (
 	procGetWindowRect       = hostUser32.NewProc("GetWindowRect")
 	procWindowFromPoint     = hostUser32.NewProc("WindowFromPoint")
 	procGetAncestor         = hostUser32.NewProc("GetAncestor")
+	procSetForegroundWindow = hostUser32.NewProc("SetForegroundWindow")
+	procIsIconic            = hostUser32.NewProc("IsIconic")
 	procGetTickCount        = hostKernel32.NewProc("GetTickCount")
 	procGetModuleHandleW    = hostKernel32.NewProc("GetModuleHandleW")
 	procGetExtendedTCPTable = hostIphlpapi.NewProc("GetExtendedTcpTable")
@@ -229,6 +232,9 @@ const (
 // first moment (newBoxOwner). Should one cover it all the same, it goes above that
 // again if Windows lets it. Another window that stays on top may cover it. While
 // either lasts the taskbar button flashes, and then it has to be read anew.
+//
+// When it is over, the window that the person worked in has the keyboard again,
+// unless they have gone to another one.
 func messageBox(ctx context.Context, title, text string) (code int, read, covered bool) {
 	title16, err := windows.UTF16PtrFromString(title)
 	if err != nil {
@@ -246,6 +252,8 @@ func messageBox(ctx context.Context, title, text string) (code int, read, covere
 	// when that does not work.
 	left := uint32(max(time.Until(deadline), 0).Milliseconds() + 1000)
 	thread, answer := make(chan uint32, 1), make(chan int, 1)
+	var worked atomic.Uintptr // the window the person works in
+	worked.Store(uintptr(windows.GetForegroundWindow()))
 	go func() {
 		// Never unlocked: the thread, and what is left in its message
 		// queue, ends with the dialog.
@@ -258,10 +266,15 @@ func messageBox(ctx context.Context, title, text string) (code int, read, covere
 		} else {
 			const withoutTheKeyboard = 8 // SW_SHOWNA
 			procShowWindow.Call(owner, withoutTheKeyboard)
-			defer procDestroyWindow.Call(owner)
 		}
 		r, _, _ := procMessageBoxTimeoutW.Call(owner, uintptr(unsafe.Pointer(text16)), uintptr(unsafe.Pointer(title16)),
 			mbOKCancel|mbIconQuestion|mbDefaultCancel|mbSetForeground|mbTopmost, 0, uintptr(left))
+		// Before the owner goes, or Windows gives the keyboard to a window of
+		// its own choice, and before a viewer who is let in can use it.
+		giveBack(windows.HWND(worked.Load()))
+		if owner != 0 {
+			procDestroyWindow.Call(owner)
+		}
 		answer <- int(int32(r))
 	}()
 	id := <-thread
@@ -277,6 +290,7 @@ func messageBox(ctx context.Context, title, text string) (code int, read, covere
 		case <-tick.C:
 		}
 		if ctx.Err() == nil {
+			worked.Store(uintptr(workedIn(windows.HWND(worked.Load()), windows.GetForegroundWindow(), ofThread(id), staysOnTop)))
 			shows, covered := keepOnTop(id)
 			if behind++; !covered {
 				behind = 0
@@ -289,6 +303,46 @@ func messageBox(ctx context.Context, title, text string) (code int, read, covere
 		}
 		// Again until it is gone: the dialog may not have been made yet.
 		cancelDialog(id)
+	}
+}
+
+// ofThread reports whether a window belongs to a thread.
+func ofThread(id uint32) func(windows.HWND) bool {
+	return func(window windows.HWND) bool {
+		of, _ := windows.GetWindowThreadProcessId(window, nil)
+		return of == id
+	}
+}
+
+// workedIn is the window that the person works in, which was was, now that
+// front is in front. What stays on top does not count: the taskbar and the list
+// of Alt+Tab are the way to the question.
+func workedIn(was, front windows.HWND, ours, onTop func(windows.HWND) bool) windows.HWND {
+	if front == 0 || ours(front) || onTop(front) {
+		return was
+	}
+	return front
+}
+
+// goesBackTo is the window that gets the keyboard when a question is over, 0 for
+// none: worked, but only from the question's own windows. In any other the
+// person is by choice.
+func goesBackTo(front, worked windows.HWND, ours, usable func(windows.HWND) bool) windows.HWND {
+	if front == 0 || !ours(front) || worked == 0 || ours(worked) || !usable(worked) {
+		return 0
+	}
+	return worked
+}
+
+// giveBack does that, on the question's thread. This program may, as the one in
+// front. Should Windows refuse all the same, it chooses a window itself.
+func giveBack(worked windows.HWND) {
+	usable := func(window windows.HWND) bool {
+		iconic, _, _ := procIsIconic.Call(uintptr(window))
+		return windows.IsWindowVisible(window) && iconic == 0
+	}
+	if to := goesBackTo(windows.GetForegroundWindow(), worked, ofThread(windows.GetCurrentThreadId()), usable); to != 0 {
+		procSetForegroundWindow.Call(uintptr(to))
 	}
 }
 

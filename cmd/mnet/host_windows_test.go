@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -233,6 +234,41 @@ func TestAQuestionStaysOnTopFromTheStart(t *testing.T) {
 	for _, w := range []windows.HWND{windows.HWND(owner), dialog, alone} {
 		if windows.IsWindowVisible(w) || windows.GetForegroundWindow() == w {
 			t.Error("a window shows or has the keyboard")
+		}
+	}
+}
+
+// After a question the person types where they typed before, unless they have
+// gone elsewhere meanwhile.
+func TestTheKeyboardGoesBackAfterAQuestion(t *testing.T) {
+	const none, box, owner, editor, browser, taskbar, gone = 0, 1, 2, 3, 4, 5, 6
+	among := func(all ...windows.HWND) func(windows.HWND) bool {
+		return func(w windows.HWND) bool { return slices.Contains(all, w) }
+	}
+	ours, usable, onTop := among(box, owner), among(box, owner, editor, browser, taskbar), among(box, owner, taskbar)
+	for name, c := range map[string]struct {
+		inFront     []windows.HWND // before the question, then at each look
+		after, want windows.HWND
+	}{
+		"as before":                        {[]windows.HWND{editor, box, box}, owner, editor},
+		"the box itself has it still":      {[]windows.HWND{editor, box}, box, editor},
+		"over before the first look":       {[]windows.HWND{editor}, owner, editor},
+		"the box never had it":             {[]windows.HWND{editor, editor}, editor, none},
+		"went elsewhere at the end":        {[]windows.HWND{editor, box}, browser, none},
+		"went elsewhere, then answered":    {[]windows.HWND{editor, box, browser, box}, owner, browser},
+		"came by the taskbar":              {[]windows.HWND{editor, editor, taskbar, none, box}, owner, editor},
+		"one that stays on top, as before": {[]windows.HWND{taskbar, box}, owner, taskbar},
+		"closed meanwhile":                 {[]windows.HWND{gone, box}, owner, none},
+		"nothing before":                   {[]windows.HWND{none, box}, owner, none},
+		"nothing after":                    {[]windows.HWND{editor, box}, none, none},
+		"the last question's":              {[]windows.HWND{owner, box}, owner, none},
+	} {
+		worked := c.inFront[0]
+		for _, front := range c.inFront[1:] {
+			worked = workedIn(worked, front, ours, onTop)
+		}
+		if got := goesBackTo(c.after, worked, ours, usable); got != c.want {
+			t.Errorf("%s: the keyboard goes to %d, want %d", name, got, c.want)
 		}
 	}
 }
