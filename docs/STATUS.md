@@ -22,6 +22,7 @@ Source on `claude/realtime-computers` ([pull request 19](https://github.com/Mais
 - **After an answer the keyboard went to another window** than the one the person had been typing in. It now goes back there.
 - **A session could end soon after a phone or a computer woke from sleep,** without the server having been asked whether it may go on: when the device slept at an unlucky moment, or when its network came back a moment after it woke. This is older than this work, so the released versions have it. It concerns phones and Linux computers that share their screen. A session of the Windows host is not meant to outlast a sleep of that computer: the viewer asks again.
 - **On an attended Linux computer** the viewer's first key after somebody had typed there ended the session.
+- **The stop shortcut of an attended Linux host did not work** with keyboard layouts that change by Alt+Shift, Ctrl+Shift or Ctrl+Alt. This is older than this work, so the released versions have it. The host now reserves the first of four shortcuts that works, and the session's window names it. When none works, nobody is asked: a window on that computer says why. This was tried on private X servers, not on a real desktop.
 - **The video of a Windows host could stop for about 0.1 s each second,** on a large screen, while the host looked for a prompt or the lock screen. It now looks without taking a picture. Measured with stand-ins for screen and video only.
 - **One missed answer of the computer's own `mnetd` ended a session,** at the Windows host and at every `mnet session` viewer. The question is now asked again, at the host for up to a second and at a viewer for up to 3 seconds after the last answer. A no still ends the session at once.
 - **Where an encoder can run only once at a time,** each change of the bitrate stops the video while the encoder starts again. Such changes are now rare. This was tried with a stand-in encoder; no real one that does this is known.
@@ -59,7 +60,7 @@ HOSTED-RUN-FINAL
 - A modifier that is pressed or let go in the middle of a drag is not passed on.
 - On Linux a held key arrives as repeated presses, which a game notices.
 - **While the window of a program that runs as Administrator is in front,** Windows refuses all input of the host, not only for that window. The viewer sees the screen, nothing it does arrives, and it is not told why. On GitHub's runner none of 3 pointer moves of a program with the host's rights arrived then, and all 3 with an ordinary window in front.
-- With keyboard layouts that change by Alt+Shift, Ctrl+Shift or Ctrl+Alt, the stop shortcut of an attended Linux host does not work. End the session in its window instead. This is older than this work, so the released versions have it.
+- Shared Desk keeps Ctrl+Alt+Shift+F12 as its only stop shortcut, and does not start with keyboard layouts that change by Alt+Shift, Ctrl+Shift or Ctrl+Alt.
 - A restart of `mnetd` often still ends a session: until it is on its network again it knows no devices, and that counts as a no.
 - One viewer at a time on Windows, and the primary monitor only. When the screen changes size, the viewer has to ask again.
 - There is no sound, no shared clipboard, and macOS shares no screen. The Windows host is a command, without an installer or a start at sign-in, and keeps no audit log.
