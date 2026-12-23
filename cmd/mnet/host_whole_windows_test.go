@@ -1212,10 +1212,18 @@ func (w *whole) setUp(files string, c *wholeControl) {
 		t.Fatalf("the service is up without its adapter: %v", err)
 	}
 	addrs, _ := adapter.Addrs()
-	t.Logf("adapter %s: MTU %d, addresses %v", adapter.Name, adapter.MTU, addrs)
-	if adapter.MTU != daemon.MTU {
-		t.Errorf("Windows sends packets of up to %d bytes into the adapter, and Mnet carries %d", adapter.MTU, daemon.MTU)
+	// Go has one number for an adapter, which does not say whose it is. Only
+	// IPv4's counts: Mnet carries no IPv6, whose size nobody sets.
+	sizes, err := w.powershell(askSizes(adapter.Index))
+	w.note("adapter %s: packet sizes %q, Go says %d; addresses %v", adapter.Name, strings.Fields(sizes), adapter.MTU, addrs)
+	if err != nil || !slices.Contains(strings.Fields(sizes), fmt.Sprintf("IPv4=%d", daemon.MTU)) {
+		t.Errorf("Windows' packet sizes for the adapter are %q (%v), and Mnet carries %d", sizes, err, daemon.MTU)
 	}
+}
+
+// askSizes has Windows tell an adapter's packet size for each family it has.
+func askSizes(adapter int) string {
+	return fmt.Sprintf(`Get-NetIPInterface -InterfaceIndex %d | ForEach-Object { "$($_.AddressFamily)=$($_.NlMtu)" }`, adapter)
 }
 
 // ordinaryWindow finds out whether programs can be started here as from an
@@ -1406,6 +1414,16 @@ func (w *whole) path() {
 		return
 	}
 	t.Logf("a direct path after %v", time.Since(from).Round(time.Millisecond))
+
+	// What the size is for: Windows itself refuses a packet that is too big.
+	// 28 bytes are the headers. Whether the other device answers is no matter.
+	for _, size := range []int{daemon.MTU, daemon.MTU + 1} {
+		out, _ := w.run(w.token, nil, "ping.exe", "-4", "-f", "-n", "1", "-w", "1000", "-l", strconv.Itoa(size-28), st.Peers[0].IPv4)
+		t.Logf("a packet of %d bytes that may not be split:\n%s", size, out)
+		if refused := strings.Contains(out, "needs to be fragmented"); refused != (size > daemon.MTU) || !strings.Contains(out, "Ping statistics") {
+			t.Errorf("Windows refuses a packet of %d bytes for the adapter: %v", size, refused)
+		}
+	}
 
 	// Mnet does not set up Windows' own name lookup, so this asks its resolver
 	// by address.

@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"net"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -263,6 +265,22 @@ func TestWindowsAsksAPrivateNameByAddress(t *testing.T) {
 	}
 	if out, err := w.powershell(askName("nobody.home.mnet", at)); err == nil {
 		t.Errorf("a name that nobody has: %q", out)
+	}
+}
+
+func TestWindowsTellsTheSizeOfEachFamily(t *testing.T) {
+	adapters, err := net.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := slices.IndexFunc(adapters, func(a net.Interface) bool { return a.Flags&net.FlagLoopback != 0 })
+	if at < 0 {
+		t.Skip("no loopback adapter")
+	}
+	w := &whole{t: t, env: os.Environ()}
+	// Loopback has no limit, which Windows writes as the largest number.
+	if out, err := w.powershell(askSizes(adapters[at].Index)); err != nil || !slices.Contains(strings.Fields(out), "IPv4=4294967295") {
+		t.Errorf("%q (%v)", out, err)
 	}
 }
 
