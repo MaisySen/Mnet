@@ -139,6 +139,36 @@ func (c *conn) fits(n int64) bool {
 	return c.hub == nil || c.hub.queued.Load()+n <= c.hub.maxQueued
 }
 
+// drop frees what still waits in the queue of a closed connection: nothing
+// writes it any more, and the hub's bound must not go on counting it.
+func (c *conn) drop() {
+	for {
+		select {
+		case p := <-c.send:
+			c.give(int64(len(p.data)))
+		default:
+			c.room.fire()
+			if c.hub != nil {
+				c.hub.room.fire()
+			}
+			return
+		}
+	}
+}
+
+// queuedOne counts n bytes just queued. A send may win against the close of
+// the connection and land after its last drop, so it looks once more.
+func (c *conn) queuedOne(n int64) bool {
+	c.take(n)
+	select {
+	case <-c.done:
+		c.drop()
+		return false
+	default:
+		return true
+	}
+}
+
 func (c *conn) close() { c.once.Do(func() { close(c.done); c.ws.Close() }) }
 
 // NewHub makes an empty hub.
@@ -228,6 +258,7 @@ func (h *Hub) AttachScopedChecked(nodeID, scope, pubkey string, ws *websocket.Co
 	defer func() {
 		c.close()
 		writer.Wait()
+		c.drop()
 		h.mu.Lock()
 		if h.conns[key] == c {
 			delete(h.conns, key)
@@ -354,8 +385,7 @@ func (c *conn) enqueue(p queuedPacket) bool {
 		case <-c.done:
 			return false
 		case c.send <- p:
-			c.take(n)
-			return true
+			return c.queuedOne(n)
 		default:
 		}
 	}
@@ -377,8 +407,7 @@ func (c *conn) enqueue(p queuedPacket) bool {
 		case <-c.done:
 			return false
 		case send <- p:
-			c.take(n)
-			return true
+			return c.queuedOne(n)
 		case <-room:
 		case <-hubRoom:
 		case <-timer.C:

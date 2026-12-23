@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -224,6 +225,14 @@ func TestTheHubBoundsWhatAllItsQueuesHold(t *testing.T) {
 		t.Fatalf("%d bytes queued across %d connections; one holds %d, the hub %d", total, len(held), QueueBytes, h.maxQueued)
 	}
 	for _, r := range held {
+		// Read, or a writer stops where the system's socket buffer is full.
+		go func() {
+			for {
+				if _, _, err := r.client.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}()
 		r.release()
 	}
 	// What leaves frees the hub's budget again.
@@ -258,6 +267,40 @@ func TestEverySenderWaitingForRoomIsWoken(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		if !<-results {
 			t.Fatal("a sender waiting for room was not woken when the writer made it")
+		}
+	}
+}
+
+// What a connection still had queued when it ended leaves the hub's bound
+// with it, also when senders are queueing as it closes. Counted for ever, it
+// would fill the bound a little with every phone that loses its network, until
+// the relay refused every packet.
+func TestAConnectionThatEndsFreesWhatItHeld(t *testing.T) {
+	for round := 0; round < 20; round++ {
+		h := NewHub()
+		r := newHeldRelayOn(t, h, 30)
+		var senders sync.WaitGroup
+		for s := 0; s < 4; s++ {
+			senders.Add(1)
+			go func() {
+				defer senders.Done()
+				for i := 0; i < queuePackets; i++ {
+					r.c.enqueue(queuedPacket{data: numbered(i, 60)})
+				}
+			}()
+		}
+		for h.queued.Load() == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		r.c.close()
+		r.release()
+		senders.Wait()
+		deadline := time.Now().Add(2 * time.Second)
+		for h.queued.Load() != 0 {
+			if time.Now().After(deadline) {
+				t.Fatalf("round %d: %d bytes still counted for a connection that ended", round, h.queued.Load())
+			}
+			time.Sleep(time.Millisecond)
 		}
 	}
 }
