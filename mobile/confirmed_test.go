@@ -386,6 +386,34 @@ func TestNobodyWaitsForTheServerToBeAsked(t *testing.T) {
 	}
 }
 
+// A phone wakes a moment before its network does: the first poll of the doubt
+// fails, and the server is there a second later. The session goes on.
+func TestSessionOutlivesAPollThatFailed(t *testing.T) {
+	r, proxy := newCutRig(t)
+	pass := aheadBy(t)
+	r.share("control")
+	if err := r.sharing.SetAlways("person", "usr_sam", "control", time.Now().Add(time.Hour).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	r.waitDirect()
+	v, app, err := r.from(r.viewer, session.Hello{UserVerified: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	proxy.sever()
+	pass(daemon.ConfirmLimit)
+	time.Sleep(time.Second)
+	proxy.restore()
+	r.eventually("the server is not asked again", daemon.ConfirmWait-2*time.Second, func() bool { return r.host.d.ConfirmedFor() < time.Minute })
+	select {
+	case <-app.closed:
+		t.Fatal("the session ended")
+	default:
+	}
+	r.taps(v)
+}
+
 // While a session doubts and its viewer taps all the time, a server that
 // cannot be reached is asked now and then, not with every tap.
 func TestDoubtDoesNotFloodTheServer(t *testing.T) {
