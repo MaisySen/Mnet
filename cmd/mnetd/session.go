@@ -29,8 +29,9 @@ import (
 const sessionPort = 5909
 
 // refusalQuiet is how long the same reason for a refusal is not told again to
-// the person at the computer, however often a viewer tries.
-const refusalQuiet = 5 * time.Minute
+// the person at the computer, however often a viewer tries. It is short, since
+// they may have changed the layout meanwhile to one that is no better.
+const refusalQuiet = time.Minute
 
 // allowedViewer applies the -session-allow list. An empty list allows
 // every verified mesh peer.
@@ -427,12 +428,16 @@ func (s *sessionHost) tellRefusal(viewer string, why error) bool {
 	return true
 }
 
-// forgetRefusals makes the next refusal news again, since nothing stood against
-// a question this time.
+// forgetRefusals ends the window with a refusal and makes the next one news
+// again, since nothing stands against a question this time.
 func (s *sessionHost) forgetRefusals() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.refused = nil
+	if s.closeRefusal != nil {
+		s.closeRefusal()
+		s.closeRefusal = nil
+	}
 }
 
 // admit runs one connection from hello to a served session. handshake performs
@@ -499,7 +504,7 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 			if err != nil {
 				refuseWhy = "no local stop: " + err.Error()
 				toldBefore = !s.tellRefusal(viewer, err)
-				return false, "this computer cannot offer its local stop now, and says why on its own screen"
+				return false, "this computer cannot offer its local stop now; the reason is shown or logged there"
 			}
 			safety = held
 			s.forgetRefusals()

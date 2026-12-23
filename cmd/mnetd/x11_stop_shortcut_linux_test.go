@@ -409,7 +409,20 @@ func TestX11NoStopShortcutNoQuestion(t *testing.T) {
 	// It worked in between, so when it is wrong again there is a window again.
 	program.layout("us,ru", "", 0, "grp:ctrl_shift_toggle", "lv3:alt_switch")
 	refused()
-	takePrompt(t, ui, "refused")
+	window = takePrompt(t, ui, "refused")
+
+	// Nobody closed that one. It goes when the next viewer can be asked about,
+	// and does not say "refused" beside the question.
+	program.layout("us,ru", "", 0, "grp:win_space_toggle")
+	ended = dial()
+	question := takePrompt(t, ui, "view")
+	select {
+	case <-window.ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Error("the window with the refusal stays beside the question")
+	}
+	question.answer <- "deny"
+	<-ended
 }
 
 // A viewer that tries again and again must not cover the desktop with windows,
