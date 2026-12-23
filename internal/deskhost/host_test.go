@@ -11,6 +11,7 @@ import (
 	"image/jpeg"
 	"net"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1416,6 +1417,28 @@ func TestCaptureFailureEndsServe(t *testing.T) {
 	}
 	if !cap.isClosed() {
 		t.Fatal("Serve did not close the failed capturer")
+	}
+}
+
+func TestCanListenTriesTheMeshIPPort(t *testing.T) {
+	defer func(old func(string, string) (net.Listener, error)) { listen = old }(listen)
+	var address string
+	var ln net.Listener
+	listen = func(n, a string) (l net.Listener, err error) {
+		address = n + " " + a
+		ln, err = net.Listen("tcp4", "127.0.0.1:0")
+		return ln, err
+	}
+	if err := CanListen("100.64.0.7"); err != nil || address != "tcp4 100.64.0.7:"+strconv.Itoa(netmap.SessionPort) {
+		t.Fatalf("tried %s: %v", address, err)
+	}
+	if _, err := ln.Accept(); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("the listener is left open: %v", err)
+	}
+	refused := errors.New("refused")
+	listen = func(string, string) (net.Listener, error) { return nil, refused }
+	if err := CanListen("100.64.0.7"); !errors.Is(err, refused) {
+		t.Errorf("got %v", err)
 	}
 }
 

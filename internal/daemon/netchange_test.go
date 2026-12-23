@@ -14,6 +14,7 @@ import (
 	"github.com/gorilla/websocket"
 	"golang.zx2c4.com/wireguard/tun/tuntest"
 
+	"fintex.au/mnet/internal/bootclock"
 	"fintex.au/mnet/internal/netmap"
 )
 
@@ -194,6 +195,7 @@ func containsAt(s, part string) bool {
 type roamControl struct {
 	*httptest.Server
 	polls        atomic.Int32 // long polls received
+	asked        atomic.Int32 // of these, the ones that want an answer at once
 	pollsDropped atomic.Int32 // long polls the daemon canceled
 	relays       atomic.Int32 // relay connections accepted
 	relaysClosed atomic.Int32 // relay connections the daemon closed
@@ -215,6 +217,9 @@ func newRoamControl(t *testing.T) *roamControl {
 				return
 			}
 			c.polls.Add(1)
+			if !r.URL.Query().Has("wait") {
+				c.asked.Add(1)
+			}
 			select {
 			case <-r.Context().Done():
 				c.pollsDropped.Add(1)
@@ -302,6 +307,23 @@ func TestNetworkChangeDropsTheStuckMapPollAndAsksAgainAtOnce(t *testing.T) {
 	if st := d.Status(); st.Status != "up" || st.LastError != "" {
 		t.Fatalf("status after the change: %q %q", st.Status, st.LastError)
 	}
+}
+
+// The network changes while a session's doubt has the server asked. What was
+// asked for has not been answered: the next poll wants an answer at once too,
+// and does not wait for a change of the map.
+func TestNetworkChangeDoesNotLoseWhatADoubtAsked(t *testing.T) {
+	control := newRoamControl(t)
+	d := roamDaemon(t, control, 30*time.Millisecond)
+	bootclock.Skip(ConfirmLimit)
+	t.Cleanup(func() { bootclock.Skip(-ConfirmLimit) })
+	var doubt Doubt
+	if !d.Trusted(&doubt, false, 0) {
+		t.Fatal("ended before the server was asked")
+	}
+	reaches(t, "the poll the doubt asked for", func() bool { return control.asked.Load() == 1 })
+	d.NetworkChanged()
+	reaches(t, "the same poll on the new network", func() bool { return control.asked.Load() == 2 })
 }
 
 // A relay connection on the old network says nothing for up to 100 seconds

@@ -63,8 +63,9 @@ func installService(o options) error {
 			return fmt.Errorf("absolute state path: %w", err)
 		}
 	}
-	if o.authKey != "" {
-		return fmt.Errorf("initialize saved node state before installing; auth keys must not be stored in service command lines")
+	args, err := serviceArgs(o)
+	if err != nil {
+		return err
 	}
 	m, err := mgr.Connect()
 	if err != nil {
@@ -75,7 +76,7 @@ func installService(o options) error {
 		DisplayName: "Mnet node daemon",
 		Description: serviceDesc,
 		StartType:   mgr.StartAutomatic,
-	}, "-service", "run", "-state", o.stateDir, "-ifname", o.ifname, "-up")
+	}, args...)
 	if err != nil {
 		return fmt.Errorf("create service: %w", err)
 	}
@@ -90,6 +91,15 @@ func installService(o options) error {
 	}
 	fmt.Printf("mnetd: service %q installed (autostart, state %s)\n", serviceName, o.stateDir)
 	return nil
+}
+
+// serviceArgs is the command line that Windows keeps, which every user of the
+// computer can read.
+func serviceArgs(o options) ([]string, error) {
+	if o.authKey != "" {
+		return nil, fmt.Errorf("initialize saved node state before installing; auth keys must not be stored in service command lines")
+	}
+	return []string{"-service", "run", "-state", o.stateDir, "-ifname", o.ifname, "-up"}, nil
 }
 
 func removeService() error {

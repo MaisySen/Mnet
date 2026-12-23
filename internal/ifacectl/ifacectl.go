@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os/exec"
 	"runtime"
+	"slices"
 )
 
 // PacketSizeError is an interface that has its address, but on which Windows
@@ -47,7 +48,7 @@ func configure(goos string, run runner, ifname, addr string, mtu int) error {
 		return fmt.Errorf("no address assigned yet")
 	}
 	var cmds [][]string
-	var size error
+	last := func() error { return nil }
 	switch goos {
 	case "linux":
 		cmds = [][]string{
@@ -72,8 +73,16 @@ func configure(goos string, run runner, ifname, addr string, mtu int) error {
 		// whether another has the address, and lets no program listen on it
 		// until then. Nobody could answer: the control plane gives each address
 		// once, and only Mnet's own packets pass the adapter.
-		if err := run("netsh", "interface", "ipv4", "set", "interface", "interface="+ifname, fmt.Sprintf("mtu=%d", mtu), "dadtransmits=0", "store=active"); err != nil {
-			size = &PacketSizeError{ifname, mtu, err}
+		set := []string{"netsh", "interface", "ipv4", "set", "interface", "interface=" + ifname, fmt.Sprintf("mtu=%d", mtu)}
+		if err := run(append(slices.Clone(set), "dadtransmits=0", "store=active")...); err != nil {
+			// Which of the two was refused is not known. Without the second the
+			// address only takes longer, so the size is what is worth a warning.
+			last = func() error {
+				if err := run(append(set, "store=active")...); err != nil {
+					return &PacketSizeError{ifname, mtu, err}
+				}
+				return nil
+			}
 		}
 		cmds = [][]string{
 			{"netsh", "interface", "ip", "set", "address", "name=" + ifname, "static", addr, "255.192.0.0"},
@@ -86,7 +95,7 @@ func configure(goos string, run runner, ifname, addr string, mtu int) error {
 			return err
 		}
 	}
-	return size
+	return last()
 }
 
 // Readdress moves a configured interface from one mesh address to another and

@@ -71,6 +71,7 @@ type fakeDaemon struct {
 	// confirmed is the header's value, "" to leave it out.
 	confirmed string
 	hang      time.Duration
+	answering func() // runs while the session peers are on their way
 }
 
 func newFakeDaemon(t *testing.T) *fakeDaemon {
@@ -97,6 +98,9 @@ func newFakeDaemon(t *testing.T) *fakeDaemon {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		time.Sleep(d.hang)
+		if d.answering != nil {
+			d.answering()
+		}
 		if d.confirmed != "" {
 			w.Header().Set(daemon.ConfirmedForHeader, d.confirmed)
 		}
@@ -165,11 +169,12 @@ func (b *syncBuffer) String() string { b.mu.Lock(); defer b.mu.Unlock(); return 
 func newHostRig(t *testing.T, dir string, dial func(context.Context) (net.Conn, error), verify func(net.Conn) error) *hostRig {
 	t.Helper()
 	r := &hostRig{stdout: &syncBuffer{}}
-	r.h = newHost(newHostAPI(dir, dial, verify), newHostOutput(r.stdout, io.Discard), func(context.Context, string, string) (int, bool) { return 0, false })
+	r.h = newHost(newHostAPI(dir, dial, verify), newHostOutput(r.stdout, io.Discard), func(context.Context, string, string, *workplace) (int, bool, bool) { return 0, false, false })
 	r.h.devices = func() (hostDevices, error) {
 		r.made.Add(1)
 		return hostDevices{capturer: deskCapturer{&r.closed}, check: func() error { return nil }}, nil
 	}
+	r.h.canListen = func(string) error { return nil }
 	r.h.serve = func(ctx context.Context, o deskhost.Options) error {
 		r.mu.Lock()
 		r.served = append(r.served, o)
@@ -403,6 +408,22 @@ func TestConfirmedForComesFromTheHeader(t *testing.T) {
 	}
 }
 
+// The computer sleeps while the daemon's answer is on its way. The control
+// server's last answer is older by that sleep, and does not count as new.
+func TestSleepBeforeTheEvidenceComesCounts(t *testing.T) {
+	d := newFakeDaemon(t)
+	a := newHostAPI(d.dir, d.dial, nil)
+	var now atomic.Int64
+	a.now = func() time.Duration { return time.Duration(now.Load()) }
+	d.set(func() { d.answering = func() { now.Add(int64(time.Hour)) } })
+	if _, err := a.peers(); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.confirmedFor(); got != time.Hour+3*time.Second {
+		t.Fatalf("an answer from before an hour of sleep is %v old", got)
+	}
+}
+
 func TestPeersWaitsLessThanASecond(t *testing.T) {
 	d := newFakeDaemon(t)
 	d.hang = 700 * time.Millisecond
@@ -470,8 +491,8 @@ func TestMeshThatMovedIsNoticed(t *testing.T) {
 
 // approverFor asks through box. Every question counts as read.
 func approverFor(box func(context.Context, string, string) int) *hostApprover {
-	return &hostApprover{show: func(string, string) {}, box: func(ctx context.Context, title, text string) (int, bool) {
-		return box(ctx, title, text), true
+	return &hostApprover{show: func(string, string) {}, box: func(ctx context.Context, title, text string, _ *workplace) (int, bool, bool) {
+		return box(ctx, title, text), true, false
 	}}
 }
 
@@ -512,11 +533,16 @@ func TestOnlyOKApproves(t *testing.T) {
 // The dialog comes in front of whatever is being typed: keys meant for
 // another window must not let anybody in.
 func TestOKBeforeReadingIsAskedAgain(t *testing.T) {
-	read := []bool{false, false, true}
+	read, covered := []bool{false, false, false, true}, []bool{false, true, false, false}
 	var texts []string
-	a := &hostApprover{show: func(string, string) {}, box: func(_ context.Context, _, text string) (int, bool) {
+	a := &hostApprover{show: func(string, string) {}, box: func(_ context.Context, _, text string, at *workplace) (int, bool, bool) {
+		// Each box knows where the person worked before the first one.
+		if at.window != uintptr(len(texts)) {
+			t.Errorf("box %d is told of window %d", len(texts), at.window)
+		}
+		at.window++
 		texts = append(texts, text)
-		return boxOK, read[len(texts)-1]
+		return boxOK, read[len(texts)-1], covered[len(texts)-1]
 	}}
 	a.Tell(deskhost.StateAskingView)
 	if !a.AskView("phone", 5*time.Second) || len(texts) != len(read) {
@@ -526,6 +552,11 @@ func TestOKBeforeReadingIsAskedAgain(t *testing.T) {
 	const why = "did not count"
 	if strings.Contains(texts[0], why) || !strings.Contains(texts[1], why) || strings.Count(texts[2], why) != 1 {
 		t.Fatalf("the questions: %q", texts)
+	}
+	for i, want := range []bool{false, false, true, false} {
+		if strings.Contains(texts[i], "If another window lies over this question, move it away first.") != want {
+			t.Errorf("question %d, after one that was covered %v: %q", i+1, want, texts[i])
+		}
 	}
 }
 
@@ -544,9 +575,9 @@ func askedAt(ok time.Duration, inputs []time.Duration, locked func(time.Duration
 				last = max(last, at)
 			}
 		}
-		r.look(true, locked == nil || !locked(now), now-last, start.Add(now))
+		r.look(true, false, locked == nil || !locked(now), now-last, start.Add(now))
 	}
-	r.look(false, true, 0, start.Add(ok))
+	r.look(false, false, true, 0, start.Add(ok))
 	return r.done
 }
 
@@ -596,16 +627,51 @@ func TestOKCountsOnlyAfterAQuietSecond(t *testing.T) {
 func TestLooksWithoutTheBox(t *testing.T) {
 	at := func(s int) time.Time { return time.Unix(int64(1000+s), 0) }
 	var r reading
-	r.look(false, true, time.Hour, at(0))
-	r.look(false, true, time.Hour, at(5))
-	if r.look(true, true, time.Hour, at(6)); r.done {
+	r.look(false, false, true, time.Hour, at(0))
+	r.look(false, false, true, time.Hour, at(5))
+	if r.look(true, false, true, time.Hour, at(6)); r.done {
 		t.Fatal("read before it showed")
 	}
-	if r.look(true, true, time.Hour, at(7)); !r.done {
+	if r.look(true, false, true, time.Hour, at(7)); !r.done {
 		t.Fatal("not read in a quiet second")
 	}
-	if r.look(false, false, time.Hour, at(8)); r.done {
+	if r.look(false, false, false, time.Hour, at(8)); r.done {
 		t.Fatal("still read behind the lock screen")
+	}
+}
+
+// A box that comes back from behind a window comes under a pointer or a key that
+// is on its way to something else.
+func TestACoveredQuestionHasToBeReadAgain(t *testing.T) {
+	at := func(ms int) time.Time { return time.Unix(1000, 0).Add(time.Duration(ms) * time.Millisecond) }
+	const nobody = time.Hour // since anything was touched
+	var r reading
+	r.look(true, false, true, nobody, at(0))
+	if r.look(true, false, true, nobody, at(1000)); !r.done {
+		t.Fatal("not read in a quiet second")
+	}
+	if r.look(true, true, true, nobody, at(1050)); r.done {
+		t.Error("still read when a window covers it")
+	}
+	if r.look(true, false, true, nobody, at(1100)); r.done {
+		t.Error("read as soon as it is back")
+	}
+	if !r.covered {
+		t.Error("the person is not told that a window covered it")
+	}
+	if r.look(true, false, true, nobody, at(2050)); r.done {
+		t.Error("read less than a second after it is back")
+	}
+	if r.look(true, false, true, nobody, at(2100)); !r.done || r.covered {
+		t.Errorf("a quiet second after it is back: %+v", r)
+	}
+	// The time under a window is not time to read.
+	r = reading{}
+	for ms := 0; ms <= 5000; ms += 50 {
+		r.look(true, true, true, nobody, at(ms))
+	}
+	if r.look(true, false, true, nobody, at(5050)); r.done {
+		t.Error("read under another window")
 	}
 }
 
@@ -1030,6 +1096,57 @@ func TestAnAddressThatIsNotReadyIsWaitedFor(t *testing.T) {
 	}
 	if want := int(hostAddressMost/hostAddressEvery) + hostGiveUp; len(r.served) != want {
 		t.Errorf("tried %d times, want %d", len(r.served), want)
+	}
+}
+
+// Making the devices tries encoders, which can take longer than the address.
+func TestNoDevicesAreMadeForAnAddressThatIsNotReady(t *testing.T) {
+	notReady := errors.New("bind: not valid in its context")
+	d := newFakeDaemon(t)
+	r := newHostRig(t, d.dir, d.dial, nil)
+	r.h.addressNotReady = func(err error) bool { return errors.Is(err, notReady) }
+	ctx, cancel := context.WithCancel(t.Context())
+	tried := 0
+	r.h.canListen = func(string) error {
+		if tried++; tried <= 5 {
+			return notReady
+		}
+		return nil
+	}
+	r.serve = func(context.Context, int, deskhost.Options) error { cancel(); return nil }
+	if err := r.run(t, ctx, strings.NewReader("")); err != nil {
+		t.Fatal(err)
+	}
+	if made := r.made.Load(); tried != 6 || made != 1 {
+		t.Errorf("devices were made %d times for %d tries of the address", made, tried)
+	}
+}
+
+// The wait for the address is counted anew after hosting has worked.
+func TestAnAddressThatGoesAwayLaterIsWaitedForAgain(t *testing.T) {
+	notReady := errors.New("bind: not valid in its context")
+	d := newFakeDaemon(t)
+	r := newHostRig(t, d.dir, d.dial, nil)
+	r.h.addressNotReady = func(err error) bool { return errors.Is(err, notReady) }
+	var clock atomic.Int64
+	r.h.now = func() time.Time { return time.Unix(1, clock.Load()) }
+	ctx, cancel := context.WithCancel(t.Context())
+	r.serve = func(_ context.Context, n int, _ deskhost.Options) error {
+		switch n {
+		case 2:
+			clock.Add(int64(time.Hour))
+			return errChangedFake
+		case 4:
+			cancel()
+			return nil
+		}
+		return notReady
+	}
+	if err := r.run(t, ctx, strings.NewReader("")); err != nil {
+		t.Fatal(err)
+	}
+	if said := r.stdout.String(); strings.Contains(said, "Sharing stopped") || strings.Count(said, "Waiting for this computer's Mnet address") != 2 {
+		t.Errorf("said %q", said)
 	}
 }
 

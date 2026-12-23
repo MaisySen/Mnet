@@ -386,6 +386,34 @@ func TestNobodyWaitsForTheServerToBeAsked(t *testing.T) {
 	}
 }
 
+// A phone wakes a moment before its network does: the first poll of the doubt
+// fails, and the server is there a second later. The session goes on.
+func TestSessionOutlivesAPollThatFailed(t *testing.T) {
+	r, proxy := newCutRig(t)
+	pass := aheadBy(t)
+	r.share("control")
+	if err := r.sharing.SetAlways("person", "usr_sam", "control", time.Now().Add(time.Hour).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	r.waitDirect()
+	v, app, err := r.from(r.viewer, session.Hello{UserVerified: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	proxy.sever()
+	pass(daemon.ConfirmLimit)
+	time.Sleep(time.Second)
+	proxy.restore()
+	r.eventually("the server is not asked again", daemon.ConfirmWait-2*time.Second, func() bool { return r.host.d.ConfirmedFor() < time.Minute })
+	select {
+	case <-app.closed:
+		t.Fatal("the session ended")
+	default:
+	}
+	r.taps(v)
+}
+
 // While a session doubts and its viewer taps all the time, a server that
 // cannot be reached is asked now and then, not with every tap.
 func TestDoubtDoesNotFloodTheServer(t *testing.T) {
@@ -416,8 +444,8 @@ func TestDoubtDoesNotFloodTheServer(t *testing.T) {
 	}
 	proxy.sever()
 	time.Sleep(3 * time.Second)
+	before, began := polls.Load(), time.Now()
 	pass(daemon.ConfirmLimit)
-	before := polls.Load()
 	for end := time.Now().Add(15 * time.Second); ; time.Sleep(2 * time.Millisecond) {
 		_ = v.SendInputJSON(tap)
 		select {
@@ -429,6 +457,11 @@ func TestDoubtDoesNotFloodTheServer(t *testing.T) {
 			continue
 		}
 		break
+	}
+	// The server had its time to answer, whatever the taps were doing when the
+	// clock moved.
+	if took := time.Since(began); took < daemon.ConfirmWait-time.Second {
+		t.Fatalf("the session ended after %s", took)
 	}
 	// Both devices poll: each every 2 to 3.5 seconds, and once for the doubt.
 	if n := polls.Load() - before; n < 2 || n > 16 {
