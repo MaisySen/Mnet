@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -713,9 +714,21 @@ func TestRealDesktopConsentIsReadAgainOnceItIsBack(t *testing.T) {
 const askPartTitle = "Mnet: a question from the background"
 
 // askPart is this binary as a program that asks (wholePart). It says what its
-// box gave.
+// box gave, and first what Windows does when such a program asks for a window to
+// stay on top, with one that never shows.
 func askPart() {
 	winscreen.SetDPIAware()
+	func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		w, _, _ := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Static"))), 0, 0x80000000 /* WS_POPUP */, 0, 0, 0, 0, 0, 0, 0, 0)
+		defer procDestroyWindow.Call(w)
+		err := raise(windows.HWND(w))
+		var guarded uint32
+		const lockTimeout = 0x2000 // SPI_GETFOREGROUNDLOCKTIMEOUT, in milliseconds
+		hostUser32.NewProc("SystemParametersInfoW").Call(lockTimeout, 0, uintptr(unsafe.Pointer(&guarded)), 0)
+		fmt.Printf("raising a window made as an ordinary one gives %v, and it stays on top: %v; the foreground is guarded for %d ms after input\n", err, staysOnTop(windows.HWND(w)), guarded)
+	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	code, read := messageBox(ctx, askPartTitle, "Does this stay on top?")
@@ -780,6 +793,7 @@ func TestRealDesktopConsentOfAProgramInTheBackground(t *testing.T) {
 	if err := c.Wait(); err != nil || !strings.Contains(out.String(), "the box gave 1, read true") {
 		t.Fatalf("after OK it says %q (%v)", out.String(), err)
 	}
+	t.Logf("the program said: %s", out.String())
 
 	// Whether Windows lets such a program raise its question again is Windows'
 	// choice. This only says what it was.
