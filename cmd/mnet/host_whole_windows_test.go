@@ -921,7 +921,7 @@ func (w *whole) answer(host *program, title string, how int) time.Time {
 			childOf(pid, uintptr(dialog), "Static", func(s string) bool { return strings.Contains(s, `"`+wholeViewer+`"`) }) != 0
 	}) {
 		keepDesktop(t, "whole-no-question")
-		t.Fatalf("no question %q that names the device; in front is %s", title, describeWindow(windows.GetForegroundWindow()))
+		t.Fatalf("no question %q that names the device; %s; in front is %s", title, describeBoxes(pid), describeWindow(windows.GetForegroundWindow()))
 	}
 	t.Logf("%q shows after %v: %s", title, time.Since(from).Round(time.Millisecond), describeWindow(dialog))
 	time.Sleep(afterReading)
@@ -929,7 +929,7 @@ func (w *whole) answer(host *program, title string, how int) time.Time {
 	howToPressOK[how].press(t, w.person, dialog)
 	pressed := time.Now()
 	if !w.until(3*time.Second, func() bool { return !windows.IsWindow(dialog) }) {
-		t.Fatalf("OK by %s does not close the question; in front is %s", howToPressOK[how].name, describeWindow(windows.GetForegroundWindow()))
+		t.Fatalf("OK by %s does not close the question; %s; in front is %s", howToPressOK[how].name, describeBoxes(pid), describeWindow(windows.GetForegroundWindow()))
 	}
 	return pressed
 }
@@ -1197,16 +1197,33 @@ func (w *whole) setUp(files string, c *wholeControl) {
 	}
 	w.note("the service was up %v after it was started", time.Since(from).Round(time.Millisecond))
 	t.Logf("mnet status in an ordinary window:\n%s", last)
+	var st daemon.Status
+	if !w.until(15*time.Second, func() bool { st, err = w.status(); return err == nil && st.DNSReady }) {
+		t.Errorf("the service's private DNS does not get ready: %v, %q", err, st.DNSError)
+	} else {
+		w.note("private DNS was seen ready %v after the service was started", time.Since(from).Round(time.Millisecond))
+	}
+	if st.Warning != "" {
+		t.Errorf("the service warns: %s", st.Warning)
+	}
 
 	adapter, err := net.InterfaceByName(wholeAdapter)
 	if err != nil {
 		t.Fatalf("the service is up without its adapter: %v", err)
 	}
 	addrs, _ := adapter.Addrs()
-	t.Logf("adapter %s: MTU %d, addresses %v", adapter.Name, adapter.MTU, addrs)
-	if adapter.MTU != daemon.MTU {
-		t.Errorf("Windows sends packets of up to %d bytes into the adapter, and Mnet carries %d", adapter.MTU, daemon.MTU)
+	// Go has one number for an adapter, which does not say whose it is. Only
+	// IPv4's counts: Mnet carries no IPv6, whose size nobody sets.
+	sizes, err := w.powershell(askSizes(adapter.Index))
+	w.note("adapter %s: packet sizes %q, Go says %d; addresses %v", adapter.Name, strings.Fields(sizes), adapter.MTU, addrs)
+	if err != nil || !slices.Contains(strings.Fields(sizes), fmt.Sprintf("IPv4=%d", daemon.MTU)) {
+		t.Errorf("Windows' packet sizes for the adapter are %q (%v), and Mnet carries %d", sizes, err, daemon.MTU)
 	}
+}
+
+// askSizes has Windows tell an adapter's packet size for each family it has.
+func askSizes(adapter int) string {
+	return fmt.Sprintf(`Get-NetIPInterface -InterfaceIndex %d | ForEach-Object { "$($_.AddressFamily)=$($_.NlMtu)" }`, adapter)
 }
 
 // ordinaryWindow finds out whether programs can be started here as from an
@@ -1382,28 +1399,58 @@ func (w *whole) firewall(d *wholeDevice, peer daemon.SessionPeer) {
 }
 
 // path waits until the service has a direct path to the second device, for
-// the relay's allowance would hold the video down.
+// the relay's allowance would hold the video down, and looks up its name.
 func (w *whole) path() {
 	t := w.t
 	t.Helper()
 	var st daemon.Status
-	var out string
 	var err error
 	from := time.Now()
 	if !w.until(45*time.Second, func() bool {
-		if out, err = w.run(w.token, nil, append(strings.Fields(docStatus), "--json")...); err != nil {
-			return false
-		}
-		st = daemon.Status{}
-		if err = json.Unmarshal([]byte(out), &st); err != nil {
-			return false
-		}
-		return len(st.Peers) == 1 && st.Peers[0].Endpoint != "" && !st.Peers[0].Relay
+		st, err = w.status()
+		return err == nil && len(st.Peers) == 1 && st.Peers[0].Endpoint != "" && !st.Peers[0].Relay
 	}) {
 		t.Errorf("no direct path between the two: %v, peers %+v", err, st.Peers)
 		return
 	}
-	t.Logf("a direct path after %v; the service's DNS: ready %v, trouble %q", time.Since(from).Round(time.Millisecond), st.DNSReady, st.DNSFailure)
+	t.Logf("a direct path after %v", time.Since(from).Round(time.Millisecond))
+
+	// What the size is for: Windows itself refuses a packet that is too big.
+	// 28 bytes are the headers. Whether the other device answers is no matter.
+	for _, size := range []int{daemon.MTU, daemon.MTU + 1} {
+		out, _ := w.run(w.token, nil, "ping.exe", "-4", "-f", "-n", "1", "-w", "1000", "-l", strconv.Itoa(size-28), st.Peers[0].IPv4)
+		t.Logf("a packet of %d bytes that may not be split:\n%s", size, out)
+		if refused := strings.Contains(out, "needs to be fragmented"); refused != (size > daemon.MTU) || !strings.Contains(out, "Ping statistics") {
+			t.Errorf("Windows refuses a packet of %d bytes for the adapter: %v", size, refused)
+		}
+	}
+
+	// Mnet does not set up Windows' own name lookup, so this asks its resolver
+	// by address.
+	peer := st.Peers[0]
+	var said string
+	if !w.until(15*time.Second, func() bool {
+		said, err = w.powershell(askName(peer.FQDN, st.IPv4))
+		return err == nil && said == peer.IPv4
+	}) {
+		t.Errorf("private DNS says of %s: %q (%v), want %s", peer.FQDN, said, err, peer.IPv4)
+		return
+	}
+	w.note("Windows finds %s at %s through private DNS", peer.FQDN, said)
+}
+
+// status asks the service, as from an ordinary window.
+func (w *whole) status() (st daemon.Status, err error) {
+	out, err := w.run(w.token, nil, append(strings.Fields(docStatus), "--json")...)
+	if err == nil {
+		err = json.Unmarshal([]byte(out), &st)
+	}
+	return st, err
+}
+
+// askName has Windows ask one DNS server for a name's address.
+func askName(name, server string) string {
+	return fmt.Sprintf("(Resolve-DnsName -Name %s -Type A -Server %s -DnsOnly -NoHostsFile).IPAddress", name, server)
 }
 
 func TestWholeHost(t *testing.T) {
@@ -1444,6 +1491,9 @@ func TestWholeHost(t *testing.T) {
 		t.Fatal("the host does not get ready")
 	}
 	w.note("the host was ready %v after it was started", time.Since(from).Round(time.Millisecond))
+	if stopped, _ := host.said("Sharing stopped", 0); stopped {
+		t.Error("the host calls it an error that it was not ready at once")
+	}
 	if warned, _ := host.said("runs as Administrator", 0); warned != w.is.Elevated {
 		t.Errorf("the host warns of an Administrator window: %v, and Windows says elevated: %v", warned, w.is.Elevated)
 	} else if warned && w.token != 0 {

@@ -146,13 +146,9 @@ func checkGuards(t *testing.T, file *ast.File) (guarded int) {
 }
 
 var (
-	procFindWindowExW   = hostUser32.NewProc("FindWindowExW")
-	procGetWindowTextW  = hostUser32.NewProc("GetWindowTextW")
-	procGetDlgItem      = hostUser32.NewProc("GetDlgItem")
-	procGetWindowRect   = hostUser32.NewProc("GetWindowRect")
-	procWindowFromPoint = hostUser32.NewProc("WindowFromPoint")
-	procGetAncestor     = hostUser32.NewProc("GetAncestor")
-	procKeybdEvent      = hostUser32.NewProc("keybd_event")
+	procFindWindowExW  = hostUser32.NewProc("FindWindowExW")
+	procGetWindowTextW = hostUser32.NewProc("GetWindowTextW")
+	procKeybdEvent     = hostUser32.NewProc("keybd_event")
 )
 
 const (
@@ -198,14 +194,9 @@ func atTheDesk(t *testing.T) *person {
 	return &person{mouse: mouse}
 }
 
-func rectOf(window uintptr) (r windows.Rect) {
-	procGetWindowRect.Call(window, uintptr(unsafe.Pointer(&r)))
-	return r
-}
-
 func (p *person) clickOn(t *testing.T, window uintptr) {
 	t.Helper()
-	r := rectOf(window)
+	r := rectOf(windows.HWND(window))
 	ev := session.InputEvent{Kind: "pointer", Action: "click", Button: "left", X: int(r.Left+r.Right) / 2, Y: int(r.Top+r.Bottom) / 2}
 	if err := p.mouse.Inject(ev); err != nil {
 		t.Fatalf("click at (%d,%d): %v", ev.X, ev.Y, err)
@@ -268,7 +259,37 @@ func describeWindow(window windows.HWND) string {
 	}
 	var class [64]uint16
 	_, _ = windows.GetClassName(window, &class[0], int32(len(class)))
-	return fmt.Sprintf("window %#x of class %q, process %d (this one is %d), at %+v", window, windows.UTF16ToString(class[:]), processOf(window), os.Getpid(), rectOf(uintptr(window)))
+	return fmt.Sprintf("window %#x of class %q, process %d (this one is %d), at %+v", window, windows.UTF16ToString(class[:]), processOf(window), os.Getpid(), rectOf(window))
+}
+
+// describeBoxes says what became of a process's message boxes.
+func describeBoxes(process uint32) string {
+	class16 := windows.StringToUTF16Ptr(dialogClass)
+	var all []string
+	for w := uintptr(0); ; {
+		if w, _, _ = procFindWindowExW.Call(0, w, uintptr(unsafe.Pointer(class16)), 0); w == 0 {
+			break
+		}
+		if box := windows.HWND(w); processOf(box) == process {
+			var words []string
+			childOf(process, w, "Static", func(s string) bool { words = append(words, s); return false })
+			all = append(all, fmt.Sprintf("%q with %q, visible %v, %s, %s", windowText(w), words, windows.IsWindowVisible(box), describeWindow(box), describeCover(box)))
+		}
+	}
+	if len(all) == 0 {
+		return "no box is open"
+	}
+	return "open: " + strings.Join(all, "; ")
+}
+
+// describeCover says whether a box is on top.
+func describeCover(box windows.HWND) string {
+	ok, _, _ := procGetDlgItem.Call(uintptr(box), boxOK)
+	over := "the box itself"
+	if w := windowOver(windows.HWND(ok)); w != box {
+		over = describeWindow(w)
+	}
+	return fmt.Sprintf("stays on top: %v, at its OK button: %s", staysOnTop(box), over)
 }
 
 func processOf(window windows.HWND) (pid uint32) {
@@ -365,7 +386,8 @@ func (q *question) dialog(t *testing.T, words string) windows.HWND {
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 		if w := windows.HWND(child(0, dialogClass, func(s string) bool { return s == q.title })); w != 0 && windows.IsWindowVisible(w) &&
 			child(uintptr(w), "Static", func(s string) bool { return strings.Contains(s, words) }) != 0 {
-			t.Logf("the dialog with %q shows after %v: %s", words, time.Since(q.asked), describeWindow(w))
+			after, cover := time.Since(q.asked), describeCover(w)
+			t.Logf("the dialog with %q shows after %v: %s, %s", words, after, describeWindow(w), cover)
 			return w
 		}
 		select {
@@ -374,7 +396,7 @@ func (q *question) dialog(t *testing.T, words string) windows.HWND {
 		default:
 		}
 	}
-	t.Fatalf("no dialog %q with %q shows; in front is %s", q.title, words, describeWindow(windows.GetForegroundWindow()))
+	t.Fatalf("no dialog %q with %q shows; the boxes gave %+v; %s; in front is %s", q.title, words, q.answers(), describeBoxes(uint32(os.Getpid())), describeWindow(windows.GetForegroundWindow()))
 	return 0
 }
 
@@ -384,6 +406,24 @@ func button(t *testing.T, dialog windows.HWND, id uintptr) uintptr {
 	b, _, err := procGetDlgItem.Call(uintptr(dialog), id)
 	if b == 0 {
 		t.Fatalf("the dialog has no button %d: %v", id, err)
+	}
+	return b
+}
+
+// uncovered is button, once a click on it reaches the dialog: a person clicks
+// what they see.
+func uncovered(t *testing.T, dialog windows.HWND, id uintptr) uintptr {
+	t.Helper()
+	b := button(t, dialog, id)
+	from, first := time.Now(), windowOver(windows.HWND(b))
+	for over := first; over != dialog; over = windowOver(windows.HWND(b)) {
+		if time.Since(from) > 500*time.Millisecond {
+			t.Fatalf("button %d stays covered by %s; %s", id, describeWindow(over), describeBoxes(processOf(dialog)))
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if first != dialog {
+		t.Logf("button %d was covered for %v, first by %s", id, time.Since(from), describeWindow(first))
 	}
 	return b
 }
@@ -473,17 +513,8 @@ func TestRealDesktopConsentShowsAndClosesWhenItIsOver(t *testing.T) {
 			}
 			// Nothing covers the buttons.
 			for _, id := range []uintptr{boxOK, idCancel} {
-				b := button(t, dialog, id)
-				r := rectOf(b)
-				x, y := (r.Left+r.Right)/2, (r.Top+r.Bottom)/2
-				// A POINT by value: both halves in one 64-bit argument.
-				at, _, _ := procWindowFromPoint.Call(uintptr(uint64(uint32(x)) | uint64(uint32(y))<<32))
-				const root = 2 // GA_ROOT
-				top, _, _ := procGetAncestor.Call(at, root)
-				t.Logf("button %d %q at (%d,%d)", id, windowText(b), x, y)
-				if windows.HWND(top) != dialog {
-					t.Errorf("button %d is covered by %s", id, describeWindow(windows.HWND(top)))
-				}
+				b := uncovered(t, dialog, id)
+				t.Logf("button %d %q at %+v", id, windowText(b), rectOf(windows.HWND(b)))
 			}
 			time.Sleep(300 * time.Millisecond) // for the picture
 			keepDesktop(t, "consent-"+strings.ReplaceAll(c.name, " ", "-"))
@@ -512,7 +543,7 @@ func TestRealDesktopConsentCancelRefuses(t *testing.T) {
 	dialog := q.dialog(t, `"Test phone"`)
 	time.Sleep(afterReading)
 	t.Logf("last input %v ago", sinceInput())
-	p.clickOn(t, button(t, dialog, idCancel))
+	p.clickOn(t, uncovered(t, dialog, idCancel))
 	q.want(t, 3*time.Second, false, boxAnswer{idCancel, true})
 }
 
@@ -554,7 +585,7 @@ var howToPressOK = []struct {
 	name  string
 	press func(*testing.T, *person, windows.HWND)
 }{
-	{"mouse", func(t *testing.T, p *person, dialog windows.HWND) { p.clickOn(t, button(t, dialog, boxOK)) }},
+	{"mouse", func(t *testing.T, p *person, dialog windows.HWND) { p.clickOn(t, uncovered(t, dialog, boxOK)) }},
 	{"keyboard", func(t *testing.T, p *person, dialog windows.HWND) {
 		p.toFront(t, dialog)
 		p.press(t, vkLeft, vkReturn)
@@ -598,6 +629,47 @@ func TestRealDesktopConsentOKTooSoonAsksAgain(t *testing.T) {
 			q.want(t, 3*time.Second, true, boxAnswer{boxOK, false}, boxAnswer{boxOK, true})
 		})
 	}
+}
+
+// A question that ends up behind other windows comes back over them, and the
+// person goes on typing where they were.
+func TestRealDesktopConsentComesBackOnTop(t *testing.T) {
+	needRealDesktop(t)
+	p := atTheDesk(t)
+	q := ask(t, messageBox, false, 30*time.Second)
+	dialog := q.dialog(t, `"Test phone"`)
+	uncovered(t, dialog, boxOK)
+
+	typing := windows.GetShellWindow()
+	hostUser32.NewProc("SetForegroundWindow").Call(uintptr(typing))
+	for deadline := time.Now().Add(2 * time.Second); windows.GetForegroundWindow() != typing; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the desktop does not take the keyboard: %s has it", describeWindow(windows.GetForegroundWindow()))
+		}
+	}
+	const (
+		bottom = 1                        // HWND_BOTTOM, which also ends staying on top
+		flags  = 0x0001 | 0x0002 | 0x0010 // SWP_NOSIZE, SWP_NOMOVE and SWP_NOACTIVATE
+	)
+	if r, _, err := procSetWindowPos.Call(uintptr(dialog), bottom, 0, 0, 0, 0, flags); r == 0 {
+		t.Fatal(err)
+	}
+	t.Logf("right after it was put behind the others: %s", describeCover(dialog))
+	from := time.Now()
+	for !staysOnTop(dialog) {
+		if time.Since(from) > time.Second {
+			t.Fatalf("it does not come back: %s", describeBoxes(uint32(os.Getpid())))
+		}
+		time.Sleep(time.Millisecond)
+	}
+	uncovered(t, dialog, boxOK)
+	t.Logf("back on top after %v", time.Since(from))
+	time.Sleep(afterReading)
+	if front := windows.GetForegroundWindow(); front != typing {
+		t.Errorf("the keyboard went to %s", describeWindow(front))
+	}
+	howToPressOK[0].press(t, p, dialog)
+	q.want(t, 3*time.Second, true, boxAnswer{boxOK, true})
 }
 
 func TestRealDesktopConsentTypedYAllowsNothing(t *testing.T) {

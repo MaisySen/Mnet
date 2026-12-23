@@ -342,7 +342,7 @@ jobs:
           go test -race -count=1 -v -p=1 -timeout=5m ./cmd/mnet ./internal/winscreen ./internal/ffvideo -run '^TestRealDesktop' 2>&1 | tee "$log"
           if grep -q -e '--- SKIP' "$log"; then echo 'a real desktop check was skipped'; exit 1; fi
           for part in ConsentShowsAndClosesWhenItIsOver ConsentCancelRefuses ConsentTimeoutRefuses \
-            ConsentOKAfterAQuietSecondAllows ConsentOKTooSoonAsksAgain ConsentTypedYAllowsNothing \
+            ConsentOKAfterAQuietSecondAllows ConsentOKTooSoonAsksAgain ConsentComesBackOnTop ConsentTypedYAllowsNothing \
             CaptureShowsAWindowAtItsPixels VideoBeginsWithAKeyThatShowsTheScreen InputReachesAWindow \
             KeysAndShortcutsReachAWindow CaptureProducesJPEG CaptureLeavesNoGDIObjects FFmpeg; do
             grep -q -e "^--- PASS: TestRealDesktop$part " "$log" || { echo "TestRealDesktop$part did not run"; exit 1; }
@@ -427,8 +427,8 @@ jobs:
         run: go test -race -count=30 -timeout=3m ./internal/session -run '^TestFileReceiverClosed|^TestFileReceiverCloseAt|^TestRecv|^TestMuxClose|^TestHostTerminal|^TestMuxInbound|^TestOpenPreflight'
       - name: native mobile session ownership (loopback only)
         run: go test -race -count=30 -timeout=3m ./mobile -run '^TestSession'
-      - name: native headless session host ownership (loopback only)
-        run: go test -race -count=30 -timeout=3m ./cmd/mnetd -run '^TestSessionHostOwner'
+      - name: native headless session host ownership and invites (loopback only)
+        run: go test -race -count=30 -timeout=3m ./cmd/mnetd -run '^TestSessionHostOwner|^TestInvite'
       - name: native macOS read-only launchd plist generation and syntax
         if: runner.os == 'macOS'
         run: |
