@@ -170,6 +170,7 @@ func newHostRig(t *testing.T, dir string, dial func(context.Context) (net.Conn, 
 		r.made.Add(1)
 		return hostDevices{capturer: deskCapturer{&r.closed}, check: func() error { return nil }}, nil
 	}
+	r.h.canListen = func(string) error { return nil }
 	r.h.serve = func(ctx context.Context, o deskhost.Options) error {
 		r.mu.Lock()
 		r.served = append(r.served, o)
@@ -1062,6 +1063,57 @@ func TestAnAddressThatIsNotReadyIsWaitedFor(t *testing.T) {
 	}
 	if want := int(hostAddressMost/hostAddressEvery) + hostGiveUp; len(r.served) != want {
 		t.Errorf("tried %d times, want %d", len(r.served), want)
+	}
+}
+
+// Making the devices tries encoders, which can take longer than the address.
+func TestNoDevicesAreMadeForAnAddressThatIsNotReady(t *testing.T) {
+	notReady := errors.New("bind: not valid in its context")
+	d := newFakeDaemon(t)
+	r := newHostRig(t, d.dir, d.dial, nil)
+	r.h.addressNotReady = func(err error) bool { return errors.Is(err, notReady) }
+	ctx, cancel := context.WithCancel(t.Context())
+	tried := 0
+	r.h.canListen = func(string) error {
+		if tried++; tried <= 5 {
+			return notReady
+		}
+		return nil
+	}
+	r.serve = func(context.Context, int, deskhost.Options) error { cancel(); return nil }
+	if err := r.run(t, ctx, strings.NewReader("")); err != nil {
+		t.Fatal(err)
+	}
+	if made := r.made.Load(); tried != 6 || made != 1 {
+		t.Errorf("devices were made %d times for %d tries of the address", made, tried)
+	}
+}
+
+// The wait for the address is counted anew after hosting has worked.
+func TestAnAddressThatGoesAwayLaterIsWaitedForAgain(t *testing.T) {
+	notReady := errors.New("bind: not valid in its context")
+	d := newFakeDaemon(t)
+	r := newHostRig(t, d.dir, d.dial, nil)
+	r.h.addressNotReady = func(err error) bool { return errors.Is(err, notReady) }
+	var clock atomic.Int64
+	r.h.now = func() time.Time { return time.Unix(1, clock.Load()) }
+	ctx, cancel := context.WithCancel(t.Context())
+	r.serve = func(_ context.Context, n int, _ deskhost.Options) error {
+		switch n {
+		case 2:
+			clock.Add(int64(time.Hour))
+			return errChangedFake
+		case 4:
+			cancel()
+			return nil
+		}
+		return notReady
+	}
+	if err := r.run(t, ctx, strings.NewReader("")); err != nil {
+		t.Fatal(err)
+	}
+	if said := r.stdout.String(); strings.Contains(said, "Sharing stopped") || strings.Count(said, "Waiting for this computer's Mnet address") != 2 {
+		t.Errorf("said %q", said)
 	}
 }
 

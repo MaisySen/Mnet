@@ -184,13 +184,31 @@ func Serve(ctx context.Context, opts Options) error {
 		s.closeDevices()
 		return err
 	}
+	ln, err := listenOn(ip)
+	if err != nil {
+		s.closeDevices()
+		return err
+	}
+	return s.serve(ctx, ln)
+}
+
+func listenOn(ip string) (net.Listener, error) {
 	addr := net.JoinHostPort(ip, strconv.Itoa(netmap.SessionPort))
 	ln, err := listen("tcp4", addr)
 	if err != nil {
-		s.closeDevices()
-		return fmt.Errorf("deskhost: listen on %s: %w", addr, err)
+		return nil, fmt.Errorf("deskhost: listen on %s: %w", addr, err)
 	}
-	return s.serve(ctx, ln)
+	return ln, nil
+}
+
+// CanListen gives the error that Serve would have for its listener now. It
+// needs no devices.
+func CanListen(meshIP string) error {
+	ln, err := listenOn(meshIP)
+	if err != nil {
+		return err
+	}
+	return ln.Close()
 }
 
 func (o Options) check() (string, error) {

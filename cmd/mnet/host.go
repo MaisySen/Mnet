@@ -128,6 +128,9 @@ type host struct {
 
 	devices func() (hostDevices, error)
 	serve   func(context.Context, deskhost.Options) error
+	// canListen tries the mesh address before devices are made, which can take
+	// longer than the address needs to be ready.
+	canListen func(meshIP string) error
 	// listenTrouble says what is wrong when the mesh address cannot be
 	// listened on and trying again is no use, "" for any other error.
 	listenTrouble func(error) string
@@ -149,7 +152,7 @@ type host struct {
 }
 
 func newHost(api *hostAPI, out *hostOutput, box questionBox) *host {
-	h := &host{api: api, out: out, paths: &hostPaths{}, serve: deskhost.Serve, rests: deskhost.NewRests(),
+	h := &host{api: api, out: out, paths: &hostPaths{}, serve: deskhost.Serve, canListen: deskhost.CanListen, rests: deskhost.NewRests(),
 		addressNotReady: func(error) bool { return false },
 		now:             time.Now, sleep: sessionConnectPause, every: hostEvery, stopWait: hostStopWait}
 	h.controls = &hostControls{say: out.line}
@@ -219,6 +222,9 @@ func (h *host) loop(ctx context.Context) error {
 		if h.now().Sub(began) >= hostWorked {
 			failures, wait = 0, hostRetryFirst // however it ended
 		}
+		if !h.addressNotReady(err) {
+			noAddress = time.Time{}
+		}
 		switch {
 		case errors.Is(err, h.screenChanged):
 			h.out.line("The screen changed size: starting again. A viewer that was connected has to ask again.")
@@ -249,9 +255,6 @@ func (h *host) loop(ctx context.Context) error {
 			return errors.New(h.listenTrouble(err))
 		}
 		waiting = false
-		if !h.addressNotReady(err) {
-			noAddress = time.Time{}
-		}
 		if failures++; failures >= hostGiveUp {
 			return fmt.Errorf("sharing failed %d times in a row, giving up: %w", failures, err)
 		}
@@ -273,6 +276,9 @@ func (h *host) attempt(parent context.Context) error {
 		return err
 	}
 	h.paths.take(st, nil)
+	if err := h.canListen(st.IPv4); err != nil {
+		return err
+	}
 	dev, video, err := h.makeDevices(parent)
 	if err != nil {
 		return err
