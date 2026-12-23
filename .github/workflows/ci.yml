@@ -342,7 +342,7 @@ jobs:
           go test -race -count=1 -v -p=1 -timeout=5m ./cmd/mnet ./internal/winscreen ./internal/ffvideo -run '^TestRealDesktop' 2>&1 | tee "$log"
           if grep -q -e '--- SKIP' "$log"; then echo 'a real desktop check was skipped'; exit 1; fi
           for part in ConsentShowsAndClosesWhenItIsOver ConsentCancelRefuses ConsentTimeoutRefuses \
-            ConsentOKAfterAQuietSecondAllows ConsentOKTooSoonAsksAgain ConsentComesBackOnTop ConsentTypedYAllowsNothing \
+            ConsentOKAfterAQuietSecondAllows ConsentOKTooSoonAsksAgain ConsentComesBackOnTop ConsentIsReadAgainOnceItIsBack ConsentOfAProgramInTheBackground ConsentTypedYAllowsNothing \
             CaptureShowsAWindowAtItsPixels VideoBeginsWithAKeyThatShowsTheScreen InputReachesAWindow \
             KeysAndShortcutsReachAWindow CaptureProducesJPEG CaptureLeavesNoGDIObjects FFmpeg; do
             grep -q -e "^--- PASS: TestRealDesktop$part " "$log" || { echo "TestRealDesktop$part did not run"; exit 1; }

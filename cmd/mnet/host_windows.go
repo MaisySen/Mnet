@@ -41,6 +41,9 @@ var (
 	procGetLastInputInfo    = hostUser32.NewProc("GetLastInputInfo")
 	procGetWindowLongW      = hostUser32.NewProc("GetWindowLongW")
 	procSetWindowPos        = hostUser32.NewProc("SetWindowPos")
+	procShowWindow          = hostUser32.NewProc("ShowWindow")
+	procGetWindow           = hostUser32.NewProc("GetWindow")
+	procFlashWindowEx       = hostUser32.NewProc("FlashWindowEx")
 	procGetDlgItem          = hostUser32.NewProc("GetDlgItem")
 	procGetWindowRect       = hostUser32.NewProc("GetWindowRect")
 	procWindowFromPoint     = hostUser32.NewProc("WindowFromPoint")
@@ -221,8 +224,10 @@ const (
 //
 // The question can be read while its dialog is visible and this session's own
 // desktop is in front. That, and when the keyboard or the mouse was last used,
-// is looked at every 50 ms, and an ordinary window that covers the question goes
-// behind it again. Another window that stays on top may still cover it.
+// is looked at every 50 ms. The question stays above ordinary windows from its
+// first moment (newBoxOwner). Should one cover it all the same, it goes above that
+// again if Windows lets it, and otherwise its taskbar button flashes. Another
+// window that stays on top may cover it. After either it has to be read anew.
 func messageBox(ctx context.Context, title, text string) (code int, read bool) {
 	title16, err := windows.UTF16PtrFromString(title)
 	if err != nil {
@@ -245,7 +250,13 @@ func messageBox(ctx context.Context, title, text string) (code int, read bool) {
 		// queue, ends with the dialog.
 		runtime.LockOSThread()
 		thread <- windows.GetCurrentThreadId()
-		r, _, _ := procMessageBoxTimeoutW.Call(0, uintptr(unsafe.Pointer(text16)), uintptr(unsafe.Pointer(title16)),
+		owner := newBoxOwner(title16)
+		if owner != 0 {
+			const withoutTheKeyboard = 8 // SW_SHOWNA
+			procShowWindow.Call(owner, withoutTheKeyboard)
+			defer procDestroyWindow.Call(owner)
+		}
+		r, _, _ := procMessageBoxTimeoutW.Call(owner, uintptr(unsafe.Pointer(text16)), uintptr(unsafe.Pointer(title16)),
 			mbOKCancel|mbIconQuestion|mbDefaultCancel|mbSetForeground|mbTopmost, 0, uintptr(left))
 		answer <- int(int32(r))
 	}()
@@ -253,6 +264,7 @@ func messageBox(ctx context.Context, title, text string) (code int, read bool) {
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
 	var r reading
+	behind := 0 // looks in a row
 	for {
 		select {
 		case code := <-answer:
@@ -261,8 +273,14 @@ func messageBox(ctx context.Context, title, text string) (code int, read bool) {
 		case <-tick.C:
 		}
 		if ctx.Err() == nil {
-			keepOnTop(id)
-			r.look(dialogShows(id), winscreen.OnInputDesktop(), sinceInput(), time.Now())
+			shows, covered, ordinary := keepOnTop(id)
+			if behind++; !ordinary {
+				behind = 0
+			}
+			if behind == 4 {
+				flash(id)
+			}
+			r.look(shows, covered, winscreen.OnInputDesktop(), sinceInput(), time.Now())
 			continue
 		}
 		// Again until it is gone: the dialog may not have been made yet.
@@ -297,41 +315,79 @@ func cancelDialog(thread uint32) {
 	}
 }
 
-// dialogShows reports whether a thread's message box is visible.
-func dialogShows(thread uint32) bool {
-	for _, window := range threadDialogs(thread) {
-		if windows.IsWindowVisible(window) {
-			return true
-		}
-	}
-	return false
+// newBoxOwner makes the window that a message box belongs to, of no size and not
+// shown yet, or gives 0. A window that belongs to one that stays on top does so
+// itself, from the start. MB_TOPMOST alone comes a moment after the box shows, and
+// is asked of SetWindowPos, which wants the right to take the foreground: a person
+// who clicks in another program just then has it, and this program has not. Once
+// shown, the owner is also what gives the box a button in the taskbar.
+func newBoxOwner(title *uint16) uintptr {
+	const (
+		topmost = 0x8        // WS_EX_TOPMOST
+		popup   = 0x80000000 // WS_POPUP
+	)
+	owner, _, _ := procCreateWindowExW.Call(topmost, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Static"))), uintptr(unsafe.Pointer(title)), popup, 0, 0, 0, 0, 0, 0, 0, 0)
+	return owner
 }
 
-// keepOnTop puts a thread's message box above the ordinary windows again when
-// it is not. Windows should keep it there, but one was seen to end up behind
-// the window that was clicked just as it came. The keyboard stays where it is.
-func keepOnTop(thread uint32) {
+// keepOnTop reports whether a thread's message box is visible, and whether
+// another window covers it, and an ordinary one. The box then goes above that
+// again, unless Windows refuses. The keyboard stays where it is.
+func keepOnTop(thread uint32) (shows, covered, ordinary bool) {
 	for _, window := range threadDialogs(thread) {
-		if windows.IsWindowVisible(window) && buried(window) {
-			raise(window)
+		if !windows.IsWindowVisible(window) {
+			continue
+		}
+		over, byOrdinary := coverOf(window)
+		shows, covered, ordinary = true, covered || over, ordinary || byOrdinary
+		if byOrdinary || !staysOnTop(window) {
+			_ = raise(window) // the next look tells
 		}
 	}
+	return shows, covered, ordinary
 }
 
-// buried reports whether a message box does not stay on top, or has an ordinary
-// window over its middle or its OK button. One that stays on top may lie there:
-// it can be a menu the person has open, and two such windows would take turns.
-func buried(window windows.HWND) bool {
-	if !staysOnTop(window) {
-		return true
-	}
+// coverOf reports whether a click on a message box's middle or OK button does
+// not reach it, and whether an ordinary window is why. One that stays on top may
+// lie there: it can be a menu the person has open, and two such windows would
+// take turns.
+func coverOf(window windows.HWND) (covered, ordinary bool) {
 	ok, _, _ := procGetDlgItem.Call(uintptr(window), boxOK)
 	for _, part := range []windows.HWND{window, windows.HWND(ok)} {
-		if over := windowOver(part); over != 0 && over != window && !staysOnTop(over) {
-			return true
+		if part == 0 {
+			continue
+		}
+		if over := windowOver(part); over != window {
+			covered = true
+			ordinary = ordinary || over != 0 && !staysOnTop(over)
 		}
 	}
-	return false
+	return covered, ordinary
+}
+
+// flashInfo is FLASHWINFO.
+type flashInfo struct {
+	size           uint32
+	window         uintptr
+	flags          uint32
+	count, timeout uint32
+}
+
+// flash flashes the taskbar button of a thread's message box a few times.
+func flash(thread uint32) {
+	const (
+		ofOwner = 4 // GW_OWNER
+		tray    = 2 // FLASHW_TRAY
+	)
+	for _, window := range threadDialogs(thread) {
+		button, _, _ := procGetWindow.Call(uintptr(window), ofOwner)
+		if button == 0 {
+			button = uintptr(window)
+		}
+		info := flashInfo{window: button, flags: tray, count: 5}
+		info.size = uint32(unsafe.Sizeof(info))
+		procFlashWindowEx.Call(uintptr(unsafe.Pointer(&info)))
+	}
 }
 
 func staysOnTop(window windows.HWND) bool {
@@ -345,14 +401,18 @@ func staysOnTop(window windows.HWND) bool {
 }
 
 // raise puts a window above all that do not stay on top, without giving it the
-// keyboard, and without waiting for the thread that it belongs to.
-func raise(window windows.HWND) {
+// keyboard, and without waiting for the thread that it belongs to. Windows may
+// refuse, also without an error, while another program is in front.
+func raise(window windows.HWND) error {
 	const (
 		onTop = ^uintptr(0) // HWND_TOPMOST
 		// SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE and SWP_ASYNCWINDOWPOS
 		flags = 0x0001 | 0x0002 | 0x0010 | 0x4000
 	)
-	procSetWindowPos.Call(uintptr(window), onTop, 0, 0, 0, 0, flags)
+	if r, _, err := procSetWindowPos.Call(uintptr(window), onTop, 0, 0, 0, 0, flags); r == 0 {
+		return err
+	}
+	return nil
 }
 
 func rectOf(window windows.HWND) (r windows.Rect) {

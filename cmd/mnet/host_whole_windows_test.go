@@ -63,6 +63,10 @@ const (
 	wholeViewer  = "second-device"
 )
 
+// wholePrograms are the files that go into wholeDir. Whoever can change one of
+// them has its rights.
+var wholePrograms = []string{"mnet.exe", "mnetd.exe", "wintun.dll"}
+
 // The commands of docs/operations.md, letter for letter, in its order.
 // TestWholeHostFollowsTheDocs holds them to that.
 const (
@@ -293,6 +297,9 @@ func wholePart(part string) int {
 		if err := wholeWindow(); err != nil {
 			return fail(err)
 		}
+		return 0
+	case "ask":
+		askPart()
 		return 0
 	case "ctrl-c":
 		pid, err := strconv.ParseUint(os.Args[1], 10, 32)
@@ -923,7 +930,11 @@ func (w *whole) answer(host *program, title string, how int) time.Time {
 		keepDesktop(t, "whole-no-question")
 		t.Fatalf("no question %q that names the device; %s; in front is %s", title, describeBoxes(pid), describeWindow(windows.GetForegroundWindow()))
 	}
-	t.Logf("%q shows after %v: %s", title, time.Since(from).Round(time.Millisecond), describeWindow(dialog))
+	onTop, cover := staysOnTop(dialog), describeCover(dialog)
+	t.Logf("%q shows after %v: %s, %s; in front is %s", title, time.Since(from).Round(time.Millisecond), describeWindow(dialog), cover, describeWindow(windows.GetForegroundWindow()))
+	if !onTop {
+		t.Error("the question did not stay on top from the start")
+	}
 	time.Sleep(afterReading)
 	keepDesktop(t, "whole-"+strings.Trim(strings.NewReplacer(" ", "-", ":", "", "?", "").Replace(title), "-"))
 	howToPressOK[how].press(t, w.person, dialog)
@@ -1144,7 +1155,7 @@ func (w *whole) setUp(files string, c *wholeControl) {
 	if err := os.WriteFile(wholeMark, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"mnet.exe", "mnetd.exe", "wintun.dll"} {
+	for _, name := range wholePrograms {
 		b, err := os.ReadFile(filepath.Join(files, name))
 		if err == nil {
 			err = os.WriteFile(filepath.Join(wholeDir, name), b, 0o700)
@@ -1153,7 +1164,11 @@ func (w *whole) setUp(files string, c *wholeControl) {
 			t.Fatal(err)
 		}
 	}
-	for _, path := range []string{wholeDir, filepath.Join(wholeDir, "mnetd.exe"), filepath.Join(wholeDir, "wintun.dll")} {
+	paths := []string{wholeDir}
+	for _, name := range wholePrograms {
+		paths = append(paths, filepath.Join(wholeDir, name))
+	}
+	for _, path := range paths {
 		owner, list, err := rightsOf(path)
 		if err != nil {
 			t.Fatal(err)

@@ -158,7 +158,7 @@ func TestMootDialogIsCancelled(t *testing.T) {
 	if windows.IsWindowVisible(windows.HWND(dialog)) || windows.IsWindowVisible(windows.HWND(other)) {
 		t.Fatal("a window shows")
 	}
-	if dialogShows(windows.GetCurrentThreadId()) {
+	if shows, covered, _ := keepOnTop(windows.GetCurrentThreadId()); shows || covered {
 		t.Fatal("a dialog that does not show counts as shown")
 	}
 	cancelDialog(windows.GetCurrentThreadId())
@@ -180,30 +180,44 @@ func TestMootDialogIsCancelled(t *testing.T) {
 	}
 }
 
-// Again a window that never shows. How a box comes back over another window is
-// for the runner's desktop.
-func TestAQuestionIsPutOnTopWithoutTheKeyboard(t *testing.T) {
+// Again windows that never show. The box has to stay on top without asking for
+// it: whether raise is allowed depends on who is in front, and on GitHub's runner
+// it is not.
+func TestAQuestionStaysOnTopFromTheStart(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	w, _, err := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(dialogClass))), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-	if w == 0 {
-		t.Fatal(err)
+	owner := newBoxOwner(windows.StringToUTF16Ptr("Mnet"))
+	if owner == 0 {
+		t.Fatal("no window to own the dialog")
 	}
-	defer procDestroyWindow.Call(w)
-	dialog := windows.HWND(w)
-	if staysOnTop(dialog) || !buried(dialog) {
-		t.Fatal("an ordinary window counts as one that stays on top")
+	defer procDestroyWindow.Call(owner)
+	window := func(owner uintptr) windows.HWND {
+		w, _, err := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(dialogClass))), 0, 0x80000000 /* WS_POPUP */, 0, 0, 0, 0, owner, 0, 0, 0)
+		if w == 0 {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { procDestroyWindow.Call(w) })
+		return windows.HWND(w)
+	}
+	dialog, alone := window(owner), window(0)
+	if !staysOnTop(windows.HWND(owner)) || !staysOnTop(dialog) {
+		t.Errorf("stays on top: the owner %v, the dialog %v", staysOnTop(windows.HWND(owner)), staysOnTop(dialog))
+	}
+	if staysOnTop(alone) {
+		t.Error("an ordinary window counts as one that stays on top")
 	}
 	keepOnTop(windows.GetCurrentThreadId())
-	if staysOnTop(dialog) {
+	if staysOnTop(alone) {
 		t.Error("a dialog that does not show was touched")
 	}
-	raise(dialog)
-	if !staysOnTop(dialog) || buried(dialog) {
-		t.Error("the dialog does not stay on top")
-	}
-	if windows.IsWindowVisible(dialog) || windows.GetForegroundWindow() == dialog {
-		t.Error("the dialog shows or has the keyboard")
+	err := raise(alone)
+	var front uint32
+	_, _ = windows.GetWindowThreadProcessId(windows.GetForegroundWindow(), &front)
+	t.Logf("raise gives %v, and the window stays on top: %v; in front is process %d, this is %d", err, staysOnTop(alone), front, os.Getpid())
+	for _, w := range []windows.HWND{windows.HWND(owner), dialog, alone} {
+		if windows.IsWindowVisible(w) || windows.GetForegroundWindow() == w {
+			t.Error("a window shows or has the keyboard")
+		}
 	}
 }
 

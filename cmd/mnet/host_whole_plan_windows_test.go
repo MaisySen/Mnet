@@ -81,7 +81,7 @@ func TestWholeHostPartsAreOnlyForTheRunner(t *testing.T) {
 	if realDesktopWanted(os.Getenv("MNET_REAL_DESKTOP"), os.Getenv("GITHUB_ACTIONS"), os.Getenv("RUNNER_ENVIRONMENT")) {
 		t.Fatal("the guard is open")
 	}
-	for _, part := range []string{"window", "ctrl-c"} {
+	for _, part := range []string{"window", "ctrl-c", "ask"} {
 		if code := wholePart(part); code != 2 {
 			t.Errorf("%s gives exit code %d", part, code)
 		}

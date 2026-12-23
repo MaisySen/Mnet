@@ -386,8 +386,11 @@ func (q *question) dialog(t *testing.T, words string) windows.HWND {
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 		if w := windows.HWND(child(0, dialogClass, func(s string) bool { return s == q.title })); w != 0 && windows.IsWindowVisible(w) &&
 			child(uintptr(w), "Static", func(s string) bool { return strings.Contains(s, words) }) != 0 {
-			after, cover := time.Since(q.asked), describeCover(w)
+			after, cover, onTop := time.Since(q.asked), describeCover(w), staysOnTop(w)
 			t.Logf("the dialog with %q shows after %v: %s, %s", words, after, describeWindow(w), cover)
+			if !onTop {
+				t.Error("the dialog did not stay on top from the start")
+			}
 			return w
 		}
 		select {
@@ -508,13 +511,13 @@ func TestRealDesktopConsentShowsAndClosesWhenItIsOver(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !dialogShows(thread) {
-				t.Error("the command does not see its own dialog")
-			}
 			// Nothing covers the buttons.
 			for _, id := range []uintptr{boxOK, idCancel} {
 				b := uncovered(t, dialog, id)
 				t.Logf("button %d %q at %+v", id, windowText(b), rectOf(windows.HWND(b)))
+			}
+			if shows, covered, _ := keepOnTop(thread); !shows || covered {
+				t.Errorf("the command sees its own dialog: %v, covered: %v; %s", shows, covered, describeCover(dialog))
 			}
 			time.Sleep(300 * time.Millisecond) // for the picture
 			keepDesktop(t, "consent-"+strings.ReplaceAll(c.name, " ", "-"))
@@ -631,8 +634,33 @@ func TestRealDesktopConsentOKTooSoonAsksAgain(t *testing.T) {
 	}
 }
 
-// A question that ends up behind other windows comes back over them, and the
-// person goes on typing where they were.
+// bury puts a question behind the other windows, and reports whether it comes
+// back on top within a second.
+func bury(t *testing.T, dialog windows.HWND) bool {
+	t.Helper()
+	const (
+		bottom = 1                        // HWND_BOTTOM, which also ends staying on top
+		flags  = 0x0001 | 0x0002 | 0x0010 // SWP_NOSIZE, SWP_NOMOVE and SWP_NOACTIVATE
+	)
+	if r, _, err := procSetWindowPos.Call(uintptr(dialog), bottom, 0, 0, 0, 0, flags); r == 0 {
+		t.Fatal(err)
+	}
+	t.Logf("right after it was put behind the others: %s", describeCover(dialog))
+	from := time.Now()
+	for !staysOnTop(dialog) {
+		if time.Since(from) > time.Second {
+			t.Logf("it does not come back: %s", describeBoxes(processOf(dialog)))
+			return false
+		}
+		time.Sleep(time.Millisecond)
+	}
+	uncovered(t, dialog, boxOK)
+	t.Logf("back on top after %v", time.Since(from))
+	return true
+}
+
+// A question that ends up behind other windows comes back over them, where
+// Windows lets it, and the person goes on typing where they were.
 func TestRealDesktopConsentComesBackOnTop(t *testing.T) {
 	needRealDesktop(t)
 	p := atTheDesk(t)
@@ -647,29 +675,120 @@ func TestRealDesktopConsentComesBackOnTop(t *testing.T) {
 			t.Fatalf("the desktop does not take the keyboard: %s has it", describeWindow(windows.GetForegroundWindow()))
 		}
 	}
-	const (
-		bottom = 1                        // HWND_BOTTOM, which also ends staying on top
-		flags  = 0x0001 | 0x0002 | 0x0010 // SWP_NOSIZE, SWP_NOMOVE and SWP_NOACTIVATE
-	)
-	if r, _, err := procSetWindowPos.Call(uintptr(dialog), bottom, 0, 0, 0, 0, flags); r == 0 {
-		t.Fatal(err)
+	if !bury(t, dialog) {
+		t.Fatal("the question does not come back")
 	}
-	t.Logf("right after it was put behind the others: %s", describeCover(dialog))
-	from := time.Now()
-	for !staysOnTop(dialog) {
-		if time.Since(from) > time.Second {
-			t.Fatalf("it does not come back: %s", describeBoxes(uint32(os.Getpid())))
-		}
-		time.Sleep(time.Millisecond)
-	}
-	uncovered(t, dialog, boxOK)
-	t.Logf("back on top after %v", time.Since(from))
 	time.Sleep(afterReading)
 	if front := windows.GetForegroundWindow(); front != typing {
 		t.Errorf("the keyboard went to %s", describeWindow(front))
 	}
 	howToPressOK[0].press(t, p, dialog)
 	q.want(t, 3*time.Second, true, boxAnswer{boxOK, true})
+}
+
+// It was read before, and comes back right under a click meant for the window
+// that covered it. That click allows nothing.
+func TestRealDesktopConsentIsReadAgainOnceItIsBack(t *testing.T) {
+	needRealDesktop(t)
+	p := atTheDesk(t)
+	q := ask(t, messageBox, true, 30*time.Second)
+	dialog := q.dialog(t, `"Test phone"`)
+	p.toFront(t, dialog) // so that this program may raise it
+	time.Sleep(afterReading)
+	if !bury(t, dialog) {
+		t.Fatal("the question does not come back")
+	}
+	back := time.Now()
+	howToPressOK[0].press(t, p, dialog)
+	if d := time.Since(back); d >= hostReadTime {
+		t.Fatalf("the runner took %v to press OK, longer than the quiet second", d)
+	}
+	dialog = q.dialog(t, "That OK came too soon and did not count.")
+	q.stillOpen(t, "after an OK right after the question was back")
+	time.Sleep(afterReading)
+	howToPressOK[0].press(t, p, dialog)
+	q.want(t, 3*time.Second, true, boxAnswer{boxOK, false}, boxAnswer{boxOK, true})
+}
+
+const askPartTitle = "Mnet: a question from the background"
+
+// askPart is this binary as a program that asks (wholePart). It says what its
+// box gave.
+func askPart() {
+	winscreen.SetDPIAware()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	code, read := messageBox(ctx, askPartTitle, "Does this stay on top?")
+	fmt.Printf("the box gave %d, read %v\n", code, read)
+}
+
+// The person works in another program, and the one that asks was never in front.
+// That is how it is with mnet session host.
+func TestRealDesktopConsentOfAProgramInTheBackground(t *testing.T) {
+	needRealDesktop(t)
+	p := atTheDesk(t)
+	front := windows.GetForegroundWindow()
+	t.Logf("in front is %s", describeWindow(front))
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	start := func() (*exec.Cmd, windows.HWND) {
+		t.Helper()
+		// Input just now, so that Windows guards the foreground.
+		if err := p.mouse.Inject(session.InputEvent{Kind: "pointer", Action: "move", X: 100 + out.Len(), Y: 600}); err != nil {
+			t.Fatal(err)
+		}
+		c := exec.Command(self)
+		c.Env = append(os.Environ(), wholePartEnv+"=ask")
+		c.Stdout, c.Stderr = &out, &out
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Process.Kill(); _ = c.Wait() })
+		pid := uint32(c.Process.Pid)
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+			w := windows.HWND(childOf(pid, 0, dialogClass, func(s string) bool { return s == askPartTitle }))
+			if w != 0 && windows.IsWindowVisible(w) {
+				onTop, cover := staysOnTop(w), describeCover(w)
+				t.Logf("the dialog shows: %s, %s", describeWindow(w), cover)
+				if !onTop {
+					t.Error("the dialog did not stay on top from the start")
+				}
+				return c, w
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("no dialog shows: %s", describeBoxes(pid))
+			}
+		}
+	}
+
+	c, dialog := start()
+	uncovered(t, dialog, boxOK)
+	time.Sleep(afterReading)
+	if now := windows.GetForegroundWindow(); now == dialog {
+		t.Log("UNPROVEN: that a program which may not take the foreground can ask: Windows gave it that")
+	} else {
+		t.Logf("the dialog did not get the keyboard; in front is %s", describeWindow(now))
+	}
+	if !staysOnTop(dialog) {
+		t.Errorf("the dialog does not stay on top: %s", describeCover(dialog))
+	}
+	keepDesktop(t, "consent-from-the-background") // with its button in the taskbar
+	howToPressOK[0].press(t, p, dialog)
+	if err := c.Wait(); err != nil || !strings.Contains(out.String(), "the box gave 1, read true") {
+		t.Fatalf("after OK it says %q (%v)", out.String(), err)
+	}
+
+	// Whether Windows lets such a program raise its question again is Windows'
+	// choice. This only says what it was.
+	_, dialog = start()
+	time.Sleep(200 * time.Millisecond)
+	if !bury(t, dialog) {
+		time.Sleep(time.Second)
+		keepDesktop(t, "consent-stays-behind") // with a button that flashed
+	}
 }
 
 func TestRealDesktopConsentTypedYAllowsNothing(t *testing.T) {

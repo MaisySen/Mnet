@@ -397,12 +397,12 @@ func (h *host) show(state, viewer string) {
 	}
 	switch state {
 	case deskhost.StateAskingView:
-		h.out.line("A device asks to see this screen: answer in the dialog.")
+		h.out.line("A device asks to see this screen: answer in the dialog. If you do not see it, look for Mnet in the taskbar.")
 	case deskhost.StateViewing:
 		h.out.line(name + " sees this screen and cannot use the mouse or keyboard.")
 		h.out.line(hostKeys)
 	case deskhost.StateAskingControl:
-		h.out.line(name + " asks to use the mouse and keyboard: answer in the dialog.")
+		h.out.line(name + " asks to use the mouse and keyboard: answer in the dialog. If you do not see it, look for Mnet in the taskbar.")
 	case deskhost.StateControlling:
 		h.out.line(name + " uses this computer's mouse and keyboard.")
 		h.out.line(hostKeys)

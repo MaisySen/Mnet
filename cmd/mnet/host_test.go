@@ -544,9 +544,9 @@ func askedAt(ok time.Duration, inputs []time.Duration, locked func(time.Duration
 				last = max(last, at)
 			}
 		}
-		r.look(true, locked == nil || !locked(now), now-last, start.Add(now))
+		r.look(true, false, locked == nil || !locked(now), now-last, start.Add(now))
 	}
-	r.look(false, true, 0, start.Add(ok))
+	r.look(false, false, true, 0, start.Add(ok))
 	return r.done
 }
 
@@ -596,16 +596,48 @@ func TestOKCountsOnlyAfterAQuietSecond(t *testing.T) {
 func TestLooksWithoutTheBox(t *testing.T) {
 	at := func(s int) time.Time { return time.Unix(int64(1000+s), 0) }
 	var r reading
-	r.look(false, true, time.Hour, at(0))
-	r.look(false, true, time.Hour, at(5))
-	if r.look(true, true, time.Hour, at(6)); r.done {
+	r.look(false, false, true, time.Hour, at(0))
+	r.look(false, false, true, time.Hour, at(5))
+	if r.look(true, false, true, time.Hour, at(6)); r.done {
 		t.Fatal("read before it showed")
 	}
-	if r.look(true, true, time.Hour, at(7)); !r.done {
+	if r.look(true, false, true, time.Hour, at(7)); !r.done {
 		t.Fatal("not read in a quiet second")
 	}
-	if r.look(false, false, time.Hour, at(8)); r.done {
+	if r.look(false, false, false, time.Hour, at(8)); r.done {
 		t.Fatal("still read behind the lock screen")
+	}
+}
+
+// A box that comes back from behind a window comes under a pointer or a key that
+// is on its way to something else.
+func TestACoveredQuestionHasToBeReadAgain(t *testing.T) {
+	at := func(ms int) time.Time { return time.Unix(1000, 0).Add(time.Duration(ms) * time.Millisecond) }
+	const nobody = time.Hour // since anything was touched
+	var r reading
+	r.look(true, false, true, nobody, at(0))
+	if r.look(true, false, true, nobody, at(1000)); !r.done {
+		t.Fatal("not read in a quiet second")
+	}
+	if r.look(true, true, true, nobody, at(1050)); r.done {
+		t.Error("still read when a window covers it")
+	}
+	if r.look(true, false, true, nobody, at(1100)); r.done {
+		t.Error("read as soon as it is back")
+	}
+	if r.look(true, false, true, nobody, at(2050)); r.done {
+		t.Error("read less than a second after it is back")
+	}
+	if r.look(true, false, true, nobody, at(2100)); !r.done {
+		t.Error("not read in a quiet second after it is back")
+	}
+	// The time under a window is not time to read.
+	r = reading{}
+	for ms := 0; ms <= 5000; ms += 50 {
+		r.look(true, true, true, nobody, at(ms))
+	}
+	if r.look(true, false, true, nobody, at(5050)); r.done {
+		t.Error("read under another window")
 	}
 }
 

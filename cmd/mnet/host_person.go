@@ -36,16 +36,20 @@ type questionBox func(ctx context.Context, title, text string) (code int, read b
 // is locked, also when the question has gone: its answer comes a little later.
 // The way to the OK button and the click on it are input too, so asking for
 // quiet right before the answer would refuse everybody.
+//
+// A question that another window covers cannot be read, whoever that window
+// belongs to, and it may come back right under a click or a key meant for
+// something else. So it has to be read anew from then on.
 type reading struct {
 	quiet time.Time // since when it shows and nothing was touched; zero before it shows
 	done  bool
 }
 
-// look takes in, at now, whether the question shows, whether this session's
-// own desktop is in front, and how long ago the keyboard or the mouse was last
+// look takes in, at now, whether the question shows, whether another window
+// covers it, whether this session's own desktop is in front, and how long ago the keyboard or the mouse was last
 // used.
-func (r *reading) look(shows, unlocked bool, idle time.Duration, now time.Time) {
-	if !unlocked {
+func (r *reading) look(shows, covered, unlocked bool, idle time.Duration, now time.Time) {
+	if !unlocked || covered {
 		*r = reading{}
 		return
 	}
