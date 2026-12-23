@@ -425,8 +425,8 @@ jobs:
         run: go test -race -count=30 -timeout=3m ./internal/session -run '^TestFileReceiverClosed|^TestFileReceiverCloseAt|^TestRecv|^TestMuxClose|^TestHostTerminal|^TestMuxInbound|^TestOpenPreflight'
       - name: native mobile session ownership (loopback only)
         run: go test -race -count=30 -timeout=3m ./mobile -run '^TestSession'
-      - name: native headless session host ownership (loopback only)
-        run: go test -race -count=30 -timeout=3m ./cmd/mnetd -run '^TestSessionHostOwner'
+      - name: native headless session host ownership and invites (loopback only)
+        run: go test -race -count=30 -timeout=3m ./cmd/mnetd -run '^TestSessionHostOwner|^TestInvite'
       - name: native macOS read-only launchd plist generation and syntax
         if: runner.os == 'macOS'
         run: |
