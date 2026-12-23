@@ -98,14 +98,18 @@ func (x *xClient) holds(what, code byte) {
 }
 
 // layout gives the screen's keyboard other layouts, as a desktop does, and
-// takes the one of the given number into use.
-func (x *xClient) layout(names, variants string, use int) {
+// takes the one of the given number into use. The menu key goes to the next.
+func (x *xClient) layout(names, variants string, use int, options ...string) {
 	x.t.Helper()
 	path, err := exec.LookPath("setxkbmap")
 	if err != nil {
 		x.t.Skip("needs setxkbmap on the PATH")
 	}
-	if out, err := exec.Command(path, "-layout", names, "-variant", variants, "-option", "", "-option", "grp:menu_toggle").CombinedOutput(); err != nil {
+	args := []string{"-layout", names, "-variant", variants, "-option", "", "-option", "grp:menu_toggle"}
+	for _, option := range options {
+		args = append(args, "-option", option)
+	}
+	if out, err := exec.Command(path, args...).CombinedOutput(); err != nil {
 		x.t.Fatalf("setxkbmap %s: %v: %s", names, err, out)
 	}
 	for range 4 {
@@ -114,7 +118,8 @@ func (x *xClient) layout(names, variants string, use int) {
 			x.lines = nil
 			return
 		}
-		x.key(0xfe08, xproto.KeyPress, xproto.KeyRelease) // the next one
+		x.holds(xproto.KeyPress, 135) // the menu key: the next one
+		x.holds(xproto.KeyRelease, 135)
 	}
 	x.t.Fatalf("no layout %d in %s", use, names)
 }

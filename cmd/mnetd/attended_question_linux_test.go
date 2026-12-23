@@ -101,7 +101,7 @@ func TestAttendedAllowThatComesTooSoonDoesNotCount(t *testing.T) {
 	}
 	// The window of a session is no question: its buttons work at once.
 	ui, asked := scriptedZenity(t, "printf 'Revoke control'; exit 1")
-	if answer, err := ui.Ask(context.Background(), attendedPrompt{Kind: "active", Peer: "peer"}); err != nil || answer != "revoke" || len(asked()) != 1 {
+	if answer, err := ui.Ask(context.Background(), attendedPrompt{Kind: "active", Peer: "peer", Stop: "Ctrl+Fixture"}); err != nil || answer != "revoke" || len(asked()) != 1 {
 		t.Errorf("%q, %v after %d windows", answer, err, len(asked()))
 	}
 }
@@ -131,7 +131,8 @@ func everyQuestion(t *testing.T) map[string]func(context.Context) bool {
 		"view":    ask(attendedPrompt{Kind: "view", Peer: "peer"}),
 		"control": ask(attendedPrompt{Kind: "control", Peer: "peer"}),
 		"pointer": ask(attendedPrompt{Kind: "control", Peer: "peer", Scope: session.ControlScopePointer}),
-		"active":  ask(attendedPrompt{Kind: "active", Peer: "peer"}),
+		"active":  ask(attendedPrompt{Kind: "active", Peer: "peer", Stop: "Ctrl+Fixture"}),
+		"refused": ask(attendedPrompt{Kind: "refused", Peer: "peer", Reason: "a fixture"}),
 		"desk":    func(ctx context.Context) bool { return review.Review(ctx, "Mnet Shared Desk", "text") == nil },
 	}
 }

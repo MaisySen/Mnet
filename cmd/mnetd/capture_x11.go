@@ -518,18 +518,11 @@ func (x *x11Host) Close() error {
 			x.conn.Sync()
 			time.Sleep(wait)
 		}
-		for i, key := range x.textKeys {
-			if key.sym == 0 {
-				continue // taken but never bound
-			}
-			if mapping, err := xproto.GetKeyboardMapping(x.conn, xproto.Keycode(key.code), 1).Reply(); err != nil {
-				x.closeErr = errors.Join(x.closeErr, err)
-			} else if err = xproto.ChangeKeyboardMappingChecked(x.conn, 1, xproto.Keycode(key.code), mapping.KeysymsPerKeycode, make([]xproto.Keysym, mapping.KeysymsPerKeycode)).Check(); err != nil {
-				x.closeErr = errors.Join(x.closeErr, err)
-			}
-			x.textKeys[i].sym = 0
+		if len(x.textKeys) > 0 {
+			every, err := x.everyKeymap()
+			x.closeErr = errors.Join(x.closeErr, err, x.emptyTextKeys(x.textKeys, every))
+			x.textKeys = nil
 		}
-		x.textKeys = nil
 		x.conn.Sync()
 		x.conn.Close()
 	})

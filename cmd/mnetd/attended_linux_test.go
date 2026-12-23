@@ -29,15 +29,21 @@ func (u tracedAttendedUI) Ask(c context.Context, p attendedPrompt) (string, erro
 }
 
 func TestAttendedDialogArgumentsAndProcessCancellation(t *testing.T) {
-	for _, kind := range []string{"view", "control", "active"} {
-		args, err := attendedDialogArgs(attendedPrompt{Kind: kind, Peer: "<b>fixture</b>"})
+	for _, kind := range []string{"view", "control", "active", "refused"} {
+		args, err := attendedDialogArgs(attendedPrompt{Kind: kind, Peer: "<b>fixture</b>", Stop: "Ctrl+Fixture", Reason: "a fixture"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		joined := strings.Join(args, "\n")
-		if !strings.Contains(joined, "--no-markup") || (kind != "active" && !strings.Contains(joined, "--default-cancel")) {
+		if !strings.Contains(joined, "--no-markup") || (kind != "active" && kind != "refused" && !strings.Contains(joined, "--default-cancel")) {
 			t.Fatal("unsafe prompt arguments")
 		}
+		if strings.Contains(joined, "Local stop shortcut: Ctrl+Fixture.") != (kind == "active") || strings.Contains(joined, "Why: a fixture.") != (kind == "refused") {
+			t.Fatal("the text of", kind, "is", joined)
+		}
+	}
+	if _, err := attendedDialogArgs(attendedPrompt{Kind: "active"}); err == nil {
+		t.Fatal("a session without the name of its stop shortcut")
 	}
 	if _, err := attendedDialogArgs(attendedPrompt{Kind: "remote-grant"}); err == nil {
 		t.Fatal("unknown prompt accepted")
@@ -49,13 +55,13 @@ func TestAttendedDialogArgumentsAndProcessCancellation(t *testing.T) {
 		kind string
 		ok   bool
 		want string
-	}{{"printf 'Revoke control'; exit 1", "active", true, "revoke"}, {"printf 'unknown'", "active", false, ""}, {"printf 'unexpected'", "control", false, ""}, {"exit 1", "view", false, ""}, {"exec sleep 10", "view", false, ""}} {
+	}{{"printf 'Revoke control'; exit 1", "active", true, "revoke"}, {"printf 'unknown'", "active", false, ""}, {"exit 0", "refused", true, ""}, {"printf 'unexpected'", "control", false, ""}, {"exit 1", "view", false, ""}, {"exec sleep 10", "view", false, ""}} {
 		if err := os.WriteFile(program, []byte("#!/bin/sh\n"+fixture.body+"\n"), 0700); err != nil {
 			t.Fatal(err)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		start := time.Now()
-		a, err := (zenityUI{path: program}).Ask(ctx, attendedPrompt{Kind: fixture.kind})
+		a, err := (zenityUI{path: program}).Ask(ctx, attendedPrompt{Kind: fixture.kind, Stop: "Ctrl+Fixture"})
 		cancel()
 		if (err == nil) != fixture.ok || a != fixture.want {
 			t.Fatal("unexpected process result", a, err)
@@ -158,7 +164,7 @@ func TestAttendedX11RealLocalSurface(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, sessionDone := serveAttendedSession(ctx, host, "Fixture mesh viewer", true, ui, cap, testAttendedProcessInjector, attendedSafetyAuthorized(safety, func() bool { return true }), nil)
+	_, sessionDone := serveAttendedSession(ctx, host, "Fixture mesh viewer", true, namesStop{ui, safety.Shortcut()}, cap, testAttendedProcessInjector, attendedSafetyAuthorized(safety, func() bool { return true }), nil)
 	done := bindAttendedSafety(ctx, host, safety, sessionDone, func(err error) { t.Errorf("safety cleanup: %v", err) })
 	defer func() {
 		host.Close()

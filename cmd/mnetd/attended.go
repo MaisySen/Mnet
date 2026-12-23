@@ -21,7 +21,9 @@ import (
 // Each Ask owns and joins its process; cancellation means denial/end.
 type attendedPrompt struct {
 	Kind, Peer, Scope string
-	TooSoon           bool // the last Allow was
+	Stop              string // the shortcut that ends the session
+	Reason            string // why it was refused, without a question
+	TooSoon           bool   // the last Allow was
 }
 
 type attendedUI interface {
@@ -394,6 +396,14 @@ func serveAttendedSession(parent context.Context, m *session.Mux, peer string, n
 		h.Stop()
 	}()
 	return h, done
+}
+
+// tellAttendedRefusal shows why a viewer was refused before any question: the
+// one who is here has to change something, and would never learn of it.
+func tellAttendedRefusal(ctx context.Context, ui attendedUI, peer string, reason error) {
+	bounded, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	_, _ = ui.Ask(bounded, attendedPrompt{Kind: "refused", Peer: attendedPeerLabel(peer), Reason: reason.Error()})
 }
 
 func approveAttendedView(ctx context.Context, ui attendedUI, peer string) bool {

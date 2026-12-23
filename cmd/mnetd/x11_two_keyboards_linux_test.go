@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -115,7 +116,7 @@ func (k *twoKeyboards) layout(device string, args ...string) {
 		k.t.Skip("needs setxkbmap on the PATH")
 	}
 	if device != "" {
-		_, id, err := xInputDevice(k.program.c, device)
+		_, id, err := xInputKeyboard(k.program.c, device)
 		if err != nil || id == 0 {
 			k.t.Fatalf("no keyboard %q: %v", device, err)
 		}
@@ -124,6 +125,64 @@ func (k *twoKeyboards) layout(device string, args ...string) {
 	if out, err := exec.Command(path, args...).CombinedOutput(); err != nil {
 		k.t.Fatalf("setxkbmap %q: %v: %s", args, err, out)
 	}
+}
+
+// aside takes a keyboard out of use in one of two ways: switched off, as with
+// xinput disable, or floating, which is on and tells only who asks for it.
+// back brings it back. It is nil for a floating one, since the Xephyr of
+// Ubuntu 22.04 crashes when that is attached again.
+func (k *twoKeyboards) aside(device, how string) (back func()) {
+	k.t.Helper()
+	major, id, err := xInputKeyboard(k.program.c, device)
+	if err != nil || id == 0 {
+		k.t.Fatalf("no keyboard %q: %v", device, err)
+	}
+	send := func(minor byte, data ...byte) {
+		k.t.Helper()
+		if err := xInputSend(k.program.c, false, major, minor, data...).Check(); err != nil {
+			k.t.Fatal(err)
+		}
+	}
+	if how == "floating" {
+		send(43, 1, 0, 0, 0, 4, 0, 2, 0, id, 0, 0, 0) // XIChangeHierarchy, DetachSlave
+		return nil
+	}
+	atom, err := xproto.InternAtom(k.program.c, true, 14, "Device Enabled").Reply()
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	enable := func(on byte) {
+		k.t.Helper()
+		data := make([]byte, 20)
+		xgb.Put32(data, uint32(atom.Atom))
+		xgb.Put32(data[4:], xproto.AtomInteger)
+		data[8], data[9], data[12], data[16] = id, 8, 1, on
+		send(37, data...) // ChangeDeviceProperty
+	}
+	enable(0)
+	return func() { enable(1) }
+}
+
+// symbols are those of each key that has any, on one keyboard.
+func (k *twoKeyboards) symbols(device string) map[byte]string {
+	k.t.Helper()
+	major, id, err := xInputKeyboard(k.program.c, device)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	m, err := (&x11Host{conn: k.program.c, xInput: major, xtest: id, xtestAsked: true}).keymap()
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	out := map[byte]string{}
+	per := int(m.KeysymsPerKeycode)
+	for at := 0; at < len(m.Keysyms); at += per {
+		syms := m.Keysyms[at : at+per]
+		if n := slices.IndexFunc(syms, func(s xproto.Keysym) bool { return s != 0 }); n >= 0 {
+			out[byte(at/per)+byte(xproto.Setup(k.program.c).MinKeycode)] = fmt.Sprintf("%x", syms[:min(per, 4)])
+		}
+	}
+	return out
 }
 
 // hearsOfMaps counts what the server says of a changed keyboard map.
@@ -170,7 +229,7 @@ func TestX11SafetyOutlivesASwitchOfKeyboards(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer safety.Close()
-			viewer, maps := attendedChild(t), hearsOfMaps(t)
+			viewer, told := attendedChild(t), hearsOfMaps(t)
 			for range 3 {
 				k.types(57)
 				if err := viewer.InjectAuthorized(inputEvent(t, `{"kind":"key","key":"c","mods":["ctrl"]}`), func() bool { return true }); err != nil {
@@ -178,7 +237,7 @@ func TestX11SafetyOutlivesASwitchOfKeyboards(t *testing.T) {
 				}
 				k.program.sees("the viewer's shortcut", "down Ctrl", "down c", "up c", "up Ctrl")
 			}
-			if n := maps(); n < 6 {
+			if n := told(); n < 6 {
 				t.Fatalf("the server told of %d maps, so this shows nothing", n)
 			}
 			select {
@@ -193,6 +252,119 @@ func TestX11SafetyOutlivesASwitchOfKeyboards(t *testing.T) {
 			for _, key := range stopChord {
 				k.outerInput(xproto.KeyRelease, key, 0, 0)
 			}
+		})
+	}
+}
+
+// The keys of both keyboards come close together, and each has a map of its
+// own that is good for the shortcut. No look at them may take the modifiers of
+// one and the symbols of the other.
+func TestX11SafetyLooksAtOneKeyboardAtATime(t *testing.T) {
+	for _, option := range []string{"altwin:swap_alt_win", "altwin:ctrl_alt_win"} {
+		t.Run(option, func(t *testing.T) {
+			k := newTwoKeyboards(t)
+			k.layout("", "-layout", "us")
+			k.layout(personsKeyboardName, "-layout", "us", "-option", option)
+			safety, err := newAttendedSafety()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer safety.Close()
+			told := hearsOfMaps(t)
+			viewer, root := k.program.c, xproto.Setup(k.program.c).DefaultScreen(k.program.c).Root
+			for n := range 100 {
+				for _, what := range []byte{xproto.KeyPress, xproto.KeyRelease} {
+					xtest.FakeInput(k.outer, what, 57, 0, 0, 0, 0, 0)
+					k.outer.Sync()
+					xtest.FakeInput(viewer, what, 38, 0, root, 0, 0, 0)
+					viewer.Sync()
+				}
+				select {
+				case <-safety.Stopped():
+					t.Fatalf("ended by switch %d of keyboards", n)
+				default:
+				}
+			}
+			if n := told(); n < 100 {
+				t.Fatalf("the server told of %d maps, so this shows little", n)
+			}
+			select {
+			case <-safety.Stopped():
+				t.Fatal("ended by a switch of keyboards")
+			case <-time.After(time.Second):
+			}
+		})
+	}
+}
+
+// Every keyboard counts, since any can be the one that a person reaches for.
+func TestX11SafetyNeedsItsShortcutOnEveryKeyboard(t *testing.T) {
+	for _, device := range []string{personsKeyboardName, xtestKeyboardName} {
+		t.Run(device, func(t *testing.T) {
+			k := newTwoKeyboards(t)
+			k.layout("", "-layout", "us")
+			safety, err := newAttendedSafety()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer safety.Close()
+			k.layout(device, "-layout", "us", "-option", "lv3:alt_switch")
+			k.types(57)
+			k.program.holds(xproto.KeyPress, 57)
+			k.program.holds(xproto.KeyRelease, 57)
+			waitSafetyStop(t, safety)
+			safety.Close() // or it still has the desktop
+			other, err := newAttendedSafety()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Close()
+			if name := other.Shortcut(); name != "Ctrl+Win+Delete" {
+				t.Errorf("%s beside a keyboard without an Alt", name)
+			}
+		})
+	}
+}
+
+// A keyboard that is switched off or floating keeps the map it had, for ever.
+// It can stop nothing, and must not keep anyone from hosting. When it comes
+// back with a map that has no shortcut, the session ends as it is used.
+func TestX11SafetySkipsAKeyboardOutOfUse(t *testing.T) {
+	for _, how := range []string{"off", "floating"} {
+		t.Run(how, func(t *testing.T) {
+			k := newTwoKeyboards(t)
+			k.layout("", "-layout", "us")
+			none := []string{"-layout", "us,ru", "-option", "grp:ctrl_shift_toggle", "-option", "lv3:alt_switch"}
+			k.layout(personsKeyboardName, none...)
+			if safety, err := newAttendedSafety(); err == nil {
+				safety.Close()
+				t.Fatal("starts beside a keyboard without any shortcut")
+			} else if !strings.Contains(err.Error(), `the keyboard "`+personsKeyboardName+`"`) || strings.Contains(err.Error(), xtestKeyboardName) {
+				t.Errorf("does not say which keyboard it is: %v", err)
+			}
+			back := k.aside(personsKeyboardName, how)
+			safety, err := newAttendedSafety()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer safety.Close()
+			if name := safety.Shortcut(); name != attendedStops[0].name {
+				t.Errorf("takes %s", name)
+			}
+			k.program.holds(xproto.KeyPress, 57)
+			k.program.holds(xproto.KeyRelease, 57)
+			select {
+			case <-safety.Stopped():
+				t.Fatal("ended")
+			case <-time.After(200 * time.Millisecond):
+			}
+			if back == nil {
+				return
+			}
+			back()
+			k.outerInput(xproto.KeyPress, 57, 0, 0)
+			k.outerInput(xproto.KeyRelease, 57, 0, 0)
+			waitSafetyStop(t, safety)
 		})
 	}
 }
@@ -224,9 +396,13 @@ func TestX11SafetyEndsWithItsShortcut(t *testing.T) {
 		{"another layout", func(x *xClient) { x.layout("de", "", 0) }, false},
 		{"modifiers in fewer places", func(x *xClient) { setMod(x, 3, 64) }, false},
 		{"F12 is another key", func(x *xClient) { setKey(x, 96, 0xffc8) }, true},
-		{"another key before it is F12 too", func(x *xClient) { setKey(x, 60, attendedStopKeysym) }, true},
+		{"another key before it is F12 too", func(x *xClient) { setKey(x, 60, attendedStops[0].sym) }, true},
 		{"no Alt", func(x *xClient) { setMod(x, 3, 0) }, true},
 		{"F12 is a modifier", func(x *xClient) { setMod(x, 5, 96) }, true},
+		// Alt is only on a keycode that no key has then, and only with Shift.
+		{"both Alt keys are AltGr", func(x *xClient) { x.layout("us", "", 0, "lv3:alt_switch") }, true},
+		{"Alt+Shift changes the layout", func(x *xClient) { x.layout("us,ru", "", 0, "grp:alt_shift_toggle") }, true},
+		{"Alt and Win are swapped", func(x *xClient) { x.layout("us", "", 0, "altwin:swap_alt_win"); stopChord = []byte{37, 133, 50, 96} }, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			program := newXClient(t, startXvfb(t, 640, 480))
@@ -235,10 +411,11 @@ func TestX11SafetyEndsWithItsShortcut(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer safety.Close()
-			maps := hearsOfMaps(t)
+			defer func(chord []byte) { stopChord = chord }(stopChord)
+			told := hearsOfMaps(t)
 			program.t = t
 			c.change(program)
-			if maps() == 0 {
+			if told() == 0 {
 				t.Fatal("the server told of no new map")
 			}
 			if !c.ends {
@@ -342,12 +519,30 @@ func TestX11KeysGoByTheLayoutOfXTEST(t *testing.T) {
 // wait or to crash.
 func TestX11KeyboardOfXTESTIsFound(t *testing.T) {
 	program := newXClient(t, startXvfb(t, 640, 480))
-	major, id, err := xInputDevice(program.c, xtestKeyboardName)
+	major, id, err := xInputKeyboard(program.c, xtestKeyboardName)
 	if major == 0 || id == 0 || err != nil {
 		t.Fatalf("device %d of extension %d: %v", id, major, err)
 	}
-	if major, id, err := xInputDevice(program.c, "no such keyboard"); major == 0 || id != 0 || err != nil {
+	if major, id, err := xInputKeyboard(program.c, "no such keyboard"); major == 0 || id != 0 || err != nil {
 		t.Errorf("device %d of extension %d: %v", id, major, err)
+	}
+	// A keyboard can be unplugged between the list and the question.
+	answer := make(chan error, 2)
+	go func() {
+		_, err := keymapOf(program.c, major, 99)
+		answer <- err
+		_, err = modmapOf(program.c, major, 99)
+		answer <- err
+	}()
+	for range 2 {
+		select {
+		case err := <-answer:
+			if err == nil {
+				t.Error("a map of a keyboard that is not there")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("waits for ever for a keyboard that is not there")
+		}
 	}
 	inj, err := newX11Injector()
 	if err != nil {
@@ -376,39 +571,172 @@ func TestX11KeyboardOfXTESTIsFound(t *testing.T) {
 }
 
 // A character that no layout has borrows a key, on every keyboard at once. A
-// key that only the person's keyboard has is not free for that.
+// key that only the person's keyboard has is not free for that, whichever
+// keyboard was used last.
 func TestX11TextBorrowsNoKeyOfThePerson(t *testing.T) {
+	for _, last := range []string{"the person's", "the viewer's"} {
+		t.Run(last+" key was the last", func(t *testing.T) {
+			k := newTwoKeyboards(t)
+			k.layout("", "-layout", "us")
+			k.layout(personsKeyboardName, "-model", "jp106", "-layout", "jp")
+			before := k.symbols(personsKeyboardName)
+			for _, code := range []byte{97, 132} { // the two that a US keyboard does not have
+				if before[code] == "" {
+					t.Fatalf("a Japanese keyboard without its key %d", code)
+				}
+			}
+			x := newX11HostForTest(t)
+			inject := func(ev string) error { return x.InjectAuthorized(inputEvent(t, ev), nil) }
+			k.types(57)
+			if last == "the viewer's" {
+				does(t, k.program, inject, "a key", stream(`{"kind":"key","key":"left"}`), "down 0xff51", "up 0xff51")
+			}
+			k.program.every = false
+			does(t, k.program, inject, "text", stream(`{"kind":"key","text":"жшщюяэбд"}`), "key ж", "key ш", "key щ", "key ю", "key я", "key э", "key б", "key д")
+			if err := x.Close(); err != nil {
+				t.Error(err)
+			}
+			if after := k.symbols(personsKeyboardName); !maps.Equal(after, before) {
+				t.Errorf("the person's keys were\n%v and are\n%v", before, after)
+			}
+		})
+	}
+}
+
+// Someone gives a keyboard another layout while the host has borrowed keys. A
+// key that the new layout has is no longer the host's, to type with or to
+// empty when it stops.
+func TestX11TextGivesUpAKeyThatALayoutTakes(t *testing.T) {
+	for _, device := range []string{personsKeyboardName, ""} {
+		t.Run("keyboard "+device, func(t *testing.T) {
+			k := newTwoKeyboards(t)
+			k.layout("", "-layout", "us")
+			// Little more is free than a session borrows.
+			setup, us := xproto.Setup(k.program.c), k.symbols(xtestKeyboardName)
+			left := maxTextKeys
+			for code := int(setup.MaxKeycode); code >= int(setup.MinKeycode); code-- {
+				if us[byte(code)] != "" || code == 97 || code == 132 { // the new layout takes these two
+					continue
+				}
+				if left--; left >= 0 {
+					continue
+				}
+				if err := xproto.ChangeKeyboardMappingChecked(k.program.c, 1, xproto.Keycode(code), 1, []xproto.Keysym{0xffd5}).Check(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			spare := k.symbols(xtestKeyboardName)
+			x := newX11HostForTest(t)
+			inject := func(ev string) error { return x.InjectAuthorized(inputEvent(t, ev), nil) }
+			k.program.every = false
+			text, want := "", []string{}
+			for r := 'а'; r < 'а'+maxTextKeys; r++ {
+				text, want = text+string(r), append(want, "key "+string(r))
+			}
+			does(t, k.program, inject, "every key that it borrows", stream(`{"kind":"key","text":"`+text+`"}`), want...)
+			k.layout(device, "-model", "jp106", "-layout", "jp")
+			theirs := k.symbols(personsKeyboardName)
+			taken := 0
+			for _, key := range x.textKeys {
+				if theirs[key.code] != "" {
+					taken++
+				}
+			}
+			if taken == 0 {
+				t.Fatal("the new layout has none of the borrowed keys, so this shows nothing")
+			}
+			does(t, k.program, inject, "the text again", stream(`{"kind":"key","text":"`+text+`"}`), want...)
+			if len(x.textKeys) != maxTextKeys {
+				t.Errorf("borrows %d keys, and %d are free", len(x.textKeys), maxTextKeys)
+			}
+			if err := x.Close(); err != nil {
+				t.Error(err)
+			}
+			for code, syms := range theirs {
+				if after := k.symbols(personsKeyboardName)[code]; after != syms {
+					t.Errorf("key %d of the person's was %s and is %s", code, syms, after)
+				}
+			}
+			if device != "" {
+				if after := k.symbols(xtestKeyboardName); !maps.Equal(after, spare) {
+					t.Errorf("XTEST's keys were\n%v and are\n%v", spare, after)
+				}
+			}
+		})
+	}
+}
+
+// A program can be slow to read its keys, and reads each by the map that is
+// there by then. So what one text typed stays on its keys while the next one
+// comes, also beside a keyboard that no new map reaches.
+func TestX11TextIsReadAfterTheNextOne(t *testing.T) {
+	for _, how := range []string{"", "off", "floating"} {
+		t.Run("the person's keyboard "+how, func(t *testing.T) {
+			k := newTwoKeyboards(t)
+			k.layout("", "-layout", "us")
+			if how != "" {
+				k.aside(personsKeyboardName, how)
+			}
+			x := newX11HostForTest(t)
+			k.program.every = false
+			k.program.read()
+			k.program.lines = nil
+			for _, text := range []string{"жш", "щю", "жю"} {
+				if err := x.InjectAuthorized(inputEvent(t, `{"kind":"key","text":"`+text+`"}`), nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			k.program.sees("three texts at once", "key ж", "key ш", "key щ", "key ю", "key ж", "key ю")
+			if len(x.textKeys) != 4 {
+				t.Errorf("%d keys for four letters", len(x.textKeys))
+			}
+		})
+	}
+}
+
+// A key that a new map takes is given up, but not before programs had their
+// time to read what was typed with it.
+func TestX11TextLeavesALostKeyUntilItIsRead(t *testing.T) {
 	k := newTwoKeyboards(t)
 	k.layout("", "-layout", "us")
-	k.layout(personsKeyboardName, "-model", "jp106", "-layout", "jp")
-	major, id, err := xInputDevice(k.program.c, personsKeyboardName)
+	x := newX11HostForTest(t)
+	inject := func(text string) {
+		t.Helper()
+		if err := x.InjectAuthorized(inputEvent(t, `{"kind":"key","text":"`+text+`"}`), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inject("жш")
+	lost := x.textKeys[0]
+	major, id, err := xInputKeyboard(k.program.c, personsKeyboardName)
 	if err != nil {
 		t.Fatal(err)
 	}
-	theirs := &x11Host{conn: k.program.c, xInput: major, xtest: id, xtestAsked: true}
-	keys := func() []xproto.Keysym {
-		t.Helper()
-		m, err := theirs.keymap()
-		if err != nil {
-			t.Fatal(err)
-		}
-		var out []xproto.Keysym
-		for _, code := range []int{97, 132} { // the two that a US keyboard does not have
-			out = append(out, m.Keysyms[(code-int(xproto.Setup(k.program.c).MinKeycode))*int(m.KeysymsPerKeycode)])
-		}
-		return out
+	if err := xInputSend(k.program.c, false, major, xInputChangeKeyMapping, id, lost.code, 1, 1, 0xd5, 0xff, 0, 0).Check(); err != nil {
+		t.Fatal(err)
 	}
-	before := keys()
-	if slices.Contains(before, 0) {
-		t.Fatalf("a Japanese keyboard without its own keys: %x", before)
+	inject("щ")
+	if since := time.Since(lost.used); since < remapSettle {
+		t.Errorf("empties a key %v after it was typed", since)
 	}
-	inject := injectorOn(t, false)
-	k.types(57)
-	k.program.every = false
-	does(t, k.program, inject, "text", stream(`{"kind":"key","text":"жшщюяэбд"}`), "key ж", "key ш", "key щ", "key ю", "key я", "key э", "key б", "key д")
-	if after := keys(); !slices.Equal(after, before) {
-		t.Errorf("the person's own keys were %x and are %x", before, after)
+	if ours := k.symbols(xtestKeyboardName)[lost.code]; ours != "" {
+		t.Errorf("the lost key still has %s", ours)
 	}
+	if theirs := k.symbols(personsKeyboardName)[lost.code]; !strings.Contains(theirs, "ffd5") {
+		t.Errorf("the person's key has %q", theirs)
+	}
+}
+
+func newX11HostForTest(t *testing.T) *x11Host {
+	t.Helper()
+	host, err := newX11Injector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := host.(*x11Host)
+	x.textMode = "keysym"
+	t.Cleanup(func() { x.Close() })
+	return x
 }
 
 // The modifiers are those of the keyboard that is pressed too.

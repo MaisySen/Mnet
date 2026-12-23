@@ -46,7 +46,7 @@ func serveListenerFixture(t *testing.T, helloBudget time.Duration, ui attendedUI
 	dir := t.TempDir()
 	peers := []daemon.SessionPeer{{Name: "viewer", IPv4: "127.0.0.1", PublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}}
 	host := &sessionHost{
-		safety: newAttendedSafety,
+		safety: func() (attendedSafety, error) { return &fixtureSafety{stopped: make(chan struct{})}, nil },
 		owner:  newSessionHostOwner(), nodeName: "host", peers: func() []daemon.SessionPeer { return peers },
 		stateDir: dir, autoAccept: ui == nil, ui: ui, audit: &sessionLogger{path: filepath.Join(dir, "sessions.jsonl")}, helloBudget: helloBudget,
 		capturer: func(context.Context, string) (session.Capturer, error) {
