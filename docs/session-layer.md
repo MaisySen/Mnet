@@ -214,7 +214,7 @@ The mnetd service has no desktop to see, so `mnet session host` runs as an ordin
 - **An encoder that runs only once at a time** is found by trying, not from a list: when two such restarts in a row fail beside the running ffmpeg, restarts stop the old one first, for 5 minutes or until the video starts again. The video then stands still at each restart for as long as the encoder takes to open, so there are few:
   - A cut goes as before: 30% or more, 5 seconds after the last start.
   - A raise waits until the bitrate asked for has not risen for 5 seconds, 15 seconds after the last start and a minute after a cut. It goes to 80% of the bitrate asked for, in two steps at most: halfway by ratio, then the rest.
-  - For 5 minutes after a cut, a raise stays at 70% or less of the bitrate that was too much. That time doubles with each cut that undoes a raise, up to 80 minutes.
+  - For 5 minutes after a cut, a raise stays at 70% or less of the bitrate that was too much: the one before the first of the cuts that come within a minute of each other. That time doubles with each cut that comes within a minute of a raise, up to 80 minutes.
   - It starts at 2 Mbit/s like any other: at the start nobody knows yet that the encoder runs only once.
 - **Keyframes on request:** ffmpeg is started again only when no keyframe came in the last 2 seconds, or 4 where the encoder runs only once at a time.
 - **On Linux** version 4.4 or later is needed, `MNET_VIDEO=off` in mnetd's environment keeps every session in pictures, and a host that records uses pictures too. The log names the capture and the encoder, or says once for each reason why there is no video.

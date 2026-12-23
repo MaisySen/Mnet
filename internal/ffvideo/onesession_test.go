@@ -258,6 +258,16 @@ const mbit = 1_000_000
 
 func steady(rate int) func(time.Duration) int { return func(time.Duration) int { return rate } }
 
+// dropsAt is a link of 12 Mbit/s that carries 1 for 10 s from at on.
+func dropsAt(from time.Duration) func(time.Duration) int {
+	return func(at time.Duration) int {
+		if at > from && at < from+10*time.Second {
+			return mbit
+		}
+		return 12 * mbit
+	}
+}
+
 // opens is how long the encoder of these tests takes to its first picture. An
 // Intel card took 2 to 3 seconds.
 const opens = 2500 * time.Millisecond
@@ -272,34 +282,68 @@ func TestOneSessionInterruptions(t *testing.T) {
 		rate func(time.Duration) int
 		gaps int           // at most
 		dark time.Duration // at most
+		// from is when the link is well again after 10 s at 1 Mbit/s. half and
+		// whole are how long after that the video may take, at most, to half of
+		// the bitrate it had before and to nearly all of it.
+		from, half, whole time.Duration
 	}{
 		// Measured: 2 in 5.1 s. With a restart for every raise of 30 percent it
 		// was 3 in 7.7 s.
-		{"12 Mbit/s", 5 * time.Minute, steady(12 * mbit), 2, 6 * time.Second},
+		{"12 Mbit/s", 5 * time.Minute, steady(12 * mbit), 2, 6 * time.Second, 0, 0, 0},
 		// Measured: 4 in 9.7 s, where it was 49 in 122 s.
-		{"3 Mbit/s", 5 * time.Minute, steady(3 * mbit), 6, 15 * time.Second},
-		// Measured: 9 in 17.4 s, where it was 44 in 105 s.
+		{"3 Mbit/s", 5 * time.Minute, steady(3 * mbit), 6, 15 * time.Second, 0, 0, 0},
+		// Measured: 10 in 18.4 s, where it was 44 in 105 s.
 		{"12, then 1", 5 * time.Minute, func(at time.Duration) int {
 			if at > time.Minute {
 				return mbit
 			}
 			return 12 * mbit
-		}, 12, 25 * time.Second},
-		// Measured: 5 in 10.2 s, where it was 52 in 124 s.
+		}, 12, 25 * time.Second, 0, 0, 0},
+		// Measured: 7 in 14.8 s, where it was 52 in 124 s.
 		{"12 and 1 by turns", 5 * time.Minute, func(at time.Duration) int {
 			if at/(20*time.Second)%2 == 1 {
 				return mbit
 			}
 			return 12 * mbit
-		}, 10, 20 * time.Second},
+		}, 10, 20 * time.Second, 0, 0, 0},
+		// The raise before the drop is 25 s old, so it may have been too much:
+		// the top is tried again after 10 minutes. Measured: half after 76 s, all
+		// after 10 minutes.
+		{"1 for 10 s", 12 * time.Minute, dropsAt(70 * time.Second), 11, 25 * time.Second,
+			80 * time.Second, 90 * time.Second, 11 * time.Minute},
+		// It had held for more than a minute, so 5 minutes. Measured: half after
+		// 76 s, all after 5 minutes.
+		{"1 for 10 s, later", 9 * time.Minute, dropsAt(150 * time.Second), 11, 25 * time.Second,
+			160 * time.Second, 90 * time.Second, 6 * time.Minute},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			seen := watch(t, &oneSession{opens: opens}, c.long, c.rate, session.HostOptions{})
 			if seen.gaps > c.gaps || seen.dark > c.dark {
 				t.Errorf("%d interruptions, %v in all; want at most %d and %v", seen.gaps, seen.dark, c.gaps, c.dark)
 			}
-			if seen.failed != restartTries {
-				t.Errorf("%d restarts beside the running encoder, want %d", seen.failed, restartTries)
+			// After oneAtATimeFor two encoders are tried again, two times over.
+			if seen.failed%restartTries != 0 || c.long <= oneAtATimeFor && seen.failed != restartTries {
+				t.Errorf("%d restarts beside the running encoder, want %d each time", seen.failed, restartTries)
+			}
+			if c.from > 0 {
+				before := 0
+				half, whole := c.long, c.long // not within the session
+				for _, s := range seen.starts {
+					if s.at < c.from-10*time.Second {
+						before = s.rate
+						continue
+					}
+					if s.at > c.from && s.rate >= before/2 {
+						half = min(half, s.at-c.from)
+					}
+					if s.at > c.from && s.rate >= before*9/10 {
+						whole = min(whole, s.at-c.from)
+					}
+				}
+				t.Logf("%d bits a second before the drop; after it half in %v, all in %v", before, half, whole)
+				if half > c.half || whole > c.whole {
+					t.Errorf("half the bitrate %v after the link was well, all of it after %v; want at most %v and %v", half, whole, c.half, c.whole)
+				}
 			}
 			raises := 0
 			var cutAt time.Duration
@@ -308,7 +352,7 @@ func TestOneSessionInterruptions(t *testing.T) {
 					raises, cutAt = 0, s.at
 					continue
 				}
-				if raises++; raises > raisesMost {
+				if raises++; raises > raisesMost && s.at < oneAtATimeFor {
 					t.Errorf("raise %d without a cut, at %v", raises, s.at)
 				}
 				if cutAt > 0 && s.at-cutAt < holdAfterCut {

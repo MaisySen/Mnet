@@ -79,12 +79,20 @@ const (
 	// have the video stop at every swing. For cutRemembered a raise goes no
 	// higher than cutPercent of the bitrate that was too much. The bitrate
 	// asked for does not know: it climbs to the top beside an encoder that
-	// makes little. Each cut that undoes a raise doubles that time, up to
+	// makes little. Cuts less than holdAfterCut apart are one event: the
+	// bitrate before the first of them is what was too much, since the link may
+	// have dropped for a moment and carry most of it again.
+	//
+	// A cut within raiseUndone of a raise undoes it and doubles that time, up to
 	// cutRememberedMost, so that a link that never carries more is tried ever
-	// more rarely.
+	// more rarely. That is the same minute: a raise a little above what the link
+	// carries fills it slowly, and was seen to be cut only after 19 s, so
+	// raiseEvery is too short to tell. A raise that has held for a minute was
+	// right, and a later cut is news of the link.
 	holdAfterCut      = time.Minute
 	cutRemembered     = 5 * time.Minute
 	cutRememberedMost = 80 * time.Minute
+	raiseUndone       = holdAfterCut
 	cutPercent        = 70
 	// keyAgainOne is keyAgain one at a time: the keyframe that comes by itself
 	// is sooner there than a restart's.
@@ -168,7 +176,8 @@ type Source struct {
 	oneSince   time.Time     // ...since then, for oneAtATimeFor
 	steadyWant int           // the bitrate asked for, but for changes below 5 percent...
 	steadyAt   time.Time     // ...and since when
-	raises     int           // one at a time, raises since the last cut
+	raises     int           // one at a time, raises since the last cut...
+	raisedAt   time.Time     // ...and when the last one was
 	cutAt      time.Time     // when a restart one at a time last cut the bitrate...
 	cutFrom    int           // ...and the bitrate that was too much...
 	cutFor     time.Duration // ...which is remembered for so long
@@ -703,11 +712,15 @@ func (s *Source) restartLocked(rate int) {
 	switch have := s.cur.bitrate; {
 	case rate > have:
 		s.raises++
+		s.raisedAt = now
 	case farApart(rate, have):
-		if s.raises > 0 {
+		if s.raises > 0 && now.Sub(s.raisedAt) <= raiseUndone {
 			s.cutFor = min(2*s.cutFor, cutRememberedMost)
 		}
-		s.raises, s.cutAt, s.cutFrom = 0, now, have
+		if s.cutAt.IsZero() || now.Sub(s.cutAt) >= holdAfterCut {
+			s.cutFrom = have
+		}
+		s.raises, s.cutAt = 0, now
 	}
 	s.cur.stop()
 	s.fallbackRate = s.cur.bitrate
