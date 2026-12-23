@@ -210,8 +210,13 @@ The mnetd service has no desktop to see, so `mnet session host` runs as an ordin
 - **Capture:** `ddagrab`, else `gdigrab`, on Windows; `x11grab` on Linux X11. At most 1920 pixels on the long side and 60 pictures a second. `ddagrab` takes the first output of the first graphics card. By Microsoft's documentation of `EnumAdapters1` and `EnumOutputs` that is the primary monitor; no computer with several monitors has tried it.
 - **Encoder:** the first that works in a trial, of `h264_nvenc`, `h264_qsv`, `h264_amf`, `h264_mf` (hardware only) and `libx264` on Windows, and of `h264_nvenc` and `libx264` on Linux. A keyframe comes every 2 seconds.
 - **When it is tried:** on Windows each time sharing starts, also after a change of the screen's size, before the host says Ready and for up to 30 seconds; after installing ffmpeg, start the command again. On Linux in the background when hosting starts: sessions before the answer go as pictures, and when the trial failed 5 minutes ago or more, the next session has it tried again.
-- **Bitrate:** ffmpeg cannot change it while it runs. A change of 30% or more starts a second ffmpeg, at most every 5 seconds, which takes over at its first keyframe. When the graphics card runs only one encoder, the old one stops first.
-- **Keyframes on request:** ffmpeg is started again only when no keyframe came in the last 2 seconds.
+- **Bitrate:** ffmpeg cannot change it while it runs. A change of 30% or more starts a second ffmpeg, at most every 5 seconds, which takes over at its first keyframe.
+- **An encoder that runs only once at a time** is found by trying, not from a list: when two such restarts in a row fail beside the running ffmpeg, restarts stop the old one first, for 5 minutes or until the video starts again. The video then stands still at each restart for as long as the encoder takes to open, so there are few:
+  - A cut goes as before: 30% or more, 5 seconds after the last start.
+  - A raise waits until the bitrate asked for has not risen for 5 seconds, 15 seconds after the last start and a minute after a cut. It goes to 80% of the bitrate asked for, in two steps at most: halfway by ratio, then the rest.
+  - For 5 minutes after a cut, a raise stays at 70% or less of the bitrate that was too much. That time doubles with each cut that undoes a raise, up to 80 minutes.
+  - It starts at 2 Mbit/s like any other: at the start nobody knows yet that the encoder runs only once.
+- **Keyframes on request:** ffmpeg is started again only when no keyframe came in the last 2 seconds, or 4 where the encoder runs only once at a time.
 - **On Linux** version 4.4 or later is needed, `MNET_VIDEO=off` in mnetd's environment keeps every session in pictures, and a host that records uses pictures too. The log names the capture and the encoder, or says once for each reason why there is no video.
 - While video runs, the viewer's positions are in the video's pixels, and the host maps them to the whole screen.
 - A viewer reached through the relay, or by an unknown path, is held to the relay's allowance, with video and with pictures.

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"slices"
@@ -57,6 +58,37 @@ const (
 	// restarts made beside it failed. Failures under a passing load must not
 	// cost every later restart a gap.
 	oneAtATimeFor = 5 * time.Minute
+
+	// One at a time, each restart stops the video for as long as the encoder
+	// takes to open, which can be seconds. A cut is worth that: the link does
+	// not carry the video. A raise only makes a picture that moves sharper, so
+	// it waits until the bitrate asked for has stood still for raiseSteady: it
+	// climbs every second while the link is clear, so it has then come to the
+	// top, or to where the link shows a queue. The first raise goes halfway, by
+	// ratio, and the second the rest, raiseEvery or more after the last start:
+	// time for the link to show that it does not carry the first. There is no
+	// third until a cut.
+	raiseSteady = 5 * time.Second
+	raiseEvery  = 15 * time.Second
+	raisesMost  = 2
+	// raisePercent of the bitrate asked for is what a raise goes to. The first
+	// sign of a queue takes the bitrate asked for down to 70 percent, and that
+	// alone should not cost another restart.
+	raisePercent = 80
+	// After a cut, no raise comes for holdAfterCut: a link that swings would
+	// have the video stop at every swing. For cutRemembered a raise goes no
+	// higher than cutPercent of the bitrate that was too much. The bitrate
+	// asked for does not know: it climbs to the top beside an encoder that
+	// makes little. Each cut that undoes a raise doubles that time, up to
+	// cutRememberedMost, so that a link that never carries more is tried ever
+	// more rarely.
+	holdAfterCut      = time.Minute
+	cutRemembered     = 5 * time.Minute
+	cutRememberedMost = 80 * time.Minute
+	cutPercent        = 70
+	// keyAgainOne is keyAgain one at a time: the keyframe that comes by itself
+	// is sooner there than a restart's.
+	keyAgainOne = 2 * KeyInterval
 	// trialWait bounds one trial encode and trialTotal all of NewContext's; the last
 	// trialReserve of it is kept for the last encoder, libx264, so that
 	// hardware encoders that hang cannot leave it untried. probeWait bounds
@@ -118,21 +150,28 @@ type Source struct {
 	startTotal time.Duration
 	retryWait  time.Duration
 	spawned    func(*proc)
+	launch     func(ctx context.Context, p *proc, ffmpeg string, args []string) error
 
 	mu         sync.Mutex
-	capture    int       // index in captures of the one to try first
-	fellBackAt time.Time // when a later capture took over from one that failed
-	cur        *proc     // whose units NextVideo hands out
-	next       *proc     // a restart's, until its first key
-	held       *unit     // StartVideo's first key, for the first NextVideo
-	retired    []*proc   // killed by a switch or a dropped restart, being reaped
-	lost       error     // why the video cannot go on, once it cannot
-	want       int       // the bitrate last asked for
-	startedAt  time.Time // the last start or restart
-	keyAt      time.Time // the last key handed out, or the last start or restart
-	failures   int       // restarts in a row that failed while the old ffmpeg ran
-	oneAtATime bool      // restarts stop the old ffmpeg first...
-	oneSince   time.Time // ...since then, for oneAtATimeFor
+	capture    int           // index in captures of the one to try first
+	fellBackAt time.Time     // when a later capture took over from one that failed
+	cur        *proc         // whose units NextVideo hands out
+	next       *proc         // a restart's, until its first key
+	held       *unit         // StartVideo's first key, for the first NextVideo
+	retired    []*proc       // killed by a switch or a dropped restart, being reaped
+	lost       error         // why the video cannot go on, once it cannot
+	want       int           // the bitrate last asked for
+	startedAt  time.Time     // the last start or restart
+	keyAt      time.Time     // the last key handed out, or the last start or restart
+	failures   int           // restarts in a row that failed while the old ffmpeg ran
+	oneAtATime bool          // restarts stop the old ffmpeg first...
+	oneSince   time.Time     // ...since then, for oneAtATimeFor
+	steadyWant int           // the bitrate asked for, but for changes below 5 percent...
+	steadyAt   time.Time     // ...and since when
+	raises     int           // one at a time, raises since the last cut
+	cutAt      time.Time     // when a restart one at a time last cut the bitrate...
+	cutFrom    int           // ...and the bitrate that was too much...
+	cutFor     time.Duration // ...which is remembered for so long
 	// fallbackRate is the bitrate the ffmpeg that a one-at-a-time restart
 	// stopped ran at, until the new one's first key: if the new one fails,
 	// video goes on at it.
@@ -254,6 +293,7 @@ func (s *Source) sized(w, h int) *Source {
 		startWait:  startWait,
 		startTotal: startTotal,
 		retryWait:  retryWait,
+		launch:     launchFFmpeg,
 	}
 	o.width, o.height = VideoSize(w, h)
 	return o
@@ -350,6 +390,7 @@ func (s *Source) StartVideoContext(ctx context.Context, codec string, bitrate in
 	defer s.mu.Unlock()
 	s.stopLocked()
 	s.oneAtATime = false
+	s.raises, s.cutAt, s.cutFrom, s.cutFor = 0, time.Time{}, 0, cutRemembered
 	if !strings.EqualFold(codec, "h264") {
 		return 0, 0, fmt.Errorf("ffvideo: codec %q, only h264", codec)
 	}
@@ -400,6 +441,7 @@ func (s *Source) StartVideoContext(ctx context.Context, codec string, bitrate in
 		p.keyed = true
 		s.cur, s.held, s.want = p, &first, bitrate
 		s.startedAt, s.keyAt = now, now
+		s.steadyWant, s.steadyAt = bitrate, now
 		return s.width, s.height, nil
 	}
 	return 0, 0, errors.Join(errs...)
@@ -481,7 +523,8 @@ func (s *Source) NextVideo(wait time.Duration) (session.VideoUnit, error) {
 // SetBitrate restarts ffmpeg at bitrate if it is 30% or more from the one
 // ffmpeg runs at, and the last start was 5 s ago or more. Otherwise the
 // bitrate waits: NextVideo makes the restart once the 5 s have passed, if
-// the bitrate asked for last is still that far off.
+// the bitrate asked for last is still that far off. Where only one ffmpeg can
+// run at a time, a raise waits longer: see nextBitrate.
 func (s *Source) SetBitrate(bitrate int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -489,12 +532,15 @@ func (s *Source) SetBitrate(bitrate int) {
 		return
 	}
 	s.want = bitrate
+	if apart(bitrate, s.steadyWant, 5) {
+		s.steadyWant, s.steadyAt = bitrate, s.now()
+	}
 	s.bitrateLocked()
 }
 
 // RequestKeyFrame restarts ffmpeg, which begins with a keyframe, if no key
-// came in the last 2 s. Otherwise the next keyframe is less than KeyInterval
-// away.
+// came in the last 2 s, or 4 s where only one ffmpeg can run at a time.
+// Otherwise the next keyframe is less than KeyInterval away.
 func (s *Source) RequestKeyFrame() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -578,40 +624,94 @@ func (s *Source) restartable() bool {
 }
 
 func (s *Source) bitrateLocked() {
-	if !s.restartable() || !farApart(s.want, s.cur.bitrate) {
+	if !s.restartable() {
 		return
 	}
-	if s.now().Sub(s.startedAt) >= restartEvery {
-		s.restartLocked()
+	now, have := s.now(), s.cur.bitrate
+	rate := s.nextBitrate(now)
+	if !farApart(rate, have) || now.Sub(s.startedAt) < restartEvery {
+		return
 	}
+	s.restartLocked(rate)
+}
+
+// nextBitrate is the bitrate that ffmpeg should run at now: the one asked for,
+// unless a raise to it would stop the video. Then it is the one ffmpeg runs
+// at, until it is time for one big step.
+func (s *Source) nextBitrate(now time.Time) int {
+	s.lapse(now)
+	have := s.cur.bitrate
+	if !s.oneAtATime || s.want <= have {
+		return s.want
+	}
+	if s.raises >= raisesMost || now.Sub(s.steadyAt) < raiseSteady || now.Sub(s.startedAt) < raiseEvery {
+		return have
+	}
+	goal := int64(s.want) * raisePercent / 100
+	if !s.cutAt.IsZero() {
+		since := now.Sub(s.cutAt)
+		if since < holdAfterCut {
+			return have
+		}
+		if since < s.cutFor {
+			goal = min(goal, int64(s.cutFrom)*cutPercent/100)
+		}
+	}
+	if s.raises == 0 {
+		if half := int(math.Sqrt(float64(have) * float64(goal))); farApart(half, have) {
+			return half
+		}
+	}
+	return max(int(goal), have)
 }
 
 func (s *Source) keyLocked() {
-	if s.restartable() && s.now().Sub(s.keyAt) >= keyAgain {
-		s.restartLocked()
+	if !s.restartable() {
+		return
+	}
+	now := s.now()
+	s.lapse(now)
+	again, rate := keyAgain, s.want
+	if s.oneAtATime {
+		again, rate = keyAgainOne, min(s.want, s.cur.bitrate)
+	}
+	if now.Sub(s.keyAt) >= again {
+		s.restartLocked(rate)
 	}
 }
 
-// restartLocked starts a new ffmpeg at the bitrate asked for last. The
-// running one goes on until the new one's first key, or, one at a time, stops
-// first. A restart that does not start is not tried again before its time
-// comes round again.
-func (s *Source) restartLocked() {
+// lapse ends one at a time after oneAtATimeFor.
+func (s *Source) lapse(now time.Time) {
+	if s.oneAtATime && now.Sub(s.oneSince) >= oneAtATimeFor {
+		s.oneAtATime, s.failures, s.raises = false, 0, 0
+	}
+}
+
+// restartLocked starts a new ffmpeg at rate. The running one goes on until the
+// new one's first key, or, one at a time, stops first. A restart that does not
+// start is not tried again before its time comes round again.
+func (s *Source) restartLocked(rate int) {
 	now := s.now()
 	s.startedAt, s.keyAt = now, now
-	if s.oneAtATime && now.Sub(s.oneSince) >= oneAtATimeFor {
-		s.oneAtATime, s.failures = false, 0
-	}
 	capture := s.captures[s.capture]
 	if !s.oneAtATime {
-		if p, err := s.spawn(capture, s.want); err == nil {
+		if p, err := s.spawn(capture, rate); err == nil {
 			s.next = p
 		}
 		return
 	}
+	switch have := s.cur.bitrate; {
+	case rate > have:
+		s.raises++
+	case farApart(rate, have):
+		if s.raises > 0 {
+			s.cutFor = min(2*s.cutFor, cutRememberedMost)
+		}
+		s.raises, s.cutAt, s.cutFrom = 0, now, have
+	}
 	s.cur.stop()
 	s.fallbackRate = s.cur.bitrate
-	p, err := s.spawn(capture, s.want)
+	p, err := s.spawn(capture, rate)
 	if err != nil {
 		if !s.restoreLocked() {
 			s.lost = err
@@ -669,12 +769,15 @@ func (s *Source) retire(p *proc) {
 }
 
 // farApart reports whether want is restartPercent or more away from have.
-func farApart(want, have int) bool {
+func farApart(want, have int) bool { return apart(want, have, restartPercent) }
+
+// apart reports whether want is percent or more of have away from it.
+func apart(want, have, percent int) bool {
 	d := int64(want) - int64(have)
 	if d < 0 {
 		d = -d
 	}
-	return d*100 >= int64(restartPercent)*int64(have)
+	return d*100 >= int64(percent)*int64(have)
 }
 
 // unit is one access unit from the splitter.
@@ -688,6 +791,8 @@ type unit struct {
 // closes done.
 type proc struct {
 	cmd      *exec.Cmd
+	end      func() error // kills the process
+	wait     func() error // reaps it
 	out      io.ReadCloser
 	capture  string
 	bitrate  int
@@ -710,30 +815,38 @@ func (s *Source) spawn(capture string, bitrate int) (*proc, error) {
 	if args == nil {
 		return nil, fmt.Errorf("ffvideo: no arguments for %s with %s", capture, s.encoder)
 	}
-	cmd := exec.CommandContext(s.ctx, s.ffmpeg, args...)
 	p := &proc{
-		cmd:     cmd,
 		capture: capture,
 		bitrate: bitrate,
 		units:   make(chan unit, queueUnits),
 		done:    make(chan struct{}),
 		errOut:  &tail{},
 	}
-	cmd.Stderr = p.errOut
-	cmd.WaitDelay = waitDelay
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
+	if err := s.launch(s.ctx, p, s.ffmpeg, args); err != nil {
 		return nil, fmt.Errorf("ffvideo: start ffmpeg (%s): %w", capture, err)
 	}
-	p.out, p.started = out, time.Now()
+	p.started = time.Now()
 	go p.read()
 	if s.spawned != nil {
 		s.spawned(p)
 	}
 	return p, nil
+}
+
+// launchFFmpeg starts the ffmpeg of p, which ends with ctx.
+func launchFFmpeg(ctx context.Context, p *proc, ffmpeg string, args []string) error {
+	cmd := exec.CommandContext(ctx, ffmpeg, args...)
+	cmd.Stderr = p.errOut
+	cmd.WaitDelay = waitDelay
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	p.cmd, p.out, p.end, p.wait = cmd, out, cmd.Process.Kill, cmd.Wait
+	return nil
 }
 
 // read queues the units of ffmpeg's output. It never blocks on the queue. A
@@ -773,12 +886,12 @@ func (p *proc) read() {
 	// An output that ended or that the splitter refused: ffmpeg must not be
 	// left running into a pipe nobody reads.
 	p.kill()
-	p.waitErr = p.cmd.Wait()
+	p.waitErr = p.wait()
 	close(p.done)
 }
 
 func (p *proc) kill() {
-	p.killOnce.Do(func() { _ = p.cmd.Process.Kill() })
+	p.killOnce.Do(func() { _ = p.end() })
 }
 
 // halt kills ffmpeg and closes its output, which ends the reader even when
