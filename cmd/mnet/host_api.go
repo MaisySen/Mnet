@@ -66,7 +66,7 @@ type hostAPI struct {
 
 	mu        sync.Mutex
 	confirmed time.Duration // how old the control server's last answer was, negative if not known...
-	at        time.Duration // ...when the evidence came
+	at        time.Duration // ...when the evidence was asked for
 }
 
 func newHostAPI(dir string, dial func(context.Context) (net.Conn, error), verify func(net.Conn) error) *hostAPI {
@@ -120,7 +120,8 @@ func (a *hostAPI) status(ctx context.Context) (*daemon.Status, error) {
 
 // peers is deskhost's Peers.
 func (a *hostAPI) peers() ([]daemon.SessionPeer, error) {
-	a.setConfirmed(-1)
+	asked := a.now()
+	a.setConfirmed(-1, asked)
 	ctx, cancel := context.WithTimeout(context.Background(), hostPeersWait)
 	defer cancel()
 	b, header, err := getLocal(ctx, a.hc, "/localapi/session-peers")
@@ -131,14 +132,17 @@ func (a *hostAPI) peers() ([]daemon.SessionPeer, error) {
 	if json.Unmarshal(b, &peers) != nil {
 		return nil, errors.New("the local daemon's session evidence cannot be read")
 	}
-	a.setConfirmed(confirmedHeader(header))
+	a.setConfirmed(confirmedHeader(header), asked)
 	return peers, nil
 }
 
-func (a *hostAPI) setConfirmed(d time.Duration) {
+// setConfirmed notes what evidence asked for at asked says. Its age counts
+// from the question, as in the daemon: the computer may sleep before the
+// answer is read.
+func (a *hostAPI) setConfirmed(d, asked time.Duration) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.confirmed, a.at = d, a.now()
+	a.confirmed, a.at = d, asked
 }
 
 // confirmedHeader is what the evidence says of the control server's last
