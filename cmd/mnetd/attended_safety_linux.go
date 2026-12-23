@@ -22,7 +22,8 @@ type stopShortcut struct {
 	sym       xproto.Keysym
 	modifiers uint16
 	// everyKey passes it only where no key of its modifiers, on the left or on
-	// the right, changes the layout.
+	// the right, changes the layout, not even one that has become a layout key
+	// and is no modifier any more.
 	everyKey bool
 }
 
@@ -305,6 +306,12 @@ func (s stopShortcut) keyIn(mapping *xproto.GetKeyboardMappingReply, modifiers *
 	switching, per := uint16(0), int(modifiers.KeycodesPerModifier)
 	for slot, syms := range map[int][]xproto.Keysym{0: {0xffe1, 0xffe2}, 2: {0xffe3, 0xffe4}, 3: {0xffe9, 0xffea}, 6: {0xffeb, 0xffec}} {
 		found, onlyThis := false, false
+		if s.everyKey && s.modifiers>>slot&1 != 0 && slices.ContainsFunc(modifierPlaces[slot], func(code xproto.Keycode) bool {
+			all := symsOf(code)
+			return len(all) > 0 && switchesLayout(all[0])
+		}) {
+			return 0
+		}
 		for _, code := range modifiers.Keycodes[slot*per : (slot+1)*per] {
 			if s.everyKey && s.modifiers>>slot&1 != 0 && slices.ContainsFunc(symsOf(code), switchesLayout) {
 				return 0
@@ -340,6 +347,13 @@ func (s stopShortcut) keyIn(mapping *xproto.GetKeyboardMappingReply, modifiers *
 	}
 	return byte(key)
 }
+
+// modifierPlaces are the left and the right key of Shift, Ctrl, Alt and Win, by
+// the slot of the modifier: the numbers of the kernel, and 8. A key there that
+// is a layout key by itself still says Alt, say, and is pressed as one. Whether
+// it is left in the modifier map depends on the version of the keyboard data.
+// One that is AltGr is not meant: it says so.
+var modifierPlaces = map[int][]xproto.Keycode{0: {50, 62}, 2: {37, 105}, 3: {64, 108}, 6: {133, 134}}
 
 // switchesLayout reports whether a symbol is one of ISO_Group_Latch to
 // ISO_Last_Group_Lock, which take another layout into use.

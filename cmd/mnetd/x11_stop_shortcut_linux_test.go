@@ -72,7 +72,14 @@ func TestX11SafetyTakesAShortcutThatWorks(t *testing.T) {
 		// would be hard to find, or not be there: many layouts have one Alt.
 		{"us,ru", "grp:lalt_lshift_toggle", ctrl, both, nil}, {"us,ru", "grp:lctrl_lshift_toggle", alt, both, nil},
 		{"us,ru", "grp:rctrl_rshift_toggle", alt, both, nil}, {"us,ru", "grp:lctrl_lalt_toggle", shift, both, nil},
-		{"us,ru", "grp:lalt_toggle", ctrl, both, nil}, {"us,ru", "grp:lctrl_lwin_toggle", first, both, nil},
+		{"us,ru", "grp:lctrl_lwin_toggle", first, both, nil},
+		// One key does it alone. It is no Alt, Ctrl or Shift any more, and with
+		// some versions of the keyboard data in no modifier's place either, but
+		// a person still takes it for one.
+		{"us,ru", "grp:lalt_toggle", ctrl, both, nil}, {"us,ru", "grp:toggle", ctrl, both, nil},
+		{"us,ru", "grp:lshift_toggle", ctrl, both, nil}, {"us,ru", "grp:rshift_toggle", ctrl, both, nil},
+		{"us,ru", "grp:lctrl_toggle", alt, both, nil}, {"us,ru", "grp:rctrl_toggle", alt, both, nil}, {"de,ru", "grp:rctrl_toggle", alt, left, nil},
+		{"us,ru", "grp:lwin_toggle", first, both, nil}, {"us,ru", "grp:caps_toggle", first, both, nil}, // no part of the first
 		{"de,ru", "grp:win_space_toggle", first, left, nil}, {"de,ru", "grp:lalt_lshift_toggle", ctrl, both, nil}, {"de,ru", "grp:lctrl_lalt_toggle", shift, both, nil},
 		{"fr,ara", "grp:lalt_lshift_toggle", ctrl, both, nil}, {"fr,ara", "grp:lctrl_lshift_toggle", alt, left, nil},
 		{"es,ru", "grp:lctrl_lalt_toggle", shift, both, nil}, {"es,ru", "grp:lalt_lshift_toggle", ctrl, both, nil}, {"es,ru", "grp:lctrl_lshift_toggle", alt, left, nil},
@@ -244,6 +251,7 @@ func TestX11SafetyKeepsToItsShortcut(t *testing.T) {
 		// It has to stay what it was taken as: with every key of both hands, or
 		// with some of them where there was nothing better.
 		{"grp:win_space_toggle", "grp:lalt_lshift_toggle", true},
+		{"grp:win_space_toggle", "grp:lshift_toggle", true},
 		{"grp:alts_toggle,grp:lctrl_lshift_toggle", "grp:win_space_toggle", false},
 		{"grp:alts_toggle,grp:lctrl_lshift_toggle", "grp:lctrl_lshift_toggle", false},
 		{"grp:alts_toggle,grp:lctrl_lshift_toggle", "grp:ctrl_shift_toggle", true},
