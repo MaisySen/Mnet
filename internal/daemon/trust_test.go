@@ -128,9 +128,110 @@ func TestSleepDuringALookLeavesTimeToAsk(t *testing.T) {
 	}
 }
 
+// A doubt may begin when no poll can be asked for: one was begun less than a
+// second ago, or is still on its way and brings an answer from before the
+// sleep. A later look asks then, and only one.
+func TestDoubtAsksAsSoonAsItCan(t *testing.T) {
+	for _, onItsWay := range []bool{false, true} {
+		t.Run(map[bool]string{false: "just answered", true: "on its way"}[onItsWay], func(t *testing.T) {
+			d, pass := newTrusted(t)
+			var doubt Doubt
+			asks := func() (n int) {
+				t.Helper()
+				for range 100 {
+					if !d.Trusted(&doubt, false, 0) {
+						t.Fatal("ended before the server was asked")
+					}
+					select {
+					case <-d.ask:
+						n++
+					default:
+					}
+				}
+				return n
+			}
+			lastBegan := func(at time.Time) { d.mu.Lock(); d.forcedAt = at; d.mu.Unlock() }
+			d.AskNow()
+			<-d.ask
+			lastBegan(time.Now().Add(time.Hour)) // less than a second ago, however slow the machine
+			sent := bootclock.Running()
+			answered := func() { d.forcedDone(); d.noteAnswered(sent) }
+			if !onItsWay {
+				answered()
+			}
+			pass(ConfirmLimit)
+			if n := asks(); n != 0 {
+				t.Fatalf("asked %d times within a second", n)
+			}
+			if onItsWay {
+				answered()
+			}
+			lastBegan(time.Time{})
+			if n := asks(); n != 1 {
+				t.Fatalf("asked %d times, want 1", n)
+			}
+			d.forcedDone() // the server is silent
+			lastBegan(time.Time{})
+			if n := asks(); n != 0 {
+				t.Fatalf("asked %d times more", n)
+			}
+		})
+	}
+}
+
+// The answer to a poll from before the sleep comes just as somebody asks. It
+// is too old to be what they asked for.
+func TestOldAnswerIsNotWhatWasAskedFor(t *testing.T) {
+	d, pass := newTrusted(t)
+	d.AskNow()
+	<-d.ask
+	sent := bootclock.Running()
+	if d.stillAsked(sent) || d.forcing {
+		t.Fatal("asks again after a new answer")
+	}
+	d.mu.Lock()
+	d.forcedAt = time.Time{}
+	d.mu.Unlock()
+	d.AskNow()
+	<-d.ask
+	pass(ConfirmLimit)
+	if !d.stillAsked(sent) || !d.forcing {
+		t.Fatal("an old answer was taken for a new one")
+	}
+}
+
+// The same with a server and the daemon's own poll: the device sleeps twice
+// within a second.
+func TestSleepRightAfterAnAnswerAsksAgain(t *testing.T) {
+	p := newMeshPair(t, true)
+	var moved time.Duration
+	t.Cleanup(func() { bootclock.Skip(-moved) })
+	sleeps := func() {
+		for p.host.ConfirmedFor() < ConfirmLimit {
+			bootclock.Skip(time.Hour)
+			moved += time.Hour
+		}
+	}
+	sleeps()
+	if !p.host.Confirm() {
+		t.Fatal("no answer")
+	}
+	sleeps()
+	var doubt Doubt
+	for end := time.Now().Add(6 * time.Second); p.host.ConfirmedFor() >= ConfirmLimit; time.Sleep(10 * time.Millisecond) {
+		if !p.host.Trusted(&doubt, false, 0) {
+			t.Fatal("ended")
+		}
+		if time.Now().After(end) {
+			t.Fatal("the server is not asked")
+		}
+	}
+}
+
 // Pictures, taps and the watcher look at one session at the same time. The
 // answer comes while they doubt: one that finds it new does not end the
-// session for one that still found it old.
+// session for one that still found it old. The order is not forced, only tried
+// very often: a pass on a slow machine proves little.
 func TestAnswerDuringSeveralLooksEndsNothing(t *testing.T) {
 	d, pass := newTrusted(t)
 	var doubt Doubt

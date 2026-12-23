@@ -81,17 +81,19 @@ func spread(most time.Duration) time.Duration { return rand.N(most) }
 
 // AskNow makes the map poll ask at once instead of waiting for a change. It
 // returns at once, and does nothing while such a poll is on its way or was
-// begun less than forcedEvery ago.
-func (d *Daemon) AskNow() {
+// begun less than forcedEvery ago. It reports whether this call had it ask.
+func (d *Daemon) AskNow() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.forcing || !d.forcedAt.IsZero() && time.Since(d.forcedAt) < forcedEvery {
-		return
+		return false
 	}
 	select {
 	case d.ask <- struct{}{}:
 		d.forcing, d.forcedAt = true, time.Now()
+		return true
 	default:
+		return false
 	}
 }
 
@@ -107,6 +109,17 @@ func (d *Daemon) forcedDone() {
 	d.mu.Lock()
 	d.forcing = false
 	d.mu.Unlock()
+}
+
+// stillAsked is for an answer that came just as somebody asked, to a poll sent
+// at sent. One sent before the device slept is too old for them: it reports
+// that a poll must still be sent. Otherwise what AskNow began is done.
+func (d *Daemon) stillAsked(sent time.Duration) bool {
+	if bootclock.Running()-sent >= ConfirmLimit {
+		return true
+	}
+	d.forcedDone()
+	return false
 }
 
 // Confirm reports whether the server has answered within ConfirmLimit. When
@@ -130,13 +143,16 @@ func (d *Daemon) Confirm() bool {
 type Doubt struct {
 	mu    sync.Mutex
 	since time.Duration // by bootclock.Running, 0 without a doubt
+	asked bool          // a poll was asked for in this doubt
 }
 
 // Trusted reports whether a running session may go on, as far as the age of
 // the server's last answer goes. One a person allowed may outlive it longer,
 // and counts from when they did, admitted by bootclock.Running: they can
 // allow it without the server. A device that slept finds the answer too old
-// when it wakes, so the server is asked, once, and given a moment.
+// when it wakes, so the server is asked, once, as soon as AskNow takes it, and
+// given a moment. ConfirmWait counts from the first look that finds the answer
+// too old, not from when the server is asked.
 func (d *Daemon) Trusted(doubt *Doubt, attended bool, admitted time.Duration) bool {
 	doubt.mu.Lock()
 	defer doubt.mu.Unlock()
@@ -146,12 +162,14 @@ func (d *Daemon) Trusted(doubt *Doubt, attended bool, admitted time.Duration) bo
 		age, limit = min(age, now-admitted), AttendedConfirmLimit
 	}
 	if age < limit {
-		doubt.since = 0
+		doubt.since, doubt.asked = 0, false
 		return true
 	}
 	if doubt.since == 0 {
 		doubt.since = max(now, 1)
-		d.AskNow()
+	}
+	if !doubt.asked {
+		doubt.asked = d.AskNow()
 	}
 	return now-doubt.since < ConfirmWait
 }
