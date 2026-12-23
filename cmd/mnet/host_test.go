@@ -71,6 +71,7 @@ type fakeDaemon struct {
 	// confirmed is the header's value, "" to leave it out.
 	confirmed string
 	hang      time.Duration
+	answering func() // runs while the session peers are on their way
 }
 
 func newFakeDaemon(t *testing.T) *fakeDaemon {
@@ -97,6 +98,9 @@ func newFakeDaemon(t *testing.T) *fakeDaemon {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		time.Sleep(d.hang)
+		if d.answering != nil {
+			d.answering()
+		}
 		if d.confirmed != "" {
 			w.Header().Set(daemon.ConfirmedForHeader, d.confirmed)
 		}
@@ -401,6 +405,22 @@ func TestConfirmedForComesFromTheHeader(t *testing.T) {
 	}
 	if got := a.confirmedFor(); got >= 0 {
 		t.Errorf("%v after a failed answer", got)
+	}
+}
+
+// The computer sleeps while the daemon's answer is on its way. The control
+// server's last answer is older by that sleep, and does not count as new.
+func TestSleepBeforeTheEvidenceComesCounts(t *testing.T) {
+	d := newFakeDaemon(t)
+	a := newHostAPI(d.dir, d.dial, nil)
+	var now atomic.Int64
+	a.now = func() time.Duration { return time.Duration(now.Load()) }
+	d.set(func() { d.answering = func() { now.Add(int64(time.Hour)) } })
+	if _, err := a.peers(); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.confirmedFor(); got != time.Hour+3*time.Second {
+		t.Fatalf("an answer from before an hour of sleep is %v old", got)
 	}
 }
 

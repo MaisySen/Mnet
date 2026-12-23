@@ -19,7 +19,7 @@ package daemon
 import (
 	"context"
 	"math/rand/v2"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"fintex.au/mnet/internal/bootclock"
@@ -50,12 +50,20 @@ func (d *Daemon) noteAnswered(sent time.Duration) {
 // ConfirmedFor is how long ago the poll the server last answered was sent, or
 // far too long when it has answered none in this run.
 func (d *Daemon) ConfirmedFor() time.Duration {
+	_, age := d.confirmed()
+	return age
+}
+
+// confirmed is ConfirmedFor and the moment it is true of, by one reading of
+// the clock: the device may fall asleep between two.
+func (d *Daemon) confirmed() (now, age time.Duration) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	now = bootclock.Running()
 	if !d.answered {
-		return 1<<63 - 1
+		return now, 1<<63 - 1
 	}
-	return bootclock.Running() - d.answeredAt
+	return now, now - d.answeredAt
 }
 
 const (
@@ -73,17 +81,19 @@ func spread(most time.Duration) time.Duration { return rand.N(most) }
 
 // AskNow makes the map poll ask at once instead of waiting for a change. It
 // returns at once, and does nothing while such a poll is on its way or was
-// begun less than forcedEvery ago.
-func (d *Daemon) AskNow() {
+// begun less than forcedEvery ago. It reports whether this call had it ask.
+func (d *Daemon) AskNow() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.forcing || !d.forcedAt.IsZero() && time.Since(d.forcedAt) < forcedEvery {
-		return
+		return false
 	}
 	select {
 	case d.ask <- struct{}{}:
 		d.forcing, d.forcedAt = true, time.Now()
+		return true
 	default:
+		return false
 	}
 }
 
@@ -99,6 +109,17 @@ func (d *Daemon) forcedDone() {
 	d.mu.Lock()
 	d.forcing = false
 	d.mu.Unlock()
+}
+
+// stillAsked is for an answer that came just as somebody asked, to a poll sent
+// at sent. One sent before the device slept is too old for them: it reports
+// that a poll must still be sent. Otherwise what AskNow began is done.
+func (d *Daemon) stillAsked(sent time.Duration) bool {
+	if bootclock.Running()-sent >= ConfirmLimit {
+		return true
+	}
+	d.forcedDone()
+	return false
 }
 
 // Confirm reports whether the server has answered within ConfirmLimit. When
@@ -117,27 +138,40 @@ func (d *Daemon) Confirm() bool {
 }
 
 // Doubt belongs to one running session: since when it goes by an answer that
-// is too old.
-type Doubt struct{ since atomic.Int64 }
+// is too old. Pictures, input and the watcher of a session look at the same
+// time; each look is made whole before the next.
+type Doubt struct {
+	mu    sync.Mutex
+	since time.Duration // by bootclock.Running, 0 without a doubt
+	asked bool          // a poll was asked for in this doubt
+}
 
 // Trusted reports whether a running session may go on, as far as the age of
 // the server's last answer goes. One a person allowed may outlive it longer,
 // and counts from when they did, admitted by bootclock.Running: they can
 // allow it without the server. A device that slept finds the answer too old
-// when it wakes, so the server is asked, once, and given a moment.
+// when it wakes, so the server is asked, once, as soon as AskNow takes it, and
+// given a moment. ConfirmWait counts from the first look that finds the answer
+// too old, not from when the server is asked.
 func (d *Daemon) Trusted(doubt *Doubt, attended bool, admitted time.Duration) bool {
-	now, age, limit := bootclock.Running(), d.ConfirmedFor(), ConfirmLimit
+	doubt.mu.Lock()
+	defer doubt.mu.Unlock()
+	now, age := d.confirmed()
+	limit := ConfirmLimit
 	if attended {
 		age, limit = min(age, now-admitted), AttendedConfirmLimit
 	}
 	if age < limit {
-		doubt.since.Store(0)
+		doubt.since, doubt.asked = 0, false
 		return true
 	}
-	if doubt.since.CompareAndSwap(0, max(int64(now), 1)) {
-		d.AskNow()
+	if doubt.since == 0 {
+		doubt.since = max(now, 1)
 	}
-	return now-time.Duration(doubt.since.Load()) < ConfirmWait
+	if !doubt.asked {
+		doubt.asked = d.AskNow()
+	}
+	return now-doubt.since < ConfirmWait
 }
 
 // trustLoop keeps Always allow suspended while the server is silent, and the

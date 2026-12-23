@@ -416,8 +416,8 @@ func TestDoubtDoesNotFloodTheServer(t *testing.T) {
 	}
 	proxy.sever()
 	time.Sleep(3 * time.Second)
+	before, began := polls.Load(), time.Now()
 	pass(daemon.ConfirmLimit)
-	before := polls.Load()
 	for end := time.Now().Add(15 * time.Second); ; time.Sleep(2 * time.Millisecond) {
 		_ = v.SendInputJSON(tap)
 		select {
@@ -429,6 +429,11 @@ func TestDoubtDoesNotFloodTheServer(t *testing.T) {
 			continue
 		}
 		break
+	}
+	// The server had its time to answer, whatever the taps were doing when the
+	// clock moved.
+	if took := time.Since(began); took < daemon.ConfirmWait-time.Second {
+		t.Fatalf("the session ended after %s", took)
 	}
 	// Both devices poll: each every 2 to 3.5 seconds, and once for the doubt.
 	if n := polls.Load() - before; n < 2 || n > 16 {

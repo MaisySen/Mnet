@@ -473,7 +473,7 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 			d.denyMap(m)
 		}
 		if asked {
-			d.forcedDone() // answered just as it was asked for
+			now = d.stillAsked(sent) // answered just as it was asked for
 		}
 		d.noteAnswered(sent)
 	}
