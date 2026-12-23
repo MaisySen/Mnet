@@ -393,6 +393,26 @@ func (d *Daemon) denyMap(m *netmap.Map) {
 	d.mu.Unlock()
 }
 
+// takeAnswer puts the map in force that answers the poll sent at sent, and
+// then counts the answer. asked is whether somebody asked just as it came: it
+// reports whether the next poll must still ask at once for them.
+func (d *Daemon) takeAnswer(m *netmap.Map, sent time.Duration, asked bool) (now bool) {
+	d.setPaused(false)
+	d.noteMap(m)
+	if m.Self.Approved {
+		d.observe(m)
+		d.clearErr(rejoinError) // authorized again, with or without a re-join
+		d.applyMap(m)
+	} else {
+		d.denyMap(m)
+	}
+	if asked {
+		now = d.stillAsked(sent)
+	}
+	d.noteAnswered(sent)
+	return now
+}
+
 func (d *Daemon) mapLoop(ctx context.Context) {
 	changes := d.networkChanges()
 	now := false // somebody waits for the answer: do not wait for a change
@@ -465,19 +485,7 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 			now = now || d.doubted()
 			continue
 		}
-		d.setPaused(false)
-		d.noteMap(m)
-		if m.Self.Approved {
-			d.observe(m)
-			d.clearErr(rejoinError) // authorized again, with or without a re-join
-			d.applyMap(m)
-		} else {
-			d.denyMap(m)
-		}
-		if asked {
-			now = d.stillAsked(sent) // answered just as it was asked for
-		}
-		d.noteAnswered(sent)
+		now = d.takeAnswer(m, sent, asked)
 	}
 }
 

@@ -202,7 +202,8 @@ func TestOldAnswerIsNotWhatWasAskedFor(t *testing.T) {
 	if d.doubted() {
 		t.Fatal("the doubt outlives a new answer")
 	}
-	if d.stillAsked(sent) || d.forcing {
+	m := workspaceMap()
+	if d.takeAnswer(m, sent, true) || d.forcing {
 		t.Fatal("asks again after a new answer")
 	}
 	d.mu.Lock()
@@ -211,8 +212,14 @@ func TestOldAnswerIsNotWhatWasAskedFor(t *testing.T) {
 	d.AskNow()
 	<-d.ask
 	pass(ConfirmLimit)
-	if !d.stillAsked(sent) || !d.forcing {
+	if d.takeAnswer(m, sent, false) {
+		t.Fatal("asks again when nobody asked")
+	}
+	if !d.takeAnswer(m, sent, true) || !d.forcing {
 		t.Fatal("an old answer was taken for a new one")
+	}
+	if age := d.ConfirmedFor(); age < ConfirmLimit {
+		t.Fatalf("the old answer counts as %s old", age)
 	}
 }
 
@@ -246,7 +253,8 @@ func TestSleepRightAfterAnAnswerAsksAgain(t *testing.T) {
 
 // Pictures, taps and the watcher look at one session at the same time. The
 // answer comes while they doubt: one that finds it new does not end the
-// session for one that still found it old. The order is not forced, only tried
+// session for one that still found it old, and none leaves a doubt behind that
+// the answer has ended. The order is not forced, only tried
 // very often: a pass on a slow machine proves little.
 func TestAnswerDuringSeveralLooksEndsNothing(t *testing.T) {
 	d, pass := newTrusted(t)
@@ -268,6 +276,9 @@ func TestAnswerDuringSeveralLooksEndsNothing(t *testing.T) {
 		looks.Wait()
 		if ended.Load() {
 			t.Fatalf("round %d: ended although the server answered", round)
+		}
+		if d.doubted() {
+			t.Fatalf("round %d: the poll loop still takes the session for one that doubts", round)
 		}
 		if !d.Trusted(&doubt, false, 0) {
 			t.Fatal("ended with a good answer")
