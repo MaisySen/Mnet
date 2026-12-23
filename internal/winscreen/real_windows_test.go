@@ -4,6 +4,7 @@ package winscreen
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -661,7 +662,7 @@ func TestRealDesktopVideoBeginsWithAKeyThatShowsTheScreen(t *testing.T) {
 
 	sw, sh := c.Screen()
 	from := time.Now()
-	src, err := ffvideo.New(ffvideo.Options{Platform: "windows", ScreenW: sw, ScreenH: sh})
+	src, err := ffvideo.NewContext(context.Background(), ffvideo.Options{Platform: "windows", ScreenW: sw, ScreenH: sh})
 	if err != nil {
 		t.Fatalf("no encoder opened: %v", err)
 	}
