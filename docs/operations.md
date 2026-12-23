@@ -201,7 +201,7 @@ Measured on Linux with the real kernel interface on 2026-12-12: a device's addre
 
 ## Sharing a Windows computer
 
-`mnet session host` shares a Windows computer's screen, and its mouse and keyboard when the person there allows that too. **Nobody has used it with a real phone or a second computer yet.** Its parts ran, one by one, on the desktop of a Windows computer at GitHub, where a test took the place of the viewer and of the person.
+`mnet session host` shares a Windows computer's screen, and its mouse and keyboard when the person there allows that too. **Nobody has used it with a real phone or a second computer yet.** The whole of it ran, by the steps below, on one Windows computer at GitHub, where a test took the place of the person and of the other device.
 
 It runs in the signed-in person's session, because the mnetd service has no desktop to see. It is for Windows only: on Linux it points to the [attended host](#controlling-a-linux-computer) of mnetd, and elsewhere it says it is not supported.
 
@@ -211,13 +211,13 @@ It runs in the signed-in person's session, because the mnetd service has no desk
 4. Answer the box that appears here. The first asks whether that device may see the screen, and waits 45 seconds. When the device asks for control, a second one asks whether it may use the whole mouse and keyboard, and waits 30 seconds.
 5. To stop, type a letter in the window, then Enter: `r` takes control back, `e` ends the viewer's session, `q` stops sharing. Ctrl+C, closing the window, signing out and shutting down stop it as well, and let go of keys and buttons that the viewer held down.
 
-**The boxes.** Only **OK** allows anything. **Cancel** is chosen when the box opens. Closing the box or not answering refuses too. Read the box and leave the mouse and the keyboard alone for a second, then press OK: an OK that comes sooner does not count, so that keys meant for another window cannot allow anything. The question then comes again and says so. The box stays above ordinary windows, and does not take the keyboard while Windows keeps it for the program you are working in. A window that also stays on top can lie over it, and Windows may not let the box come back when another program pushes it down: its button in the taskbar is there all the same. If a window lies over the box, move it away first: no OK counts while the box is covered, nor in the first second after. Once you have answered, the window you were typing in has the keyboard again, unless you went to another one. Refusing control leaves the viewing on.
+**The boxes.** Only **OK** allows anything. **Cancel** is chosen when the box opens. Closing the box or not answering refuses too. Read the box and leave the mouse and the keyboard alone for a second, then press OK: an OK that comes sooner does not count, so that keys meant for another window cannot allow anything. The question then comes again and says so. The box stays above ordinary windows, and does not take the keyboard while Windows keeps it for the program you are working in. A window that also stays on top can lie over it, and Windows may not let the box come back when another program pushes it down: its button in the taskbar is there all the same, and flashes. If a window lies over the box, move it away first: no OK counts while the box is covered, nor in the first second after. Once you have answered, the window you were typing in has the keyboard again, unless you went to another one. Refusing control leaves the viewing on.
 
 What to know:
 
 - **Firewall.** Viewers connect to TCP port 5909 on this computer's mesh address. Windows Firewall blocks that until mnet.exe is allowed: answer its question when it appears, or run as Administrator, with the real path, `New-NetFirewallRule -DisplayName "Mnet screen sharing" -Direction Inbound -Program "C:\Mnet\mnet.exe" -Protocol TCP -LocalPort 5909 -Action Allow`. Mnet does not change the firewall itself.
 - **Port 5909 refused.** If the command says that Windows does not let it listen, another program has taken the port for itself alone, or Windows has reserved a range that includes it. `netsh interface ipv4 show excludedportrange protocol=tcp` lists the reserved ranges.
-- **Administrator prompts and the lock screen** cannot be seen or used by the viewer. The picture stays as it was, and what the viewer does has no effect until they are gone. Windows also refuses the viewer's mouse and keys for programs that run as Administrator. While such a program's window is in front, the viewer goes on seeing the screen, but it may be that nothing it does arrives, not even in other windows, and neither side is told. Click another window here, and the viewer can go on.
+- **Administrator prompts and the lock screen** cannot be seen or used by the viewer. The picture stays as it was, and what the viewer does has no effect until they are gone. Windows also refuses the viewer's mouse and keys for programs that run as Administrator. While such a program's window is in front, nothing the viewer does arrives, not even in other windows. The viewer goes on seeing the screen, and neither side is told why. Click an ordinary window here, and the viewer can go on.
 - **Ctrl+Alt+Delete and Windows+L** never go through: Windows takes them from its own keyboard only.
 - **One viewer at a time**, and the primary monitor only. When that monitor changes size, sharing starts again by itself and the viewer has to ask again.
 - **After a no**, or `e` or `r`, the same viewer has to wait 5 seconds before it can ask for that again, and longer each time, up to 5 minutes. That wait goes on when sharing starts again by itself, and ends when the command does.
@@ -355,12 +355,12 @@ Both devices must join the same network with an [invite link](#invite-links) eac
 
 **Share.** In a new ordinary window, not an Administrator one:
 
-8. `C:\Mnet\mnet.exe --state C:\MnetState status` should begin with `status:  up`. Just after step 5 that can take a moment.
+8. `C:\Mnet\mnet.exe --state C:\MnetState status` should begin with `status:  up`. Just after step 5 that can take a moment. A line `private DNS: not working` may go away by itself, since mnetd tries again, at least once a minute. Until then a device's name cannot be looked up through Mnet; sharing the screen works without that.
 9. `C:\Mnet\mnet.exe --state C:\MnetState session host` should say Ready.
 
 **Check.** Each refusal makes the other device wait longer before it can ask again: 5 seconds, then 10, then 20. An OK that counts ends that. For an OK that counts, leave the mouse and the keyboard alone for more than a second before you press it. With the browser viewer, connecting again means running its command again.
 
-10. Connect from the other device. The box should be in front, with Cancel chosen. Press Cancel: the other device is refused, and until the wait is over it is refused without a question.
+10. Connect from the other device. The box should lie above the other windows, with Cancel chosen. If you do not see it, look for Mnet in the taskbar. Press Cancel: the other device is refused, and until the wait is over it is refused without a question.
 11. After the wait connect again and do nothing for 45 seconds. The box should close by itself, and the other device is refused.
 12. After the wait connect again, and give up on the other device while the box is open. The box should close within a second.
 13. After the wait connect again and press OK. The screen should appear there. Ask for control and press Cancel: the picture should go on. After the wait ask again, press OK, and try the mouse and the keyboard, or a phone's fingers.

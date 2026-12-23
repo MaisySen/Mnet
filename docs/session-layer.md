@@ -196,9 +196,9 @@ None of them lists `nav`, and all drop it.
 The mnetd service has no desktop to see, so `mnet session host` runs as an ordinary program of the person (`internal/deskhost`, with `internal/winscreen` for capture and input). It asks the service who the approved devices are, with the [read-only capability](operations.md#local-daemon-api-authentication) when Windows denies the full one, and first checks that the program which answers is the process of the `mnetd` service.
 
 - **Access** is asked again eight times a second. When the service has given no fresh answer for a second, the session ends.
-- **The two questions** wait 45 seconds for viewing and 30 for control. Only OK allows. An OK counts only after the box was visible, with the computer unlocked, for a second in which nobody used the keyboard or the mouse; one that comes earlier brings the question back.
+- **The two questions** wait 45 seconds for viewing and 30 for control. Only OK allows. An OK counts only after the box was visible, with the computer unlocked and no window over the box, for a second in which nobody used the keyboard or the mouse; one that comes earlier brings the question back. The box stays above ordinary windows. A window that lies over it all the same makes that second start again. After the answer the window that had the keyboard before has it again, unless the person went to another one.
 - **After a no**, an unanswered question, a request the viewer withdrew, or a session ended from here, that viewer has to wait 5 seconds, doubled each time up to 5 minutes. After control was refused or taken back the same holds for control. A yes that counts clears it.
-- **The secure desktop** (UAC, the lock screen) can be neither captured nor controlled. The last picture stays and input is dropped until it is gone. Windows also refuses input to programs that run as Administrator.
+- **The secure desktop** (UAC, the lock screen) can be neither captured nor controlled. The last picture stays and input is dropped until it is gone. While the window of a program that runs as Administrator is in front, Windows refuses all input of the host, not only for that window. It does not say so to the host, so neither the viewer nor the person is told.
 - **The primary monitor** only. When its size changes, sharing starts again and the viewer has to ask again.
 - Windows gives Ctrl+Alt+Delete and Windows+L to no program, so those two are refused with nothing pressed.
 - It takes no files and keeps no audit log; it writes what happens to its console.
@@ -280,14 +280,15 @@ An X11 host of mnetd takes fingers and keys by the rules above, with these diffe
 
 ### Tested
 
-- **On the desktop of GitHub's Windows runner**, one monitor and no graphics card, the parts of the host one by one: capture, video of its 1024x768 screen with `gdigrab` and `libx264` at about 32 pictures a second, mouse, wheel, drags, Unicode text, a phone's tap, long press and two-finger scroll sent as events, every named key, shortcuts with letters and signs, Ctrl+click, Shift+drag, letting go, and the question answered with mouse and keyboard.
+- **The whole `mnet session host` on GitHub's Windows runner**, one computer without a graphics card: `mnetd` as the service on a real Wintun adapter, joined with an invite, the firewall rule, the host with an ordinary person's rights, both questions answered, H.264 video, a tap, the mouse, a drag, text and Ctrl+S, a second session, and Ctrl+C with a button and a key down. The viewer was a second device in a process of its own beside the host, not the browser page or a phone.
+- **The parts of that host by themselves**, on the same kind of runner: capture, video of its 1024x768 screen with `gdigrab` and `libx264` at about 32 pictures a second, mouse, wheel, drags, Unicode text, a phone's tap, long press and two-finger scroll sent as events, every named key, shortcuts with letters and signs, Ctrl+click, Shift+drag, letting go, and the question answered with mouse and keyboard.
 - **Under Xvfb in WSL**, a private X server that shows nothing: the same input on both Linux modes with stand-in viewers, video with ffmpeg 4.4.2 and `libx264`, and what is let go when either side ends or is killed.
 - **In headless Chrome 159** against a stand-in host on the same computer: video at 1920x1080, clicks, typing, shortcuts, a change of size and recovery. The page's rules for input and decoding have tests that run in Node.
 - The numbers are in [STATUS](STATUS.md).
 
 ### Not tested
 
-- `mnet session host` as a whole: against the real mnetd service, over a real Mnet connection and through Windows Firewall. Only its parts ran, one by one.
+- The whole Windows host between two computers and over a real network, or with the browser page or a phone app as its viewer.
 - A real phone, a second computer or a person with any of this, and a real Linux desktop.
 - UAC prompts and the lock screen, several monitors, scaled displays, two people signed in to one computer, and the live relay.
 - `h264_nvenc` and `h264_amf`. `h264_qsv` ran on one PC with an Intel graphics card.

@@ -15,21 +15,35 @@ Source on `claude/realtime-computers` ([pull request 19](https://github.com/Mais
 - Programs of a signed-in Windows person can read the daemon's status and device list without an elevated window, through a second, read-only capability.
 - Details are in the [session layer](session-layer.md#computers-as-hosts-and-the-browser-viewer-23-december-2026).
 
+**Fixed.** The checks of the whole host and the reviews that followed found these:
+- **Large transfers between two Windows computers could stall.** The Mnet adapter there took packets of up to 65535 bytes, and Mnet carries 1280. Windows is now told so for IPv4. If it refuses, `mnet status` and `mnet up` show a warning.
+- **Private DNS on Windows did not start** when Windows had not finished setting up the address, and was never tried again, so a device's name could not be looked up through it. It is now tried until it works, and `mnet status` says when it does not.
+- **A question could open behind another window,** where nobody saw it. It now stays above ordinary windows, and no OK counts while something covers it.
+- **After an answer the keyboard went to another window** than the one the person had been typing in. It now goes back there.
+- **A session could end soon after a phone or a computer woke from sleep,** without the server having been asked whether it may go on: when the device slept at an unlucky moment, or when its network came back a moment after it woke. This is older than this work, so the released versions have it.
+- **On an attended Linux computer** the viewer's first key after somebody had typed there ended the session.
+
 **Tested.**
-- **GitHub's Windows runner, on its own desktop** (one monitor, no graphics card). The parts of the host ran one by one, with a test in the place of the viewer and the person: capture; video with `gdigrab` and `libx264`; mouse, wheel, drags and Unicode text; a phone's tap, long press and two-finger scroll, sent as events; every named key, shortcuts, Ctrl+click, Shift+drag and signs; letting go; and the question, answered with mouse and keyboard. All of this and all five hosted jobs, macOS included, pass in [51153450447](https://github.com/MaisySen/Mnet/actions/runs/51153450447) at `85c2fdc7`. The video, of that runner's 1024x768 screen, ran there at about 32 pictures a second, the first one after 184 ms. An earlier run, [51002987738](https://github.com/MaisySen/Mnet/actions/runs/51002987738), measured about 33 and 204 ms on the same size. In that run the Windows, macOS and session-validation jobs failed, on Windows in three checks of the question; all are fixed.
+- **The whole Windows host, on GitHub's Windows runner,** in [51273065269](https://github.com/MaisySen/Mnet/actions/runs/51273065269) at `f3e33b46`: one computer with a 1024x768 screen and no graphics card. A test followed the [steps in operations](operations.md#trying-the-windows-host-step-by-step) and took the place of the person and of the viewer.
+  - `mnetd` ran as the service with a new Wintun adapter, joined with an invite. Without the documented firewall rule no device got in; with it one did.
+  - A second device, which was Mnet's engine in a process of its own on the same computer, connected over Mnet. `mnet session host` ran with the rights of an ordinary person, and both of its questions were answered.
+  - H.264 video, a tap, mouse clicks, a drag, text and Ctrl+S arrived. So did a second session. Ctrl+C in the middle of a drag, with an arrow key down too, left nothing pressed. Then the service, the adapter, the rule and the folders were removed.
+  - The service was up 0.6 s after its start, and the host Ready 0.6 s after its own. The first picture came 392 ms after OK, in the second session 264 ms, and control 21 ms after OK. The video ran at 21.8 pictures a second over 5 seconds, with 466 kbit/s. A press reached the window after 0.6 ms (the middle of 11, from 0.55 to 1.33 ms). No real network is in these times.
+  - The Windows and macOS jobs of that run are red all the same, both in the step that repeats the phone's session tests, not in the host.
+- **The parts of that host by themselves,** on the same kind of runner: capture; video with `gdigrab` and `libx264`; mouse, wheel, drags and Unicode text; a phone's tap, long press and two-finger scroll, sent as events; every named key, shortcuts, Ctrl+click, Shift+drag and signs; letting go; and the question, answered with mouse and keyboard. All of this and all five hosted jobs, macOS included, pass in [51153450447](https://github.com/MaisySen/Mnet/actions/runs/51153450447) at `85c2fdc7`. The video, of that runner's 1024x768 screen, ran there at about 32 pictures a second, the first one after 184 ms. An earlier run, [51002987738](https://github.com/MaisySen/Mnet/actions/runs/51002987738), measured about 33 and 204 ms on the same size. In that run the Windows, macOS and session-validation jobs failed, on Windows in three checks of the question; all are fixed.
 - The final hosted run, with the last Linux work:
 
 HOSTED-RUN-FINAL
 
-- **Linux, under Xvfb in WSL** (a private X server that shows nothing), at `2149d60c`: the `cmd/mnetd` suite, 400 passed and 61 skipped, and the 33 X server tests that only run when switched on, pass; no race found in `cmd/mnetd`, `internal/session` and `internal/fingers`. The scripts that drive the real question windows (Zenity) were not run there; the hosted run has to show them.
+- **Linux, under Xvfb in WSL** (a private X server that shows nothing), at `2149d60c`: the `cmd/mnetd` suite, 400 passed and 61 skipped, and the 33 X server tests that only run when switched on, pass; no race found in `cmd/mnetd`, `internal/session` and `internal/fingers`. The scripts that answer the real question windows (Zenity) have passed since: in WSL with Zenity 3.42.1, and on GitHub's Linux runner, there last in [51273065269](https://github.com/MaisySen/Mnet/actions/runs/51273065269).
 - **Video under Xvfb in WSL**, ffmpeg 4.4.2 with `libx264`, a moving rectangle, one run each over loopback: 60 pictures a second at 1920x1080 and at 2560x1440 (sent at 1920 wide), the first about 0.1 s after the session starts, the longest gap 30 ms. With the path marked as relayed the rate went down to 975 and 1011 kbit/s, and the pictures stayed at 60 a second.
 - **The browser page in headless Chrome 159** on a Windows PC, against a stand-in host on the same PC with video encoded beforehand, 1920x1080: about 60 pictures a second, drawn 2 to 17 ms (median) after the host handed them over. That leaves out encoding, the network and the display. With the PC under load it was 37 to 54 a second. Before the reordering change the median was 72 to 84 ms.
 - **One Windows 11 PC with an Intel graphics card**, ffmpeg 8.1, capture and encoding only, with no session: `ddagrab` with `h264_qsv` gave 60 pictures a second, the first after 2 to 3 seconds.
-- **On Windows**, `go test ./...` passes but for two tests that fail there without this work too: `TestInviteCannotBeWrittenIntoAServiceDefinition` and `TestEndpointChangesFromOneDeviceAreRateLimited`. The page's own rules pass in Node.
+- **On Windows**, `go test ./...` passes at `19c2fde3` but for one test that fails there without this work too: `TestEndpointChangesFromOneDeviceAreRateLimited`. The page's own rules pass in Node.
 
 **Not established.**
 - **No real phone, no second computer and no person has driven any of this**, and nothing ran on a real Linux desktop. How the finger rules feel is open.
-- **`mnet session host` has not run as a whole:** not against the real mnetd service, over a real Mnet connection or through Windows Firewall. Only its parts ran, one by one.
+- **The whole Windows host between two real computers:** it ran on one computer only, with a test as the viewer. The browser page and the phone app have not been its viewer, and no picture or key of it has crossed a real network.
 - **On Windows:** UAC prompts and the lock screen, several monitors, scaled displays, and two people signed in to one computer.
 - **Encoders:** NVIDIA's and AMD's have not run. Intel's ran on the one PC above.
 - **The browser:** Safari and Firefox, and Chrome on macOS and Linux.
@@ -41,6 +55,7 @@ HOSTED-RUN-FINAL
 - From the browser, an attended Linux host with Mnet 0.11 gets only clicks, moves and the wheel: no typing, dragging or shortcuts. The phone apps have no keys but Enter and Backspace.
 - A modifier that is pressed or let go in the middle of a drag is not passed on.
 - On Linux a held key arrives as repeated presses, which a game notices.
+- **While the window of a program that runs as Administrator is in front,** Windows refuses all input of the host, not only for that window. The viewer sees the screen, nothing it does arrives, and it is not told why. On GitHub's runner none of 3 pointer moves of a program with the host's rights arrived then, and all 3 with an ordinary window in front.
 - One viewer at a time on Windows, and the primary monitor only. When the screen changes size, the viewer has to ask again.
 - There is no sound, no shared clipboard, and macOS shares no screen. The Windows host is a command, without an installer or a start at sign-in, and keeps no audit log.
 

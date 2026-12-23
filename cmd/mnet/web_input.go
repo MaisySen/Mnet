@@ -71,8 +71,8 @@ func webAbilitiesFor(st session.ControlStatus) *webAbilities {
 	}
 	if nav || len(st.Inputs) == 0 {
 		// A phone. One that declares nothing is Mnet 0.11 or older, which takes
-		// whole clicks and scrolls; a press that is held or dragged goes as it
-		// is, for any other host that knows it.
+		// whole clicks and scrolls. A press that is held or dragged goes as it
+		// is, and it ignores that.
 		can.Wheel, can.Steps, can.Every = -1, 1, webSwipe
 		return can
 	}
