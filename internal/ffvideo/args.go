@@ -4,7 +4,7 @@
 // standard output, which the h264 package cuts into pictures.
 //
 // ffmpeg is not bundled. Without it, or without an H.264 encoder it can open,
-// New or StartVideo fails and the host sends pictures instead.
+// NewContext or StartVideo fails and the host sends pictures instead.
 package ffvideo
 
 import (

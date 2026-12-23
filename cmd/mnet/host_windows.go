@@ -18,6 +18,7 @@ import (
 	"unsafe"
 
 	"fintex.au/mnet/internal/daemon"
+	"fintex.au/mnet/internal/deskhost"
 	"fintex.au/mnet/internal/ffvideo"
 	"fintex.au/mnet/internal/netmap"
 	"fintex.au/mnet/internal/winscreen"
@@ -101,6 +102,9 @@ func listenTrouble(err error) string {
 
 // addressNotReady is host's.
 func addressNotReady(err error) bool { return errors.Is(err, windows.WSAEADDRNOTAVAIL) }
+
+// Without this the host would take a picture every second while video goes.
+var _ deskhost.Looker = (*winscreen.Capturer)(nil)
 
 func windowsDevices() (hostDevices, error) {
 	capturer, err := winscreen.NewCapturer()

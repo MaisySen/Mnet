@@ -113,7 +113,7 @@ func newFixtureSize(t *testing.T, platform string, w, h int, env ...string) *fix
 	t.Helper()
 	f := &fixture{t: t, rec: filepath.Join(t.TempDir(), "argv.jsonl")}
 	setFake(t, append([]string{"RECORD", f.rec}, env...)...)
-	src, err := New(Options{FFmpeg: fakeFFmpeg, Platform: platform, Display: ":9", ScreenW: w, ScreenH: h})
+	src, err := newSource(Options{FFmpeg: fakeFFmpeg, Platform: platform, Display: ":9", ScreenW: w, ScreenH: h})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -131,6 +131,9 @@ func newFixtureSize(t *testing.T, platform string, w, h int, env ...string) *fix
 	})
 	return f
 }
+
+// newSource is NewContext for a source that StopVideo alone ends.
+func newSource(o Options) (*Source, error) { return NewContext(context.Background(), o) }
 
 func (f *fixture) started() []*proc {
 	f.mu.Lock()
@@ -475,13 +478,13 @@ func TestEncoderOrderPerPlatform(t *testing.T) {
 		setFake(t, "ENCODERS", "libx264rgb,h264_qsv,libx264,mjpeg")
 		want := map[string]string{"windows": "h264_qsv", "linux": "libx264"}
 		for _, platform := range []string{"windows", "linux"} {
-			if got, ok := available(fakeFFmpeg, platform); !ok || got != want[platform] {
-				t.Errorf("%s: available %q %v, want %q", platform, got, ok, want[platform])
+			listed, err := listEncoders(t.Context(), fakeFFmpeg)
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		got, ok := Available(fakeFFmpeg)
-		if ok != (want[runtime.GOOS] != "") || got != want[runtime.GOOS] {
-			t.Errorf("Available on %s: %q %v", runtime.GOOS, got, ok)
+			if got := usableOrder(platform, listed); len(got) == 0 || got[0] != want[platform] {
+				t.Errorf("%s: %q, want %q first", platform, got, want[platform])
+			}
 		}
 	})
 
@@ -508,7 +511,7 @@ func TestEncoderOrderPerPlatform(t *testing.T) {
 	t.Run("listed but will not open", func(t *testing.T) {
 		setFake(t, "FAIL", "h264_nvenc,h264_qsv")
 		for platform, want := range map[string]string{"windows": "h264_amf", "linux": "libx264"} {
-			src, err := New(Options{FFmpeg: fakeFFmpeg, Platform: platform, Display: ":0", ScreenW: 1920, ScreenH: 1080})
+			src, err := newSource(Options{FFmpeg: fakeFFmpeg, Platform: platform, Display: ":0", ScreenW: 1920, ScreenH: 1080})
 			if err != nil {
 				t.Fatalf("%s: %v", platform, err)
 			}
@@ -524,7 +527,7 @@ func TestPreferredEncoderIsTriedFirst(t *testing.T) {
 		t.Helper()
 		log := filepath.Join(t.TempDir(), "runs")
 		setFake(t, "RECORD", log, "FAIL", fail)
-		src, err := New(Options{FFmpeg: fakeFFmpeg, Platform: "windows", Prefer: prefer, ScreenW: 1920, ScreenH: 1080})
+		src, err := newSource(Options{FFmpeg: fakeFFmpeg, Platform: "windows", Prefer: prefer, ScreenW: 1920, ScreenH: 1080})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -552,10 +555,7 @@ func TestPreferredEncoderIsTriedFirst(t *testing.T) {
 
 func TestMissingFFmpegMeansNoVideo(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "no-ffmpeg-here")
-	if enc, ok := Available(missing); ok || enc != "" {
-		t.Errorf("Available without ffmpeg: %q %v", enc, ok)
-	}
-	_, err := New(Options{FFmpeg: missing, Platform: "windows", ScreenW: 1920, ScreenH: 1080})
+	_, err := newSource(Options{FFmpeg: missing, Platform: "windows", ScreenW: 1920, ScreenH: 1080})
 	// Not "ffmpeg" alone, which the path in the error has anyway.
 	if err == nil || !strings.Contains(err.Error(), "ffmpeg not found") {
 		t.Errorf("New without ffmpeg: %v", err)
@@ -563,16 +563,13 @@ func TestMissingFFmpegMeansNoVideo(t *testing.T) {
 
 	t.Run("no H.264 encoder", func(t *testing.T) {
 		setFake(t, "ENCODERS", "mjpeg,libx264rgb")
-		if enc, ok := Available(fakeFFmpeg); ok {
-			t.Errorf("Available: %q", enc)
-		}
-		if _, err := New(Options{FFmpeg: fakeFFmpeg, Platform: "windows", ScreenW: 1920, ScreenH: 1080}); err == nil {
+		if _, err := newSource(Options{FFmpeg: fakeFFmpeg, Platform: "windows", ScreenW: 1920, ScreenH: 1080}); err == nil {
 			t.Error("New without an H.264 encoder")
 		}
 	})
 	t.Run("no encoder opens", func(t *testing.T) {
 		setFake(t, "FAIL", "all")
-		if _, err := New(Options{FFmpeg: fakeFFmpeg, Platform: "linux", Display: ":0", ScreenW: 1920, ScreenH: 1080}); err == nil {
+		if _, err := newSource(Options{FFmpeg: fakeFFmpeg, Platform: "linux", Display: ":0", ScreenW: 1920, ScreenH: 1080}); err == nil {
 			t.Error("New when no encoder opens")
 		}
 	})
@@ -640,7 +637,7 @@ func TestMissingFFmpegMeansNoVideo(t *testing.T) {
 			"no screen":  {FFmpeg: fakeFFmpeg, Platform: "windows"},
 			"no display": {FFmpeg: fakeFFmpeg, Platform: "linux", ScreenW: 1920, ScreenH: 1080},
 		} {
-			if _, err := New(o); err == nil {
+			if _, err := newSource(o); err == nil {
 				t.Errorf("%s: New made a Source", name)
 			}
 		}
@@ -1442,7 +1439,7 @@ func TestRealDesktopFFmpeg(t *testing.T) {
 	if _, err := fmt.Sscanf(size, "%dx%d", &w, &h); err != nil {
 		t.Fatalf("the screen's size is %q: %v", size, err)
 	}
-	src, err := New(Options{Platform: runtime.GOOS, ScreenW: w, ScreenH: h})
+	src, err := newSource(Options{Platform: runtime.GOOS, ScreenW: w, ScreenH: h})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1579,7 +1576,7 @@ func TestOlderFFmpegGetsVsync(t *testing.T) {
 func TestUnknownOptionFailsTheProbe(t *testing.T) {
 	for _, option := range []string{"-flush_packets", "-force_key_frames"} {
 		setFake(t, "UNKNOWN", option)
-		if _, err := New(Options{FFmpeg: fakeFFmpeg, Platform: "linux", Display: ":0", ScreenW: 1920, ScreenH: 1080}); err == nil || !strings.Contains(err.Error(), "Unrecognized option") {
+		if _, err := newSource(Options{FFmpeg: fakeFFmpeg, Platform: "linux", Display: ":0", ScreenW: 1920, ScreenH: 1080}); err == nil || !strings.Contains(err.Error(), "Unrecognized option") {
 			t.Errorf("%s: New: %v", option, err)
 		}
 	}

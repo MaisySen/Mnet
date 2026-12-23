@@ -221,6 +221,8 @@ type webTestPage struct {
 	c    *websocket.Conn
 	hold bool // confirm nothing
 	rev  uint64
+
+	blind, shown bool // it confirms units but shows none, and it has said that it shows one
 }
 
 type webSaid struct {
@@ -283,6 +285,10 @@ func (p *webTestPage) next() (webSaid, error) {
 		s := webSaid{T: "unit", kind: b[0], flags: b[1], seq: binary.BigEndian.Uint32(b[2:]), data: b[webFrameHeader:]}
 		if !p.hold {
 			p.say(map[string]any{"t": "ack", "seq": s.seq})
+			if !p.blind && !p.shown {
+				p.shown = true
+				p.say(map[string]any{"t": "shown"})
+			}
 		}
 		return s, nil
 	}
@@ -1358,6 +1364,37 @@ func TestEndings(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Units that come are no picture yet: a page that can make none of them does
+// not wait for ever.
+func TestOnlyAPictureShownEndsTheWaitForIt(t *testing.T) {
+	const wait = time.Second
+	start := func(t *testing.T, blind bool) (*webHost, *webTestRun, *webTestPage) {
+		h := startWebHost(t, nil)
+		go h.serve()
+		r := startWebRun(t, context.Background(), h, func(w *webRun) { w.firstScreen = wait })
+		p := r.page(t, true)
+		p.blind = blind
+		h.send(webData(1, true))
+		p.until("a unit", func(s webSaid) bool { return s.T == "unit" })
+		return h, r, p
+	}
+	t.Run("none", func(t *testing.T) {
+		_, r, p := start(t, true)
+		if text := p.ending(); !strings.Contains(text, "mnet session web desk --no-video") {
+			t.Errorf("the page says %q", text)
+		}
+		if err := r.wait(t); err == nil {
+			t.Error("no picture is no error")
+		}
+	})
+	t.Run("one", func(t *testing.T) {
+		h, _, p := start(t, false)
+		time.Sleep(wait + 300*time.Millisecond)
+		h.send(webData(2, false))
+		p.until("the next unit", func(s webSaid) bool { return s.T == "unit" })
+	})
 }
 
 func TestCtrlCTellsThePage(t *testing.T) {

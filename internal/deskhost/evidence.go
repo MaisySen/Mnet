@@ -3,6 +3,7 @@ package deskhost
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"sync"
 	"time"
@@ -10,7 +11,11 @@ import (
 	"fintex.au/mnet/internal/daemon"
 )
 
-var errNoEvidence = errors.New("deskhost: no session evidence in time")
+// ErrNoAnswer is what an error of Options.Peers wraps when it says nothing
+// about the viewer: the daemon did not answer this time.
+var ErrNoAnswer = errors.New("deskhost: the daemon did not answer")
+
+var errNoEvidence = fmt.Errorf("%w in time", ErrNoAnswer)
 
 // evidence is one answer of Options.Peers.
 type evidence struct {
@@ -85,6 +90,12 @@ func (s *server) await(ctx context.Context, l *lookup) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// missed reports whether err leaves the good evidence that was asked for at
+// good, by since, standing: nobody answered, and that evidence still counts.
+func (s *server) missed(err error, good int64) bool {
+	return errors.Is(err, ErrNoAnswer) && s.since()-good <= int64(staleAfter)
 }
 
 func (s *server) look(l *lookup) {

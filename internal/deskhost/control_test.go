@@ -1084,3 +1084,188 @@ func TestViewYesClearsOnlyWhenItCounts(t *testing.T) {
 		t.Fatalf("a yes that counted leaves a wait of %v", got.wait)
 	}
 }
+
+// slowCapturer takes a picture as slowly as a large screen does, and can say
+// without one what stands in the way.
+type slowCapturer struct {
+	fakeCapturer
+	takes time.Duration
+	looks atomic.Int32
+}
+
+func (c *slowCapturer) Capture() ([]byte, bool, error) {
+	time.Sleep(c.takes)
+	return c.fakeCapturer.Capture()
+}
+
+func (c *slowCapturer) Look() error {
+	c.looks.Add(1)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
+}
+
+// Looking for the secure desktop must not hold the video up: a picture taken
+// for that alone would stop it for as long as the picture takes.
+func TestLookingForTheSecureDesktopMakesNoGap(t *testing.T) {
+	leakCheck(t)
+	cap := &slowCapturer{takes: 300 * time.Millisecond}
+	m := newMedia(t.Context(), cap, &fakeVideo{}, &videoOwner{}, []error{errSecureFake})
+	vs := m.screen().(session.VideoSource)
+	if _, _, err := vs.StartVideo("h264", 1_000_000); err != nil {
+		t.Fatal(err)
+	}
+	defer vs.StopVideo()
+	units, gap := 0, time.Duration(0)
+	for last, end := time.Now(), time.Now().Add(2500*time.Millisecond); time.Now().Before(end); {
+		u, err := vs.NextVideo(100 * time.Millisecond)
+		if err != nil || len(u.Data) == 0 {
+			t.Fatalf("unit %d: %+v, %v", units, u, err)
+		}
+		units++
+		gap, last = max(gap, time.Since(last)), time.Now()
+	}
+	t.Logf("%d units, the longest gap %v", units, gap)
+	if n := cap.captures(); n != 0 {
+		t.Errorf("%d pictures taken while video went", n)
+	}
+	if n := cap.looks.Load(); n < 2 || n > 4 {
+		t.Errorf("looked at the desktop %d times in 2.5 s, want about once a second", n)
+	}
+	if gap >= cap.takes {
+		t.Errorf("a gap of %v in the video", gap)
+	}
+}
+
+// What a look finds counts as what a capture finds.
+func TestLookPausesAndEndsVideo(t *testing.T) {
+	leakCheck(t)
+	cap, video := &slowCapturer{}, &fakeVideo{}
+	opts := defaultOptions(newPeers(viewerPeer()), newApprover(t), nil, &fakeInjector{})
+	opts.Capturer, opts.Video, opts.PauseErrors = cap, video, []error{errSecureFake}
+	r := startHost(t, opts, nil)
+	vw := r.admit(t, "viewer", "127.0.0.1", "h264")
+	nextUnit(t, vw)
+
+	cap.setErr(fmt.Errorf("look: %w", errSecureFake))
+	r.ap.waitState(t, StateSecureDesktop)
+	time.Sleep(150 * time.Millisecond)
+	drain(vw.video)
+	select {
+	case u := <-vw.video:
+		t.Fatalf("video came during the secure desktop: %+v", u)
+	case <-time.After(400 * time.Millisecond):
+	}
+	cap.setErr(nil)
+	r.ap.waitState(t, StateSharing)
+	if u := nextUnit(t, vw); !u.Key {
+		t.Fatal("video after the secure desktop did not begin with a key")
+	}
+	if n := cap.captures(); n != 0 {
+		t.Fatalf("%d pictures taken while video went", n)
+	}
+
+	changed := errors.New("size changed")
+	cap.setErr(changed)
+	if err := r.waitServe(t); !errors.Is(err, changed) {
+		t.Fatalf("Serve returned %v", err)
+	}
+}
+
+// A daemon that does not answer once has not said no: the session goes on by
+// the last good evidence, for as long as that counts and no longer.
+func TestMissedAnswerIsNoRefusal(t *testing.T) {
+	missed := fmt.Errorf("%w: busy", ErrNoAnswer)
+	start := func(t *testing.T) (*rig, *peerList, *viewer, *fakeInjector) {
+		leakCheck(t)
+		peers, inj := newPeers(viewerPeer()), &fakeInjector{}
+		r := startHost(t, defaultOptions(peers, newApprover(t), &fakeCapturer{}, inj), nil)
+		vw := r.admit(t, "viewer", "127.0.0.1")
+		r.grantControl(t, vw)
+		press(t, vw, "left")
+		waitFor(t, "held button", func() bool { return inj.holds() == 1 })
+		return r, peers, vw, inj
+	}
+	t.Run("answers again", func(t *testing.T) {
+		r, peers, vw, inj := start(t)
+		for range 3 {
+			peers.fail(missed)
+			time.Sleep(400 * time.Millisecond)
+			peers.fail(nil)
+			time.Sleep(400 * time.Millisecond)
+		}
+		if !isOpen(vw.m) || inj.holds() != 1 || r.ap.count(StateEnded) != 0 {
+			t.Fatalf("open %v, %d held, told %v", isOpen(vw.m), inj.holds(), r.ap.toldStates())
+		}
+		drain(vw.frames)
+		nextFrame(t, vw)
+	})
+	t.Run("stays silent", func(t *testing.T) {
+		r, peers, vw, inj := start(t)
+		peers.fail(missed)
+		began := time.Now()
+		waitClosed(t, vw, 3*time.Second)
+		took := time.Since(began)
+		t.Logf("ended %v after the last answer", took)
+		if took < staleAfter-2*checkEvery || took > 2*staleAfter {
+			t.Errorf("ended after %v, want about %v", took, staleAfter)
+		}
+		waitFor(t, "release", func() bool { return inj.holds() == 0 })
+		r.ap.waitState(t, StateEnded)
+	})
+	t.Run("an error that is an answer", func(t *testing.T) {
+		_, peers, vw, _ := start(t)
+		peers.fail(errors.New("credential refused"))
+		began := time.Now()
+		waitClosed(t, vw, 3*time.Second)
+		if took := time.Since(began); took > staleAfter-checkEvery {
+			t.Errorf("went on for %v after a refusal", took)
+		}
+	})
+	t.Run("a no after it", func(t *testing.T) {
+		_, peers, vw, _ := start(t)
+		peers.fail(missed)
+		time.Sleep(300 * time.Millisecond)
+		if !isOpen(vw.m) {
+			t.Fatal("a missed answer ended the session")
+		}
+		peers.set()
+		peers.fail(nil)
+		began := time.Now()
+		waitClosed(t, vw, 3*time.Second)
+		if took := time.Since(began); took > staleAfter-checkEvery {
+			t.Errorf("went on for %v after the no", took)
+		}
+	})
+	t.Run("while asked", func(t *testing.T) {
+		leakCheck(t)
+		peers := newPeers(viewerPeer())
+		r := startHost(t, defaultOptions(peers, newApprover(t), &fakeCapturer{}, &fakeInjector{}), nil)
+		c := r.dial("viewer", "127.0.0.1")
+		r.ap.nextView(t)
+		peers.fail(missed)
+		time.Sleep(400 * time.Millisecond)
+		peers.fail(nil)
+		time.Sleep(400 * time.Millisecond)
+		// And once more just as the person answers.
+		peers.fail(missed)
+		time.AfterFunc(300*time.Millisecond, func() { peers.fail(nil) })
+		r.ap.viewYes <- true
+		if d := r.await(t, c); d.err != nil {
+			t.Fatal(d.err)
+		}
+	})
+	t.Run("while asked, for too long", func(t *testing.T) {
+		leakCheck(t)
+		peers := newPeers(viewerPeer())
+		r := startHost(t, defaultOptions(peers, newApprover(t), &fakeCapturer{}, &fakeInjector{}), nil)
+		c := r.dial("viewer", "127.0.0.1")
+		r.ap.nextView(t)
+		peers.fail(missed)
+		began := time.Now()
+		refusedReason(t, r.await(t, c).err)
+		if took := time.Since(began); took > 2*staleAfter {
+			t.Errorf("the question stood for %v without evidence", took)
+		}
+	})
+}

@@ -20,7 +20,7 @@ Source on `claude/realtime-computers` ([pull request 19](https://github.com/Mais
 - **Private DNS on Windows did not start** when Windows had not finished setting up the address, and was never tried again, so a device's name could not be looked up through it. It is now tried until it works, and `mnet status` says when it does not.
 - **A question could open behind another window,** where nobody saw it. It now stays above ordinary windows, and no OK counts while something covers it.
 - **After an answer the keyboard went to another window** than the one the person had been typing in. It now goes back there.
-- **A session could end soon after a phone or a computer woke from sleep,** without the server having been asked whether it may go on: when the device slept at an unlucky moment, or when its network came back a moment after it woke. This is older than this work, so the released versions have it.
+- **A session could end soon after a phone or a computer woke from sleep,** without the server having been asked whether it may go on: when the device slept at an unlucky moment, or when its network came back a moment after it woke. This is older than this work, so the released versions have it. It concerns phones and Linux computers that share their screen. A session of the Windows host is not meant to outlast a sleep of that computer: the viewer asks again.
 - **On an attended Linux computer** the viewer's first key after somebody had typed there ended the session.
 
 **Tested.**

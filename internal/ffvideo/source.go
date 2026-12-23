@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -58,7 +57,7 @@ const (
 	// restarts made beside it failed. Failures under a passing load must not
 	// cost every later restart a gap.
 	oneAtATimeFor = 5 * time.Minute
-	// trialWait bounds one trial encode and trialTotal all of New's; the last
+	// trialWait bounds one trial encode and trialTotal all of NewContext's; the last
 	// trialReserve of it is kept for the last encoder, libx264, so that
 	// hardware encoders that hang cannot leave it untried. probeWait bounds
 	// ffmpeg -encoders.
@@ -142,42 +141,15 @@ type Source struct {
 
 var _ session.VideoSource = (*Source)(nil)
 
-// Available reports the first H.264 encoder in this platform's order that
-// ffmpeg lists in ffmpeg -hide_banner -encoders. Being listed shows the
-// encoder was built in, not that the computer has its hardware: New tries
-// them, and its error is what says whether there is video.
-func Available(ffmpeg string) (encoder string, ok bool) {
-	return available(ffmpeg, runtime.GOOS)
-}
-
-func available(ffmpeg, platform string) (string, bool) {
-	path, err := lookFFmpeg(ffmpeg)
-	if err != nil {
-		return "", false
-	}
-	listed, err := listEncoders(context.Background(), path)
-	if err != nil {
-		return "", false
-	}
-	if order := usableOrder(platform, listed); len(order) > 0 {
-		return order[0], true
-	}
-	return "", false
-}
-
-// New finds ffmpeg and the encoder to use: the first, of opts.Prefer and then
-// the platform's order, that ffmpeg lists and that opens in a short trial
+// NewContext finds ffmpeg and the encoder to use: the first, of opts.Prefer and
+// then the platform's order, that ffmpeg lists and that opens in a short trial
 // encode, all of them within 30 s, the last 8 s of which are kept for the last
 // encoder. It fails when there is no ffmpeg or no such encoder, and the screen
 // then goes as pictures.
-func New(opts Options) (*Source, error) {
-	return NewContext(context.Background(), opts)
-}
-
-// NewContext is New for a program that must be able to stop: when ctx ends,
-// so does New, and later every ffmpeg the Source runs. A StartVideo in
-// progress, NextVideo and every start after that then fail. StopVideo is still
-// what waits until the processes are gone.
+//
+// When ctx ends, so does NewContext, and later every ffmpeg the Source runs. A
+// StartVideo in progress, NextVideo and every start after that then fail.
+// StopVideo is still what waits until the processes are gone.
 func NewContext(ctx context.Context, opts Options) (*Source, error) {
 	return newWithin(ctx, opts, trialWait, trialTotal, trialReserve)
 }
@@ -305,7 +277,7 @@ func (s *Source) Encoder() string { return s.encoder }
 
 // Capture is the capture that the last StartVideo that worked uses, such as
 // gdigrab, and before that the one to be tried first. It is "" for a Source
-// that New did not make.
+// that NewContext did not make.
 func (s *Source) Capture() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -38,7 +38,7 @@ const (
 	// webHelloWait is how long a connected page may take to say what it can.
 	webHelloWait = 10 * time.Second
 	// webFirstScreen is what the other viewers allow from the host's yes to
-	// its first picture.
+	// its first picture, here until the page has made one of what came.
 	webFirstScreen = 15 * time.Second
 	// webFlush is the time a last release has to leave before the connection
 	// closes. The host lets go by itself then too.
@@ -236,6 +236,9 @@ func (w *webRun) show(ctx context.Context, conn *websocket.Conn, access *cliSess
 		case <-first:
 			first, late = nil, nil
 		case <-late:
+			if bridge.sentVideo() {
+				return w.pageEnded(errWebNoDecode, peer)
+			}
 			return fmt.Sprintf("No picture came from %s, so the session was ended.", peer), true
 		case <-closed:
 			switch {
