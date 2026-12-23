@@ -17,7 +17,9 @@ import (
 
 	"fintex.au/mnet/internal/control"
 	"fintex.au/mnet/internal/daemon"
+	"fintex.au/mnet/internal/dns"
 	"fintex.au/mnet/internal/fingers"
+	"fintex.au/mnet/internal/netmap"
 	"fintex.au/mnet/internal/relay"
 	"golang.org/x/sys/windows"
 )
@@ -237,6 +239,30 @@ func TestDocumentedRightsAreAWholeList(t *testing.T) {
 		if documentedRights(bad) == "" {
 			t.Errorf("%v passes", bad)
 		}
+	}
+}
+
+// The command has to work before the runner uses it: here it asks a resolver
+// that only this computer reaches.
+func TestWindowsAsksAPrivateNameByAddress(t *testing.T) {
+	const at = "127.0.0.53"
+	s, err := dns.New(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.Start(); err != nil {
+		t.Skipf("no DNS port here: %v", err)
+	}
+	m := &netmap.Map{Self: netmap.Node{Name: "desk", IPv4: "100.64.0.1"}, Peers: []netmap.Node{{Name: wholeViewer, IPv4: "100.64.0.2"}}}
+	m.Network.Name = "home"
+	s.Update(m)
+	w := &whole{t: t, env: os.Environ()}
+	if out, err := w.powershell(askName(m.Peers[0].FQDN("home"), at)); err != nil || out != "100.64.0.2" {
+		t.Errorf("a known name: %q (%v)", out, err)
+	}
+	if out, err := w.powershell(askName("nobody.home.mnet", at)); err == nil {
+		t.Errorf("a name that nobody has: %q", out)
 	}
 }
 
