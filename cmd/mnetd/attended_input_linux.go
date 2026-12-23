@@ -109,13 +109,13 @@ func (i *attendedX11Injector) InjectAuthorized(ev session.InputEvent, live func(
 		}
 	}
 	setup := xproto.Setup(x.conn)
-	mapping, err := xproto.GetKeyboardMapping(x.conn, setup.MinKeycode, byte(setup.MaxKeycode-setup.MinKeycode+1)).Reply()
+	mapping, err := x.keymap()
 	if err != nil {
 		return errors.New("attended keyboard map unavailable")
 	}
 	per := int(mapping.KeysymsPerKeycode)
-	shift := keycodeFor(x.conn, 0xffe1)
-	if shift == 0 {
+	shift, err := x.codeOf(0xffe1)
+	if err != nil || shift == 0 {
 		return errors.New("attended Shift unavailable")
 	}
 	numLock, err := x.modifierOf(0xff7f)
@@ -199,11 +199,11 @@ func (i *attendedX11Injector) InjectAuthorized(ev session.InputEvent, live func(
 // modifierOf is the modifier that a lock's key turns on, or 0. A Lock that is
 // not Caps Lock, such as Shift Lock, is not taken for it.
 func (x *x11Host) modifierOf(sym xproto.Keysym) (uint16, error) {
-	code := keycodeFor(x.conn, sym)
-	if code == 0 {
-		return 0, nil
+	code, err := x.codeOf(sym)
+	if err != nil || code == 0 {
+		return 0, err
 	}
-	modifiers, err := xproto.GetModifierMapping(x.conn).Reply()
+	modifiers, err := x.modmap()
 	if err != nil {
 		return 0, err
 	}

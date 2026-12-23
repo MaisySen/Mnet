@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -25,21 +27,27 @@ func injectorsOnX(t *testing.T, test func(t *testing.T, program *xClient, inject
 		t.Run(map[bool]string{false: "headless", true: "attended"}[attended], func(t *testing.T) {
 			program := newXClient(t, startXvfb(t, 1280, 800))
 			program.every = true
-			var inj authorizedInjector
-			if attended {
-				inj = attendedChild(t)
-			} else {
-				host, err := newX11Injector()
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { host.(*x11Host).Close() })
-				inj = host.(*x11Host)
-			}
-			test(t, program, func(ev string) error {
-				return inj.InjectAuthorized(inputEvent(t, ev), func() bool { return true })
-			})
+			test(t, program, injectorOn(t, attended))
 		})
+	}
+}
+
+// injectorOn starts the injector of one of the hosts on the screen of the test.
+func injectorOn(t *testing.T, attended bool) (inject func(ev string) error) {
+	t.Helper()
+	var inj authorizedInjector
+	if attended {
+		inj = attendedChild(t)
+	} else {
+		host, err := newX11Injector()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { host.(*x11Host).Close() })
+		inj = host.(*x11Host)
+	}
+	return func(ev string) error {
+		return inj.InjectAuthorized(inputEvent(t, ev), func() bool { return true })
 	}
 }
 
@@ -230,6 +238,7 @@ func TestX11ShortcutsFollowTheLayout(t *testing.T) {
 		{"us,fr", "", 1, []press{{"a", 24, false}, {"q", 38, false}, {"bracketleft", 0, false}}},
 		{"ru,us", "", 0, []press{{"bracketleft", 0, false}, {"backquote", 0, false}}},
 		// No Latin letters at all: the place of the key.
+		{"kh", "", 0, []press{{"x", 53, false}}}, // it has an x with AltGr on the key of the minus
 		{"ru", "", 0, []press{{"a", 38, false}, {"z", 52, false}, {"p", 33, false}, {"m", 58, false}, {"3", 12, false}}},
 		// The list of symbols does not say where the third layout begins.
 		{"gr,ru,us", "", 2, []press{{"q", 24, false}, {"c", 54, false}, {"minus", 0, false}, {"f5", 71, false}}},
@@ -538,7 +547,8 @@ func TestX11InputEndsWithItsControl(t *testing.T) {
 		inj   authorizedInjector
 		asked int // how often it hears that control goes on
 	}{"headless": {headless.(*x11Host), 0}, "attended": {attended.(*attendedX11Injector), 1}} {
-		for _, ev := range []string{`{"kind":"key","key":"enter"}`, `{"kind":"key","key":"c","mods":["ctrl"]}`, `{"kind":"pointer","action":"scroll","dy":2}`} {
+		for _, ev := range []string{`{"kind":"key","key":"enter"}`, `{"kind":"key","key":"c","mods":["ctrl"]}`, `{"kind":"pointer","action":"scroll","dy":2}`,
+			mouse("click", "left", 20, "ctrl"), mouse("click", "left", 20), mouse("down", "left", 20, "ctrl"), mouse("down", "left", 20)} {
 			left := c.asked
 			err := c.inj.InjectAuthorized(inputEvent(t, ev), func() bool { left--; return left >= 0 })
 			if !errors.Is(err, errAttendedInputRetired) || errors.Is(err, session.ErrInputRefused) {
@@ -550,6 +560,30 @@ func TestX11InputEndsWithItsControl(t *testing.T) {
 	}
 }
 
+// The key of the menus is the left Super, or the right one where there is no
+// left one.
+func TestX11MetaIsWhicheverSuperThereIs(t *testing.T) {
+	injectorsOnX(t, func(t *testing.T, program *xClient, inject func(string) error) {
+		does(t, program, inject, "the left one", stream(`{"kind":"key","key":"meta"}`), "down Super", "up Super")
+		for code := keycodeFor(program.c, 0xffeb); code != 0; code = keycodeFor(program.c, 0xffeb) {
+			if err := xproto.ChangeKeyboardMappingChecked(program.c, 1, xproto.Keycode(code), 1, []xproto.Keysym{0}).Check(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		does(t, program, inject, "the right one", stream(`{"kind":"key","key":"meta"}`), "down 0xffec", "up 0xffec")
+	})
+}
+
+// fakeTool is a directory with a program of that name in it.
+func fakeTool(t *testing.T, name, does string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+does+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 // Whichever part of an event fails, what was pressed for it is let go.
 func TestX11PartThatFailsHoldsNothing(t *testing.T) {
 	program := newXClient(t, startXvfb(t, 640, 480))
@@ -559,13 +593,20 @@ func TestX11PartThatFailsHoldsNothing(t *testing.T) {
 	}
 	x := inj.(*x11Host)
 	defer x.Close()
+	t.Setenv("PATH", fakeTool(t, "xclip", "exec cat >/dev/null")+":"+os.Getenv("PATH"))
 	broken := errors.New("broken")
 	for _, ev := range []string{
+		`{"kind":"key","text":"A!"}`,
+		`{"kind":"key","text":"pasted, ctrl and v"}`,
 		`{"kind":"key","key":"plus","mods":["ctrl","alt"]}`,
 		mouse("down", "left", 20, "ctrl", "shift"),
 		mouse("click", "left", 20, "ctrl", "shift"),
 		`{"kind":"pointer","action":"scroll","dy":1,"mods":["ctrl","shift"]}`,
 	} {
+		least := 3
+		if x.textMode = ""; strings.Contains(ev, "pasted") {
+			x.textMode, least = "clipboard", 2
+		}
 		for part, whole := 1, false; !whole; part++ {
 			presses := 0
 			x.tell = func([]byte, []byte) error {
@@ -576,7 +617,7 @@ func TestX11PartThatFailsHoldsNothing(t *testing.T) {
 			}
 			err := x.InjectAuthorized(inputEvent(t, ev), nil)
 			if whole = presses < part; whole {
-				if err != nil || part < 4 {
+				if err != nil || presses < least {
 					t.Errorf("%s: %v after %d presses", ev, err, presses)
 				}
 				if err := x.ReleaseAll(); err != nil {
@@ -663,4 +704,24 @@ func TestX11BrowserViewersMouse(t *testing.T) {
 			program.sees("a press with Shift", "down Shift", "press 1 at 40,10", "release 1 at 40,10", "up Shift")
 		})
 	}
+}
+
+// Where a text cannot be pasted, it is typed.
+func TestX11TextThatIsNotPastedIsTyped(t *testing.T) {
+	program := newXClient(t, startXvfb(t, 640, 480))
+	inj, err := newX11Injector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := inj.(*x11Host)
+	defer x.Close()
+	x.textMode = "clipboard"
+	path := os.Getenv("PATH")
+	text := func(string) error { return x.InjectAuthorized(inputEvent(t, `{"kind":"key","text":"ab"}`), nil) }
+	t.Setenv("PATH", fakeTool(t, "xclip", "exit 1")+":"+path)
+	does(t, program, text, "no clipboard", stream(""), "key a", "key b")
+	t.Setenv("PATH", fakeTool(t, "xclip", "exec cat >/dev/null")+":"+path)
+	program.holds(xproto.KeyPress, 55)
+	does(t, program, text, "someone holds the V", stream(""), "key a", "key b")
+	program.holds(xproto.KeyRelease, 55)
 }

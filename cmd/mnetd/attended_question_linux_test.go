@@ -149,6 +149,7 @@ func TestQuestionsAreForTheSharedScreen(t *testing.T) {
 	t.Setenv("WAYLAND_DISPLAY", "")
 	for name, ask := range everyQuestion(t) {
 		t.Run(name, func(t *testing.T) {
+			t.Setenv("DISPLAY", ":88") // it was :77.0 when hosting began
 			t.Setenv("GDK_BACKEND", "wayland")
 			t.Setenv("WAYLAND_DISPLAY", "wayland-0")
 			t.Setenv("WAYLAND_SOCKET", "5")

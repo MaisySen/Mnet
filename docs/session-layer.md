@@ -254,9 +254,9 @@ A phone's fingers become one mouse, by the same code on Windows and Linux X11 (`
 
 An X11 host of mnetd takes fingers and keys by the rules above, with these differences:
 - **Scrolling goes by whole notches**, since X11 has no smaller ones. Up and down are the buttons 4 and 5, sideways 6 and 7. One event turns at most 50 notches each way.
-- **Keys** are found by their X symbol in the keyboard map that the X server has at that moment, and nothing in that map is changed or borrowed for one.
+- **Keys** are found by their X symbol in the map that the keyboard of XTEST has at that moment, and nothing in that map is changed or borrowed for one. It is XTEST that presses them, and programs read a key by the keyboard it comes from. The keyboard that someone at the computer types on can have another layout.
   - A sign is looked for in the layout in use, plain and with Shift. In a third or fourth layout every sign is refused: the server's list does not say where the symbols of those begin.
-  - A letter or a digit is the key that has it in the layout in use, or else in another one, as programs look for shortcuts themselves. A keyboard without Latin letters uses the place of the key on a US keyboard. In a third or fourth layout a letter that two of the layouts have on different keys is refused, since it could be the wrong one.
+  - A letter or a digit is the key that has it in the layout in use, or else in another one, as programs look for shortcuts themselves. With one layout, a letter that needs AltGr there does not count. A keyboard without Latin letters uses the place of the key on a US keyboard. In a third or fourth layout a letter that two of the layouts have on different keys is refused, since it could be the wrong one.
   - Each `down` of a key is a whole press, and `up` does nothing. X repeats a key that is down by itself, and would go on while the viewer's line stands still. So a program that wants to see a key held, such as a game, sees it pressed again and again.
   - Ctrl+Alt with F1 to F12 is refused, whoever holds the Ctrl or the Alt: it can switch to another console, away from X. Ctrl+Alt+Delete and Super+L do what the desktop does for them.
   - A modifier that the keyboard does not have refuses the whole event.

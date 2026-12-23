@@ -170,7 +170,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: install isolated X11 proof dependencies
-        run: sudo apt-get update && sudo apt-get install -y xvfb x11-xkb-utils ffmpeg xfonts-base x11-xserver-utils x11-utils zenity xdotool imagemagick python3-pil python3-gi gir1.2-glib-2.0 desktop-file-utils
+        run: sudo apt-get update && sudo apt-get install -y xvfb xserver-xephyr x11-xkb-utils ffmpeg xfonts-base x11-xserver-utils x11-utils zenity xdotool imagemagick python3-pil python3-gi gir1.2-glib-2.0 desktop-file-utils
       - name: H.264 video, keys and mouse of an X11 screen with the real ffmpeg (disposable X11, no skips)
         timeout-minutes: 12
         run: |
@@ -190,7 +190,9 @@ jobs:
             TestX11KeyboardWithoutAModifier TestX11InputChecksEachEventItself TestX11InputEndsWithItsControl \
             TestX11PartThatFailsHoldsNothing TestX11NothingStaysHeld TestX11BrowserViewersMouse \
             TestX11ProgramSeesAPhonesFingers TestX11HeadlessStopLeavesNoButtonDown \
-            TestX11QuestionsOpenOnTheSharedScreen; do
+            TestX11QuestionsOpenOnTheSharedScreen TestX11SafetyOutlivesASwitchOfKeyboards TestX11SafetyEndsWithItsShortcut \
+            TestX11KeysGoByTheLayoutOfXTEST TestX11ModifiersAreThoseOfXTEST TestX11KeyboardOfXTESTIsFound TestX11TextBorrowsNoKeyOfThePerson \
+            TestX11MetaIsWhicheverSuperThereIs TestX11TextThatIsNotPastedIsTyped; do
             grep -q -e "^--- PASS: $part " "$log" || { echo "$part did not run"; exit 1; }
           done
       - name: actual readable-font prerequisite and home refusal

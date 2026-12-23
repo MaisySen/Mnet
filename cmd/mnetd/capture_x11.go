@@ -33,18 +33,21 @@ type x11Host struct {
 	with      map[byte][]modPress // the modifiers that go with each of them
 	keys      []byte              // keycodes it holds, in the order of their presses
 	// tell, unless it is nil, hears of what is held before each press.
-	tell     func(buttons, keys []byte) error
-	conn     *xgb.Conn
-	root     xproto.Window
-	w, h     int
-	scale    int // downscale factor: frames are capped on the long edge
-	last     []byte
-	lastRGBA *image.RGBA
-	jpegQ    atomic.Int32
-	textMode string
-	textKeys []textKey   // spare keycodes bound for out-of-layout text
-	closing  atomic.Bool // Close was called: stop pacing text
-	live     func() bool // of the last event, or nil: whether to go on. Under inputMu.
+	tell func(buttons, keys []byte) error
+	conn *xgb.Conn
+	// XTEST's own keyboard and the extension that tells of it: see xtestDevice.
+	xInput, xtest byte
+	xtestAsked    bool
+	root          xproto.Window
+	w, h          int
+	scale         int // downscale factor: frames are capped on the long edge
+	last          []byte
+	lastRGBA      *image.RGBA
+	jpegQ         atomic.Int32
+	textMode      string
+	textKeys      []textKey   // spare keycodes bound for out-of-layout text
+	closing       atomic.Bool // Close was called: stop pacing text
+	live          func() bool // of the last event, or nil: whether to go on. Under inputMu.
 	// videoSize, for an injector whose session may send video, is the size of
 	// the video its viewer sees now, 0 by 0 for pictures. Under inputMu.
 	videoSize func() (int, int)
@@ -298,6 +301,9 @@ func (x *x11Host) pointer(ev session.InputEvent) error {
 		if err != nil {
 			return err
 		}
+		if (ev.Action == "down" || ev.Action == "click") && x.live != nil && !x.live() {
+			return errAttendedInputRetired // control ended while it looked at the keyboard
+		}
 		xtest.FakeInput(x.conn, xproto.MotionNotify, 0, 0, x.root, rootX, rootY, 0)
 		if ev.Action == "down" || ev.Action == "click" {
 			err = x.holdButton(btn, ev.Mods, presses)
@@ -465,15 +471,24 @@ func keycodeFor(c *xgb.Conn, sym xproto.Keysym) byte {
 	if err != nil {
 		return 0
 	}
-	per := int(mapping.KeysymsPerKeycode)
-	for kc := int(min); kc <= int(max); kc++ {
-		for i := 0; i < per; i++ {
-			if mapping.Keysyms[(kc-int(min))*per+i] == sym {
-				return byte(kc)
-			}
-		}
+	return keycodeIn(mapping, min, sym)
+}
+
+// codeOf is keycodeFor on the keyboard that XTEST presses.
+func (x *x11Host) codeOf(sym xproto.Keysym) (byte, error) {
+	mapping, err := x.keymap()
+	if err != nil {
+		return 0, err
 	}
-	return 0
+	return keycodeIn(mapping, xproto.Setup(x.conn).MinKeycode, sym), nil
+}
+
+func keycodeIn(mapping *xproto.GetKeyboardMappingReply, first xproto.Keycode, sym xproto.Keysym) byte {
+	at := slices.Index(mapping.Keysyms, sym)
+	if at < 0 {
+		return 0
+	}
+	return byte(int(first) + at/int(mapping.KeysymsPerKeycode))
 }
 
 // Close rejects further input, releases what this injector left down, then
