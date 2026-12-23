@@ -207,7 +207,7 @@ The mnetd service has no desktop to see, so `mnet session host` runs as an ordin
 
 `internal/ffvideo` runs `ffmpeg`, found on the PATH, and passes its H.264 on. Without a usable one the screen goes as pictures.
 
-- **Capture:** `ddagrab`, else `gdigrab`, on Windows; `x11grab` on Linux X11. At most 1920 pixels on the long side and 60 pictures a second. `ddagrab` takes the first output of the first graphics card, which on a computer with several monitors may not be the primary one.
+- **Capture:** `ddagrab`, else `gdigrab`, on Windows; `x11grab` on Linux X11. At most 1920 pixels on the long side and 60 pictures a second. `ddagrab` takes the first output of the first graphics card. By Microsoft's documentation of `EnumAdapters1` and `EnumOutputs` that is the primary monitor; no computer with several monitors has tried it.
 - **Encoder:** the first that works in a trial, of `h264_nvenc`, `h264_qsv`, `h264_amf`, `h264_mf` (hardware only) and `libx264` on Windows, and of `h264_nvenc` and `libx264` on Linux. A keyframe comes every 2 seconds.
 - **When it is tried:** on Windows each time sharing starts, also after a change of the screen's size, before the host says Ready and for up to 30 seconds; after installing ffmpeg, start the command again. On Linux in the background when hosting starts: sessions before the answer go as pictures, and when the trial failed 5 minutes ago or more, the next session has it tried again.
 - **Bitrate:** ffmpeg cannot change it while it runs. A change of 30% or more starts a second ffmpeg, at most every 5 seconds, which takes over at its first keyframe. When the graphics card runs only one encoder, the old one stops first.
