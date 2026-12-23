@@ -71,6 +71,7 @@ export class Pointer {
   forget() {
     this.held = null;
     this.at = null; // the last point sent
+    this.hovered = false; // it has moved with no button held, as only a mouse does
     this.next = null; // the newest point, held back until its turn
     this.sentAt = -Infinity;
     this.wheelX = this.wheelY = 0;
@@ -116,7 +117,10 @@ export class Pointer {
     // A computer takes a press for a finger's until a mouse has moved over the
     // picture, and waits to see what the finger does. The first press may come
     // before any move: one made while another window had the focus is not sent.
-    if (passes && !this.at && this.can.press === 'live' && this.can.hover) this.event('move', at);
+    if (passes && !this.hovered && this.can.press === 'live' && this.can.hover) {
+      this.event('move', at);
+      this.hovered = true;
+    }
     this.held = {button, at, px, py, live: false, moved: false, mods: this.can.shortcuts ? mods : []};
     if (this.can.press === 'live') this.press(t);
     return true;
@@ -156,6 +160,7 @@ export class Pointer {
     this.at = this.next;
     this.next = null;
     this.sentAt = t;
+    this.hovered ||= !this.held;
     this.event('move', this.at, this.held?.button, true);
   }
 

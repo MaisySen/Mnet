@@ -154,6 +154,10 @@ test('a mouse says that it is one before its first press, and a finger does not'
   assert.deepEqual(press(computer, false), ['downleft', 'upleft'], 'a finger');
   assert.deepEqual(press(computer, true, p => p.move(5, 5, 0)), ['downleft', 'upleft'], 'it moved before');
   assert.deepEqual(press(computer, true, p => { p.move(5, 5, 0); p.allow(null); p.allow(computer); }), ['move', 'downleft', 'upleft'], 'a new grant');
+  const tap = p => { p.down('left', 5, 5, 0); p.up(5, 5, 10); };
+  assert.deepEqual(press(computer, true, tap), ['move', 'downleft', 'upleft'], 'a finger tapped before');
+  assert.deepEqual(press(computer, true, p => { p.down('left', 5, 5, 0); p.move(30, 30, 50); p.up(30, 30, 90); }), ['move', 'downleft', 'upleft'], 'a finger drew before');
+  assert.deepEqual(press(computer, true, p => { p.down('left', 5, 5, 0, [], true); p.up(5, 5, 10); }), ['downleft', 'upleft'], 'it said so already');
   assert.deepEqual(press(phone, true), ['downleft', 'upleft'], 'a phone has no mouse');
   assert.deepEqual(press(scoped, true), ['clickleft'], 'whole clicks');
 });
