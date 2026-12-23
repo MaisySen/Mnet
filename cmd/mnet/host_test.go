@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -1423,5 +1424,66 @@ func TestOutputNeverWaitsForTheConsole(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("a blocked console held the host up")
+	}
+}
+
+// What says nothing about the viewer is told apart from a no.
+func TestMissedPeersAreToldFromARefusal(t *testing.T) {
+	ask := func(t *testing.T, a *hostAPI, missed bool) {
+		t.Helper()
+		_, err := a.peers()
+		if err == nil || errors.Is(err, deskhost.ErrNoAnswer) != missed {
+			t.Errorf("%v: missed %v, want %v", err, !missed, missed)
+		}
+	}
+	stub := func(t *testing.T, dir string, answer http.HandlerFunc) *hostAPI {
+		srv := httptest.NewServer(answer)
+		t.Cleanup(srv.Close)
+		return newHostAPI(dir, func(ctx context.Context) (net.Conn, error) { return dialTo(ctx, srv.Listener.Addr().String()) }, nil)
+	}
+	t.Run("late", func(t *testing.T) {
+		d := newFakeDaemon(t)
+		d.hang = 600 * time.Millisecond
+		a := newHostAPI(d.dir, d.dial, nil)
+		ask(t, a, true)
+		d.set(func() { d.hang = 0 })
+		if _, err := a.peers(); err != nil {
+			t.Errorf("the next question: %v", err)
+		}
+	})
+	t.Run("not listening", func(t *testing.T) {
+		d := newFakeDaemon(t)
+		d.srv.Close()
+		ask(t, newHostAPI(d.dir, d.dial, nil), true)
+	})
+	t.Run("cut off", func(t *testing.T) {
+		d := newFakeDaemon(t)
+		ask(t, stub(t, d.dir, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			w.Write([]byte("[{"))
+		}), true)
+	})
+	t.Run("credential refused", func(t *testing.T) {
+		d, other := newFakeDaemon(t), newFakeDaemon(t)
+		ask(t, newHostAPI(other.dir, d.dial, nil), false)
+	})
+	t.Run("no credential", func(t *testing.T) {
+		d := newFakeDaemon(t)
+		ask(t, newHostAPI(t.TempDir(), d.dial, nil), false)
+	})
+	t.Run("an error of the daemon", func(t *testing.T) {
+		d := newFakeDaemon(t)
+		d.code = http.StatusServiceUnavailable
+		ask(t, newHostAPI(d.dir, d.dial, nil), false)
+	})
+	t.Run("not readable", func(t *testing.T) {
+		d := newFakeDaemon(t)
+		ask(t, stub(t, d.dir, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("hello")) }), false)
+	})
+	for _, no := range []error{errOtherDaemon, errNoDaemonService} {
+		t.Run(no.Error()[:20], func(t *testing.T) {
+			d := newFakeDaemon(t)
+			ask(t, newHostAPI(d.dir, d.dial, func(net.Conn) error { return fmt.Errorf("%w (why)", no) }), false)
+		})
 	}
 }

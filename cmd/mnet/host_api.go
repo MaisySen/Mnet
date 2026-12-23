@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -15,13 +16,15 @@ import (
 
 	"fintex.au/mnet/internal/bootclock"
 	"fintex.au/mnet/internal/daemon"
+	"fintex.au/mnet/internal/deskhost"
 	"fintex.au/mnet/internal/localapi"
 	"fintex.au/mnet/internal/session"
 )
 
 const (
-	// hostPeersWait bounds a question for the session peers. deskhost gives
-	// each a second, and asks every 125 ms.
+	// hostPeersWait bounds a question for the session peers. deskhost asks
+	// every 125 ms, and a session outlives missed answers for a second: this
+	// leaves time to ask again.
 	hostPeersWait = 400 * time.Millisecond
 	// hostStatusWait bounds a question for the status.
 	hostStatusWait = time.Second
@@ -125,7 +128,10 @@ func (a *hostAPI) peers() ([]daemon.SessionPeer, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), hostPeersWait)
 	defer cancel()
 	b, header, err := getLocal(ctx, a.hc, "/localapi/session-peers")
-	if err != nil {
+	switch {
+	case err != nil && unanswered(err):
+		return nil, fmt.Errorf("%w: %w", deskhost.ErrNoAnswer, hostRequestError(err))
+	case err != nil:
 		return nil, hostRequestError(err)
 	}
 	var peers []daemon.SessionPeer
@@ -163,6 +169,20 @@ func (a *hostAPI) confirmedFor() time.Duration {
 		return -1
 	}
 	return a.confirmed + max(a.now()-a.at, 0)
+}
+
+// unanswered reports whether err, of getLocal, only says that no answer came,
+// or not all of one. A no is not that: a credential that is refused or cannot
+// be read, a program that is not the daemon, and any error of the daemon's own.
+func unanswered(err error) bool {
+	for _, no := range []error{localapi.ErrCredential, localapi.ErrDamagedCredential, localapi.ErrNeedsAdministrator, errOtherDaemon, errNoDaemonService} {
+		if errors.Is(err, no) {
+			return false
+		}
+	}
+	var request *url.Error
+	var transport net.Error
+	return errors.As(err, &request) || errors.As(err, &transport) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 // hostRequestError keeps the reasons this command adds to daemonRequestError.

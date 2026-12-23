@@ -50,9 +50,11 @@ type Options struct {
 	// Peers returns the daemon's session evidence (daemon.SessionPeers, as
 	// GET /localapi/session-peers gives it). It is called for each viewer and
 	// every 125 ms while one is asked about or served, never twice at once.
-	// An error refuses the viewer or ends its session, and so does a call
-	// that takes longer than a second, counted for each call from its own
-	// start; Serve does not wait for one that hangs.
+	// An error is a no: it refuses the viewer or ends its session. Only one
+	// that wraps ErrNoAnswer is not: Peers is then called again, and the no
+	// comes once the last good evidence was asked for more than a second ago.
+	// A call that takes longer than a second, counted from its own start, has
+	// not answered either; Serve does not wait for one that hangs.
 	Peers func() ([]daemon.SessionPeer, error)
 	// ConfirmedFor is how long ago the control server last answered the
 	// daemon: daemon.ConfirmedFor, or what the daemon.ConfirmedForHeader of
@@ -173,6 +175,7 @@ const (
 
 var (
 	errSessionOver = errors.New("deskhost: session over")
+	errNotCurrent  = errors.New("deskhost: the viewer may not view any more")
 	errNotOwner    = errors.New("deskhost: the encoder belongs to a newer session")
 	errVideoSize   = errors.New("deskhost: the video came back at another size")
 )
@@ -546,6 +549,7 @@ type admission struct {
 	hello       session.Hello
 	sourceLabel string
 	admitted    time.Duration // when viewing was allowed, by server.now
+	good        int64         // server.since() when the last good evidence until then was asked for
 }
 
 // handle runs one connection from its hello to the end of its session.
@@ -600,7 +604,7 @@ func (s *server) admit(ctx context.Context, conn net.Conn, h session.Hello, from
 		return nil, reasonIdentity
 	}
 	peer := peerWithKey(ev.peers, key)
-	a := &admission{peer: peer, name: name, key: key, source: from, label: peerLabel(peer), hello: h, sourceLabel: sourceOf(from)}
+	a := &admission{peer: peer, name: name, key: key, source: from, label: peerLabel(peer), hello: h, sourceLabel: sourceOf(from), good: ev.at}
 	if peer.Theirs() < access.View {
 		s.logf("refused %s (%s): its access does not include viewing", a.label, a.sourceLabel)
 		return nil, reasonNotAllowed
@@ -643,14 +647,14 @@ func (s *server) admit(ctx context.Context, conn net.Conn, h session.Hello, from
 		return nil, reasonDeclined
 	}
 	// The answer may have outlived a change of the map.
-	now, _, ok := s.current(ctx, a, true)
-	if !ok {
+	now, ev, err := s.confirm(ctx, a, func() int64 { return a.good })
+	if err != nil {
 		declined()
 		s.logf("refused %s: its access changed while it was asked about", a.label)
 		s.free(a.id)
 		return nil, reasonNotAllowed
 	}
-	a.peer, a.admitted = now, s.now()
+	a.peer, a.admitted, a.good = now, s.now(), ev.at
 	if conn.SetDeadline(time.Now().Add(replyWait)) != nil {
 		declined()
 		s.free(a.id)
@@ -679,7 +683,11 @@ func (s *server) askView(ctx context.Context, conn net.Conn, a *admission) bool 
 		tick := time.NewTicker(checkEvery)
 		defer tick.Stop()
 		for {
-			if _, _, ok := s.current(looking, a, false); !ok && looking.Err() == nil {
+			_, ev, err := s.current(looking, a, false)
+			switch {
+			case err == nil:
+				a.good = ev.at
+			case looking.Err() == nil && !s.missed(err, a.good):
 				lost.Store(true)
 				return
 			}
@@ -733,19 +741,40 @@ func watchHello(ctx context.Context, conn net.Conn) (gone <-chan struct{}, unwat
 	}
 }
 
-// current reports whether the admitted viewer is still the one the evidence
-// names, from the same device and owner, and may still view.
-func (s *server) current(ctx context.Context, a *admission, fresh bool) (daemon.SessionPeer, evidence, bool) {
+// current gives the admitted viewer as it is now, when it is still the one the
+// evidence names, from the same device and owner, and may still view. Its
+// error is errNotCurrent when it is not, or why there is no evidence.
+func (s *server) current(ctx context.Context, a *admission, fresh bool) (daemon.SessionPeer, evidence, error) {
 	ev, err := s.evidence(ctx, fresh)
 	if err != nil {
-		return daemon.SessionPeer{}, ev, false
+		return daemon.SessionPeer{}, ev, err
 	}
 	name, key, ok := daemon.MatchSessionPeer(ev.peers, a.name, a.source)
 	if !ok || name != a.name || key != a.key {
-		return daemon.SessionPeer{}, ev, false
+		return daemon.SessionPeer{}, ev, errNotCurrent
 	}
 	now := peerWithKey(ev.peers, key)
-	return now, ev, now.Workspace == a.peer.Workspace && now.OwnerID == a.peer.OwnerID && now.DeviceID == a.peer.DeviceID && now.Theirs() >= access.View
+	if now.Workspace != a.peer.Workspace || now.OwnerID != a.peer.OwnerID || now.DeviceID != a.peer.DeviceID || now.Theirs() < access.View {
+		return daemon.SessionPeer{}, ev, errNotCurrent
+	}
+	return now, ev, nil
+}
+
+// confirm is current with evidence asked for after the call began. When nobody
+// answers it asks again, for as long as the last good evidence counts: good
+// says when that was asked for.
+func (s *server) confirm(ctx context.Context, a *admission, good func() int64) (daemon.SessionPeer, evidence, error) {
+	for {
+		now, ev, err := s.current(ctx, a, true)
+		if err == nil || !s.missed(err, good()) {
+			return now, ev, err
+		}
+		select {
+		case <-ctx.Done():
+			return now, ev, ctx.Err()
+		case <-time.After(checkEvery):
+		}
+	}
 }
 
 // peerWithKey is the peer that holds key, as it is now; nobody, with no

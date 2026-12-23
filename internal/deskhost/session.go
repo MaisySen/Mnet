@@ -2,6 +2,7 @@ package deskhost
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -51,6 +52,7 @@ func (s *server) run(ctx context.Context, a *admission, m *session.Mux, conn net
 	v := &viewerSession{srv: s, a: a, ctx: own, host: ctx, mux: m, conn: conn,
 		requests: make(chan session.ControlStatus, 1), nudge: make(chan struct{}, 1)}
 	v.level.Store(int32(a.peer.Theirs()))
+	v.checked.Store(a.good)
 	// Every session has a gate, also without control: without one the
 	// session layer passes input on unchecked.
 	v.gate = session.NewHostControl(v.onRequest)
@@ -170,20 +172,48 @@ func (v *viewerSession) release() {
 
 // check asks the evidence whether the viewer may still view, and ends the
 // session for good when it may not. With fresh, the evidence is asked for
-// after the call began.
+// after the call began. A question that nobody answered is no no while the
+// last good evidence counts: without fresh, the caller then asks again later.
 func (v *viewerSession) check(fresh bool) bool {
 	if v.denied.Load() {
 		return false
 	}
-	now, ev, ok := v.srv.current(v.ctx, v.a, fresh)
+	var now daemon.SessionPeer
+	var ev evidence
+	var err error
+	if fresh {
+		now, ev, err = v.srv.confirm(v.ctx, v.a, v.checked.Load)
+	} else {
+		now, ev, err = v.look()
+	}
 	if v.ctx.Err() != nil {
 		return false // over already, not denied
 	}
-	if !ok || !v.takeIn(now, ev) {
+	switch {
+	case err == nil:
+		if !v.takeIn(now, ev) {
+			v.deny()
+		}
+	case fresh || !v.srv.missed(err, v.checked.Load()):
+		if errors.Is(err, ErrNoAnswer) {
+			v.srv.logf("the daemon has not answered for a second")
+		}
 		v.deny()
-		return false
 	}
 	return !v.denied.Load()
+}
+
+// look is server.current, waited for no longer than the last good evidence
+// counts: an answer after that would come too late.
+func (v *viewerSession) look() (daemon.SessionPeer, evidence, error) {
+	left := staleAfter - time.Duration(v.srv.since()-v.checked.Load())
+	ctx, cancel := context.WithTimeoutCause(v.ctx, left+time.Millisecond, errNoEvidence)
+	defer cancel()
+	now, ev, err := v.srv.current(ctx, v.a, false)
+	if err != nil && errors.Is(err, ctx.Err()) {
+		err = context.Cause(ctx)
+	}
+	return now, ev, err
 }
 
 // takeIn takes good evidence in, unless the server's silence ends the

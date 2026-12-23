@@ -1171,3 +1171,101 @@ func TestLookPausesAndEndsVideo(t *testing.T) {
 		t.Fatalf("Serve returned %v", err)
 	}
 }
+
+// A daemon that does not answer once has not said no: the session goes on by
+// the last good evidence, for as long as that counts and no longer.
+func TestMissedAnswerIsNoRefusal(t *testing.T) {
+	missed := fmt.Errorf("%w: busy", ErrNoAnswer)
+	start := func(t *testing.T) (*rig, *peerList, *viewer, *fakeInjector) {
+		leakCheck(t)
+		peers, inj := newPeers(viewerPeer()), &fakeInjector{}
+		r := startHost(t, defaultOptions(peers, newApprover(t), &fakeCapturer{}, inj), nil)
+		vw := r.admit(t, "viewer", "127.0.0.1")
+		r.grantControl(t, vw)
+		press(t, vw, "left")
+		waitFor(t, "held button", func() bool { return inj.holds() == 1 })
+		return r, peers, vw, inj
+	}
+	t.Run("answers again", func(t *testing.T) {
+		r, peers, vw, inj := start(t)
+		for range 3 {
+			peers.fail(missed)
+			time.Sleep(400 * time.Millisecond)
+			peers.fail(nil)
+			time.Sleep(400 * time.Millisecond)
+		}
+		if !isOpen(vw.m) || inj.holds() != 1 || r.ap.count(StateEnded) != 0 {
+			t.Fatalf("open %v, %d held, told %v", isOpen(vw.m), inj.holds(), r.ap.toldStates())
+		}
+		drain(vw.frames)
+		nextFrame(t, vw)
+	})
+	t.Run("stays silent", func(t *testing.T) {
+		r, peers, vw, inj := start(t)
+		peers.fail(missed)
+		began := time.Now()
+		waitClosed(t, vw, 3*time.Second)
+		took := time.Since(began)
+		t.Logf("ended %v after the last answer", took)
+		if took < staleAfter-2*checkEvery || took > 2*staleAfter {
+			t.Errorf("ended after %v, want about %v", took, staleAfter)
+		}
+		waitFor(t, "release", func() bool { return inj.holds() == 0 })
+		r.ap.waitState(t, StateEnded)
+	})
+	t.Run("an error that is an answer", func(t *testing.T) {
+		_, peers, vw, _ := start(t)
+		peers.fail(errors.New("credential refused"))
+		began := time.Now()
+		waitClosed(t, vw, 3*time.Second)
+		if took := time.Since(began); took > staleAfter-checkEvery {
+			t.Errorf("went on for %v after a refusal", took)
+		}
+	})
+	t.Run("a no after it", func(t *testing.T) {
+		_, peers, vw, _ := start(t)
+		peers.fail(missed)
+		time.Sleep(300 * time.Millisecond)
+		if !isOpen(vw.m) {
+			t.Fatal("a missed answer ended the session")
+		}
+		peers.set()
+		peers.fail(nil)
+		began := time.Now()
+		waitClosed(t, vw, 3*time.Second)
+		if took := time.Since(began); took > staleAfter-checkEvery {
+			t.Errorf("went on for %v after the no", took)
+		}
+	})
+	t.Run("while asked", func(t *testing.T) {
+		leakCheck(t)
+		peers := newPeers(viewerPeer())
+		r := startHost(t, defaultOptions(peers, newApprover(t), &fakeCapturer{}, &fakeInjector{}), nil)
+		c := r.dial("viewer", "127.0.0.1")
+		r.ap.nextView(t)
+		peers.fail(missed)
+		time.Sleep(400 * time.Millisecond)
+		peers.fail(nil)
+		time.Sleep(400 * time.Millisecond)
+		// And once more just as the person answers.
+		peers.fail(missed)
+		time.AfterFunc(300*time.Millisecond, func() { peers.fail(nil) })
+		r.ap.viewYes <- true
+		if d := r.await(t, c); d.err != nil {
+			t.Fatal(d.err)
+		}
+	})
+	t.Run("while asked, for too long", func(t *testing.T) {
+		leakCheck(t)
+		peers := newPeers(viewerPeer())
+		r := startHost(t, defaultOptions(peers, newApprover(t), &fakeCapturer{}, &fakeInjector{}), nil)
+		c := r.dial("viewer", "127.0.0.1")
+		r.ap.nextView(t)
+		peers.fail(missed)
+		began := time.Now()
+		refusedReason(t, r.await(t, c).err)
+		if took := time.Since(began); took > 2*staleAfter {
+			t.Errorf("the question stood for %v without evidence", took)
+		}
+	})
+}
