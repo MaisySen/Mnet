@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"image"
 	"image/jpeg"
 	"image/png"
@@ -184,7 +185,7 @@ func TestWaylandInjectorUsesItsCapturersScaleWithoutGrim(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, addr := startListenerFixtureWith(t, 3*time.Second, nil, func(host *sessionHost) {
-		host.capturer = func(string) (session.Capturer, error) { return halvedScreen{frame.Bytes()}, nil }
+		host.capturer = func(context.Context, string) (session.Capturer, error) { return halvedScreen{frame.Bytes()}, nil }
 		host.injector = newInjector
 	})
 	conn := dialListenerFixture(t, addr, "127.0.0.1")

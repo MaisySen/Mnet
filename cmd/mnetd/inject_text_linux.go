@@ -6,13 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/jezek/xgb/xproto"
-	"github.com/jezek/xgb/xtest"
+
+	"fintex.au/mnet/internal/session"
 )
 
 // Text injection modes. Viewers send key events carrying whole text
@@ -109,7 +111,7 @@ type textWave struct {
 
 var (
 	errTextTooVaried   = fmt.Errorf("text has more characters outside the keyboard layout than one event may bind (%d rounds); nothing typed", maxTextWaves)
-	errTextInterrupted = errors.New("text interrupted: injector closing")
+	errTextInterrupted = errors.New("text interrupted: control is over")
 )
 
 // planText turns the symbols of one text event into waves. layout holds the
@@ -190,10 +192,10 @@ func (x *x11Host) TypeText(s string) error {
 		return fmt.Errorf("injector not connected")
 	}
 	if x.textMode == "clipboard" {
-		if err := x.pasteText(s); err == nil {
-			return nil
+		// Without a clipboard, or without the keys to paste, it is typed.
+		if err := x.pasteText(s); !errors.Is(err, errNotPasted) {
+			return err
 		}
-		// Fall through to keysym typing if the clipboard path failed.
 	}
 	return x.typeKeysyms(s)
 }
@@ -206,7 +208,12 @@ func (x *x11Host) TypeText(s string) error {
 func (x *x11Host) typeKeysyms(s string) error {
 	setup := xproto.Setup(x.conn)
 	first, last := int(setup.MinKeycode), int(setup.MaxKeycode)
-	mapping, err := xproto.GetKeyboardMapping(x.conn, setup.MinKeycode, byte(last-first+1)).Reply()
+	// A binding changes the key on every keyboard, so it has to be free on all.
+	every, err := x.keymapsForText()
+	if err != nil {
+		return fmt.Errorf("keyboard mapping: %w", err)
+	}
+	mapping, err := x.keymap()
 	if err != nil {
 		return fmt.Errorf("keyboard mapping: %w", err)
 	}
@@ -237,6 +244,9 @@ func (x *x11Host) typeKeysyms(s string) error {
 			if sym == 0xffe1 && shift == 0 { // Shift_L
 				shift = byte(code)
 			}
+		}
+		for _, keyboard := range every {
+			free = free && !slices.ContainsFunc(keyboard.of(byte(code)), func(sym xproto.Keysym) bool { return sym != 0 })
 		}
 		if free && len(x.textKeys)+len(spare) < maxTextKeys {
 			spare = append(spare, byte(code))
@@ -276,28 +286,28 @@ func (x *x11Host) typeKeysyms(s string) error {
 		if err := x.bindTextKeys(wave.binds, spare, base, per); err != nil {
 			return err
 		}
-		typed := false
+		typed, over := false, false
 		for _, stroke := range wave.strokes {
-			if x.closing.Load() {
-				return errTextInterrupted
+			if over = x.interrupted(); over {
+				break
 			}
 			code := stroke.code
 			if stroke.key >= 0 {
 				code, typed = x.textKeys[stroke.key].code, true
 			}
+			var shifted []modPress
 			if stroke.shifted {
 				if shift == 0 {
 					return fmt.Errorf("no Shift keycode in layout")
 				}
-				xtest.FakeInput(x.conn, xproto.KeyPress, shift, 0, x.root, 0, 0, 0)
+				shifted = []modPress{{session.ModShift, shift}}
 			}
-			xtest.FakeInput(x.conn, xproto.KeyPress, code, 0, x.root, 0, 0, 0)
-			xtest.FakeInput(x.conn, xproto.KeyRelease, code, 0, x.root, 0, 0, 0)
-			if stroke.shifted {
-				xtest.FakeInput(x.conn, xproto.KeyRelease, shift, 0, x.root, 0, 0, 0)
+			if err := x.around(shifted, func() error {
+				return errors.Join(x.pressKey(code), x.liftKey(x.conn, code))
+			}); err != nil {
+				return err
 			}
 		}
-		x.conn.Sync()
 		if typed {
 			// The server has the wave's keys now; clients read them later.
 			now := time.Now()
@@ -307,32 +317,153 @@ func (x *x11Host) typeKeysyms(s string) error {
 				}
 			}
 		}
+		if over {
+			return errTextInterrupted
+		}
 	}
 	return nil
 }
 
-// bindTextKeys makes one wave's bindings. A key typed from recently is left
-// alone until clients have had remapSettle to read what was typed. A key the
+// boardKeymap is what the keys of one keyboard type.
+type boardKeymap struct {
+	major, id byte // as for keymapOf
+	first     byte
+	*xproto.GetKeyboardMappingReply
+}
+
+func (m boardKeymap) of(code byte) []xproto.Keysym {
+	per := int(m.KeysymsPerKeycode)
+	return m.Keysyms[int(code-m.first)*per : (int(code-m.first)+1)*per]
+}
+
+// everyKeymap are the maps of all keyboards, and of the one used last. One can
+// be unplugged after it was listed, so it asks a second time.
+func (x *x11Host) everyKeymap() (every []boardKeymap, err error) {
+	for range 2 {
+		if every, err = x.listKeymaps(); err == nil {
+			break
+		}
+	}
+	return every, err
+}
+
+func (x *x11Host) listKeymaps() ([]boardKeymap, error) {
+	major, keyboards, err := xInputKeyboards(x.conn)
+	if err != nil {
+		return nil, err
+	}
+	if len(keyboards) == 0 {
+		keyboards = []xInputDevice{{}} // the only one there is
+	}
+	var out []boardKeymap
+	for _, keyboard := range keyboards {
+		mapping, err := keymapOf(x.conn, major, keyboard.id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, boardKeymap{major, keyboard.id, byte(xproto.Setup(x.conn).MinKeycode), mapping})
+	}
+	return out, nil
+}
+
+// keymapsForText is everyKeymap, after a look at the keys that this session
+// has borrowed. One is given up that types something else by now, or that has
+// a symbol on some keyboard that is not ours to overwrite: someone set another
+// layout or plugged a keyboard in. Where a keyboard has nothing on it all is
+// well: no new map reaches one that is switched off.
+func (x *x11Host) keymapsForText() ([]boardKeymap, error) {
+	every, err := x.everyKeymap()
+	if err != nil {
+		return nil, err
+	}
+	mapping, err := x.keymap()
+	if err != nil {
+		return nil, err
+	}
+	pressed := boardKeymap{first: byte(xproto.Setup(x.conn).MinKeycode), GetKeyboardMappingReply: mapping}
+	var kept, lost []textKey
+	for _, key := range x.textKeys {
+		ours := pressed.of(key.code)
+		foreign := func(sym xproto.Keysym) bool { return sym != 0 && !slices.Contains(ours, sym) }
+		if !key.boundOn(pressed) || slices.ContainsFunc(every, func(k boardKeymap) bool { return slices.ContainsFunc(k.of(key.code), foreign) }) {
+			lost = append(lost, key)
+		} else {
+			kept = append(kept, key)
+		}
+	}
+	if len(lost) == 0 {
+		return every, nil
+	}
+	if waited, err := x.settle(lost); err != nil {
+		return nil, err
+	} else if waited {
+		return x.keymapsForText() // the maps can be others by now
+	}
+	x.textKeys = kept
+	if err := x.emptyTextKeys(lost, every); err != nil {
+		return nil, err
+	}
+	return x.everyKeymap()
+}
+
+func (key textKey) boundOn(keyboard boardKeymap) bool {
+	return key.sym != 0 && slices.Contains(keyboard.of(key.code), key.sym)
+}
+
+// emptyTextKeys hands borrowed keys back: on each keyboard that has the
+// borrowed symbol there, and on no other.
+func (x *x11Host) emptyTextKeys(keys []textKey, every []boardKeymap) (failed error) {
+	for _, key := range keys {
+		for _, keyboard := range every {
+			if key.boundOn(keyboard) {
+				failed = errors.Join(failed, emptyKey(x.conn, keyboard.major, keyboard.id, key.code))
+			}
+		}
+	}
+	return failed
+}
+
+// interrupted reports whether the text being typed should stop.
+func (x *x11Host) interrupted() bool {
+	return x.closing.Load() || x.live != nil && !x.live()
+}
+
+// settle leaves keys alone that were typed from recently, until clients have
+// had remapSettle to read what was typed. waited is whether they had not yet.
+func (x *x11Host) settle(keys []textKey) (waited bool, err error) {
+	var last time.Time
+	for _, key := range keys {
+		if key.used.After(last) {
+			last = key.used
+		}
+	}
+	for {
+		if x.interrupted() {
+			return waited, errTextInterrupted
+		}
+		left := remapSettle - time.Since(last)
+		if left <= 0 {
+			return waited, nil
+		}
+		waited = true
+		time.Sleep(min(left, 10*time.Millisecond))
+	}
+}
+
+// bindTextKeys makes one wave's bindings, once settle allows it. A key the
 // session does not hold yet (index base and up) is taken from spare.
 func (x *x11Host) bindTextKeys(binds []textBind, spare []byte, base, per int) error {
 	if len(binds) == 0 {
 		return nil
 	}
-	var wait time.Duration
+	var again []textKey
 	for _, bind := range binds {
 		if bind.key < len(x.textKeys) {
-			wait = max(wait, remapSettle-time.Since(x.textKeys[bind.key].used))
+			again = append(again, x.textKeys[bind.key])
 		}
 	}
-	for deadline := time.Now().Add(wait); ; {
-		if x.closing.Load() {
-			return errTextInterrupted
-		}
-		left := time.Until(deadline)
-		if left <= 0 {
-			break
-		}
-		time.Sleep(min(left, 10*time.Millisecond))
+	if _, err := x.settle(again); err != nil {
+		return err
 	}
 	for _, bind := range binds {
 		if bind.key == len(x.textKeys) && bind.key-base < len(spare) {
@@ -353,31 +484,28 @@ func (x *x11Host) bindTextKeys(binds []textBind, spare []byte, base, per int) er
 	return nil
 }
 
+// errNotPasted says that no key was pressed for a paste.
+var errNotPasted = errors.New("text not pasted")
+
 // pasteText sets the clipboard with xclip or xsel and injects Ctrl+V.
 func (x *x11Host) pasteText(s string) error {
 	tool, args := "xclip", []string{"-selection", "clipboard"}
 	if !have("xclip") {
 		if !have("xsel") {
-			return fmt.Errorf("no clipboard tool (xclip/xsel)")
+			return fmt.Errorf("%w: no clipboard tool (xclip/xsel)", errNotPasted)
 		}
 		tool, args = "xsel", []string{"--clipboard", "--input"}
 	}
 	cmd := exec.Command(tool, args...)
 	cmd.Stdin = strings.NewReader(s)
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%s: %w", tool, err)
+		return fmt.Errorf("%w: %s: %w", errNotPasted, tool, err)
 	}
-	ctrl := keycodeFor(x.conn, 0xffe3) // Control_L
-	v := keycodeFor(x.conn, 'v')
-	if ctrl == 0 || v == 0 {
-		return fmt.Errorf("no Ctrl/V keycodes in layout")
+	err := x.typeKey(session.InputEvent{Kind: "key", Key: "v", Mods: session.ModCtrl}, false)
+	if errors.Is(err, session.ErrInputRefused) {
+		return fmt.Errorf("%w: %w", errNotPasted, err)
 	}
-	xtest.FakeInput(x.conn, xproto.KeyPress, ctrl, 0, x.root, 0, 0, 0)
-	xtest.FakeInput(x.conn, xproto.KeyPress, v, 0, x.root, 0, 0, 0)
-	xtest.FakeInput(x.conn, xproto.KeyRelease, v, 0, x.root, 0, 0, 0)
-	xtest.FakeInput(x.conn, xproto.KeyRelease, ctrl, 0, x.root, 0, 0, 0)
-	x.conn.Sync()
-	return nil
+	return err
 }
 
 // TypeText types a whole string on Wayland: wl-copy plus Ctrl+V in

@@ -28,7 +28,7 @@ public class SettingsActivity extends Activity {
     private TextView deviceNameValue, workspaceValue, powerHint, notificationsText, leavingNote, title;
     private View switchWorkspace, signOut, inviteButton, setupToggle, detailsToggle, advancedButton;
     private Button manualConnect;
-    private android.widget.Switch power, notifications;
+    private android.widget.Switch power, notifications, screenVideo;
     private LinearLayout mainPage, advancedPage, signOutGroup;
     private LinearLayout setupCard, detailsCard, batteryInDetails;
     private EditText server, network, authKey, name;
@@ -179,6 +179,20 @@ public class SettingsActivity extends Activity {
         ((LinearLayout.LayoutParams) detailsCard.getLayoutParams()).topMargin = dp(12);
         detailsCard.setVisibility(View.GONE);
         buildDetails();
+        // How this phone's screen goes to someone viewing it. On by default; off,
+        // viewers get pictures, for a viewer whose screen stays black.
+        AppUi.section(advancedPage, "Sharing this phone");
+        LinearLayout sharing = AppUi.group(advancedPage);
+        AppUi.Row videoRow = AppUi.listRow(sharing, R.drawable.ic_cast, "Send screen as video", "Sharper and smoother. Turn off if a viewer sees a black screen.", false);
+        screenVideo = new android.widget.Switch(this);
+        screenVideo.setId(R.id.screen_video_switch);
+        AppUi.styleSwitch(screenVideo);
+        screenVideo.setContentDescription("Send screen as video");
+        screenVideo.setMinimumHeight(dp(48));
+        screenVideo.setMinimumWidth(dp(48));
+        videoRow.end.addView(screenVideo, new LinearLayout.LayoutParams(-2, -2));
+        screenVideo.setChecked(HostSessionService.sendsVideo(this));
+        screenVideo.setOnCheckedChangeListener((button, on) -> prefs().edit().putBoolean(HostSessionService.VIDEO_KEY, on).apply());
 
         if (saved != null && saved.getBoolean(STATE_ADVANCED)) setPage(true);
         if (saved != null && saved.getBoolean(STATE_SETUP_OPEN)) setSetupOpen(true);

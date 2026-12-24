@@ -12,6 +12,18 @@ other platform, wrapped in a NetworkExtension packet tunnel.
 - `Viewer.swift`: viewing another device's screen, with a request for control.
   `ViewerFlow.swift` holds its stages without a screen: leaving the app, coming
   back to the same session with the host's ticket, and End as the only goodbye.
+  A phone's screen comes as H.264 video: `VideoRenderer.swift` decodes it in
+  hardware through `AVSampleBufferDisplayLayer` and asks the host for a fresh
+  keyframe when the picture is lost; `H264Stream.swift` turns the engine's
+  Annex-B units into the layer's form (`ios-tests/H264StreamTest.swift`).
+  While control is allowed, a phone that takes live touch is driven from its
+  picture: `ControlOverlay.swift` hands each finger over and holds the
+  keyboard's field, and `TouchForwarder.swift` maps the fingers through the
+  picture as shown, paces them and builds what is sent, with the Android
+  viewer's rules (`ios-tests/TouchForwarderTest.swift`). Zoom keeps the
+  fingers on this iPhone to pinch and move the picture; the phone's Back,
+  Home, Recents and Notifications and the keyboard show when it takes them.
+  A phone that says nothing of its inputs gets taps, as before.
 - `Team.swift`, `Access.swift`: the device list and the sentences, with the
   rules of the Android app and the permissions of the workspace.
 - `SharingView.swift`, `SharingStore.swift`, `SharingPages.swift`: this

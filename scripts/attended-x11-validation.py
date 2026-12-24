@@ -57,15 +57,33 @@ try:
  with open(out/'safety.log','w') as safety_log:
   subprocess.run([str(out/'attended.test'),'-test.run','^TestAttendedX11(Safety|Text|Scaled|Pointer|ProcessClose|ProcessExclusive|ProcessOwner|ProcessMalformed|ProcessDeath)','-test.v','-test.timeout=15s'],env=env,stdout=safety_log,stderr=safety_log,check=True)
  with open(out/'test.log','w') as log:
-  test=subprocess.Popen([str(out/'attended.test'),'-test.run','^TestAttendedX11RealLocalSurface$','-test.v','-test.timeout=30s'],env=env,stdout=log,stderr=log,start_new_session=True)
+  test=subprocess.Popen([str(out/'attended.test'),'-test.run','^TestAttendedX11RealLocalSurface$','-test.v','-test.timeout=40s'],env=env,stdout=log,stderr=log,start_new_session=True)
   seen=set();start=time.monotonic()
   def window(title):
    p=subprocess.run(['xdotool','search','--onlyvisible','--name',title],env=env,text=True,capture_output=True)
    return p.stdout.strip().splitlines()[-1] if p.returncode==0 and p.stdout.strip() else None
   def screenshot(wid,name):
    time.sleep(.12);subprocess.run(['import','-window',wid,str(out/(name+'.png'))],env=env,check=True)
-  def allow(wid):subprocess.run(['xdotool','windowfocus',wid,'key','Tab','Return'],env=env,check=True)
-  while test.poll() is None and time.monotonic()-start<29:
+  def answer(wid):subprocess.run(['xdotool','windowfocus',wid,'key','Tab','Return'],env=env,check=True)
+  def asked(wid):
+   p=subprocess.run(['xdotool','getwindowpid',wid],env=env,text=True,capture_output=True)
+   try:return pathlib.Path('/proc',p.stdout.strip() or 'none','cmdline').read_bytes().decode()
+   except OSError:return '' # that window has just gone
+  # An Allow does not count in the first second of a question.
+  def allow(wid):time.sleep(1.1);answer(wid)
+  came_back=False
+  def allow_at_once(wid,stage):
+   # The question has to come back and say why, in a window that can have the
+   # number of the first one. Where Zenity needs a second to show its window
+   # the Allow counts, and the next question is tried.
+   answer(wid);until=time.monotonic()+3
+   while time.monotonic()<until and (out/'stage').read_text()==stage:
+    again=window('^Mnet: allow control')
+    if again and 'came too soon' in asked(again):
+     screenshot(again,'control-too-soon');allow(again);return True
+    time.sleep(.01)
+   return False
+  while test.poll() is None and time.monotonic()-start<39:
    stage=(out/'stage').read_text() if (out/'stage').exists() else ''
    if stage in seen:time.sleep(.01);continue
    if stage=='view':
@@ -76,7 +94,10 @@ try:
     if wid:screenshot(wid,'active');seen.add(stage);(out/'driver-ack').write_text('active')
    elif stage in ('control','resume','control-again'):
     wid=window('^Mnet: allow control');
-    if wid:screenshot(wid,stage);allow(wid);seen.add(stage)
+    if wid:
+     if came_back:screenshot(wid,stage);allow(wid)
+     else:came_back=allow_at_once(wid,stage)
+     seen.add(stage)
    elif stage in ('pause','revoke','global-stop-held'):
     wid=window('^Mnet: desktop sharing');
     if wid:
@@ -105,6 +126,8 @@ try:
   expected={'view','active','control','pause','resume','revoke','control-again','global-stop-held'}
   print('Seen fixture stages: '+','.join(sorted(seen)),flush=True)
   if result!=0 or seen!=expected:raise AssertionError('Attended runtime proof failed; inspect retained test.log and pixels')
+  if not came_back:raise AssertionError('no question came back after an Allow at once')
+  print('PASS: actual Allow in the first second of a question does not count, and the question comes back',flush=True)
   print('PASS: actual local view/control, pause/resume/revoke, focus-independent live stop with held XTEST input, and joined teardown',flush=True)
 
 finally:

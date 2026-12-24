@@ -40,7 +40,7 @@ func TestFrameCallbackPendingLifecycle(t *testing.T) {
 			incoming := make(chan Frame)
 			decoded := make(chan struct{})
 			go func() {
-				viewer.screenLoop(Stream{Mux: client, in: incoming})
+				viewer.screenLoop(Stream{Mux: client, in: incoming}, ScreenOpen{})
 				close(decoded)
 			}()
 			var encoded bytes.Buffer

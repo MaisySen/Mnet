@@ -159,9 +159,11 @@ func TestMobileViewerPinsHostAcrossConsentAndActiveSession(t *testing.T) {
 
 type identityViewerCallbacks struct{ frames, chats, closed atomic.Int32 }
 
-func (c *identityViewerCallbacks) OnFrame([]byte) { c.frames.Add(1) }
-func (c *identityViewerCallbacks) OnChat(string)  { c.chats.Add(1) }
-func (c *identityViewerCallbacks) OnClosed()      { c.closed.Add(1) }
+func (c *identityViewerCallbacks) OnFrame([]byte)       { c.frames.Add(1) }
+func (c *identityViewerCallbacks) OnChat(string)        { c.chats.Add(1) }
+func (c *identityViewerCallbacks) OnClosed()            { c.closed.Add(1) }
+func (c *identityViewerCallbacks) VideoCodecs() string  { return "" }
+func (c *identityViewerCallbacks) OnVideo([]byte, bool) {}
 
 func TestMobileViewerSuppressesCallbacksAfterKnownDenial(t *testing.T) {
 	var current atomic.Bool

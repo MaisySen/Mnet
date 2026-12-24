@@ -113,14 +113,14 @@ func TestOlderFlagsRefuseAnInviteAsTheirValue(t *testing.T) {
 // A saved service definition never holds a key. An invite is resolved to
 // the same options the flags set, so the existing refusal covers it.
 func TestInviteCannotBeWrittenIntoAServiceDefinition(t *testing.T) {
-	o := options{stateDir: "/var/lib/mnet", ifname: "mnet0", proofDir: "/tmp/mnet-session-proof"}
-	if err := validateSavedService("/usr/local/bin/mnetd", o); err != nil {
+	o := options{stateDir: savedServiceState, ifname: "mnet0", proofDir: "/tmp/mnet-session-proof"}
+	if err := checkSavedService(o); err != nil {
 		t.Fatalf("fixture is not a valid saved service: %v", err)
 	}
 	if err := o.useInvite(fixtureInvite("https://control.example.com")); err != nil {
 		t.Fatal(err)
 	}
-	err := validateSavedService("/usr/local/bin/mnetd", o)
+	err := checkSavedService(o)
 	if err == nil || strings.Contains(err.Error(), fixtureInviteKey) {
 		t.Fatalf("service definition accepted an invite or repeated its key: %v", err)
 	}

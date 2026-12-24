@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -51,12 +52,46 @@ type HostCallbacks interface {
 	OnFile(name string, size int64)
 	// OnSessionEnd fires when the session closes.
 	OnSessionEnd()
+	// ControlInputs says which kinds of input this phone takes right now,
+	// comma separated from touch, nav and text ("" for none). It is asked
+	// when a viewer is served and again at each control decision.
+	ControlInputs() string
+	// SetQuality asks for a JPEG quality, 35 to 90, for the pictures that
+	// follow. It goes down while the link or the relay's allowance holds
+	// pictures back, so that more of them get through.
+	SetQuality(q int)
+	// StartVideo starts the hardware H.264 encoder for the named codec at
+	// bitrate bits a second and returns the video's size as "WxH", or ""
+	// when it cannot, in which case the screen goes as JPEG pictures. It
+	// first releases any encoder an earlier StartVideo started, whether or not
+	// this one succeeds: the engine runs one encoder at a time and sends the
+	// earlier connection's calls nowhere after it.
+	StartVideo(codec string, bitrate int) string
+	// NextVideo returns the next unit, or nil when none came in time. It
+	// must return within about waitMs milliseconds: the engine waits for it
+	// before StopVideo. A unit is [kind][flags][data...]: kind 1 is an
+	// Annex-B H.264 access unit, kind 2 is a still JPEG; flags bit 0 marks
+	// a keyframe. Anything else ends the screen.
+	NextVideo(waitMs int) []byte
+	// SetVideoBitrate changes the encoder's bitrate, in bits a second.
+	SetVideoBitrate(bitrate int)
+	// RequestKeyFrame asks for a keyframe as soon as the encoder can make one.
+	RequestKeyFrame()
+	// StopVideo releases the encoder. Nothing is called after it.
+	StopVideo()
 }
 
 // ViewerCallbacks is implemented by the app viewing a session.
 type ViewerCallbacks interface {
 	// OnFrame delivers one screen update's JPEG bytes.
 	OnFrame(jpeg []byte)
+	// VideoCodecs lists the video codecs this device can decode, comma
+	// separated and lowercase ("h264"), or "" for none. Read once per
+	// connection.
+	VideoCodecs() string
+	// OnVideo delivers one H.264 access unit of a video screen, in order;
+	// key marks a unit decoding can start at.
+	OnVideo(data []byte, key bool)
 	// OnChat delivers one incoming chat message, JSON-encoded.
 	OnChat(msgJSON string)
 	// OnClosed fires when the session ends.
@@ -93,6 +128,7 @@ type SessionViewer struct {
 type sessionHostRun struct {
 	cb            HostCallbacks
 	control       *session.HostControl
+	controlInputs func() // asks the app which input it takes and tells the viewer
 	controlAccess *activeSessionAccess
 	controlCB     ControlCallbacks
 	owner         *Node
@@ -108,6 +144,7 @@ type sessionHostRun struct {
 	sharing       SharingCallbacks // nil: Always allow lets nobody in
 	session       *hostedSession   // the admitted one, also while its viewer is away
 	told          serial           // what the app is told, in order
+	video         videoOwner       // the app's encoder, and the connection it is for
 }
 
 var (
@@ -260,11 +297,35 @@ func (n *Node) DecideSessionControl(sessionID, request string, allow bool) error
 		_ = c.Decide(sessionID, request, false)
 		return errors.New("This device is shared for viewing only.")
 	}
+	sessMu.Lock()
+	inputs := r.controlInputs
+	sessMu.Unlock()
+	if inputs != nil {
+		inputs()
+	}
 	if err := c.Decide(sessionID, request, true); err != nil {
 		return err
 	}
 	hosted.controls()
 	return nil
+}
+
+// RefreshControlInputs asks the app again which input it takes
+// (HostCallbacks.ControlInputs) and tells the connected viewer, for when that
+// changes by itself: Mnet's Accessibility service connects or goes, or Android
+// gives it its input method. Nothing happens while no viewer is connected; the
+// next one is asked when it is served.
+func (n *Node) RefreshControlInputs() {
+	sessMu.Lock()
+	r := hosting
+	var inputs func()
+	if r != nil && r.owner == n && !r.stopped {
+		inputs = r.controlInputs
+	}
+	sessMu.Unlock()
+	if inputs != nil {
+		inputs()
+	}
 }
 func (n *Node) PauseSessionControl(sessionID, request string) error {
 	c, err := n.hostControlFor(sessionID, request)
@@ -484,6 +545,7 @@ func (n *Node) connectVerifiedSession(conn net.Conn, name string, cb ViewerCallb
 		return nil, err
 	}
 	hello.ControlV1, hello.ResumeV1 = control != nil, true
+	hello.Codecs = viewerCodecs(cb.VideoCodecs())
 	m, ticket, err := session.DialHello(conn, name, verify, hello)
 	if err != nil {
 		return nil, err
@@ -508,6 +570,11 @@ func (n *Node) connectVerifiedSession(conn net.Conn, name string, cb ViewerCallb
 		OnFrame: func(fr session.ScreenFrame) {
 			if !viewer.closing.Load() {
 				cb.OnFrame(fr.Image)
+			}
+		},
+		OnVideo: func(fr session.ScreenFrame) {
+			if !viewer.closing.Load() {
+				cb.OnVideo(fr.Video, fr.Key)
 			}
 		},
 		OnChat: func(cm session.ChatMessage) { b, _ := json.Marshal(cm); cb.OnChat(string(b)) },
@@ -563,6 +630,16 @@ func (v *SessionViewer) ControlStatus() string {
 	return string(b)
 }
 
+// ControlInputs lists, comma separated, the kinds of input the sharing phone
+// said it takes: touch, nav, text. "" when it said none (an older phone) or
+// when there is no control channel.
+func (v *SessionViewer) ControlInputs() string {
+	if v.control == nil {
+		return ""
+	}
+	return strings.Join(v.control.Snapshot().Inputs, ",")
+}
+
 // SendInputJSON sends one input event, JSON-encoded session.InputEvent.
 func (v *SessionViewer) SendInputJSON(evJSON string) error {
 	if v.closing.Load() || v.access != nil && !v.access.allowed() {
@@ -573,6 +650,15 @@ func (v *SessionViewer) SendInputJSON(evJSON string) error {
 		return err
 	}
 	return v.viewer.SendInput(ev)
+}
+
+// RequestKeyFrame asks the sharing phone for a fresh keyframe, for a decoder
+// that lost the picture. It fails unless the screen is video, and never waits.
+func (v *SessionViewer) RequestKeyFrame() error {
+	if v.closing.Load() || v.access != nil && !v.access.allowed() {
+		return errors.New("session authorization ended")
+	}
+	return v.viewer.RequestKeyFrame()
 }
 
 // SendChat sends a viewer-side chat line.
@@ -668,6 +754,11 @@ func (c *authorizedViewerCallbacks) OnFrame(frame []byte) {
 		c.ViewerCallbacks.OnFrame(frame)
 	}
 }
+func (c *authorizedViewerCallbacks) OnVideo(data []byte, key bool) {
+	if c.access.allowed() {
+		c.ViewerCallbacks.OnVideo(data, key)
+	}
+}
 func (c *authorizedViewerCallbacks) OnChat(message string) {
 	if c.access.allowed() {
 		c.ViewerCallbacks.OnChat(message)
@@ -678,10 +769,7 @@ const levelView, levelControl = access.View, access.Control
 
 // hostFPS is the most screen updates a second a phone sends. The app makes a
 // new picture only when the screen changed, so a still screen sends nothing.
-const hostFPS = 12
-
-// pathCheckEvery is how long one answer about a peer's path is used.
-const pathCheckEvery = 2 * time.Second
+const hostFPS = 20
 
 // screenRate limits the pictures sent to a viewer while it is reached through
 // the relay, whose monthly allowance every device shares. A viewer whose path
@@ -695,23 +783,7 @@ func (n *Node) screenRate(viewer net.Addr) func() int {
 }
 
 func screenRateFor(viewer net.Addr, peers func() []daemon.PeerStatus, now func() time.Time) func() int {
-	ip := ""
-	if tcp, ok := viewer.(*net.TCPAddr); ok && tcp != nil {
-		ip = tcp.IP.String()
-	}
-	var checked time.Time
-	rate := session.RelayedScreenBytesPerSecond
-	return func() int {
-		if t := now(); checked.IsZero() || t.Sub(checked) >= pathCheckEvery {
-			checked, rate = t, session.RelayedScreenBytesPerSecond
-			for _, p := range peers() {
-				if p.IPv4 == ip && p.Endpoint != "" && !p.Relay {
-					rate = 0
-				}
-			}
-		}
-		return rate
-	}
+	return session.RelayLimit(func() bool { return daemon.ReachedDirectly(peers(), viewer) }, now)
 }
 
 // appCapturer adapts HostCallbacks to session.Capturer.
@@ -729,6 +801,9 @@ func (a *appCapturer) Capture() ([]byte, bool, error) {
 }
 
 func (a *appCapturer) Geometry() (int, int) { return a.cb.ScreenWidth(), a.cb.ScreenHeight() }
+
+// SetQuality makes the app's pictures follow the link (session.TuneableCapturer).
+func (a *appCapturer) SetQuality(q int) { a.cb.SetQuality(q) }
 
 // appInjector adapts HostCallbacks to session.Injector.
 type appInjector struct{ cb HostCallbacks }

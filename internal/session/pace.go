@@ -7,6 +7,27 @@ import "time"
 // host with a small monthly allowance; a direct path costs it nothing.
 const RelayedScreenBytesPerSecond = 125_000
 
+// PathCheckEvery is how long RelayLimit uses one answer about a path.
+const PathCheckEvery = 2 * time.Second
+
+// RelayLimit returns a HostOptions.ScreenBytesPerSecond for one session. The
+// screen is held to the relay's allowance, which every device shares, unless
+// direct says that the viewer is reached without the relay: a path that is not
+// known counts as relayed. It asks direct at most every PathCheckEvery.
+func RelayLimit(direct func() bool, now func() time.Time) func() int {
+	var checked time.Time
+	rate := RelayedScreenBytesPerSecond
+	return func() int {
+		if t := now(); checked.IsZero() || t.Sub(checked) >= PathCheckEvery {
+			checked, rate = t, RelayedScreenBytesPerSecond
+			if direct() {
+				rate = 0
+			}
+		}
+		return rate
+	}
+}
+
 // paceBurst is how many seconds of unused allowance are kept, so the first
 // pictures after a tap are not held back.
 const paceBurst = 2
@@ -40,6 +61,13 @@ func (p *pacer) ready(now time.Time, rate int) bool {
 		p.level = most
 	}
 	return p.level > 0
+}
+
+// banked reports whether at least n bytes of allowance are saved up at rate
+// bytes a second: ready only says the allowance is not overdrawn. Zero or less
+// means no limit.
+func (p *pacer) banked(now time.Time, rate, n int) bool {
+	return p.ready(now, rate) && (rate <= 0 || p.level >= float64(n))
 }
 
 func (p *pacer) sent(n int) {

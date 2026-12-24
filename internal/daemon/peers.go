@@ -153,7 +153,8 @@ func (d *Daemon) applyMapLocked(m *netmap.Map) {
 			copy(key[:], pub)
 			probes = append(probes, key)
 			st.probe = false
-		} else if st.probe && st.onRelay && len(st.node.Endpoints) > 0 {
+		} else if st.probe && st.onRelay && len(st.node.Endpoints) > 0 && hasSession(learned[p.PubKey], now) {
+			// Without a session the probe stays for sendHeldProbes.
 			var key device.NoisePublicKey
 			copy(key[:], pub)
 			alongside = append(alongside, directProbe{key: key, to: st.node.Endpoints[st.cycle%len(st.node.Endpoints)]})
@@ -393,6 +394,26 @@ func (d *Daemon) denyMap(m *netmap.Map) {
 	d.mu.Unlock()
 }
 
+// takeAnswer puts the map in force that answers the poll sent at sent, and
+// then counts the answer. asked is whether somebody asked just as it came: it
+// reports whether the next poll must still ask at once for them.
+func (d *Daemon) takeAnswer(m *netmap.Map, sent time.Duration, asked bool) (now bool) {
+	d.setPaused(false)
+	d.noteMap(m)
+	if m.Self.Approved {
+		d.observe(m)
+		d.clearErr(rejoinError) // authorized again, with or without a re-join
+		d.applyMap(m)
+	} else {
+		d.denyMap(m)
+	}
+	if asked {
+		now = d.stillAsked(sent)
+	}
+	d.noteAnswered(sent)
+	return now
+}
+
 func (d *Daemon) mapLoop(ctx context.Context) {
 	changes := d.networkChanges()
 	now := false // somebody waits for the answer: do not wait for a change
@@ -443,6 +464,7 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 				// The poll was waiting on the network the machine has left,
 				// where it would have stayed until its timeout. Ask again
 				// now. This cannot spin: changes arrive a settle time apart.
+				now = d.doubted()
 				continue
 			}
 			if errors.Is(err, controlclient.ErrForbidden) {
@@ -460,22 +482,11 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 			if controlclient.Transport(err) {
 				cc.ResetConnections()
 			}
-			_, now = d.untilAsked(ctx, changes, func(ctx context.Context) { waitContext(ctx, 2*time.Second+spread(retrySpread)) })
+			_, now = d.untilAsked(ctx, changes, func(ctx context.Context) { waitContext(ctx, retryEvery+spread(retrySpread)) })
+			now = now || d.doubted()
 			continue
 		}
-		d.setPaused(false)
-		d.noteMap(m)
-		if m.Self.Approved {
-			d.observe(m)
-			d.clearErr(rejoinError) // authorized again, with or without a re-join
-			d.applyMap(m)
-		} else {
-			d.denyMap(m)
-		}
-		if asked {
-			d.forcedDone() // answered just as it was asked for
-		}
-		d.noteAnswered(sent)
+		now = d.takeAnswer(m, sent, asked)
 	}
 }
 
@@ -742,23 +753,105 @@ func parsePeerStats(raw string) map[string]*peerStats {
 	return out
 }
 
+// restartPaths begins path selection anew for a new device, which has a new
+// port and no session. A peer that was on a direct path may have restarted
+// too: kept there, its data went to an address that is gone. It starts on the
+// relay like the others, and pathLoop probes its address at once. The time of
+// the last probe says nothing about the new port, and kept a peer from being
+// probed for up to 90 seconds.
+func (d *Daemon) restartPaths() {
+	d.peersMu.Lock()
+	defer d.peersMu.Unlock()
+	for _, st := range d.peers {
+		st.probe = !st.onRelay
+		st.onRelay = true
+		st.lastSwitch, st.lastDirectTry = time.Time{}, time.Time{}
+	}
+}
+
+// pathSpread is added at random to the five seconds between two looks at the
+// paths. Two devices started together would otherwise probe each other at the
+// same moment every time, and two handshakes that cross end each other.
+const pathSpread = time.Second
+
+func pathWait() time.Duration { return 5*time.Second + spread(pathSpread) }
+
 // pathLoop moves peers between direct endpoints and the relay.
 func (d *Daemon) pathLoop(ctx context.Context) {
-	t := time.NewTicker(5 * time.Second)
-	defer t.Stop()
+	// Those of restartPaths. The relay connects only now, so there is no
+	// handshake on it that they could spoil.
+	d.sendHeldProbes()
 	for {
-		select {
-		case <-ctx.Done():
+		waitContext(ctx, pathWait())
+		if ctx.Err() != nil {
 			return
-		case <-t.C:
 		}
 		if d.dev == nil {
 			continue
 		}
-		changed := d.selectPaths(d.stats(), time.Now())
-		if changed {
-			d.refreshPaths()
+		if !d.selectPaths(d.stats(), time.Now()) {
+			continue
 		}
+		d.refreshPaths()
+		if d.probesHeld() {
+			waitContext(ctx, relayHandshakeWait)
+			if ctx.Err() != nil {
+				return
+			}
+			d.sendHeldProbes()
+		}
+	}
+}
+
+// relayHandshakeWait is how long a probe is held for a peer without a
+// session. Writing the configuration (applyMapLocked) has WireGuard send the
+// handshake it could not send before, over the relay. A probe right behind it
+// would replace it, so that its answer is refused, and is refused itself by
+// the peer, which takes one initiation in 20 milliseconds: neither path would
+// come up. A relay that takes longer than this loses the handshake as before,
+// and one that is down does not keep the direct addresses from being tried.
+const relayHandshakeWait = time.Second
+
+// hasSession reports whether WireGuard still has keys to send to the peer
+// with, so that it has no handshake waiting to be sent.
+func hasSession(s *peerStats, now time.Time) bool {
+	return s != nil && s.handshake > 0 && now.Unix()-s.handshake < int64(device.RejectAfterTime/time.Second)
+}
+
+// probesHeld reports whether applyMapLocked left a probe to be sent later.
+func (d *Daemon) probesHeld() bool {
+	d.peersMu.Lock()
+	defer d.peersMu.Unlock()
+	for _, st := range d.peers {
+		if st.probe && st.onRelay && len(st.node.Endpoints) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// sendHeldProbes sends the probes that waited for a handshake over the relay.
+func (d *Daemon) sendHeldProbes() {
+	d.applyMu.Lock()
+	defer d.applyMu.Unlock()
+	d.deviceMu.RLock()
+	defer d.deviceMu.RUnlock()
+	var held []directProbe
+	d.peersMu.Lock()
+	for pk, st := range d.peers {
+		if !st.probe || !st.onRelay || len(st.node.Endpoints) == 0 {
+			continue
+		}
+		st.probe = false
+		raw, err := base64.StdEncoding.DecodeString(pk)
+		if err != nil || len(raw) != len(device.NoisePublicKey{}) {
+			continue
+		}
+		held = append(held, directProbe{key: device.NoisePublicKey(raw), to: st.node.Endpoints[st.cycle%len(st.node.Endpoints)]})
+	}
+	d.peersMu.Unlock()
+	for _, probe := range held {
+		d.probeDirect(probe)
 	}
 }
 
@@ -832,6 +925,22 @@ func (d *Daemon) PeerStatuses() []PeerStatus {
 	return renderPeerStatuses(d.currentMap(), d.stats(), time.Now())
 }
 
+// ReachedDirectly reports whether peers say that the peer at addr is reached
+// without the relay. A peer that is not there, or has no path yet, is not.
+func ReachedDirectly(peers []PeerStatus, addr net.Addr) bool {
+	tcp, ok := addr.(*net.TCPAddr)
+	if !ok || tcp == nil {
+		return false
+	}
+	ip := tcp.IP.String()
+	for _, p := range peers {
+		if p.IPv4 == ip && p.Endpoint != "" && !p.Relay {
+			return true
+		}
+	}
+	return false
+}
+
 // Render evidence, not assumed reachability. A missing device/stat entry has
 // no handshake age. Future timestamps after a wall-clock step cannot be called
 // online. Invalid map keys were never usable WG peers and must not panic here.
@@ -884,7 +993,9 @@ const firstContactWait = 6 * time.Second
 //
 // A peer on the relay keeps its data there during a window: each probe is
 // one handshake sent to a direct address (probeDirect), and WireGuard moves
-// the peer to that address only if it answers. A peer on a direct path that
+// the peer to that address only if it answers. So is a peer that WireGuard has
+// moved to the relay itself, because its packets came from there: it may have
+// restarted, and its old address leads nowhere. A peer on a direct path that
 // has gone quiet is probed on that path, as before, and falls back to the
 // relay when the window ends.
 func (d *Daemon) selectPaths(stats map[string]*peerStats, now time.Time) bool {
@@ -909,6 +1020,10 @@ func (d *Daemon) selectPaths(stats map[string]*peerStats, now time.Time) bool {
 				changed = true
 			}
 			continue
+		}
+		if !st.onRelay && s != nil && strings.HasPrefix(s.endpoint, bind.RelayPrefix) {
+			st.onRelay = true
+			changed = true
 		}
 		if st.onRelay {
 			// A new peer is first left to finish its first handshake over the

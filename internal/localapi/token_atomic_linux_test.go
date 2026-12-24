@@ -30,9 +30,10 @@ func TestTokenAppearsUnderItsNameOnlyWhenComplete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name := filepath.Base(tokenPath(dir))
+	// Both capabilities, the read-only one too, appear only complete.
+	names := map[string]bool{filepath.Base(tokenPath(dir)): true, filepath.Base(viewerTokenPath(dir)): true}
 	buf := make([]byte, 64<<10)
-	var published, written int
+	published, written := map[string]int{}, map[string]int{}
 	for {
 		n, err := unix.Read(watch, buf)
 		if n <= 0 || err != nil {
@@ -43,25 +44,30 @@ func TestTokenAppearsUnderItsNameOnlyWhenComplete(t *testing.T) {
 			length := int(binary.NativeEndian.Uint32(buf[offset+12:]))
 			entry := string(bytes.TrimRight(buf[offset+unix.SizeofInotifyEvent:offset+unix.SizeofInotifyEvent+length], "\x00"))
 			offset += unix.SizeofInotifyEvent + length
-			if entry != name {
+			if !names[entry] {
 				continue
 			}
 			if mask&unix.IN_MODIFY != 0 {
-				written++
+				written[entry]++
 			}
 			if mask&(unix.IN_CREATE|unix.IN_MOVED_TO) != 0 {
-				published++
+				published[entry]++
 			}
 		}
 	}
-	if published != 1 || written != 0 {
-		t.Fatalf("token name appeared %d times and was written in place %d times; it must appear once, already complete", published, written)
+	for name := range names {
+		if published[name] != 1 || written[name] != 0 {
+			t.Fatalf("%s appeared %d times and was written in place %d times; it must appear once, already complete", name, published[name], written[name])
+		}
 	}
 	if read, err := ReadToken(dir); err != nil || read != token {
 		t.Fatal("published token is not the returned one", err)
 	}
+	if read, err := ReadViewerToken(dir); err != nil || !viewerMatches(token, read) {
+		t.Fatal("published viewer token is not made for the full one", err)
+	}
 	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) != 1 {
+	if err != nil || len(entries) != len(names) {
 		t.Fatalf("creation left other files behind: %v %v", entries, err)
 	}
 }

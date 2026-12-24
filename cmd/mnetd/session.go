@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -24,6 +27,11 @@ import (
 )
 
 const sessionPort = 5909
+
+// refusalQuiet is how long the same reason for a refusal is not told again to
+// the person at the computer, however often a viewer tries. It is short, since
+// they may have changed the layout meanwhile to one that is no better.
+const refusalQuiet = time.Minute
 
 // allowedViewer applies the -session-allow list. An empty list allows
 // every verified mesh peer.
@@ -158,9 +166,12 @@ func runSessionHostWithUI(owner *sessionHostOwner, d *daemon.Daemon, stateDir st
 	host := &sessionHost{
 		owner: owner, peers: func() []daemon.SessionPeer { return daemon.SessionViewers(d.SessionPeers(), ui != nil) }, trusted: d.Trusted, stateDir: stateDir, autoAccept: autoAccept, allow: allow, recordDir: recordDir, ui: ui,
 		audit: &sessionLogger{path: filepath.Join(stateDir, "sessions.jsonl")}, helloBudget: 15 * time.Second,
-		capturer: newCapturer, injector: newInjector,
+		injector: newInjector, safety: newAttendedSafety, paths: d.PeerStatuses,
 	}
 	defer owner.Close()
+	var stopVideo func()
+	host.capturer, stopVideo = hostCapturer(owner.ctx, recordDir != "")
+	defer stopVideo()
 	// One quota for every session of this host: they share one directory.
 	var quotaErr error
 	if host.quota, quotaErr = sessionReceiveQuota(os.Getenv("MNET_RECEIVE_QUOTA_MIB")); quotaErr != nil {
@@ -209,18 +220,28 @@ type sessionHost struct {
 	ui          attendedUI
 	audit       *sessionLogger
 	helloBudget time.Duration
-	capturer    func(string) (session.Capturer, error)
-	injector    func() (session.Injector, error)
-	quota       *session.ReceiveQuota // shared by every session's file reception
+	// capturer opens a session's capture. What it runs for the session ends
+	// with the context, whatever the session still waits for.
+	capturer func(context.Context, string) (session.Capturer, error)
+	injector func() (session.Injector, error)
+	safety   func() (attendedSafety, error)
+	quota    *session.ReceiveQuota // shared by every session's file reception
+	// paths is daemon.PeerStatuses, for whether a viewer is reached directly.
+	paths func() []daemon.PeerStatus
 
 	attendedBusy atomic.Bool
 	handlers     sync.WaitGroup // connections between accept and admission
 	attended     sync.WaitGroup // attended sessions, through local cleanup
+	headless     sync.WaitGroup // headless sessions, through their cleanup
 
 	mu           sync.Mutex
 	pending      map[string]int // connections still in hello, by source address
 	pendingTotal int
 	sessions     int // admitted headless sessions
+	// refused has when the person was told of each reason to ask nothing, and
+	// closeRefusal ends the window with the newest one.
+	refused      map[string]time.Time
+	closeRefusal context.CancelFunc
 }
 
 // Admission limits of one session host. A connection that has not finished
@@ -233,6 +254,11 @@ const (
 	maxPendingHelloPerSource = 2
 	maxHostSessions          = 4
 )
+
+// headlessStopLimit is how long a host that stops waits for its headless
+// sessions to clean up. Their input is let go first of all; a capture that
+// does not end must not keep the process.
+const headlessStopLimit = 5 * time.Second
 
 func sessionSource(addr net.Addr) string {
 	if tcp, ok := addr.(*net.TCPAddr); ok && tcp != nil {
@@ -284,14 +310,22 @@ func (s *sessionHost) releaseSession() {
 }
 
 // serve accepts connections until the owner closes, then ends everything the
-// host owns and joins pending hellos and attended local cleanup. Each
-// connection reads its hello on its own goroutine under its own deadline, so
-// a socket that connects and says nothing delays no one else.
+// host owns and joins pending hellos and local cleanup: the process may exit
+// when this returns, and what a viewer holds then stays down. Each connection
+// reads its hello on its own goroutine under its own deadline, so a socket
+// that connects and says nothing delays no one else.
 func (s *sessionHost) serve(ln net.Listener) {
 	defer func() {
 		s.owner.Close()
 		s.handlers.Wait()
 		s.attended.Wait()
+		cleaned := make(chan struct{})
+		go func() { s.headless.Wait(); close(cleaned) }()
+		select {
+		case <-cleaned:
+		case <-time.After(headlessStopLimit):
+			log.Printf("mnetd: session host: a session did not clean up in %v", headlessStopLimit)
+		}
 	}()
 	listener := ownedSessionListener{ln, s.owner}
 	for {
@@ -358,20 +392,88 @@ func (s *sessionHost) stillAllowed(viewer, key string, source net.Addr, control 
 	}
 }
 
+// screenRate holds what a session sends of the screen to the relay's allowance
+// while its viewer is reached through the relay, or by a path not known.
+func (s *sessionHost) screenRate(viewer net.Addr) func() int {
+	return session.RelayLimit(func() bool { return s.paths != nil && daemon.ReachedDirectly(s.paths(), viewer) }, time.Now)
+}
+
+// tellRefusal says on the console, and in a window, why nobody was asked, and
+// reports whether it did: a viewer can try again without end, so the same
+// reason is told once in refusalQuiet. Another one is told at once, in place of
+// the older window. The window keeps no connection waiting.
+func (s *sessionHost) tellRefusal(viewer string, why error) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	maps.DeleteFunc(s.refused, func(_ string, at time.Time) bool { return time.Since(at) >= refusalQuiet })
+	if _, told := s.refused[why.Error()]; told {
+		return false
+	}
+	if s.refused == nil {
+		s.refused = map[string]time.Time{}
+	}
+	s.refused[why.Error()] = time.Now()
+	log.Printf("mnetd: attended host: refused %s without a question: %v", attendedPeerLabel(viewer), why)
+	if s.closeRefusal != nil {
+		s.closeRefusal()
+	}
+	ctx, cancel := context.WithCancel(s.owner.ctx)
+	s.closeRefusal = cancel
+	s.attended.Add(1)
+	go func() {
+		defer s.attended.Done()
+		defer cancel()
+		tellAttendedRefusal(ctx, s.ui, viewer, why)
+	}()
+	return true
+}
+
+// forgetRefusals ends the window with a refusal and makes the next one news
+// again, since nothing stands against a question this time.
+func (s *sessionHost) forgetRefusals() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refused = nil
+	if s.closeRefusal != nil {
+		s.closeRefusal()
+		s.closeRefusal = nil
+	}
+}
+
 // admit runs one connection from hello to a served session. handshake performs
 // the hello exchange and calls the admission decision it is given.
 func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Conn) (bool, string)) (*session.Mux, error)) {
 	owner, ui, allow, audit := s.owner, s.ui, s.allow, s.audit
 	start := time.Now()
 	var viewer, viewerIP, refuseWhy string
+	toldBefore := false // the console and the person have this refusal already
 	admittedAttended := false
-	negotiateControl := false
+	negotiateControl, grantsControl := false, false
 	var admittedKey string
 	var admittedSource net.Addr
 	var admittedConn net.Conn
 	// A headless session holds one of the host's places from admission until
 	// its resources are released; every earlier exit returns it here.
 	sessionHeld := false
+	// An attended one holds the desktop and its stop shortcut, from before the
+	// question, so that nobody is asked where nobody could stop it.
+	var safety attendedSafety
+	// A refusal gives both back before the viewer hears of it, since the next
+	// one may come at once. After that they can be the next one's, so a second
+	// call does nothing.
+	giveBackDesktop := func() {
+		if safety != nil {
+			if err := safety.Close(); err != nil {
+				log.Printf("mnetd: attended safety cleanup failed: %v", err)
+				owner.Close()
+			}
+			safety = nil
+		}
+		if admittedAttended {
+			admittedAttended = false
+			s.attendedBusy.Store(false)
+		}
+	}
 	defer func() {
 		if sessionHeld {
 			s.releaseSession()
@@ -403,13 +505,23 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 				return false, refuseWhy
 			}
 			admittedAttended = true
+			held, err := s.safety()
+			if err != nil {
+				refuseWhy = "no local stop: " + err.Error()
+				toldBefore = !s.tellRefusal(viewer, err)
+				giveBackDesktop()
+				return false, "this computer cannot offer its local stop now; the reason is shown or logged there"
+			}
+			safety = held
+			s.forgetRefusals()
 			// Only an authenticated, allow-listed peer gets time for a local answer.
 			currentPeer := func() bool {
 				name, key, ok := daemon.MatchSessionPeer(s.peers(), viewer, admittedSource)
 				return ok && name == viewer && key == admittedKey && allowedViewer(allow, viewer)
 			}
-			if !approveAttendedConnection(owner.ctx, ui, viewer, conn, currentPeer) {
+			if !approveAttendedConnection(owner.ctx, ui, viewer, conn, attendedSafetyAuthorized(safety, currentPeer)) {
 				refuseWhy = "local viewing approval unavailable, declined or retired"
+				giveBackDesktop()
 				return false, refuseWhy
 			}
 			negotiateControl = h.ControlV1 && mayControl(s.peers(), key)
@@ -419,19 +531,20 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 				return false, refuseWhy
 			}
 			sessionHeld = true
+			grantsControl = h.ControlV1 && mayControl(s.peers(), key)
 		}
 		return true, ""
 	})
 	if err != nil {
-		if admittedAttended {
-			s.attendedBusy.Store(false)
-		}
+		giveBackDesktop()
 		select {
 		case <-owner.ctx.Done():
 			return
 		default:
 		}
-		log.Printf("mnetd: session host: %v", err)
+		if !toldBefore {
+			log.Printf("mnetd: session host: %v", err)
+		}
 		if viewer != "" && refuseWhy != "" {
 			audit.log(sessionAudit{Event: "refuse", Viewer: viewer, SourceIP: viewerIP, Reason: refuseWhy})
 		}
@@ -446,40 +559,28 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 		return false
 	}
 	if !authorized() {
-		if admittedAttended {
-			s.attendedBusy.Store(false)
-		}
+		giveBackDesktop()
 		m.Close()
 		return
 	}
-	var safety attendedSafety
-	if ui != nil {
-		safety, err = newAttendedSafety()
-		if err != nil {
-			log.Printf("mnetd: attended host: %v", err)
-			m.Close()
-			s.attendedBusy.Store(false)
-			return
-		}
-	}
-	cap, capErr := s.capturer(s.stateDir)
+	// Starting video can take many seconds, all of them inside
+	// ServeHostWithOptions: this is what ends it when the viewer leaves, its
+	// access ends or the owner stops the session meanwhile.
+	sessionCtx, endSession := context.WithCancel(owner.ctx)
+	go func() {
+		<-m.Closed()
+		endSession()
+	}()
+	cap, capErr := s.capturer(sessionCtx, s.stateDir)
 	if capErr != nil {
-		if safety != nil {
-			if err := safety.Close(); err != nil {
-				log.Printf("mnetd: attended safety cleanup failed: %v", err)
-				owner.Close()
-			}
-		}
 		log.Printf("mnetd: session host: capture unavailable: %v", capErr)
-		if admittedAttended {
-			s.attendedBusy.Store(false)
-		}
+		giveBackDesktop()
 		m.Close()
 		return
 	}
 	if ui != nil {
 		authorized = attendedSafetyAuthorized(safety, authorized)
-		_, sessionDone := serveAttendedSession(owner.ctx, m, viewer, negotiateControl, ui, cap, newAttendedInjector, authorized)
+		_, sessionDone := serveAttendedSession(owner.ctx, m, viewer, negotiateControl, namesStop{ui, safety.Shortcut()}, cap, newAttendedInjector, authorized, s.screenRate(admittedSource))
 		attendedDone := bindAttendedSafety(owner.ctx, m, safety, sessionDone, func(err error) { log.Printf("mnetd: attended safety cleanup failed: %v", err); owner.Close() })
 		s.attended.Add(1)
 		go func(done <-chan struct{}, viewer, source string, start time.Time) {
@@ -488,6 +589,7 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 			s.attendedBusy.Store(false)
 			audit.log(sessionAudit{Event: "attended-end", Viewer: viewer, SourceIP: source, Duration: time.Since(start).Round(time.Second).String()})
 		}(attendedDone, viewer, viewerIP, start)
+		log.Printf("mnetd: attended host: %s views this desktop; %s stops that", attendedPeerLabel(viewer), safety.Shortcut())
 		audit.log(sessionAudit{Event: "attended-view", Viewer: viewer, SourceIP: viewerIP})
 		return
 	}
@@ -496,6 +598,22 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 		log.Printf("mnetd: session host: input injection unavailable: %v", injErr)
 	}
 	useCaptureScale(cap, inj)
+	useVideoSize(cap, inj)
+	if live, ok := inj.(liveInjector); ok && grantsControl {
+		inj = grantControl(m, live, shownSize(cap), func() bool { return mayControl(s.peers(), admittedKey) })
+	}
+	// What the viewer holds is let go as soon as the session is over, before
+	// its video and its capture end, which can take a while.
+	inputOver := make(chan struct{})
+	go func() {
+		defer close(inputOver)
+		<-m.Closed()
+		if c, ok := inj.(io.Closer); ok {
+			if err := c.Close(); err != nil {
+				log.Printf("mnetd: session host: input cleanup: %v", err)
+			}
+		}
+	}()
 	var rec *session.Recorder
 	recPath := ""
 	if s.recordDir != "" {
@@ -510,13 +628,16 @@ func (s *sessionHost) admit(handshake func(func(session.Hello, net.Addr, net.Con
 	}
 	h := session.ServeHostWithOptions(m, cap, inj, 8, session.HostOptions{
 		FileDir: filepath.Join(s.stateDir, "received-files"), FileQuota: s.quota, Recorder: rec, Authorized: authorized,
+		ScreenBytesPerSecond: s.screenRate(admittedSource),
 	})
 	log.Printf("mnetd: session started for %s (%s)", viewer, viewerIP)
 	audit.log(sessionAudit{Event: "accept", Viewer: viewer, SourceIP: viewerIP, Reason: recPath})
 	sessionHeld = false // the session's own goroutine returns the place
+	s.headless.Add(1)
 	go func(viewer, viewerIP string, start time.Time, rec *session.Recorder, recPath string) {
+		defer s.headless.Done()
 		defer s.releaseSession()
-		<-m.Closed()
+		<-inputOver
 		h.Stop()
 		if rec != nil {
 			if err := rec.Close(); err != nil {
@@ -540,5 +661,18 @@ func useCaptureScale(cap session.Capturer, inj session.Injector) {
 	}
 	if target, ok := inj.(interface{ SetFrameScale(int) }); ok {
 		target.SetFrameScale(source.FrameScale())
+	}
+}
+
+// useVideoSize lets an injector follow the size of its own session's video.
+// While video runs, that and not the pictures' size is what the viewer's
+// positions refer to.
+func useVideoSize(cap session.Capturer, inj session.Injector) {
+	source, ok := cap.(interface{ VideoSize() (int, int) })
+	if !ok {
+		return
+	}
+	if target, ok := inj.(interface{ SetVideoSize(func() (int, int)) }); ok {
+		target.SetVideoSize(source.VideoSize)
 	}
 }

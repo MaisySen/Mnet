@@ -221,8 +221,8 @@ final class SharingView {
             if (DEVICE.equals(kind)) return who + " shows " + it + " in its list. It can't open it.";
             return who + " can see that " + it + " is there. They can't open it.";
         }
-        // Mnet's Accessibility service taps and scrolls; it does not type.
-        return "view".equals(level) ? who + " can watch " + it + "'s screen." : who + " can watch, tap and scroll on " + it + ".";
+        // Control is what Mnet's Accessibility service does: tap, swipe, type, Back, Home, Recents and the notification shade.
+        return "view".equals(level) ? who + " can watch " + it + "'s screen." : who + " can watch and control " + it + ".";
     }
 
     /**

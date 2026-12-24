@@ -18,13 +18,14 @@ var (
 	errLocalSetup       = errors.New("Local setup is incomplete. Use the same --state directory as mnetd.")
 	errLocalDaemon      = errors.New("Local daemon not reached. Start it separately, then Refresh.")
 	errLocalAccess      = errors.New("Local capability refused. Check the selected daemon state directory.")
+	errLocalDamaged     = errors.New("Local capability file is damaged. Stop mnetd, remove local-api-token and start mnetd again.")
 	errLocalNetworkDown = errors.New("This device is not connected. Multies setup is not available in this build.")
 )
 
 // Only fixed local categories become setup guidance. Never display raw transport,
 // filesystem, remote response or credential details in the chooser.
 func localSetupMessage(err error) string {
-	for _, known := range []error{errLocalSetup, errLocalDaemon, errLocalAccess, errLocalNetworkDown} {
+	for _, known := range []error{errLocalSetup, errLocalDaemon, errLocalAccess, errLocalDamaged, errLocalNetworkDown} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}
@@ -47,6 +48,9 @@ func readDeviceSnapshot(ctx context.Context, hc *http.Client, base string) (*dae
 	if err != nil {
 		if errors.Is(err, localapi.ErrCredential) {
 			return nil, errLocalSetup
+		}
+		if errors.Is(err, localapi.ErrDamagedCredential) {
+			return nil, errLocalDamaged
 		}
 		return nil, errLocalDaemon
 	}

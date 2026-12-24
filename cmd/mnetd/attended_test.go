@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"image/jpeg"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -42,6 +43,17 @@ func (u *fixtureAttendedUI) Ask(ctx context.Context, p attendedPrompt) (string, 
 		return "", ctx.Err()
 	}
 }
+
+// fixtureSafety is the attended owner's emergency stop.
+type fixtureSafety struct {
+	stopped chan struct{}
+	closed  atomic.Bool
+}
+
+func (s *fixtureSafety) Stopped() <-chan struct{} { return s.stopped }
+func (s *fixtureSafety) Shortcut() string         { return "Ctrl+Fixture" }
+func (s *fixtureSafety) Close() error             { s.closed.Store(true); return nil }
+
 func takePrompt(t *testing.T, u *fixtureAttendedUI, kind string) localPromptCall {
 	t.Helper()
 	select {
@@ -71,7 +83,7 @@ func (i *attendedFixtureInput) Inject(session.InputEvent) error { i.calls.Add(1)
 func (i *attendedFixtureInput) Close() error                    { i.closes.Add(1); return nil }
 func waitAttended(t *testing.T, vc *session.ViewerControl, state string) session.ControlStatus {
 	t.Helper()
-	until := time.Now().Add(2 * time.Second)
+	until := time.Now().Add(5 * time.Second) // an Allow counts only after one
 	for time.Now().Before(until) {
 		s := vc.Snapshot()
 		if s.State == state {
@@ -130,7 +142,7 @@ func newAttendedFixture(t *testing.T, capable bool) (*session.Viewer, *session.V
 	capture := &attendedFixtureCapture{image: b.Bytes()}
 	inj := &attendedFixtureInput{}
 	ui := &fixtureAttendedUI{make(chan localPromptCall, 8)}
-	_, done := serveAttendedSession(context.Background(), server, "fixture-peer", capable, ui, capture, func() (session.Injector, error) { return inj, nil }, func() bool { return true })
+	_, done := serveAttendedSession(context.Background(), server, "fixture-peer", capable, ui, capture, func() (session.Injector, error) { return inj, nil }, func() bool { return true }, nil)
 	t.Cleanup(func() {
 		client.Close()
 		select {
@@ -329,7 +341,7 @@ func TestAttendedParentCancellationJoinsPendingDialogs(t *testing.T) {
 	capture := &attendedFixtureCapture{image: b.Bytes()}
 	ui := &fixtureAttendedUI{make(chan localPromptCall, 4)}
 	ctx, cancel := context.WithCancel(context.Background())
-	_, done := serveAttendedSession(ctx, server, "peer", true, ui, capture, func() (session.Injector, error) { t.Error("input before approval"); return nil, nil }, func() bool { return true })
+	_, done := serveAttendedSession(ctx, server, "peer", true, ui, capture, func() (session.Injector, error) { t.Error("input before approval"); return nil, nil }, func() bool { return true }, nil)
 	active := takePrompt(t, ui, "active")
 	waitAttended(t, vc, "available")
 	_ = vc.Request()
@@ -456,7 +468,7 @@ func TestAttendedAuthorizationWithdrawalEndsLocalOwner(t *testing.T) {
 	ui := &fixtureAttendedUI{make(chan localPromptCall, 4)}
 	var authorized atomic.Bool
 	authorized.Store(true)
-	_, done := serveAttendedSession(context.Background(), server, "peer", true, ui, capture, func() (session.Injector, error) { return nil, errors.New("input unavailable") }, authorized.Load)
+	_, done := serveAttendedSession(context.Background(), server, "peer", true, ui, capture, func() (session.Injector, error) { return nil, errors.New("input unavailable") }, authorized.Load, nil)
 	active := takePrompt(t, ui, "active")
 	waitAttended(t, vc, "available")
 	_ = vc.Request()
@@ -509,6 +521,93 @@ func TestAttendedInputOwnerCheckedAfterBackendCreation(t *testing.T) {
 	}
 	if backend.calls.Load() != 0 {
 		t.Fatal("retired input owner dispatched")
+	}
+}
+
+func hostIs(t *testing.T, gate *session.HostControl, state string) {
+	t.Helper()
+	eventually(t, "the host's "+state, func() bool { return gate.Snapshot().State == state })
+}
+
+// askedForControl is a gate whose viewer waits for the answer.
+func askedForControl(t *testing.T) (*session.HostControl, *session.ViewerControl) {
+	t.Helper()
+	client, server := attendedPair(t, true)
+	vc := session.NewViewerControl(nil)
+	_ = session.ConnectViewerWithOptions(client, session.ViewerOptions{Control: vc})
+	gate := session.NewHostControl(nil)
+	gate.Start(server)
+	t.Cleanup(gate.End)
+	waitAttended(t, vc, "available")
+	if err := vc.Request(); err != nil {
+		t.Fatal(err)
+	}
+	hostIs(t, gate, "pending")
+	return gate, vc
+}
+
+// Pausing closes the gate and then waits for the input at hand. The viewer or
+// the person at the computer may be faster than that.
+func TestGrantThatChangesWhileItsPauseWaits(t *testing.T) {
+	for _, state := range []string{"declined", "allowed"} {
+		t.Run(state, func(t *testing.T) {
+			gate, vc := askedForControl(t)
+			backend := &attendedFixtureInput{}
+			input := &attendedInput{gate: gate, live: func() bool { return true }, create: func() (session.Injector, error) { return backend, nil }}
+			defer input.Close()
+			if err := input.decide(gate.Snapshot(), true); err != nil {
+				t.Fatal(err)
+			}
+			waitAttended(t, vc, "allowed")
+
+			input.mu.Lock() // as an event at hand does
+			paused := make(chan struct{})
+			go func() { input.pause(); close(paused) }()
+			hostIs(t, gate, "paused")
+			closed := int32(1)
+			if state == "allowed" {
+				closed = 0 // it belongs to the new grant
+				s := gate.Snapshot()
+				if err := gate.Decide(s.Session, s.Request, true); err != nil {
+					t.Error(err)
+				}
+			} else if err := vc.Withdraw(); err != nil {
+				t.Error(err)
+			}
+			hostIs(t, gate, state)
+			input.mu.Unlock()
+			<-paused
+			if got := backend.closes.Load(); got != closed {
+				t.Fatalf("input closed %d times, want %d", got, closed)
+			}
+		})
+	}
+}
+
+// A grant takes a moment to start. A Pause of that moment counts.
+func TestPauseWhileAGrantStarts(t *testing.T) {
+	gate, vc := askedForControl(t)
+	backend := &attendedFixtureInput{}
+	starting, start := make(chan struct{}), make(chan struct{})
+	input := &attendedInput{gate: gate, live: func() bool { return true }, create: func() (session.Injector, error) {
+		close(starting)
+		<-start
+		return backend, nil
+	}}
+	defer input.Close()
+	decided, paused := make(chan error, 1), make(chan struct{})
+	go func() { decided <- input.decide(gate.Snapshot(), true) }()
+	<-starting
+	go func() { input.pause(); close(paused) }()
+	time.Sleep(100 * time.Millisecond) // the pause comes before the grant
+	close(start)
+	if err := <-decided; err != nil {
+		t.Fatal(err)
+	}
+	<-paused
+	waitAttended(t, vc, "paused")
+	if got := backend.closes.Load(); got != 1 {
+		t.Fatalf("input closed %d times", got)
 	}
 }
 
@@ -599,7 +698,7 @@ func TestAttendedTransportEndInterruptsInFlightCheckedInput(t *testing.T) {
 	ui := &fixtureAttendedUI{make(chan localPromptCall, 8)}
 	input := &waitingAttendedFixtureInput{entered: make(chan struct{}), stopped: make(chan struct{})}
 	capture := &attendedFixtureCapture{}
-	_, done := serveAttendedSession(context.Background(), server, "fixture-peer", true, ui, capture, func() (session.Injector, error) { return input, nil }, func() bool { return true })
+	_, done := serveAttendedSession(context.Background(), server, "fixture-peer", true, ui, capture, func() (session.Injector, error) { return input, nil }, func() bool { return true }, nil)
 	t.Cleanup(func() { client.Close(); <-done })
 	active := takePrompt(t, ui, "active")
 	waitAttended(t, vc, "available")
@@ -661,15 +760,26 @@ func TestAttendedCaptureMismatchRefusesGrantAndJoinsRejectedBackend(t *testing.T
 			ui := &fixtureAttendedUI{make(chan localPromptCall, 8)}
 			input := &mismatchedAttendedFixtureInput{failClose: failClose}
 			capture := &attendedFixtureCapture{}
-			_, done := serveAttendedSession(context.Background(), server, "fixture-peer", true, ui, capture, func() (session.Injector, error) { return input, nil }, func() bool { return true })
+			_, done := serveAttendedSession(context.Background(), server, "fixture-peer", true, ui, capture, func() (session.Injector, error) { return input, nil }, func() bool { return true }, nil)
 			t.Cleanup(func() { client.Close(); <-done })
 			_ = takePrompt(t, ui, "active")
 			waitAttended(t, vc, "available")
 			if err := vc.Request(); err != nil {
 				t.Fatal(err)
 			}
+			var said bytes.Buffer
+			log.SetOutput(&said)
+			defer log.SetOutput(os.Stderr)
 			control := takePrompt(t, ui, "control")
 			control.answer <- "allow"
+			defer func() { // the person who allowed it has to find out why nothing came of it
+				client.Close()
+				<-done
+				log.SetOutput(os.Stderr)
+				if !strings.Contains(said.String(), "allowed here, but did not start: ") || !strings.Contains(said.String(), "synthetic geometry mismatch") {
+					t.Errorf("the host said %q", said.String())
+				}
+			}()
 			if failClose {
 				select {
 				case <-done:
@@ -703,7 +813,7 @@ func TestAttendedBackendDeathBelongsToExactGrant(t *testing.T) {
 		input := &lifetimeAttendedFixtureInput{stopped: make(chan struct{})}
 		made <- input
 		return input, nil
-	}, func() bool { return true })
+	}, func() bool { return true }, nil)
 	t.Cleanup(func() { client.Close(); <-done })
 	active := takePrompt(t, ui, "active")
 	waitAttended(t, vc, "available")

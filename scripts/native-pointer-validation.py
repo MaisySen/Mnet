@@ -27,6 +27,9 @@ def window(display,pattern):
  result=subprocess.run(['xdotool','search','--onlyvisible','--name',pattern],env=env|{'DISPLAY':display},capture_output=True,text=True)
  return result.stdout.strip().splitlines()[-1] if result.returncode==0 and result.stdout.strip() else None
 def action(display,*args):subprocess.run(['xdotool',*args],env=env|{'DISPLAY':display},check=True)
+def allow(host):
+ time.sleep(1.1) # an Allow does not count in the first second of a question
+ action(displays[0],'windowfocus',host,'key','Tab','Return')
 def capture(display,wid,name):
  subprocess.run(['import','-display',display,'-window',wid,str(out/(name+'.png'))],check=True)
  if display==displays[1]:
@@ -42,7 +45,7 @@ try:
   number=poll(lambda:(out/(role+'-display')).read_text().strip(),role+' display');displays.append(':'+number)
  env=os.environ|{'DISPLAY':displays[0],'NO_AT_BRIDGE':'1','DBUS_SESSION_BUS_ADDRESS':'unix:path=/nonexistent-mnet-fixture','MNET_NATIVE_VIEWER_TEST':'1','MNET_ATTENDED_X11_TEST':'1','MNET_ATTENDED_ARTIFACTS':str(out),'MNET_VIEWER_EXECUTABLE':str(out/'mnet'),'MNET_ATTENDED_TEST_EXECUTABLE':str(out/'mnetd'),'MNET_VIEWER_DISPLAY':displays[1],'MNET_VIEWER_CASE':('pointer-root-'+root_change if root_change else 'pointer')}
  env.pop('WAYLAND_DISPLAY',None);env.pop('XDG_SESSION_TYPE',None)
- with open(out/'test.log','w') as log:test=subprocess.Popen([str(out/'host.test'),'-test.run=^TestAttendedX11BuiltPointerClient$','-test.v','-test.timeout=30s'],env=env,stdout=log,stderr=log)
+ with open(out/'test.log','w') as log:test=subprocess.Popen([str(out/'host.test'),'-test.run=^TestAttendedX11BuiltPointerClient$','-test.v','-test.timeout=40s'],env=env,stdout=log,stderr=log)
  if os.environ.get('MNET_VIEWER_HOME')=='1':
   home=poll(lambda:window(displays[1],'^Mnet: three tools'),'engineering home')
   subprocess.run(['import','-display',displays[1],'-window',home,str(out/'home-before-session.png')],check=True)
@@ -57,7 +60,7 @@ try:
   action(displays[1],'mousemove','--window',chooser,'620','510','click','1')
  host=poll(lambda:window(displays[0],'^Mnet: allow viewing'),'host view approval');capture(displays[0],host,'view-approval')
  viewer=poll(lambda:window(displays[1],'^Mnet pointer only:'),'viewer waiting');capture(displays[1],viewer,'waiting')
- action(displays[0],'windowfocus',host,'key','Tab','Return')
+ allow(host)
  def title():return subprocess.check_output(['xdotool','getwindowname',viewer],env=env|{'DISPLAY':displays[1]},text=True)
  poll(lambda:'[pointer available]' in title(),'pointer available')
  def actual_screen():
@@ -72,7 +75,7 @@ try:
  action(displays[1],'windowfocus',viewer,'key','Tab','Tab')
  poll(lambda:focused_pixels(viewer,'keyboard-ask-focus',547),'actual Ask focus ring pixels')
  action(displays[1],'key','Return')
- host=poll(lambda:window(displays[0],'^Mnet: allow pointer only'),'first control');capture(displays[0],host,'control-approval');action(displays[0],'windowfocus',host,'key','Tab','Return')
+ host=poll(lambda:window(displays[0],'^Mnet: allow pointer only'),'first control');capture(displays[0],host,'control-approval');allow(host)
  poll(lambda:'[pointer allowed]' in title(),'host grants pointer');capture(displays[1],viewer,'allowed')
  # Bottom-left lies outside host dialogs and inside the native target window.
  # Viewer is960x672, frame fit is800x600 with left gutter80 at this aspect.
@@ -111,7 +114,7 @@ try:
  action(displays[1],'key','F8');host=poll(lambda:window(displays[0],'^Mnet: allow pointer only'),'decline control');action(displays[0],'windowfocus',host,'key','Return')
  poll(lambda:'[pointer declined]' in title(),'host decline');click();time.sleep(.1)
  # Fresh allow then actual host Revoke, preserving viewing.
- action(displays[1],'key','F8');host=poll(lambda:window(displays[0],'^Mnet: allow pointer only'),'second allow');action(displays[0],'windowfocus',host,'key','Tab','Return')
+ action(displays[1],'key','F8');host=poll(lambda:window(displays[0],'^Mnet: allow pointer only'),'second allow');allow(host)
  poll(lambda:'[pointer allowed]' in title(),'second grant');click();poll(lambda:(out/'native-clicks').read_text()=='2','second actual native click')
  focus_app=subprocess.Popen(['xmessage','-geometry','150x100+20+20','-buttons','OK:0','Local focus target, not remote input'],env=env|{'DISPLAY':displays[1]},stdout=subprocess.PIPE,stderr=subprocess.PIPE)
  focus_window=poll(lambda:window(displays[1],'^xmessage$'),'local focus window')
@@ -119,7 +122,7 @@ try:
  poll(lambda:'[pointer declined]' in title(),'focus loss releases pointer');capture(displays[1],viewer,'focus-released')
  action(displays[1],'keyup','Return','windowfocus',viewer,'keyup','Return');assert test.poll() is None,'focus loss retained pending End'
  focus_app.terminate();focus_app.wait();focus_app=None
- action(displays[1],'windowfocus',viewer,'key','F8');host=poll(lambda:window(displays[0],'^Mnet: allow pointer only'),'third allow');action(displays[0],'windowfocus',host,'key','Tab','Return')
+ action(displays[1],'windowfocus',viewer,'key','F8');host=poll(lambda:window(displays[0],'^Mnet: allow pointer only'),'third allow');allow(host)
  poll(lambda:'[pointer allowed]' in title(),'third grant')
  if root_change:
   capture(displays[1],viewer,'allowed-before-root-change')

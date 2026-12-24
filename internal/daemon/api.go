@@ -37,8 +37,13 @@ type Status struct {
 	IPv4        string          `json:"ipv4,omitempty"`
 	PublicKey   string          `json:"public_key,omitempty"`
 	ApprovalURL string          `json:"approval_url,omitempty"`
-	LastError   string          `json:"last_error,omitempty"`
-	StartRetry  *StartRetry     `json:"start_retry,omitempty"` // a failed start that will be tried again
+	// ApprovalHidden: there is an approval link, left out because this
+	// status was read with the read-only capability.
+	ApprovalHidden bool   `json:"approval_hidden,omitempty"`
+	LastError      string `json:"last_error,omitempty"`
+	// Warning is about a mesh that runs all the same.
+	Warning    string      `json:"warning,omitempty"`
+	StartRetry *StartRetry `json:"start_retry,omitempty"` // a failed start that will be tried again
 	// Peers leaves out, in a workspace network, devices this one may do
 	// nothing with. Seen are devices it may know about but not open.
 	Peers []PeerStatus `json:"peers,omitempty"`
@@ -104,6 +109,9 @@ func (d *Daemon) Status() *Status {
 		DNSError:    d.dnsErr,
 		DNSFailure:  dnsFailureCategory(d.dnsErr),
 	}
+	if d.status != "down" {
+		st.Warning = d.warning
+	}
 	if r := d.retry; r != nil && r.failures > 0 && d.status == "down" {
 		// Rounded up: "in 0s" means due, not most of a second away.
 		wait := (time.Until(r.next) + time.Second - 1) / time.Second
@@ -165,16 +173,25 @@ func dnsFailureCategory(detail string) string {
 	switch {
 	case detail == "":
 		return "none"
-	case strings.Contains(detail, "permission denied") || strings.Contains(detail, "operation not permitted"):
+	case strings.Contains(detail, "permission denied") || strings.Contains(detail, "operation not permitted") ||
+		strings.Contains(detail, "forbidden by its access permissions"): // the second line is Windows, as below
 		return "permission"
-	case strings.Contains(detail, "cannot assign requested address"):
+	case strings.Contains(detail, "cannot assign requested address") || strings.Contains(detail, "address is not valid in its context"):
 		return "address"
-	case strings.Contains(detail, "address already in use"):
+	case strings.Contains(detail, "address already in use") || strings.Contains(detail, "Only one usage of each socket address"):
 		return "occupied"
 	default:
 		return "other"
 	}
 }
+
+// viewerStopWait is how long a stopping local API waits for the step that
+// makes the read-only capability: long enough for a file to be written and
+// synced, short enough for the stop of a service.
+const viewerStopWait = 2 * time.Second
+
+// WindowsService is the name mnetd is registered under as a Windows service.
+const WindowsService = "mnetd"
 
 // SocketPath is where the local API listens.
 func SocketPath(stateDir string) (network, addr string) {
@@ -191,13 +208,16 @@ func (d *Daemon) ServeLocalAPI() error {
 
 // ServeLocalAPIContext reports readiness only after binding and closes the
 // listener/HTTP handlers when ctx ends. ready receives setup errors too.
+// When it returns the read-only capability's step has ended too and writes no
+// file any more, unless one of its file operations has blocked for longer
+// than viewerStopWait.
 func (d *Daemon) ServeLocalAPIContext(ctx context.Context, ready chan<- error) error {
 	notify := func(err error) {
 		if ready != nil {
 			ready <- err
 		}
 	}
-	token, err := localapi.EnsureToken(d.cfg.StateDir)
+	caps, handler, err := d.prepareLocalAPI()
 	if err != nil {
 		notify(err)
 		return err
@@ -219,9 +239,38 @@ func (d *Daemon) ServeLocalAPIContext(ctx context.Context, ready chan<- error) e
 	if network == "unix" {
 		os.Chmod(addr, 0o600)
 	}
-	server := &http.Server{Handler: d.localAPIHandler(token), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
 	stopped := make(chan struct{})
 	defer close(stopped)
+	viewerCtx, stopViewer := context.WithCancel(ctx)
+	retry := d.viewerRetry
+	if retry <= 0 {
+		retry = time.Minute
+	}
+	// A read-only capability that cannot be made available now, for example
+	// because a program in the session holds its file open, never holds up
+	// the local API, nor does a viewer file operation that blocks: the
+	// tries run beside the server, which accepts no viewer capability until
+	// one succeeds.
+	keep := caps.KeepViewer
+	if d.testKeepViewer != nil {
+		keep = func(ctx context.Context, interval time.Duration, logf func(string, ...any)) {
+			d.testKeepViewer(ctx, caps, interval, logf)
+		}
+	}
+	kept := make(chan struct{})
+	go func() {
+		defer close(kept)
+		keep(viewerCtx, retry, log.Printf)
+	}()
+	defer func() {
+		stopViewer()
+		select {
+		case <-kept:
+		case <-time.After(viewerStopWait):
+			log.Printf("mnetd: stopping without waiting longer for the read-only local API capability's file")
+		}
+	}()
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -237,12 +286,34 @@ func (d *Daemon) ServeLocalAPIContext(ctx context.Context, ready chan<- error) e
 	return err
 }
 
-// localAPIHandler is shared by the bound server and HTTP lifecycle regressions.
-func (d *Daemon) localAPIHandler(token string) http.Handler {
+// prepareLocalAPI makes the full capability, failing closed, and the handler
+// that accepts it and the read-only one. The read-only capability is not
+// made here: the caller keeps trying for it.
+func (d *Daemon) prepareLocalAPI() (*localapi.Capabilities, http.Handler, error) {
+	caps, err := localapi.Prepare(d.cfg.StateDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	return caps, d.localAPIHandlerFor(caps.Full(), caps.Viewer), nil
+}
+
+// localAPIHandlerFor is the bound server's handler. The read-only viewer
+// capability, as viewer returns it at each request, is scoped in
+// localapi.RequireTokens, in front of every route here: a route added below
+// is refused to it unless localapi allows it.
+func (d *Daemon) localAPIHandlerFor(token string, viewer func() string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/localapi/status", func(w http.ResponseWriter, r *http.Request) {
+		st := d.Status()
+		if localapi.ReadOnly(r.Context()) && st.ApprovalURL != "" {
+			// The approval link can carry the device's enrollment token, and
+			// whoever opens it may approve this device as themselves. On
+			// Windows every program in a signed-in session can read the
+			// read-only capability.
+			st.ApprovalURL, st.ApprovalHidden = "", true
+		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(d.Status())
+		json.NewEncoder(w).Encode(st)
 	})
 	mux.HandleFunc("/localapi/session-peers", d.serveSessionPeers)
 	mux.HandleFunc("/localapi/up", func(w http.ResponseWriter, r *http.Request) {
@@ -290,7 +361,7 @@ func (d *Daemon) localAPIHandler(token string) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(result)
 	})
-	return localapi.RequireToken(token, mux)
+	return localapi.RequireTokens(token, viewer, mux)
 }
 
 // startRetry is one start, from the service or from `mnet up`, and its

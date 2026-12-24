@@ -117,6 +117,8 @@ func main() {
 		if err != nil {
 			if st != nil && st.Status == "waiting-approval" && st.ApprovalURL != "" {
 				fmt.Println("approve this device using the private link from mnet status")
+			} else if st != nil && st.Status == "waiting-approval" && st.ApprovalHidden {
+				fmt.Println(approvalHiddenLine)
 			}
 			fatal(err.Error())
 		}
@@ -210,15 +212,23 @@ const usageText = `mnet - the Mnet command line
   mnet desk layout-check FILE [--edge DISPLAY EDGE PIXEL]  (offline geometry only)
   mnet desk layout-view FILE           (native offline geometry inspector; Linux X11)
   mnet session browse  (Linux X11 chooser, exact current peer; no automatic control)
+  mnet session web <peer> [--no-video] [--no-open]
+                            (view a phone's or computer's screen in this computer's browser, and
+                            control it when that device allows it; --no-video asks for pictures
+                            only, --no-open just prints the page's address)
   mnet session view <peer>  (attended Linux X11, view-only)
   mnet session point <peer> (attended Linux X11, explicit pointer request; no keyboard/dragging)
   mnet session connect <peer> [--save-frames DIR] [--send-file PATH]
   mnet session send <peer> <file>
+  mnet session host         (Windows only: share this computer's screen; asks here before each
+                            device sees it, and again before it may use the mouse and keyboard)
   mnet version
 
 Global flag: --state DIR (default: user config dir /mnet)
 The daemon (mnetd) must be running, as root or Administrator.
 `
+
+const approvalHiddenLine = "Run mnet status as an administrator to see the approval link."
 
 func status(hc *http.Client) *daemon.Status {
 	r, err := hc.Get(apiBase() + "/localapi/status")
@@ -238,6 +248,9 @@ func writeHumanStatus(out io.Writer, st *daemon.Status) {
 	fmt.Fprintf(out, "status:  %s\n", st.Status)
 	if st.LastError != "" {
 		fmt.Fprintf(out, "error:   %s\n", st.LastError)
+	}
+	if st.Warning != "" {
+		fmt.Fprintf(out, "warning: %s\n", st.Warning)
 	}
 	if st.StartRetry != nil {
 		// The error above is the last attempt's; the daemon is not giving up.
@@ -264,8 +277,18 @@ func writeHumanStatus(out io.Writer, st *daemon.Status) {
 	if st.Interface != "" {
 		fmt.Fprintf(out, "interface: %s\n", st.Interface)
 	}
+	if st.DNSError != "" {
+		fmt.Fprintf(out, "private DNS: not working: %s\n", st.DNSError)
+	}
 	if st.ApprovalURL != "" {
 		fmt.Fprintf(out, "\napprove this device here:\n%s\n", st.ApprovalURL)
+		return
+	}
+	if st.ApprovalHidden {
+		// Read with the read-only capability, which every program in the
+		// session can read, so the link that can approve this device is left
+		// out.
+		fmt.Fprintf(out, "\n%s\n", approvalHiddenLine)
 		return
 	}
 	if len(st.Peers) == 0 {
@@ -336,6 +359,12 @@ func mustReach(err error) {
 func daemonRequestError(err error) error {
 	var timeout net.Error
 	switch {
+	case errors.Is(err, localapi.ErrNeedsAdministrator):
+		// Only the read-only capability was readable, as for a person's own
+		// mnet beside a Windows service. Nothing was sent.
+		return localapi.ErrNeedsAdministrator
+	case errors.Is(err, localapi.ErrDamagedCredential):
+		return errors.New("the local daemon capability local-api-token in the state directory is damaged; stop mnetd, remove that file and start mnetd again to make a new one")
 	case errors.Is(err, localapi.ErrCredential):
 		return errors.New("cannot read the local daemon capability; start mnetd, then run mnet as the same user with the same --state DIR")
 	case errors.As(err, &timeout) && timeout.Timeout():

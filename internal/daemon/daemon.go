@@ -28,6 +28,7 @@ import (
 	"fintex.au/mnet/internal/controlclient"
 	"fintex.au/mnet/internal/dns"
 	"fintex.au/mnet/internal/ifacectl"
+	"fintex.au/mnet/internal/localapi"
 	"fintex.au/mnet/internal/meshfilter"
 	"fintex.au/mnet/internal/netmap"
 	"fintex.au/mnet/internal/sharing"
@@ -74,6 +75,12 @@ type Daemon struct {
 	// anything, finished when it is done.
 	testLocalUpScheduled func()
 	testLocalUpFinished  func()
+	// viewerRetry is how often the local API tries again to make the
+	// read-only capability available while it is not; zero means a minute.
+	viewerRetry time.Duration
+	// testKeepViewer replaces the local API's read-only capability keeper
+	// in tests; nil otherwise.
+	testKeepViewer func(ctx context.Context, caps *localapi.Capabilities, interval time.Duration, logf func(string, ...any))
 	// joinMu serializes join and rejoin: the control-plane identity
 	// (node id, token, auth key, control client) swaps as one step,
 	// never concurrently from two loops.
@@ -129,6 +136,7 @@ type Daemon struct {
 	approvalURL string
 	dnsErr      string
 	lastErr     string
+	warning     string // about the running mesh, which goes on
 
 	peersMu sync.Mutex
 	peers   map[string]*peerTrack
@@ -150,9 +158,13 @@ type Daemon struct {
 	// run. Protected by mu. ask makes the poll ask at once.
 	answeredAt time.Duration
 	answered   bool
+	dnsAgain   chan struct{} // the DNS listener did not start: see dnsLoop
 	ask        chan struct{}
 	forcing    bool      // such a poll is wanted or on its way
 	forcedAt   time.Time // when the last one was begun
+	// doubtUntil is when, by bootclock.Running, the last doubt of a session
+	// is over; 0 once the server has answered. Protected by mu.
+	doubtUntil time.Duration
 	// ownPrefixes lists this device's interface addresses; tests replace it.
 	ownPrefixes func() ([]net.Addr, error)
 	// stopSharing ends this node's part in sharing.
@@ -196,6 +208,7 @@ func New(cfg Config) (*Daemon, error) {
 		peers:      map[string]*peerTrack{},
 		sharing:    OpenSharing(cfg.StateDir),
 		ask:        make(chan struct{}, 1),
+		dnsAgain:   make(chan struct{}, 1),
 	}
 	d.stopSharing = d.sharing.OnChange(d.reguard)
 	return d, nil
@@ -306,6 +319,7 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 	}()
 	d.status = "joining"
 	d.dnsErr = ""
+	d.warning = ""
 	d.lastErr = "" // start a new attempt; keep any errors raised during it
 	routingErr := d.checkStartupRoutingLocked()
 	d.mu.Unlock()
@@ -405,13 +419,15 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 	d.mu.Unlock()
 	d.noteMap(m)
 	d.observe(m)
+	var sizeErr *ifacectl.PacketSizeError // the mesh starts without it, and says so
 	if d.cfg.ManagedIface {
-		if err := ifacectl.Configure(d.actualInterfaceName(), m.Self.IPv4, MTU); err != nil {
+		if err := ifacectl.Configure(d.actualInterfaceName(), m.Self.IPv4, MTU); err != nil && !errors.As(err, &sizeErr) {
 			d.stopDevice()
 			d.setDown()
 			cancel()
 			return fmt.Errorf("configure interface: %w (need root or admin?)", err)
 		}
+		d.warnSize(sizeErr)
 		d.applyMu.Lock()
 		d.meshAddr = m.Self.IPv4
 		d.applyMu.Unlock()
@@ -447,6 +463,35 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 
 	// DNS listener readiness is separate from a locally active tunnel. Mobile
 	// installs this address as its resolver and must stop if it is unavailable.
+	if d.cfg.ManagedIface && d.localDNS == nil {
+		d.applyMu.Lock()
+		if err := d.listenDNSLocked(m.Self.IPv4); err != nil {
+			log.Printf("mnetd: private DNS listener not started; trying again, details stay in local status")
+		} else {
+			d.dns.Update(m)
+		}
+		d.applyMu.Unlock()
+	} else {
+		d.startOtherDNS(m)
+	}
+
+	d.mu.Lock()
+	d.status = "up"
+	if m.Self.KeyExpired() {
+		d.status = "key-expired"
+	}
+	d.mu.Unlock()
+
+	for _, loop := range append(d.watchNetworkChanges(), d.mapLoop, d.endpointLoop, d.pathLoop, d.relayLoop, d.expiryLoop, d.trustLoop, d.dnsLoop) {
+		d.loops.Add(1)
+		go func(f func(context.Context)) { defer d.loops.Done(); f(ctx) }(loop)
+	}
+	return nil
+}
+
+// startOtherDNS starts the DNS listener of a node that has no interface of
+// its own making: in the tunnel for a phone, once and for good.
+func (d *Daemon) startOtherDNS(m *netmap.Map) {
 	dnsAddress := m.Self.IPv4
 	if d.localDNS != nil {
 		dnsAddress = dns.LocalIPv4
@@ -464,28 +509,15 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 		d.applyMu.Lock()
 		d.dns = dnsSrv
 		d.applyMu.Unlock()
-	} else {
-		if dnsSrv != nil {
-			dnsSrv.Close()
-		}
-		d.mu.Lock()
-		d.dnsErr = dnsErr.Error()
-		d.mu.Unlock()
-		log.Printf("mnetd: private DNS listener unavailable; details stay in local status")
+		return
 	}
-
+	if dnsSrv != nil {
+		dnsSrv.Close()
+	}
 	d.mu.Lock()
-	d.status = "up"
-	if m.Self.KeyExpired() {
-		d.status = "key-expired"
-	}
+	d.dnsErr = dnsErr.Error()
 	d.mu.Unlock()
-
-	for _, loop := range append(d.watchNetworkChanges(), d.mapLoop, d.endpointLoop, d.pathLoop, d.relayLoop, d.expiryLoop, d.trustLoop) {
-		d.loops.Add(1)
-		go func(f func(context.Context)) { defer d.loops.Done(); f(ctx) }(loop)
-	}
-	return nil
+	log.Printf("mnetd: private DNS listener unavailable; details stay in local status")
 }
 
 // watchNetworkChanges installs this start's network-change feed and returns
@@ -870,6 +902,7 @@ func (d *Daemon) startDevice() error {
 	d.tun, d.bind, d.dev = t, b, dev
 	d.deviceMu.Unlock()
 	d.filter.Store(filter)
+	d.restartPaths()
 	// A workspace device is closed until its first map says who may come in.
 	d.guard(nil)
 
@@ -983,6 +1016,18 @@ func (d *Daemon) setDown() {
 	d.cancel = nil
 	d.approvalURL = ""
 	d.mu.Unlock()
+}
+
+// warnSize has the status say what is wrong with the packet size, or with nil
+// that nothing is. It is no error of the start: the device is on its network.
+func (d *Daemon) warnSize(err *ifacectl.PacketSizeError) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.warning = ""
+	if err != nil {
+		d.warning = err.Error()
+		log.Printf("mnetd: %v", err)
+	}
 }
 
 func (d *Daemon) setErr(err error) {

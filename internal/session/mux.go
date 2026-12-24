@@ -37,6 +37,13 @@ type Hello struct {
 	// RequireAttendedView, so that a host that does not know this field
 	// refuses it without asking anyone.
 	Resume string `json:"resume,omitempty"`
+	// ScreenV2: the viewer reads binary screen frames and acknowledges each
+	// one on its own channel, so a host can keep from running ahead of the
+	// link. A host that does not know it sends JSON frames as before.
+	ScreenV2 bool `json:"screen_v2,omitempty"`
+	// Codecs lists the video codecs the viewer can decode ("h264"). A host
+	// sends video only in one of them; without any it sends pictures.
+	Codecs []string `json:"codecs,omitempty"`
 }
 
 // HelloReply is the host's answer.
@@ -70,6 +77,7 @@ type Mux struct {
 	// pending[priority] holds queued DATA/OPEN frames per class.
 	pending     [4][]Frame
 	queuedBytes int
+	queuedPri   [4]int // queuedBytes by priority class
 	drainSlot   int
 	cond        *sync.Cond
 	closed      chan struct{}
@@ -78,7 +86,14 @@ type Mux struct {
 	inboundBytes atomic.Int64 // queued DATA payloads across all streams
 	lastRead     atomic.Int64 // unixnano; any inbound frame proves liveness
 	lastRTT      atomic.Int64 // nanoseconds; last keepalive round trip
-	peerEnded    atomic.Bool  // the far end closed the connection in order
+	stallMu      sync.Mutex
+	stall        stallWatch  // the pings of Stalled
+	peerEnded    atomic.Bool // the far end closed the connection in order
+	// viewerScreenV2 is the accepted viewer's hello.ScreenV2, fixed before
+	// the mux starts.
+	viewerScreenV2 bool
+	// viewerCodecs is the accepted viewer's hello.Codecs, fixed likewise.
+	viewerCodecs []string
 	onStreamMu   sync.RWMutex
 	onStream     func(Stream)
 	nextID       uint32 // dynamic stream ids, partitioned by side
@@ -179,6 +194,8 @@ func dialCapabilities(conn net.Conn, nodeName string, verify func(HelloReply, ne
 	}()
 	m := newMux(conn, StreamFile) // client dynamic ids: 4, 6, 8, ...
 	h.Version, h.NodeName, h.Want = protoVersion, nodeName, "screen"
+	// Every viewer of this package reads version 2 screen frames.
+	h.ScreenV2 = true
 	if err := m.sendJSON(StreamControl, msgOpen, PriInteractive, h); err != nil {
 		return nil, err
 	}
@@ -256,6 +273,16 @@ func listenCapabilities(ln net.Listener, nodeName string, accept func(Hello, net
 	return acceptCapabilities(conn, nodeName, accept, attended)
 }
 
+// viewerOffers reports whether the accepted viewer listed codec in its hello.
+func (m *Mux) viewerOffers(codec string) bool {
+	for _, c := range m.viewerCodecs {
+		if c == codec {
+			return true
+		}
+	}
+	return false
+}
+
 // Accept is Listen for a connection the caller has already accepted, so a
 // host can read several hellos at once instead of one per listener turn.
 // Ownership of conn transfers to Accept: errors and refusals close it. The
@@ -311,6 +338,8 @@ func AcceptHello(conn net.Conn, nodeName string, accept func(Hello, net.Addr) An
 		conn.Close()
 		return nil, fmt.Errorf("session: protocol version %d, want %d", h.Version, protoVersion)
 	}
+	m.viewerScreenV2 = h.ScreenV2
+	m.viewerCodecs = h.Codecs
 	a := accept(h, conn.RemoteAddr())
 	ok := a.OK
 	rep := HelloReply{Version: protoVersion, NodeName: nodeName, Accepted: ok, Reason: a.Reason, AttendedView: a.Attended && ok}
@@ -604,6 +633,7 @@ func (m *Mux) Close() error {
 			m.pending[i] = nil
 		}
 		m.queuedBytes = 0
+		m.queuedPri = [4]int{}
 		clear(m.opened)
 		m.cond.Broadcast()
 		m.wmu.Unlock()
@@ -718,6 +748,7 @@ func (m *Mux) sendWithCancel(id uint32, typ byte, pri uint8, payload []byte, wai
 	f.Priority = pri
 	f.Payload = append([]byte(nil), payload...)
 	m.queuedBytes += needed
+	m.queuedPri[pri] += needed
 	// Implicit OPEN on first send: OPEN is how the peer learns the
 	// stream exists, so DATA on a fresh stream is preceded by one.
 	if typ == msgData && !m.opened[id] {
@@ -747,6 +778,7 @@ func (m *Mux) tryReset(id uint32) bool {
 	f := Frame{StreamID: id, Type: msgRst, Priority: PriBulk}
 	m.pending[PriBulk] = append(m.pending[PriBulk], f)
 	m.queuedBytes += headerLen
+	m.queuedPri[PriBulk] += headerLen
 	m.traceFrame("queued", f)
 	m.cond.Signal()
 	return true
@@ -778,6 +810,17 @@ func (m *Mux) writeLoop() {
 	}
 }
 
+// queuedAt reports the bytes waiting in one priority class, not counting a
+// frame the writer already took.
+func (m *Mux) queuedAt(pri uint8) int {
+	m.wmu.Lock()
+	defer m.wmu.Unlock()
+	if int(pri) >= len(m.queuedPri) {
+		return 0
+	}
+	return m.queuedPri[pri]
+}
+
 // maxQueuedBytes bounds queued wire frames, excluding one in-flight write.
 const maxQueuedBytes = 16 << 20
 
@@ -797,6 +840,7 @@ func (m *Mux) popLocked() (Frame, bool) {
 		m.pending[p][0] = Frame{}
 		m.pending[p] = m.pending[p][1:]
 		m.queuedBytes -= headerLen + len(f.Payload)
+		m.queuedPri[p] -= headerLen + len(f.Payload)
 		m.cond.Broadcast()
 		return f, true
 	}
@@ -864,6 +908,9 @@ func (m *Mux) readLoop() {
 			if len(f.Payload) == 8 {
 				sent := int64(binary.BigEndian.Uint64(f.Payload))
 				m.lastRTT.Store(time.Now().UnixNano() - sent)
+				m.stallMu.Lock()
+				m.stall.answered(sent, time.Now().UnixNano())
+				m.stallMu.Unlock()
 			}
 			continue
 		}

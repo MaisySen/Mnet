@@ -27,7 +27,19 @@ final class CaptureEncoder {
         return new int[]{w, h};
     }
 
+    /** The JPEG quality until the engine asks for another. */
+    static final int DEFAULT_QUALITY = 70;
+
+    /** A quality the engine asked for, held to what JPEG pictures can use. */
+    static int quality(long asked) {
+        return (int) Math.max(20, Math.min(90, asked));
+    }
+
     static byte[] jpeg(ByteBuffer pixels, int width, int height, int pixelStride, int rowStride) {
+        return jpeg(pixels, width, height, pixelStride, rowStride, DEFAULT_QUALITY);
+    }
+
+    static byte[] jpeg(ByteBuffer pixels, int width, int height, int pixelStride, int rowStride, int quality) {
         long rowBytes = (long) width * 4;
         long packedBytes = rowBytes * height;
         long required = (long) rowStride * (height - 1) + rowBytes;
@@ -58,7 +70,7 @@ final class CaptureEncoder {
             frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
             frame.copyPixelsFromBuffer(packed);
             ByteArrayOutputStream output = new ByteArrayOutputStream();
-            if (!frame.compress(Bitmap.CompressFormat.JPEG, 70, output)) {
+            if (!frame.compress(Bitmap.CompressFormat.JPEG, quality(quality), output)) {
                 throw new IllegalStateException("Capture frame encoding failed");
             }
             return output.toByteArray();

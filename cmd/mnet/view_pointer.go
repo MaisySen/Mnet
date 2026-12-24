@@ -41,11 +41,11 @@ func dispatchDesktopPointer(display desktopPointerView, control *session.ViewerC
 		case "input":
 			// Never relabel a queued event with a successor/resumed grant. The bind is
 			// atomic with the final status comparison inside ViewerControl.
-			if current != action.Grant || current.State != "allowed" {
+			if !current.Same(action.Grant) || current.State != "allowed" {
 				continue
 			}
 			if err := viewer.SendInputFor(action.Grant, action.Input); err != nil {
-				if control.Snapshot() != action.Grant {
+				if !control.Snapshot().Same(action.Grant) {
 					continue
 				}
 				return err

@@ -1,3 +1,4 @@
+import Combine
 @preconcurrency import Mnet
 import SwiftUI
 import UIKit
@@ -20,6 +21,21 @@ final class ViewerModel: ObservableObject {
     @Published private(set) var broken = false
     // End was pressed: the page goes away.
     @Published private(set) var finished = false
+    // The screen as video (VideoRenderer.swift). Each run has a renderer of its
+    // own, which gets that run's units; the one shown is the newest that has
+    // drawn a keyframe, so an earlier run's last picture stays, dimmed, while
+    // the session comes back.
+    @Published private(set) var video: VideoRenderer?
+    @Published private(set) var videoSize: CGSize?
+    // A keyframe came after the last picture: the video shows, not the picture,
+    // which in a video stream is a still (the screen there is off).
+    @Published private(set) var videoNewer = false
+    // What the other phone takes besides taps (ControlState), the keyboard on
+    // the screen for it, and Zoom: fingers here pinch and move the picture
+    // rather than going to the phone, and a tap goes as a tap.
+    @Published private(set) var inputs = ControlInputs()
+    @Published private(set) var typing = false
+    @Published private(set) var zooming = false
 
     let device: TeamDevice
     let mine: Bool
@@ -37,7 +53,16 @@ final class ViewerModel: ObservableObject {
     private var hold: BackgroundHold?
     private var backTry = 0
     private var observers: [NSObjectProtocol] = []
+    private var incoming: VideoRenderer? // the current run's
+    private var sizeWatch: AnyCancellable?
     private static let origin = ContinuousClock.now
+    // Live touch (TouchForwarder.swift): the fingers down on the phone, and a
+    // timer for a move held back or a finger held still. Every input goes out
+    // on the one queue, in order.
+    private let fingers = TouchForwarder()
+    private let input = InputLine()
+    private var fingerTimer: Timer?
+    private var fingerTimerAt = 0
 
     init(device: TeamDevice, mine: Bool, mesh: Mesh) {
         self.device = device
@@ -76,6 +101,8 @@ final class ViewerModel: ObservableObject {
         default:
             stage = .viewing
             control = "allowed"
+            // A phone that takes all of it: its buttons and the keyboard show.
+            inputs = ControlInputs(touch: true, nav: true, text: true)
         }
         pictureCovered = page == "cover"
     }
@@ -104,6 +131,18 @@ final class ViewerModel: ObservableObject {
     var current: TeamDevice { TeamList.devices(mesh.status).first { $0.id == device.id } ?? device }
     // Who is asked: the person, or for my own device its name.
     var who: String { mine ? device.label : device.person }
+    var showsVideo: Bool { videoNewer && video != nil && videoSize != nil }
+    // The screen as it is shown, in the other screen's own pixels.
+    var shownSize: CGSize? { showsVideo ? videoSize : picture?.size }
+    // What the page offers now: only while viewing with control allowed, and
+    // only what the other phone takes.
+    var offer: ControlOffer { stage == .viewing ? ControlOffer(control: control, inputs: inputs) : ControlOffer() }
+    // Fingers on the picture go to the phone as they move, once there is a
+    // picture to map them through. Otherwise a finished tap goes, as it always has.
+    var liveTouch: Bool {
+        guard offer.touch, !zooming, let shown = shownSize else { return false }
+        return shown.width >= 1 && shown.height >= 1
+    }
 
     // The page opened. One MeshViewer serves the page until End, across
     // every drop and return.
@@ -143,6 +182,7 @@ final class ViewerModel: ObservableObject {
 
     private func start() {
         picture = nil
+        dropVideo()
         opensItself = false
         send(.start(needsCheck: needsCheck()))
     }
@@ -155,6 +195,9 @@ final class ViewerModel: ObservableObject {
         let effects = flow.handle(event, now: Self.seconds())
         stage = flow.stage
         notSharingYet = flow.notSharingYet
+        // Out of viewing (away, coming back, reconnecting, ended), while the
+        // session is still there: no finger stays down on the phone.
+        settleOffer()
         for effect in effects { perform(effect) }
     }
 
@@ -186,15 +229,21 @@ final class ViewerModel: ObservableObject {
             if let session { DispatchQueue.global(qos: .userInitiated).async { session.away() } }
         case .cancelAttempt:
             run += 1
+            incoming?.stop()
             let attempt = pending
             pending = nil
             DispatchQueue.global().async { attempt?.cancel() }
         case .release:
             // Its connection is gone. No goodbye: that would end the session
-            // the ticket comes back to.
+            // the ticket comes back to. A finger still down is let go first,
+            // while there is a session to tell.
+            liftFingers()
             run += 1
             session = nil
+            incoming?.stop() // its last picture stays, dimmed, while the session comes back
             control = "unavailable"
+            inputs = ControlInputs()
+            settleOffer()
         case .close:
             closeAll()
         case .startAnswerTimer:
@@ -233,8 +282,15 @@ final class ViewerModel: ObservableObject {
             return
         }
         pending = attempt
+        let renderer = newRenderer(mine)
         let events = ViewerEvents(
-            frame: { [weak self] image in Task { @MainActor in self?.show(image, mine) } },
+            frame: { [weak self] image in ViewerModel.onMain { self?.show(image, mine) } },
+            video: { [weak self] data, key in
+                // Told before the unit is handed on, so the main queue hears of
+                // a keyframe before its size.
+                ViewerModel.onMain { self?.videoUnit(key, mine) }
+                renderer.enqueue(data, key: key)
+            },
             closed: { [weak self] in Task { @MainActor in self?.lost(mine) } },
             control: { [weak self] text in Task { @MainActor in self?.controlChanged(text, mine) } })
         let address = device.address
@@ -273,6 +329,29 @@ final class ViewerModel: ObservableObject {
         }
     }
 
+    // From the engine's thread to the main actor, in the order the engine
+    // called: a still and the keyframe after it must not change places.
+    nonisolated private static func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
+        DispatchQueue.main.async { MainActor.assumeIsolated { work() } }
+    }
+
+    // A renderer for one run, made before its session so that no unit waits.
+    private func newRenderer(_ mine: Int) -> VideoRenderer {
+        incoming?.stop()
+        let renderer = VideoRenderer { [weak self] asking in
+            Task { @MainActor in self?.askKeyFrame(asking, mine) }
+        }
+        incoming = renderer
+        // The renderer tells its size on the main queue.
+        sizeWatch = renderer.$size.sink { [weak self, weak renderer] size in
+            MainActor.assumeIsolated {
+                guard let self, let renderer else { return }
+                self.videoSized(renderer, size, mine)
+            }
+        }
+        return renderer
+    }
+
     private func started(_ session: MobileSessionViewer, ticket: String) {
         pending = nil
         self.session = session
@@ -301,6 +380,9 @@ final class ViewerModel: ObservableObject {
         let mine = run
         backTry += 1
         let tryNumber = backTry
+        // The system may have taken the video's decoder away while Mnet was
+        // away: decoding starts again at the next keyframe.
+        incoming?.flush()
         Task { [weak self] in
             await self?.feed()
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -348,7 +430,8 @@ final class ViewerModel: ObservableObject {
     }
 
     // Only leaving the app counts. Face ID, Control Centre and a call coming
-    // in only make it inactive: the page is covered, nothing else happens.
+    // in only make it inactive: the page is covered, a finger on it lets go on
+    // the other phone and the keyboard goes; nothing else happens.
     private func observe() {
         let center = NotificationCenter.default
         observers = [
@@ -356,6 +439,13 @@ final class ViewerModel: ObservableObject {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.send(.background)
+                }
+            },
+            center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.liftFingers()
+                    self.stopTyping()
                 }
             },
             center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -368,6 +458,8 @@ final class ViewerModel: ObservableObject {
     }
 
     private func closeAll() {
+        // A finger still down is let go first, while there is a session to tell.
+        liftFingers()
         run += 1
         feeding?.cancel()
         answerTimer?.cancel()
@@ -380,7 +472,13 @@ final class ViewerModel: ObservableObject {
         session = nil
         viewer = nil
         picture = nil
+        dropVideo()
+        incoming?.stop()
+        incoming = nil
+        sizeWatch = nil
         control = "unavailable"
+        inputs = ControlInputs()
+        settleOffer()
         DispatchQueue.global().async { attempt?.cancel() }
         guard let old else {
             DispatchQueue.global().async { oldViewer?.close() }
@@ -404,14 +502,62 @@ final class ViewerModel: ObservableObject {
         picture = image
         lastFrame = Date()
         slow = false
+        // A still shows until the next keyframe, and an earlier run's video is over.
+        if videoNewer { videoNewer = false }
+        if video != nil && video !== incoming { dropVideo() }
     }
 
-    private func controlChanged(_ text: String, _ from: Int) {
-        struct State: Decodable { var state: String?; var reason: String? }
+    // One unit of the screen's video: the screen is coming through, and a
+    // keyframe shows the video again, over the last still.
+    private func videoUnit(_ key: Bool, _ from: Int) {
         guard from == run else { return }
-        let next = try? JSONDecoder().decode(State.self, from: Data(text.utf8))
-        control = next?.state ?? "unavailable"
-        controlReason = next?.reason ?? ""
+        lastFrame = Date()
+        if slow { slow = false }
+        if key && !videoNewer { videoNewer = true }
+    }
+
+    // The run's video drew its first keyframe, or changed size: it is what
+    // shows from now on.
+    private func videoSized(_ renderer: VideoRenderer, _ size: CGSize?, _ from: Int) {
+        guard from == run, renderer === incoming, let size, size.width > 0, size.height > 0 else { return }
+        if video !== renderer {
+            video?.stop()
+            video = renderer
+        }
+        if videoSize != size { videoSize = size }
+    }
+
+    private func dropVideo() {
+        video?.stop()
+        video = nil
+        videoSize = nil
+        videoNewer = false
+    }
+
+    // A renderer lost the picture: the other side is asked for a keyframe, off
+    // the main thread, as taps are sent. A refusal (the screen is not video,
+    // the session ended) is nothing to act on and does not count against the
+    // next request.
+    private func askKeyFrame(_ renderer: VideoRenderer, _ from: Int) {
+        guard from == run, renderer === incoming, let session else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try session.requestKeyFrame()
+            } catch {
+                renderer.askFailed()
+            }
+        }
+    }
+
+    // The state, its reason and what the other phone takes all come from the
+    // one status, so they change together.
+    private func controlChanged(_ text: String, _ from: Int) {
+        guard from == run else { return }
+        let next = ControlState(json: text)
+        control = next.state
+        controlReason = next.reason
+        if inputs != next.inputs { inputs = next.inputs }
+        settleOffer()
     }
 
     func toggleControl() {
@@ -422,15 +568,145 @@ final class ViewerModel: ObservableObject {
         }
     }
 
-    // One finished tap, in the other screen's own pixels. Only after its owner allowed control.
+    // One finished tap, in the other screen's own pixels: those of the video or
+    // the picture, whichever is shown. Only after its owner allowed control,
+    // and not while the fingers go live (Zoom keeps the tap).
     func tap(_ point: CGPoint, in size: CGSize) {
-        guard stage == .viewing, control == "allowed", let session, let picture, size.width > 0, size.height > 0 else { return }
-        let x = Int(point.x / size.width * picture.size.width)
-        let y = Int(point.y / size.height * picture.size.height)
-        guard x >= 0, y >= 0, x < Int(picture.size.width), y < Int(picture.size.height) else { return }
-        DispatchQueue.global(qos: .userInitiated).async {
-            try? session.sendInputJSON("{\"kind\":\"pointer\",\"x\":\(x),\"y\":\(y),\"button\":\"left\",\"action\":\"click\"}")
+        guard stage == .viewing, control == "allowed", !liveTouch, session != nil, let shown = shownSize,
+              shown.width > 0, shown.height > 0, size.width > 0, size.height > 0 else { return }
+        let x = Int(point.x / size.width * shown.width)
+        let y = Int(point.y / size.height * shown.height)
+        guard x >= 0, y >= 0, x < Int(shown.width), y < Int(shown.height) else { return }
+        sendInput(ControlEvents.click(x: x, y: y), move: false)
+    }
+
+    // ---- Live touch, the other phone's buttons and typing -------------------
+
+    // A finger on the touch layer (ControlOverlay.swift), at its point there,
+    // with the picture as it is shown there. True when a finger that went down
+    // started one on the phone.
+    @discardableResult
+    func finger(_ phase: FingerPhase, id: Int, x: Double, y: Double, in geometry: PictureGeometry?) -> Bool {
+        let now = Self.millis()
+        var out = fingers.place(geometry)
+        if liveTouch && session != nil {
+            switch phase {
+            case .down: out += fingers.down(id, x: x, y: y, at: now)
+            case .move: out += fingers.move(id, x: x, y: y, at: now)
+            case .up: out += fingers.up(id, x: x, y: y, at: now)
+            }
+        } else {
+            out += fingers.cancelAll()
         }
+        forward(out)
+        wake()
+        return phase == .down && fingers.holds(id)
+    }
+
+    // The picture moved under the fingers: they let go. Called while the page
+    // updates, so nothing published changes here.
+    func placed(_ geometry: PictureGeometry?) {
+        forward(fingers.place(geometry))
+        wake()
+    }
+
+    // Every finger down on the other phone lets go, without a tap.
+    func liftFingers() {
+        forward(fingers.cancelAll())
+        wake()
+    }
+
+    // Zoom on: fingers here pinch and move the picture, and a tap goes as a
+    // tap. Off: they go to the phone again.
+    func toggleZoom() {
+        guard offer.touch else { return }
+        liftFingers()
+        zooming.toggle()
+    }
+
+    func navigate(_ key: String) {
+        guard offer.nav else { return }
+        sendInput(ControlEvents.nav(key), move: false)
+    }
+
+    func toggleTyping() {
+        if typing {
+            typing = false
+        } else if offer.text {
+            typing = true
+        }
+    }
+
+    // The keyboard went without the Keyboard button.
+    func keyboardClosed() {
+        stopTyping()
+    }
+
+    func type(_ text: String) {
+        guard offer.text else { return }
+        for json in ControlEvents.typed(text) { sendInput(json, move: false) }
+    }
+
+    // Enter or backspace.
+    func typeKey(_ key: String) {
+        guard offer.text else { return }
+        sendInput(ControlEvents.key(key), move: false)
+    }
+
+    private func stopTyping() {
+        if typing { typing = false }
+    }
+
+    // What the page offers changed: what is no longer offered goes with it. A
+    // finger stays down while control stays allowed for touch, the other
+    // phone's word on it again in the middle of a swipe too.
+    private func settleOffer() {
+        let offered = offer
+        if !offered.touch {
+            liftFingers()
+            if zooming { zooming = false }
+        }
+        if !offered.text { stopTyping() }
+    }
+
+    private func forward(_ out: [Outgoing]) {
+        for one in out { sendInput(one.json, move: one.move) }
+    }
+
+    // Off the main thread, in order, on the one queue: a send can wait on a
+    // slow link. A refusal (control ended, the session did) is nothing to act on.
+    private func sendInput(_ json: String, move: Bool) {
+        guard let session, !json.isEmpty else { return }
+        input.send(json, move: move) { event in _ = try? session.sendInputJSON(event) }
+    }
+
+    // A move held back for its turn, or a finger held still saying where it is
+    // again, when the forwarder next needs it. Kept in the common modes, so it
+    // fires while a finger is tracked too.
+    private func wake() {
+        guard let at = fingers.nextAt else {
+            fingerTimer?.invalidate()
+            fingerTimer = nil
+            return
+        }
+        if let timer = fingerTimer, timer.isValid, fingerTimerAt == at { return }
+        fingerTimer?.invalidate()
+        fingerTimerAt = at
+        let timer = Timer(timeInterval: Double(max(0, at - Self.millis())) / 1000, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.fingerTimer = nil
+                self.forward(self.fingers.tick(at: ViewerModel.millis()))
+                self.wake()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        fingerTimer = timer
+    }
+
+    // Milliseconds of the clock the fingers are timed on.
+    private static func millis() -> Int {
+        Int(ProcessInfo.processInfo.systemUptime * 1000)
     }
 }
 
@@ -476,23 +752,39 @@ final class BackgroundHold {
 }
 
 // The engine calls these on its own threads. Nothing in it changes after it is
-// made, and each closure only hands its value to the main actor, so it is
-// Sendable and can go to the queue that dials.
+// made, and each closure only hands its value on, to the main actor or to the
+// run's renderer, which has a queue of its own, so it is Sendable and can go to
+// the queue that dials.
 private final class ViewerEvents: NSObject, MobileViewerCallbacksProtocol, MobileControlCallbacksProtocol, Sendable {
     private let frame: @Sendable (UIImage) -> Void
+    private let video: @Sendable (Data, Bool) -> Void
     private let closed: @Sendable () -> Void
     private let control: @Sendable (String) -> Void
 
-    init(frame: @escaping @Sendable (UIImage) -> Void, closed: @escaping @Sendable () -> Void, control: @escaping @Sendable (String) -> Void) {
+    init(frame: @escaping @Sendable (UIImage) -> Void, video: @escaping @Sendable (Data, Bool) -> Void,
+         closed: @escaping @Sendable () -> Void, control: @escaping @Sendable (String) -> Void) {
         self.frame = frame
+        self.video = video
         self.closed = closed
         self.control = control
     }
 
     func onFrame(_ jpeg: Data?) {
-        // Decoded here so the main thread only draws.
-        guard let jpeg, let image = UIImage(data: jpeg, scale: 1) else { return }
+        // The bytes are the engine's, lent for this call only, and an image
+        // may read them later: they are copied first. Decoded here so the main
+        // thread only draws.
+        guard let jpeg else { return }
+        let owned = Data([UInt8](jpeg))
+        guard let image = UIImage(data: owned, scale: 1) else { return }
         frame(image.preparingForDisplay() ?? image)
+    }
+    // Read once per connection: the display layer decodes H.264 in hardware.
+    func videoCodecs() -> String { "h264" }
+    // In order with onFrame, from a keyframe, which carries its SPS and PPS in
+    // front. The bytes are the engine's, lent for this call only.
+    func onVideo(_ data: Data?, key: Bool) {
+        guard let data, !data.isEmpty else { return }
+        video(data, key)
     }
     func onChat(_ msgJSON: String?) {}
     func onClosed() { closed() }
@@ -605,12 +897,64 @@ private struct ViewerScreen: View {
                         .accessibilityElement(children: .combine)
                     }
                 }
-                .overlay(Rectangle().stroke(model.control == "allowed" && !returning ? Color.green : Color.clear, lineWidth: 2))
-            Text(controlHint).font(.footnote).foregroundStyle(Color.white.opacity(0.75))
-                .multilineTextAlignment(.center).padding(.horizontal, 16)
+                // Only drawn: a swipe from the picture's edge (Back on a phone
+                // with gesture navigation) goes to the picture under it.
+                .overlay(Rectangle().stroke(model.control == "allowed" && !returning ? Color.green : Color.clear, lineWidth: 2).allowsHitTesting(false))
+            if model.offer.any { tools }
+            hint
         }
         .foregroundStyle(.white)
         .background(Color.black.ignoresSafeArea())
+    }
+
+    // The line at the foot. Where Zoom is offered, the room its words need is
+    // kept whether it is on or not, so the picture does not change size with it.
+    private var hint: some View {
+        ZStack(alignment: .top) {
+            if model.offer.touch { Text(controlHint(zooming: true)).hidden() }
+            Text(controlHint(zooming: model.zooming))
+        }
+        .font(.footnote).foregroundStyle(Color.white.opacity(0.75))
+        .multilineTextAlignment(.center).padding(.horizontal, 16)
+    }
+
+    // Under the picture, as on the phone itself, while control is on: Zoom for
+    // a phone that takes live touch, its Back, Home, Recents and Notifications
+    // for one that takes them, and the keyboard for one that takes typing.
+    private var tools: some View {
+        let offer = model.offer
+        return HStack(spacing: 6) {
+            if offer.touch {
+                tool("plus.magnifyingglass", "Zoom", on: model.zooming) { model.toggleZoom() }
+            }
+            if offer.nav {
+                tool("chevron.backward", "Back") { model.navigate("back") }
+                tool("house", "Home") { model.navigate("home") }
+                tool("square.on.square", "Recents") { model.navigate("recents") }
+                tool("bell", "Notifications") { model.navigate("notifications") }
+            }
+            if offer.text {
+                tool(model.typing ? "keyboard.chevron.compact.down" : "keyboard", "Keyboard", on: model.typing) { model.toggleTyping() }
+                    // The field the keyboard types into, never seen.
+                    .background { KeyInput(model: model, typing: model.typing).frame(width: 1, height: 1) }
+            }
+        }
+        .padding(.horizontal, 12)
+    }
+
+    private func tool(_ symbol: String, _ label: String, on: Bool = false, action: @escaping @MainActor () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.title3)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .foregroundStyle(on ? Color.black : Color.white)
+                .background(on ? Color.white : Color.white.opacity(0.16))
+                .clipShape(Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(on ? AccessibilityTraits.isSelected : AccessibilityTraits())
     }
 
     private var bar: some View {
@@ -641,10 +985,28 @@ private struct ViewerScreen: View {
     }
 
     private func screen(in space: CGSize) -> some View {
-        ZStack {
-            if let picture = model.picture, picture.size.width > 0, picture.size.height > 0 {
-                let fit = min(space.width / picture.size.width, space.height / picture.size.height)
-                let size = CGSize(width: picture.size.width * fit, height: picture.size.height * fit)
+        // Live touch: the touch layer lies over it all, and this page's own
+        // pinch and drag are off, so two fingers pinch on the phone instead.
+        let live = model.liveTouch
+        let mask: GestureMask = live ? .subviews : .all
+        return ZStack {
+            if model.showsVideo, let renderer = model.video, let video = model.videoSize {
+                let size = Self.fitted(video, in: space)
+                VideoLayerView(renderer: renderer)
+                    .frame(width: size.width, height: size.height)
+                    // The video's own view takes no touches: a clear view of
+                    // the same size takes the taps.
+                    .overlay {
+                        Color.clear.contentShape(Rectangle())
+                            .gesture(SpatialTapGesture().onEnded { model.tap($0.location, in: size) })
+                    }
+                    .scaleEffect(zoom)
+                    .offset(offset)
+                    .accessibilityElement()
+                    .accessibilityLabel("The screen of \(model.device.label)")
+                    .accessibilityAddTraits(.isImage)
+            } else if let picture = model.picture, picture.size.width > 0, picture.size.height > 0 {
+                let size = Self.fitted(picture.size, in: space)
                 Image(uiImage: picture).resizable().interpolation(.high)
                     .frame(width: size.width, height: size.height)
                     .gesture(SpatialTapGesture().onEnded { model.tap($0.location, in: size) })
@@ -658,8 +1020,36 @@ private struct ViewerScreen: View {
         .frame(width: space.width, height: space.height)
         .contentShape(Rectangle())
         .clipped()
-        .simultaneousGesture(pinch)
-        .simultaneousGesture(drag(in: space))
+        .simultaneousGesture(pinch, including: mask)
+        .simultaneousGesture(drag(in: space), including: mask)
+        // One screen, one element: under the touch layer VoiceOver finds that alone.
+        .accessibilityHidden(live)
+        // A pinch or drag that the change cuts off never says it ended: the
+        // next one goes on from what is shown.
+        .onChange(of: live) { _ in
+            zoomed = zoom
+            if zoom == 1 { offset = .zero }
+            moved = offset
+        }
+        // Less room (the keyboard, a turn): the picture is not left out of it.
+        .onChange(of: space) { now in
+            offset = kept(offset, in: now)
+            moved = kept(moved, in: now)
+        }
+        .overlay {
+            if live, let shown = model.shownSize {
+                // Through the picture as it is shown, zoomed and moved as Zoom left it.
+                ControlOverlay(model: model, frameWidth: Int(shown.width), frameHeight: Int(shown.height),
+                               zoom: Double(zoom), offsetX: Double(offset.width), offsetY: Double(offset.height),
+                               label: "Control the screen of \(model.device.label)")
+            }
+        }
+    }
+
+    // The largest size of the screen's shape that fits the space.
+    private static func fitted(_ screen: CGSize, in space: CGSize) -> CGSize {
+        let fit = min(space.width / screen.width, space.height / screen.height)
+        return CGSize(width: screen.width * fit, height: screen.height * fit)
     }
 
     private var pinch: some Gesture {
@@ -678,12 +1068,16 @@ private struct ViewerScreen: View {
         DragGesture(minimumDistance: 12)
             .onChanged { change in
                 guard zoom > 1 else { return }
-                // Never far enough to lose the picture.
-                let x = space.width * (zoom - 1) / 2, y = space.height * (zoom - 1) / 2
-                offset = CGSize(width: min(max(moved.width + change.translation.width, -x), x),
-                                height: min(max(moved.height + change.translation.height, -y), y))
+                offset = kept(CGSize(width: moved.width + change.translation.width,
+                                     height: moved.height + change.translation.height), in: space)
             }
             .onEnded { _ in moved = offset }
+    }
+
+    // An offset in this space that never goes far enough to lose the picture.
+    private func kept(_ offset: CGSize, in space: CGSize) -> CGSize {
+        let x = space.width * (zoom - 1) / 2, y = space.height * (zoom - 1) / 2
+        return CGSize(width: min(max(offset.width, -x), x), height: min(max(offset.height, -y), y))
     }
 
     private var controlLabel: String {
@@ -697,7 +1091,7 @@ private struct ViewerScreen: View {
         }
     }
 
-    private var controlHint: String {
+    private func controlHint(zooming: Bool) -> String {
         // Control was not given: say who to ask.
         if let text = viewOnly { return text }
         let person = model.device.person
@@ -706,7 +1100,11 @@ private struct ViewerScreen: View {
         }
         switch model.control {
         case "pending": return "Waiting for \(person) to allow control."
-        case "allowed": return "Control is on. \(person) can stop it at any time."
+        case "allowed":
+            var words = "Control is on. \(person) can stop it at any time."
+            if model.offer.typingUnavailable { words += " Typing is not available on \(model.device.label)." }
+            if zooming { words += " Zoom is on: pinch and drag to look closer; a tap still goes to \(model.device.label)." }
+            return words
         case "paused": return "Control is paused. Viewing continues."
         case "declined": return "Control was declined. Viewing continues."
         case "revoked": return "\(person) stopped control. Viewing continues."
