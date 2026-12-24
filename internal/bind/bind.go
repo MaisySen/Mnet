@@ -93,7 +93,7 @@ type Bind struct {
 	// Probes of direct addresses (probe.go), by peer, and the answers to them
 	// that WireGuard has yet to accept, by session index.
 	paths   map[string]*directPath
-	answers map[uint32]*directPath
+	answers map[uint32]probeAnswer
 	// The newest sessions that peers opened, by their index: no answer to a
 	// probe names one of these.
 	theirs     [32]uint32

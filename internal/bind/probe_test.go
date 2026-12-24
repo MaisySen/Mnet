@@ -3,6 +3,7 @@ package bind
 import (
 	"encoding/base64"
 	"encoding/binary"
+	"fmt"
 	"net"
 	"net/netip"
 	"testing"
@@ -52,9 +53,7 @@ func TestOnlyAnAnswerThatWireGuardTookHoldsAPeerToItsDirectPath(t *testing.T) {
 		}
 	}
 	const probe, session = 77, 88
-	if err := b.Probe(peer, message(device.MessageInitiationType, device.MessageInitiationSize, probe, 0), direct.String()); err != nil {
-		t.Fatal(err)
-	}
+	b.Expect(peer, message(device.MessageInitiationType, device.MessageInitiationSize, probe, 0), direct.String())
 	if !relayed(peer, device.MessageTransportType) {
 		t.Fatal("a probe without an answer held the peer")
 	}
@@ -143,7 +142,7 @@ func TestAnAnswerGoesBackTheWayItsQuestionCame(t *testing.T) {
 	}
 }
 
-// probed is a bind with a relay that has just probed a peer at a direct address.
+// probed is a bind with a relay that has just probed a peer at direct addresses.
 type probed struct {
 	*Bind
 	t      *testing.T
@@ -153,7 +152,8 @@ type probed struct {
 
 const probeIndex = 77
 
-func newProbed(t *testing.T) *probed {
+// also are the addresses the probe went to besides direct.
+func newProbed(t *testing.T, also ...string) *probed {
 	t.Helper()
 	b := New()
 	if _, _, err := b.Open(0); err != nil {
@@ -168,10 +168,13 @@ func newProbed(t *testing.T) *probed {
 	b.SetRelaySender(func(string, []byte) error { return nil })
 	raw := make([]byte, 32)
 	p := &probed{Bind: b, t: t, peer: &RelayEndpoint{Pubkey: base64.StdEncoding.EncodeToString(raw), raw: raw}, direct: netip.MustParseAddrPort(sink.LocalAddr().String())}
-	if err := b.Probe(p.peer.Pubkey, message(device.MessageInitiationType, device.MessageInitiationSize, probeIndex, 0), p.direct.String()); err != nil {
-		t.Fatal(err)
-	}
+	p.probes(probeIndex, append([]string{p.direct.String()}, also...)...)
 	return p
+}
+
+// probes sends the peer a new probe.
+func (p *probed) probes(index uint32, to ...string) {
+	p.Expect(p.peer.Pubkey, message(device.MessageInitiationType, device.MessageInitiationSize, index, 0), to...)
 }
 
 // data is a transport packet: the receiver's index and the packet's number.
@@ -295,5 +298,114 @@ func TestAPeerThatStartsAgainOverTheRelayIsHeldNoLonger(t *testing.T) {
 	}
 	if at := p.heldTo(old); at.IsValid() {
 		t.Fatalf("held again to %v", at)
+	}
+}
+
+// One initiation goes to every address of a peer, in both families. The peer
+// is held to the one that answered.
+func TestAnAnswerCountsFromEachAddressOfAProbeAndNoOther(t *testing.T) {
+	const six, third = "[2001:db8::5]:41641", "198.51.100.7:41641"
+	for _, from := range []string{"", six, third} {
+		p := newProbed(t, six, "not an address", third)
+		at := p.direct
+		if from != "" {
+			at = netip.MustParseAddrPort(from)
+		}
+		p.answer(netip.MustParseAddrPort("198.51.100.8:41641"), 87)
+		p.sends(data(87, 0))
+		if got := p.heldTo(1); got.IsValid() {
+			t.Fatalf("held to %v, which was not probed", got)
+		}
+		p.answer(at, 88)
+		p.sends(data(88, 0))
+		if got := p.heldTo(1); got != at {
+			t.Fatalf("held to %v, the peer answered from %v", got, at)
+		}
+	}
+	var many []string
+	for i := 1; i < 200; i++ {
+		many = append(many, netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 0, 0, byte(i)}), 1).String())
+	}
+	p := newProbed(t, many...)
+	if n := len(p.paths[p.peer.Pubkey].to); n > 16 {
+		t.Fatalf("%d addresses of one probe are remembered", n)
+	}
+}
+
+// The rounds of a punch follow each other within a fraction of a second. One
+// that leaves just as the round before is answered must not end the hold, and
+// is answered in its turn.
+func TestTheNextRoundOfAPunchDoesNotEndTheHold(t *testing.T) {
+	p := newProbed(t)
+	p.answer(p.direct, 88)
+	p.sends(data(88, 0))
+	const other = "198.51.100.7:41641"
+	p.probes(probeIndex+1, other)
+	if at := p.heldTo(1); at != p.direct {
+		t.Fatalf("a new probe ended the hold: held to %v", at)
+	}
+	p.noteAnswer(netip.MustParseAddrPort(other), message(device.MessageResponseType, device.MessageResponseSize, 89, probeIndex+1))
+	p.sends(data(89, 0))
+	if at := p.heldTo(1); at.String() != other {
+		t.Fatalf("held to %v, the newest answer came from %v", at, other)
+	}
+	p.paths[p.peer.Pubkey].until = time.Now()
+	if at := p.heldTo(1); at.IsValid() {
+		t.Fatalf("the hold has no end: %v", at)
+	}
+}
+
+// Each socket of the bind notes where questions and answers came from, and an
+// answer leaves by the socket its question came in by.
+func TestBothFamiliesHoldAPeerAndAnswerWhereItAsked(t *testing.T) {
+	for _, at := range []struct{ network, address string }{{"udp4", "127.0.0.1"}, {"udp6", "[::1]"}} {
+		t.Run(at.network, func(t *testing.T) {
+			b := New()
+			fns, port, err := b.Open(0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer b.Close()
+			receive := fns[0]
+			if at.network == "udp6" {
+				if len(fns) != 3 {
+					t.Fatal("this test needs an IPv6 loopback")
+				}
+				receive = fns[2]
+			}
+			b.SetRelaySender(func(string, []byte) error { return nil })
+			peer, err := net.ListenPacket(at.network, at.address+":0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer peer.Close()
+			to, err := net.ResolveUDPAddr(at.network, fmt.Sprintf("%s:%d", at.address, port))
+			if err != nil {
+				t.Fatal(err)
+			}
+			arrives := func(msg []byte) {
+				t.Helper()
+				if _, err := peer.WriteTo(msg, to); err != nil {
+					t.Fatal(err)
+				}
+				if n, err := receive([][]byte{make([]byte, 2048)}, make([]int, 1), make([]conn.Endpoint, 1)); n != 1 || err != nil {
+					t.Fatalf("%d packets, %v", n, err)
+				}
+			}
+			raw := make([]byte, 32)
+			p := &probed{Bind: b, t: t, peer: &RelayEndpoint{Pubkey: base64.StdEncoding.EncodeToString(raw), raw: raw}}
+			p.probes(probeIndex, "198.51.100.7:41641", peer.LocalAddr().String())
+			arrives(message(device.MessageResponseType, device.MessageResponseSize, 88, probeIndex))
+			p.sends(data(88, 0))
+			if got := p.heldTo(1); got.String() != peer.LocalAddr().String() {
+				t.Fatalf("held to %v, the peer answered from %v", got, peer.LocalAddr())
+			}
+			arrives(message(device.MessageInitiationType, device.MessageInitiationSize, 41, 0))
+			p.sends(message(device.MessageResponseType, device.MessageResponseSize, 5, 41))
+			peer.SetReadDeadline(time.Now().Add(2 * time.Second))
+			if n, _, err := peer.ReadFrom(make([]byte, 256)); err != nil || n != device.MessageResponseSize {
+				t.Fatalf("the prober got %d bytes, %v", n, err)
+			}
+		})
 	}
 }

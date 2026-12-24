@@ -100,31 +100,35 @@ func directLink(t *testing.T, a, b *relayNode, delay time.Duration) (toB, toA st
 // and takes what arrives.
 func talk(t *testing.T, a, b *relayNode, gap time.Duration) {
 	t.Helper()
+	talkTo(t, a, b, gap)
+	talkTo(t, b, a, gap)
+}
+
+// talkTo is one side of talk.
+func talkTo(t *testing.T, from, to *relayNode, gap time.Duration) {
+	t.Helper()
 	stop := make(chan struct{})
 	t.Cleanup(func() { close(stop) })
-	for _, pair := range [][2]*relayNode{{a, b}, {b, a}} {
-		from, to := pair[0], pair[1]
-		const size = 1200
-		pkt := tuntest.Ping(netip.MustParseAddr(to.ip), netip.MustParseAddr(from.ip))
-		pkt = append(pkt, make([]byte, size-len(pkt))...)
-		binary.BigEndian.PutUint16(pkt[2:], size)
-		go func() {
-			tick := time.NewTicker(gap)
-			defer tick.Stop()
-			for {
+	const size = 1200
+	pkt := tuntest.Ping(netip.MustParseAddr(to.ip), netip.MustParseAddr(from.ip))
+	pkt = append(pkt, make([]byte, size-len(pkt))...)
+	binary.BigEndian.PutUint16(pkt[2:], size)
+	go func() {
+		tick := time.NewTicker(gap)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-from.tun.Inbound:
+			case <-tick.C:
 				select {
-				case <-stop:
-					return
-				case <-from.tun.Inbound:
-				case <-tick.C:
-					select {
-					case from.tun.Outbound <- append([]byte(nil), pkt...):
-					default:
-					}
+				case from.tun.Outbound <- append([]byte(nil), pkt...):
+				default:
 				}
 			}
-		}()
-	}
+		}
+	}()
 }
 
 func bothDirect(t *testing.T, a, b *relayNode) bool {

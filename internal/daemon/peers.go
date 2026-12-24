@@ -156,10 +156,13 @@ func (d *Daemon) applyMapLocked(m *netmap.Map) {
 			probes = append(probes, key)
 			st.probe = false
 		} else if st.probe && st.onRelay && len(st.node.Endpoints) > 0 && hasSession(learned[p.PubKey], now) {
-			// Without a session the probe stays for sendHeldProbes.
-			var key device.NoisePublicKey
-			copy(key[:], pub)
-			alongside = append(alongside, directProbe{key: key, to: slices.Clone(st.node.Endpoints)})
+			// Without a session the probe stays for sendHeldProbes. A punch
+			// that runs probes the same addresses.
+			if !st.punching {
+				var key device.NoisePublicKey
+				copy(key[:], pub)
+				alongside = append(alongside, directProbe{key: key, to: slices.Clone(st.node.Endpoints)})
+			}
 			st.probe = false
 		}
 		d.peersMu.Unlock()
@@ -896,6 +899,9 @@ func (d *Daemon) sendHeldProbes() {
 			continue
 		}
 		st.probe = false
+		if st.punching {
+			continue // the punch probes the same addresses
+		}
 		raw, err := base64.StdEncoding.DecodeString(pk)
 		if err != nil || len(raw) != len(device.NoisePublicKey{}) {
 			continue

@@ -44,10 +44,7 @@ const probeSpacing = 25 * time.Millisecond
 // address for the send and back afterwards would undo an answer that came
 // first. The caller holds deviceMu for reading.
 func (d *Daemon) probeDirect(p directProbe) {
-	if len(p.to) == 0 {
-		return // looked at first: a new initiation ends the handshake before it
-	}
-	packet := d.initiation(p.key)
+	packet := d.initiation(p.key, p.to)
 	if packet == nil {
 		return
 	}
@@ -55,14 +52,16 @@ func (d *Daemon) probeDirect(p directProbe) {
 	d.loops.Add(1)
 	go func() {
 		defer d.loops.Done()
-		sendCopies(b, base64.StdEncoding.EncodeToString(p.key[:]), packet, p.to)
+		sendCopies(b, packet, p.to)
 	}()
 }
 
-// initiation makes a new handshake initiation for the peer, ready to send.
-// The caller holds deviceMu for reading.
-func (d *Daemon) initiation(key device.NoisePublicKey) []byte {
-	if d.bind == nil || d.dev == nil {
+// initiation makes a new handshake initiation for the peer, ready to send to
+// the addresses, and has the bind expect an answer from them. Without an
+// address there is none: a new initiation ends the handshake before it. The
+// caller holds deviceMu for reading.
+func (d *Daemon) initiation(key device.NoisePublicKey, to []string) []byte {
+	if d.bind == nil || d.dev == nil || len(to) == 0 {
 		return nil
 	}
 	peer := d.dev.LookupPeer(key)
@@ -73,17 +72,23 @@ func (d *Daemon) initiation(key device.NoisePublicKey) []byte {
 	if err != nil {
 		return nil
 	}
-	return marshalInitiation(msg, key)
+	packet := marshalInitiation(msg, key)
+	d.bind.Expect(base64.StdEncoding.EncodeToString(key[:]), packet, to...)
+	return packet
 }
 
-// sendCopies sends packet, an initiation for peer, to each address,
-// probeSpacing apart, until the bind closes.
-func sendCopies(b *bind.Bind, peer string, packet []byte, to []string) {
+// sendCopies sends packet to each address, probeSpacing apart, until the
+// bind closes.
+func sendCopies(b *bind.Bind, packet []byte, to []string) {
 	for i, addr := range to {
 		if i > 0 {
 			time.Sleep(probeSpacing)
 		}
-		if err := b.Probe(peer, packet, addr); errors.Is(err, net.ErrClosed) {
+		ep, err := b.ParseEndpoint(addr)
+		if err != nil {
+			continue
+		}
+		if err := b.Send([][]byte{packet}, ep); errors.Is(err, net.ErrClosed) {
 			return
 		}
 	}

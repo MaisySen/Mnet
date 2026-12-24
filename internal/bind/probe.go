@@ -19,7 +19,7 @@ import (
 // went out there moved the other side back in turn: a pair with a working
 // direct path stayed on the relay for as long as it had something to say.
 //
-// An answer from the probed address that WireGuard has accepted shows that a
+// An answer from a probed address that WireGuard has accepted shows that a
 // handshake got through there and its answer got back, a moment ago. For
 // directHold after it, the peer's data that comes by the relay is taken as
 // before but does not move the peer. The other side needs no such rule, and
@@ -42,8 +42,10 @@ const directHold = 5 * time.Second
 
 // directPath is what the bind knows of the newest probe of one peer.
 type directPath struct {
-	sent uint32         // the sender index of the probe
-	to   netip.AddrPort // where it went
+	sent uint32 // the sender index of the probe
+	// Where its copies go, at most maxAddresses, until WireGuard has accepted
+	// an answer.
+	to []netip.AddrPort
 	// The sessions that answers from there named, which WireGuard has yet to
 	// check: at most maxAnswers.
 	sessions []uint32
@@ -54,6 +56,12 @@ type directPath struct {
 	// since then, by this device's index. Data in it ends the hold.
 	reopened bool
 	session  uint32
+}
+
+// probeAnswer is an answer to a probe that WireGuard has yet to check.
+type probeAnswer struct {
+	path *directPath
+	from netip.AddrPort
 }
 
 // question is where a handshake initiation came from on the UDP socket.
@@ -71,27 +79,41 @@ const (
 	// maxAnswers is how many answers to one probe are remembered. The peer
 	// sends one; the others are made up.
 	maxAnswers = 4
+	// maxAddresses is how many addresses of one probe are remembered, as many
+	// as the control plane keeps for a device. A peer that answers from one
+	// past them is not held.
+	maxAddresses = 16
 )
 
-// Probe sends one handshake initiation for peer to a direct address, and
-// keeps the peer there for a moment if it is answered.
-func (b *Bind) Probe(peer string, initiation []byte, to string) error {
-	ep, err := b.ParseEndpoint(to)
-	if err != nil {
-		return err
+// Expect tells the bind of a handshake initiation for peer that is about to
+// be sent to direct addresses, the same one to each. If one of them answers,
+// the peer is kept there for a moment.
+//
+// It replaces the peer's probe before this one, whose answer WireGuard would
+// refuse by now, and all addresses are named at once: copies of the two may
+// still be leaving in turns. A hold that has begun goes on.
+func (b *Bind) Expect(peer string, initiation []byte, to ...string) {
+	if len(initiation) != device.MessageInitiationSize {
+		return
 	}
-	if at, ok := ep.(*conn.StdNetEndpoint); ok && len(initiation) == device.MessageInitiationSize {
-		b.mu.Lock()
+	var at []netip.AddrPort
+	for _, s := range to {
+		if a, err := netip.ParseAddrPort(s); err == nil && len(at) < maxAddresses {
+			at = append(at, unmapped(a))
+		}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	path := b.paths[peer]
+	if path == nil {
+		path = &directPath{}
 		if b.paths == nil {
 			b.paths = map[string]*directPath{}
 		}
-		if before := b.paths[peer]; before != nil {
-			b.forgetAnswers(before)
-		}
-		b.paths[peer] = &directPath{sent: binary.LittleEndian.Uint32(initiation[4:]), to: unmapped(at.AddrPort)}
-		b.mu.Unlock()
+		b.paths[peer] = path
 	}
-	return b.Send([][]byte{initiation}, ep)
+	b.forgetAnswers(path)
+	path.sent, path.to = binary.LittleEndian.Uint32(initiation[4:]), at
 }
 
 // forgetAnswers drops the answers to a probe that WireGuard has not accepted.
@@ -166,8 +188,8 @@ func (b *Bind) backTo(bufs [][]byte, ep conn.Endpoint) conn.Endpoint {
 }
 
 // noteAnswer remembers the session that an answer to a probe names, by the
-// index the peer chose for it. The answer must come from the probed address:
-// a peer that answers from another one is not held, and roams as before.
+// index the peer chose for it. The answer must come from a probed address: a
+// peer that answers from another one is not held, and roams as before.
 func (b *Bind) noteAnswer(src netip.AddrPort, msg []byte) {
 	if len(msg) != device.MessageResponseSize || msg[0] != device.MessageResponseType {
 		return
@@ -179,13 +201,13 @@ func (b *Bind) noteAnswer(src netip.AddrPort, msg []byte) {
 		return
 	}
 	for _, path := range b.paths {
-		if path.held != nil || path.sent != sent || path.to != unmapped(src) || len(path.sessions) >= maxAnswers {
+		if path.sent != sent || !slices.Contains(path.to, unmapped(src)) || len(path.sessions) >= maxAnswers {
 			continue
 		}
 		if b.answers == nil {
-			b.answers = map[uint32]*directPath{}
+			b.answers = map[uint32]probeAnswer{}
 		}
-		b.answers[session] = path
+		b.answers[session] = probeAnswer{path: path, from: unmapped(src)}
 		path.sessions = append(path.sessions, session)
 		return
 	}
@@ -209,9 +231,11 @@ func (b *Bind) noteSent(bufs [][]byte) {
 		if len(buf) < device.MessageTransportHeaderSize || buf[0] != device.MessageTransportType || binary.LittleEndian.Uint64(buf[8:]) != 0 {
 			continue
 		}
-		if path := b.answers[binary.LittleEndian.Uint32(buf[4:])]; path != nil {
+		if answer, ok := b.answers[binary.LittleEndian.Uint32(buf[4:])]; ok {
+			path := answer.path
 			b.forgetAnswers(path)
-			path.held, path.until = &conn.StdNetEndpoint{AddrPort: path.to}, time.Now().Add(directHold)
+			path.to, path.reopened = nil, false
+			path.held, path.until = &conn.StdNetEndpoint{AddrPort: answer.from}, time.Now().Add(directHold)
 		}
 	}
 }
@@ -233,7 +257,7 @@ func (b *Bind) overRelay(p relayPacket) conn.Endpoint {
 		if !back && time.Now().Before(path.until) {
 			return path.held
 		}
-		delete(b.paths, p.ep.Pubkey)
+		path.held, path.reopened = nil, false
 	}
 	return p.ep
 }

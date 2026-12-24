@@ -70,7 +70,7 @@ func relayNodeWith(t *testing.T, ip string, priv [32]byte, listen bind.ListenFun
 	}
 	t.Cleanup(dev.Close)
 	return &relayNode{
-		d:   &Daemon{dev: dev, bind: b, state: &State{}, peers: map[string]*peerTrack{}, stunTx: map[stun.TxID]time.Time{}},
+		d:   &Daemon{dev: dev, bind: b, state: &State{PublicKey: base64.StdEncoding.EncodeToString(pub)}, peers: map[string]*peerTrack{}, stunTx: map[stun.TxID]time.Time{}},
 		tun: tun, pub: base64.StdEncoding.EncodeToString(pub), ip: ip, key: priv,
 	}
 }
