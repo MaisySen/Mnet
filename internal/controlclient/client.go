@@ -241,6 +241,19 @@ func (c *Client) WaitMap(ctx context.Context, since int64) (*netmap.Map, error) 
 // Map asks for the network map as it is now, without waiting for a change.
 func (c *Client) Map(ctx context.Context) (*netmap.Map, error) { return c.networkMap(ctx, "/api/map") }
 
+// WaitMapPunching is WaitMap for a caller that acts on the map's Punch
+// requests. The request says so (netmap.PunchParam), and the control plane
+// may end the wait early with one; the map's version is then unchanged.
+func (c *Client) WaitMapPunching(ctx context.Context, since int64) (*netmap.Map, error) {
+	q := url.Values{"since": {fmt.Sprint(since)}, "wait": {"1"}, netmap.PunchParam: {"1"}}
+	return c.networkMap(ctx, "/api/map?"+q.Encode())
+}
+
+// MapPunching is Map for a caller that acts on the map's Punch requests.
+func (c *Client) MapPunching(ctx context.Context) (*netmap.Map, error) {
+	return c.networkMap(ctx, "/api/map?"+netmap.PunchParam+"=1")
+}
+
 func (c *Client) networkMap(ctx context.Context, path string) (*netmap.Map, error) {
 	r, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url(path), nil)
 	if err != nil {

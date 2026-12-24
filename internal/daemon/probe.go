@@ -3,44 +3,95 @@ package daemon
 import (
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
+	"net"
+	"time"
 
 	"golang.org/x/crypto/blake2s"
 	"golang.zx2c4.com/wireguard/device"
+
+	"fintex.au/mnet/internal/bind"
 )
 
-// directProbe is one handshake to send to a direct address of a peer whose
-// data goes over the relay.
+// directProbe is one handshake to send to the direct addresses of a peer
+// whose data goes over the relay.
 type directProbe struct {
 	key device.NoisePublicKey
-	to  string
+	to  []string
 }
 
-// probeDirect sends a peer one WireGuard handshake initiation at a direct
-// address without changing where the peer's data goes. WireGuard moves a peer
-// to the address a handshake answer comes from, so an answer puts the peer on
-// the direct path and silence leaves it on the relay.
+// probeSpacing is the gap between the copies of one probe. A device of
+// 0.11.0 passes every copy of an initiation to WireGuard, which can take two
+// copies handled together as two handshakes and keep keys the sender does
+// not have (see internal/bind/copies.go). A copy that arrives this long
+// after the first finds it taken, and is refused as a replay.
+const probeSpacing = 25 * time.Millisecond
+
+// probeDirect sends a peer one WireGuard handshake initiation at its direct
+// addresses without changing where the peer's data goes. WireGuard moves a
+// peer to the address a handshake answer comes from, so an answer puts the
+// peer on the direct path that answered first and silence leaves it on the
+// relay.
+//
+// The same initiation goes to every address, probeSpacing apart, from a
+// goroutine of its own so that the map is not held meanwhile. WireGuard
+// keeps only its newest initiation (CreateMessageInitiation drops the index
+// of the one before), so one initiation per address would leave only the
+// last address able to answer.
 //
 // Peer.SendHandshakeInitiation cannot do this: it sends to the peer's current
 // endpoint, at most once in five seconds, and pointing the endpoint at the
 // address for the send and back afterwards would undo an answer that came
-// first.
+// first. The caller holds deviceMu for reading.
 func (d *Daemon) probeDirect(p directProbe) {
-	if d.bind == nil || d.dev == nil {
+	packet := d.initiation(p.key, p.to)
+	if packet == nil {
 		return
 	}
-	peer := d.dev.LookupPeer(p.key)
+	b := d.bind
+	d.loops.Add(1)
+	go func() {
+		defer d.loops.Done()
+		sendCopies(b, packet, p.to)
+	}()
+}
+
+// initiation makes a new handshake initiation for the peer, ready to send to
+// the addresses, and has the bind expect an answer from them. Without an
+// address there is none: a new initiation ends the handshake before it. The
+// caller holds deviceMu for reading.
+func (d *Daemon) initiation(key device.NoisePublicKey, to []string) []byte {
+	if d.bind == nil || d.dev == nil || len(to) == 0 {
+		return nil
+	}
+	peer := d.dev.LookupPeer(key)
 	if peer == nil {
-		return
-	}
-	// Looked at first: a new initiation ends the handshake before it.
-	if _, err := d.bind.ParseEndpoint(p.to); err != nil {
-		return
+		return nil
 	}
 	msg, err := d.dev.CreateMessageInitiation(peer)
 	if err != nil {
-		return
+		return nil
 	}
-	_ = d.bind.Probe(base64.StdEncoding.EncodeToString(p.key[:]), marshalInitiation(msg, p.key), p.to)
+	packet := marshalInitiation(msg, key)
+	d.bind.Expect(base64.StdEncoding.EncodeToString(key[:]), packet, to...)
+	return packet
+}
+
+// sendCopies sends packet to each address, probeSpacing apart, until the
+// bind closes.
+func sendCopies(b *bind.Bind, packet []byte, to []string) {
+	for i, addr := range to {
+		if i > 0 {
+			time.Sleep(probeSpacing)
+		}
+		ep, err := b.ParseEndpoint(addr)
+		if err != nil {
+			continue
+		}
+		if err := b.Send([][]byte{packet}, ep); errors.Is(err, net.ErrClosed) {
+			return
+		}
+	}
 }
 
 // marshalInitiation lays an initiation out as WireGuard does and adds its

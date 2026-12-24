@@ -36,15 +36,21 @@ type relayNode struct {
 
 func newRelayNode(t *testing.T, ip string) *relayNode {
 	t.Helper()
+	return newRelayNodeWith(t, ip, nil)
+}
+
+// newRelayNodeWith opens the node's sockets with listen, nil for real ones.
+func newRelayNodeWith(t *testing.T, ip string, listen bind.ListenFunc) *relayNode {
+	t.Helper()
 	var priv [32]byte
 	rand.Read(priv[:])
 	priv[0] &= 248
 	priv[31] = (priv[31] & 127) | 64
-	return relayNodeWith(t, ip, priv)
+	return relayNodeWith(t, ip, priv, listen)
 }
 
 // relayNodeWith is a node with a key of its own, or of one that restarts.
-func relayNodeWith(t *testing.T, ip string, priv [32]byte) *relayNode {
+func relayNodeWith(t *testing.T, ip string, priv [32]byte, listen bind.ListenFunc) *relayNode {
 	t.Helper()
 	pub, err := curve25519.X25519(priv[:], curve25519.Basepoint)
 	if err != nil {
@@ -52,6 +58,9 @@ func relayNodeWith(t *testing.T, ip string, priv [32]byte) *relayNode {
 	}
 	tun := tuntest.NewChannelTUN()
 	b := bind.New()
+	if listen != nil {
+		b.SetListen(listen)
+	}
 	dev := device.NewDevice(tun.TUN(), b, device.NewLogger(device.LogLevelSilent, ip+": "))
 	if err := dev.IpcSetOperation(strings.NewReader("private_key=" + hex.EncodeToString(priv[:]) + "\nlisten_port=0\n")); err != nil {
 		t.Fatal(err)
@@ -61,7 +70,7 @@ func relayNodeWith(t *testing.T, ip string, priv [32]byte) *relayNode {
 	}
 	t.Cleanup(dev.Close)
 	return &relayNode{
-		d:   &Daemon{dev: dev, bind: b, state: &State{}, peers: map[string]*peerTrack{}, stunTx: map[stun.TxID]time.Time{}},
+		d:   &Daemon{dev: dev, bind: b, state: &State{PublicKey: base64.StdEncoding.EncodeToString(pub)}, peers: map[string]*peerTrack{}, stunTx: map[stun.TxID]time.Time{}},
 		tun: tun, pub: base64.StdEncoding.EncodeToString(pub), ip: ip, key: priv,
 	}
 }

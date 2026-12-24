@@ -20,6 +20,8 @@ public class VpnServiceTest {
   static final java.util.List<String> addresses = new java.util.concurrent.CopyOnWriteArrayList<>();
   static final java.util.List<String> routes = new java.util.concurrent.CopyOnWriteArrayList<>();
   static final java.util.List<String> resolvers = new java.util.concurrent.CopyOnWriteArrayList<>();
+  static final java.util.List<Integer> families = new java.util.concurrent.CopyOnWriteArrayList<>();
+  @Implementation protected VpnService.Builder allowFamily(int family){families.add(family);return real;}
   @Implementation protected VpnService.Builder addAddress(String address,int prefix){addresses.add(address+"/"+prefix);return real;}
   @Implementation protected VpnService.Builder addRoute(String address,int prefix){routes.add(address+"/"+prefix);return real;}
   @Implementation protected VpnService.Builder addDnsServer(String address){resolvers.add(address);return real;}
@@ -34,7 +36,7 @@ public class VpnServiceTest {
   @Implementation protected void close(){}
  }
  private MnetVpnService service;
- @Before public void create(){MnetVpnService.statusPollMillis=20;FakeBuilder.refused=false;FakeBuilder.addresses.clear();FakeBuilder.routes.clear();FakeBuilder.resolvers.clear();Mode.managed=false;service=Robolectric.buildService(MnetVpnService.class).create().get();}
+ @Before public void create(){MnetVpnService.statusPollMillis=20;FakeBuilder.refused=false;FakeBuilder.addresses.clear();FakeBuilder.routes.clear();FakeBuilder.resolvers.clear();FakeBuilder.families.clear();Mode.managed=false;service=Robolectric.buildService(MnetVpnService.class).create().get();}
  @After public void destroy()throws Exception{service.onDestroy();awaitWorker();closerDone();mobile.Mobile.factory=mobile.Node::new;Mode.managed=false;MnetVpnService.statusPollMillis=1000;}
  private Thread worker()throws Exception{java.lang.reflect.Field f=MnetVpnService.class.getDeclaredField("worker");f.setAccessible(true);return(Thread)f.get(service);}
  // Go's Prepare is a native call: interrupting the Java thread does not end it.
@@ -66,6 +68,16 @@ public class VpnServiceTest {
   assertTrue(FakeBuilder.addresses.contains("100.64.0.2/32"));assertTrue(FakeBuilder.routes.contains("100.64.0.0/10"));assertTrue(FakeBuilder.routes.contains("198.18.0.53/32"));
   assertEquals(java.util.Collections.singletonList("198.18.0.53"),FakeBuilder.resolvers);
   assertFalse(FakeBuilder.addresses.contains("198.18.0.53/32"));
+ }
+ // The VPN carries IPv4 only. Android blocks a family the VPN neither carries
+ // nor lets pass, for every app under it and for the engine's own socket, so
+ // without this the phone has no IPv6 at all while Mnet runs: no direct path
+ // over the global IPv6 address mobile data usually gives it.
+ @Test public void ipv6PassesBesideTheVpn()throws Exception{
+  configure();mobile.Mobile.factory=()->new mobile.Node(){@Override public void start(long fd,String a,String b,String c,String d){throw new IllegalStateException("fixture after builder");}};
+  service.onStartCommand(new Intent(),0,1);awaitWorker();
+  assertTrue(FakeBuilder.families.contains(android.system.OsConstants.AF_INET6));
+  for(String route:FakeBuilder.routes)assertFalse("IPv6 is let pass, never routed into the VPN: "+route,route.contains(":"));
  }
  @Test public void savedConfigCannotBypassProminentDisclosure()throws Exception{
   configure();service.getSharedPreferences("mnet",0).edit().remove(MnetVpnService.VPN_DISCLOSURE_KEY).apply();

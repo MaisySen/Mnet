@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -203,7 +204,7 @@ func TestOldAnswerIsNotWhatWasAskedFor(t *testing.T) {
 		t.Fatal("the doubt outlives a new answer")
 	}
 	m := workspaceMap()
-	if d.takeAnswer(m, sent, true) || d.forcing {
+	if d.takeAnswer(context.Background(), m, sent, true) || d.forcing {
 		t.Fatal("asks again after a new answer")
 	}
 	d.mu.Lock()
@@ -212,10 +213,10 @@ func TestOldAnswerIsNotWhatWasAskedFor(t *testing.T) {
 	d.AskNow()
 	<-d.ask
 	pass(ConfirmLimit)
-	if d.takeAnswer(m, sent, false) {
+	if d.takeAnswer(context.Background(), m, sent, false) {
 		t.Fatal("asks again when nobody asked")
 	}
-	if !d.takeAnswer(m, sent, true) || !d.forcing {
+	if !d.takeAnswer(context.Background(), m, sent, true) || !d.forcing {
 		t.Fatal("an old answer was taken for a new one")
 	}
 	if age := d.ConfirmedFor(); age < ConfirmLimit {

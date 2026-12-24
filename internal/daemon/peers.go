@@ -63,6 +63,7 @@ type peerTrack struct {
 	lastDirectTry time.Time
 	probe         bool      // one authenticated direct handshake after endpoint application
 	seen          time.Time // when this device first had the peer in a map
+	punching      bool      // a punch is running (punch.go)
 }
 
 // applyMap writes the map into the WireGuard device.
@@ -118,6 +119,7 @@ func (d *Daemon) applyMapLocked(m *netmap.Map) {
 	var probes []device.NoisePublicKey
 	var alongside []directProbe
 	endpointFilter := newEndpointRouteFilter(m.Peers)
+	ipv6, lan := d.bind != nil && d.bind.HasIPv6(), d.lanPrefixes()
 	// Where the device is sending now, read once before anything is written.
 	var learned map[string]*peerStats
 	var current bytes.Buffer
@@ -126,7 +128,7 @@ func (d *Daemon) applyMapLocked(m *netmap.Map) {
 	}
 	now := time.Now()
 	for _, p := range m.Peers {
-		p.Endpoints = endpointFilter.safe(p.Endpoints)
+		p.Endpoints = usableEndpoints(endpointFilter.safe(p.Endpoints), ipv6, lan)
 		pub, err := base64.StdEncoding.DecodeString(p.PubKey)
 		if err != nil || len(pub) != 32 {
 			continue
@@ -154,10 +156,13 @@ func (d *Daemon) applyMapLocked(m *netmap.Map) {
 			probes = append(probes, key)
 			st.probe = false
 		} else if st.probe && st.onRelay && len(st.node.Endpoints) > 0 && hasSession(learned[p.PubKey], now) {
-			// Without a session the probe stays for sendHeldProbes.
-			var key device.NoisePublicKey
-			copy(key[:], pub)
-			alongside = append(alongside, directProbe{key: key, to: st.node.Endpoints[st.cycle%len(st.node.Endpoints)]})
+			// Without a session the probe stays for sendHeldProbes. A punch
+			// that runs probes the same addresses.
+			if !st.punching {
+				var key device.NoisePublicKey
+				copy(key[:], pub)
+				alongside = append(alongside, directProbe{key: key, to: slices.Clone(st.node.Endpoints)})
+			}
 			st.probe = false
 		}
 		d.peersMu.Unlock()
@@ -394,16 +399,18 @@ func (d *Daemon) denyMap(m *netmap.Map) {
 	d.mu.Unlock()
 }
 
-// takeAnswer puts the map in force that answers the poll sent at sent, and
-// then counts the answer. asked is whether somebody asked just as it came: it
-// reports whether the next poll must still ask at once for them.
-func (d *Daemon) takeAnswer(m *netmap.Map, sent time.Duration, asked bool) (now bool) {
+// takeAnswer puts the map in force that answers the poll sent at sent, starts
+// the punches it asks for, which end with ctx, and then counts the answer.
+// asked is whether somebody asked just as it came: it reports whether the next
+// poll must still ask at once for them.
+func (d *Daemon) takeAnswer(ctx context.Context, m *netmap.Map, sent time.Duration, asked bool) (now bool) {
 	d.setPaused(false)
 	d.noteMap(m)
 	if m.Self.Approved {
 		d.observe(m)
 		d.clearErr(rejoinError) // authorized again, with or without a re-join
 		d.applyMap(m)
+		d.startPunches(ctx, m.Punch)
 	} else {
 		d.denyMap(m)
 	}
@@ -445,12 +452,12 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 			moved = untilChange(ctx, changes, func(ctx context.Context) {
 				quick, cancel := context.WithTimeout(ctx, askedPoll)
 				defer cancel()
-				m, err = cc.Map(quick)
+				m, err = cc.MapPunching(quick)
 			})
 			now = false
 			d.forcedDone()
 		} else {
-			moved, asked = d.untilAsked(ctx, changes, func(ctx context.Context) { m, err = cc.WaitMap(ctx, since) })
+			moved, asked = d.untilAsked(ctx, changes, func(ctx context.Context) { m, err = cc.WaitMapPunching(ctx, since) })
 		}
 		if err != nil {
 			if ctx.Err() != nil {
@@ -486,7 +493,7 @@ func (d *Daemon) mapLoop(ctx context.Context) {
 			now = now || d.doubted()
 			continue
 		}
-		now = d.takeAnswer(m, sent, asked)
+		now = d.takeAnswer(ctx, m, sent, asked)
 	}
 }
 
@@ -507,6 +514,9 @@ func (d *Daemon) endpointLoop(ctx context.Context) {
 			// get the new endpoint within seconds, not on the next
 			// 45 second tick.
 			continue
+		case <-d.rediscover:
+			// The router made or dropped a port mapping.
+			continue
 		case <-time.After(45 * time.Second):
 		}
 	}
@@ -517,36 +527,59 @@ func (d *Daemon) discoverEndpoints(ctx context.Context) {
 		return
 	}
 	port := int(d.bind.Port())
-	eps := map[string]bool{}
 
-	req, txid := stun.NewRequest()
-	d.startStunProbe(txid, time.Now())
-	d.sendStunProbes(ctx, req)
-	// Give responses a moment, the handler fills stunResult.
+	// One transaction per family: each is settled by its first answer.
+	req4, tx4 := stun.NewRequest()
+	req6, tx6 := stun.NewRequest()
+	now := time.Now()
+	d.startStunProbe(tx4, now)
+	if d.bind.HasIPv6() {
+		d.startStunProbe(tx6, now)
+	} else {
+		req6 = nil
+	}
+	d.sendStunProbes(ctx, req4, req6)
+	// Give responses a moment, the handler fills stunResult and stunResult6.
 	waitContext(ctx, 1200*time.Millisecond)
 	if ctx.Err() != nil {
 		return
 	}
 	d.stunMu.Lock()
-	if d.stunResult != "" {
-		eps[d.stunResult] = true
-	}
+	public := []string{d.stunResult, d.stunResult6}
 	d.stunMu.Unlock()
+	if ap := d.mapped.Load(); ap != nil {
+		public = append(public, publicMapping(*ap, public[0]))
+	}
 
 	// Local LAN addresses help peers on the same network.
 	meshIP := ""
 	if m := d.currentMap(); m != nil {
 		meshIP = m.Self.IPv4
 	}
-	for _, e := range d.localEndpoints(port, meshIP) {
-		eps[e] = true
-	}
+	addrs := d.localAddresses(meshIP)
+	lan := lanPrefixesOf(addrs)
+	d.lan.Store(&lan)
+	d.reportEndpoints(ctx, endpointReport(public, localEndpoints(addrs, port, d.bind.HasIPv6())))
+}
 
-	out := make([]string, 0, len(eps))
-	for e := range eps {
-		out = append(out, e)
+// maxReportedEndpoints is how many endpoints the control plane keeps for a
+// device. A report stays within it by itself, so the control plane never
+// has to choose what to leave out.
+const maxReportedEndpoints = 16
+
+// endpointReport joins what discovery found, most useful first: the public
+// endpoints (STUN, a router's port mapping), then the local ones. Each once,
+// at most maxReportedEndpoints.
+func endpointReport(public, local []string) []string {
+	var out []string
+	for _, list := range [][]string{public, local} {
+		for _, e := range list {
+			if e != "" && !slices.Contains(out, e) && len(out) < maxReportedEndpoints {
+				out = append(out, e)
+			}
+		}
 	}
-	d.reportEndpoints(ctx, out)
+	return out
 }
 
 // The control plane admits a burst of endpoint changes from one device and
@@ -637,29 +670,47 @@ const stunLookupBudget = 2 * time.Second
 // from the WireGuard socket. The socket write's own resolution cannot be
 // canceled: with DNS silently dropped it held this loop, and so Down or a
 // service stop, for the system resolver's whole retry budget per server.
-func (d *Daemon) sendStunProbes(ctx context.Context, req []byte) {
+// req4 goes to each server's first IPv4 address and req6, unless nil, to its
+// first IPv6 address, from the socket of that family.
+func (d *Daemon) sendStunProbes(ctx context.Context, req4, req6 []byte) {
 	lookup, cancel := context.WithTimeout(ctx, stunLookupBudget)
 	defer cancel()
+	network := "ip4"
+	if req6 != nil {
+		network = "ip"
+	}
 	for _, srv := range stun.DefaultServers {
 		host, port, err := net.SplitHostPort(srv)
 		if err != nil {
 			continue
 		}
-		addrs, err := net.DefaultResolver.LookupNetIP(lookup, "ip4", host)
-		if err != nil || len(addrs) == 0 {
+		addrs, err := net.DefaultResolver.LookupNetIP(lookup, network, host)
+		if err != nil {
 			continue
 		}
-		_ = d.bind.WriteStun(req, net.JoinHostPort(addrs[0].Unmap().String(), port))
+		sent4, sent6 := false, req6 == nil
+		for _, a := range addrs {
+			a = a.Unmap()
+			switch {
+			case a.Is4() && !sent4:
+				sent4 = true
+				_ = d.bind.WriteStun(req4, net.JoinHostPort(a.String(), port))
+			case a.Is6() && !sent6:
+				sent6 = true
+				_ = d.bind.WriteStun(req6, net.JoinHostPort(a.String(), port))
+			}
+		}
 	}
 }
 
 // startStunProbe prunes even when every STUN server is silent. Waiting for
 // onStun to prune leaves unanswered transactions growing on offline networks.
+// A new round forgets what the last one found.
 func (d *Daemon) startStunProbe(txid stun.TxID, now time.Time) {
 	d.stunMu.Lock()
 	defer d.stunMu.Unlock()
 	d.expireStunLocked(now)
-	d.stunResult = ""
+	d.stunResult, d.stunResult6 = "", ""
 	d.stunTx[txid] = now
 }
 
@@ -672,14 +723,19 @@ func (d *Daemon) expireStunLocked(now time.Time) {
 	}
 }
 
-// onStun handles intercepted STUN responses from the bind.
+// onStun handles intercepted STUN responses from the bind. The answer's
+// family says which result it is.
 func (d *Daemon) onStun(msg []byte) {
 	d.stunMu.Lock()
 	defer d.stunMu.Unlock()
 	d.expireStunLocked(time.Now())
 	for txid := range d.stunTx {
 		if ep, err := stun.ParseResponse(msg, txid); err == nil {
-			d.stunResult = ep
+			if ap, perr := netip.ParseAddrPort(ep); perr == nil && ap.Addr().Unmap().Is6() {
+				d.stunResult6 = ep
+			} else {
+				d.stunResult = ep
+			}
 			delete(d.stunTx, txid)
 			return
 		}
@@ -843,11 +899,14 @@ func (d *Daemon) sendHeldProbes() {
 			continue
 		}
 		st.probe = false
+		if st.punching {
+			continue // the punch probes the same addresses
+		}
 		raw, err := base64.StdEncoding.DecodeString(pk)
 		if err != nil || len(raw) != len(device.NoisePublicKey{}) {
 			continue
 		}
-		held = append(held, directProbe{key: device.NoisePublicKey(raw), to: st.node.Endpoints[st.cycle%len(st.node.Endpoints)]})
+		held = append(held, directProbe{key: device.NoisePublicKey(raw), to: slices.Clone(st.node.Endpoints)})
 	}
 	d.peersMu.Unlock()
 	for _, probe := range held {

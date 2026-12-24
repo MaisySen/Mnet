@@ -671,6 +671,40 @@ func TestVideoBitrateFollowsTheRelayCapWhenThePathChanges(t *testing.T) {
 	}
 }
 
+// A session whose path becomes direct in the middle of the video, as when a
+// hole is punched, goes on without a break, and its bitrate leaves the relay's
+// cap.
+func TestVideoLeavesTheRelayCapWhenThePathBecomesDirect(t *testing.T) {
+	src := newFakeVideo(t)
+	units, onVideo := sink(1024)
+	var rate atomic.Int64
+	rate.Store(RelayedScreenBytesPerSecond)
+	hostConn, viewerConn := net.Pipe()
+	startVideoSession(t, hostConn, viewerConn, src, HostOptions{ScreenBytesPerSecond: func() int { return int(rate.Load()) }}, []string{"h264"}, ViewerOptions{OnVideo: onVideo})
+	nextFrame(t, units, "video unit")
+	time.Sleep(500 * time.Millisecond)
+	relayed := src.counts()
+	for _, b := range relayed.bitrates {
+		if b > 850_000 {
+			t.Fatalf("bitrate %d over the relay cap: %v", b, relayed.bitrates)
+		}
+	}
+	rate.Store(0)
+	top := 0
+	for deadline := time.Now().Add(5 * time.Second); top <= 850_000 && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		for _, b := range src.counts().bitrates {
+			top = max(top, b)
+		}
+	}
+	c := src.counts()
+	if top <= 850_000 {
+		t.Fatalf("bitrate never left the relay cap: %v", c.bitrates)
+	}
+	if c.keyAsks != relayed.keyAsks {
+		t.Fatalf("the video broke off: %d keyframes asked for", c.keyAsks-relayed.keyAsks)
+	}
+}
+
 // A keyframe larger than the relay's saved allowance spends it, which starts
 // drop mode. The keyframe the host then asks for must fit what has been saved
 // again, or every keyframe would start another drop and nothing but keyframes
