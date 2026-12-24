@@ -277,6 +277,30 @@ func TestMadeUpAnswersTakeNoMemory(t *testing.T) {
 	}
 }
 
+// A peer's list can hold an address that is somebody else's by now. What comes
+// from there must not use up the room for the peer's own answer.
+func TestMadeUpAnswersFromOneAddressLeaveRoomForAnother(t *testing.T) {
+	var stale []string
+	for i := 1; i <= 15; i++ {
+		stale = append(stale, netip.AddrPortFrom(netip.AddrFrom4([4]byte{198, 51, 100, byte(i)}), 41641).String())
+	}
+	p := newProbed(t, stale...)
+	const real = 1 << 30
+	for i, from := range stale {
+		for j := 0; j < 1000; j++ {
+			p.answer(netip.MustParseAddrPort(from), uint32(1000*i+j+1))
+		}
+	}
+	if n := len(p.answers); n > 32 {
+		t.Fatalf("%d answers to one probe are remembered", n)
+	}
+	p.answer(p.direct, real)
+	p.sends(data(real, 0))
+	if at := p.heldTo(1); at != p.direct {
+		t.Fatalf("held to %v, the peer answered from %v", at, p.direct)
+	}
+}
+
 // A peer that starts again behind the relay handshakes there and then sends
 // data in the session that opened. Its old direct address is gone. A handshake
 // that was on the relay when the peer answered the probe opens no session, and
