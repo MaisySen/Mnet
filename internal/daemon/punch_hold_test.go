@@ -184,9 +184,16 @@ func TestATickLeavesAPeerToThePunchThatRuns(t *testing.T) {
 	at := time.Now().Add(firstContactWait + time.Second)
 	punching(true)
 	a.tickPaths(at)
-	a.d.sendHeldProbes()
 	if probed() {
 		t.Fatal("a tick probed a peer that a punch was probing")
+	}
+	// The punch can also begin while a probe waits for the relay's handshake.
+	a.d.peersMu.Lock()
+	a.d.peers[b.pub].probe = true
+	a.d.peersMu.Unlock()
+	a.d.sendHeldProbes()
+	if probed() {
+		t.Fatal("a probe that had waited went to a peer that a punch was probing")
 	}
 	punching(false)
 	a.tickPaths(at.Add(5 * time.Second))
