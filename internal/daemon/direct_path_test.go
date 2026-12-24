@@ -9,9 +9,11 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun/tuntest"
 
 	"fintex.au/mnet/internal/bind"
@@ -360,5 +362,96 @@ func TestAPathThatWorksOneWayDoesNotTakeThePairOffTheRelay(t *testing.T) {
 		if got := endpointOf(t, a, b.pub); got != bind.RelayPrefix+b.pub {
 			t.Fatalf("try %d: a sends to %q", try, got)
 		}
+	}
+}
+
+// Anybody can send a UDP packet, and whoever sees the pair's packets knows
+// their indexes. An answer made of those, which WireGuard refuses, must not
+// take the pair off the relay.
+func TestAForgedAnswerToAProbeDoesNotCutThePairOff(t *testing.T) {
+	for _, from := range []string{"the probed address", "elsewhere"} {
+		t.Run("from "+from, func(t *testing.T) {
+			t.Parallel()
+			a, b := newRelayNode(t, "100.64.0.1"), newRelayNode(t, "100.64.0.2")
+			joinByRelay(a, b)
+			var inUse atomic.Uint32 // the session a sends to b in
+			a.d.bind.SetRelaySender(func(_ string, pkt []byte) error {
+				if pkt[0] == device.MessageTransportType {
+					inUse.Store(binary.LittleEndian.Uint32(pkt[4:]))
+				}
+				b.d.bind.Inject(a.pub, pkt)
+				return nil
+			})
+			probed, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer probed.Close()
+			forger := probed
+			if from == "elsewhere" {
+				if forger, err = net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}); err != nil {
+					t.Fatal(err)
+				}
+				defer forger.Close()
+			}
+			meet(a, b, probed.LocalAddr().String(), deadAddress(t))
+			if !delivered(a, b, 5*time.Second) {
+				t.Fatal("relay setup failed")
+			}
+			afterTheHandshake()
+			a.tickPaths(time.Now().Add(firstContactWait + time.Second))
+			probe := make([]byte, 2048)
+			probed.SetReadDeadline(time.Now().Add(5 * time.Second))
+			if n, _, err := probed.ReadFromUDP(probe); err != nil || n != device.MessageInitiationSize {
+				t.Fatalf("a did not probe: %d bytes, %v", n, err)
+			}
+			forged := make([]byte, device.MessageResponseSize)
+			forged[0] = device.MessageResponseType
+			binary.LittleEndian.PutUint32(forged[4:], inUse.Load())
+			copy(forged[8:], probe[4:8])
+			if _, err := forger.WriteToUDP(forged, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(a.d.bind.Port())}); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(200 * time.Millisecond)
+			for i := 0; i < 3; i++ {
+				if !delivered(a, b, 2*time.Second) {
+					t.Fatalf("round %d: a sends to %q", i, endpointOf(t, a, b.pub))
+				}
+				if !delivered(b, a, 2*time.Second) {
+					t.Fatalf("round %d: nothing from b reaches a", i)
+				}
+			}
+		})
+	}
+}
+
+// b answers a's probe, and a moment later it restarts where only the relay
+// reaches it. a must not be held to the address b had.
+func TestAPeerThatRestartsRightAfterAProbeIsReachedOverTheRelay(t *testing.T) {
+	a, b := newRelayNode(t, "100.64.0.1"), newRelayNode(t, "100.64.0.2")
+	joinByRelay(a, b)
+	toB, toA := directLink(t, a, b, 2*time.Millisecond)
+	meet(a, b, toB, toA)
+	if !delivered(a, b, 5*time.Second) {
+		t.Fatal("relay setup failed")
+	}
+	afterTheHandshake()
+	a.tickPaths(time.Now().Add(firstContactWait + time.Second))
+	for deadline := time.Now().Add(2 * time.Second); !bothDirect(t, a, b); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no direct path")
+		}
+	}
+	b.d.dev.Close()
+	afterTheHandshake()
+	again := relayNodeWith(t, b.ip, b.key)
+	joinByRelay(a, again)
+	again.d.applyMap(&netmap.Map{Version: 1, Peers: []netmap.Node{{PubKey: a.pub, IPv4: a.ip, Endpoints: []string{deadAddress(t)}}}})
+	if !delivered(again, a, 2*time.Second) {
+		t.Fatal("b's restart did not reach a over the relay")
+	}
+	started := time.Now()
+	if !delivered(a, again, 2*time.Second) {
+		t.Fatalf("a still sends to %q after %v", endpointOf(t, a, b.pub), time.Since(started).Round(time.Millisecond))
 	}
 }

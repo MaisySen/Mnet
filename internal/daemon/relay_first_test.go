@@ -31,6 +31,7 @@ type relayNode struct {
 	tun *tuntest.ChannelTUN
 	pub string
 	ip  string
+	key [32]byte
 }
 
 func newRelayNode(t *testing.T, ip string) *relayNode {
@@ -39,6 +40,12 @@ func newRelayNode(t *testing.T, ip string) *relayNode {
 	rand.Read(priv[:])
 	priv[0] &= 248
 	priv[31] = (priv[31] & 127) | 64
+	return relayNodeWith(t, ip, priv)
+}
+
+// relayNodeWith is a node with a key of its own, or of one that restarts.
+func relayNodeWith(t *testing.T, ip string, priv [32]byte) *relayNode {
+	t.Helper()
 	pub, err := curve25519.X25519(priv[:], curve25519.Basepoint)
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +62,7 @@ func newRelayNode(t *testing.T, ip string) *relayNode {
 	t.Cleanup(dev.Close)
 	return &relayNode{
 		d:   &Daemon{dev: dev, bind: b, state: &State{}, peers: map[string]*peerTrack{}, stunTx: map[stun.TxID]time.Time{}},
-		tun: tun, pub: base64.StdEncoding.EncodeToString(pub), ip: ip,
+		tun: tun, pub: base64.StdEncoding.EncodeToString(pub), ip: ip, key: priv,
 	}
 }
 

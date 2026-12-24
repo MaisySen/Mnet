@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
 )
 
@@ -124,10 +125,175 @@ func TestAnAnswerGoesBackTheWayItsQuestionCame(t *testing.T) {
 	if err := b.Send(answer(41), relay); err != nil || relayed != 2 {
 		t.Fatalf("%d sent by the relay, %v", relayed, err)
 	}
+	// A copy of the question from elsewhere does not get the answer.
+	b.noteQuestion(at, message(device.MessageInitiationType, device.MessageInitiationSize, 42, 0))
+	b.noteQuestion(netip.MustParseAddrPort("127.0.0.1:9"), message(device.MessageInitiationType, device.MessageInitiationSize, 42, 0))
+	if err := b.Send(answer(42), relay); err != nil {
+		t.Fatal(err)
+	}
+	peer.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := peer.ReadFrom(make([]byte, 256)); err != nil {
+		t.Fatalf("whoever copied the question got the answer (%v)", err)
+	}
 	for i := uint32(0); i < 4*maxQuestions; i++ {
 		b.noteQuestion(at, message(device.MessageInitiationType, device.MessageInitiationSize, 1000+i, 0))
 	}
 	if n := len(b.questions); n > maxQuestions {
 		t.Fatalf("%d initiations remembered", n)
+	}
+}
+
+// probed is a bind with a relay that has just probed a peer at a direct address.
+type probed struct {
+	*Bind
+	t      *testing.T
+	peer   *RelayEndpoint
+	direct netip.AddrPort
+}
+
+const probeIndex = 77
+
+func newProbed(t *testing.T) *probed {
+	t.Helper()
+	b := New()
+	if _, _, err := b.Open(0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { b.Close() })
+	sink, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sink.Close() })
+	b.SetRelaySender(func(string, []byte) error { return nil })
+	raw := make([]byte, 32)
+	p := &probed{Bind: b, t: t, peer: &RelayEndpoint{Pubkey: base64.StdEncoding.EncodeToString(raw), raw: raw}, direct: netip.MustParseAddrPort(sink.LocalAddr().String())}
+	if err := b.Probe(p.peer.Pubkey, message(device.MessageInitiationType, device.MessageInitiationSize, probeIndex, 0), p.direct.String()); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// data is a transport packet: the receiver's index and the packet's number.
+func data(session uint32, counter uint64) []byte {
+	m := message(device.MessageTransportType, 32, session, 0)
+	binary.LittleEndian.PutUint64(m[8:], counter)
+	return m
+}
+
+func (p *probed) answer(from netip.AddrPort, session uint32) {
+	p.noteAnswer(from, message(device.MessageResponseType, device.MessageResponseSize, session, probeIndex))
+}
+
+// sends is what WireGuard sends the peer, which the relay has moved back.
+func (p *probed) sends(bufs ...[]byte) {
+	p.t.Helper()
+	if err := p.Send(bufs, p.peer); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+// heldTo is where data in a session of this device that comes by the relay
+// leaves the peer: at a direct address, or on the relay if it is not valid.
+func (p *probed) heldTo(session uint32) netip.AddrPort {
+	if ep, ok := p.overRelay(relayPacket{data: data(session, 3), ep: p.peer}).(*conn.StdNetEndpoint); ok {
+		return ep.AddrPort
+	}
+	return netip.AddrPort{}
+}
+
+// Whoever sees a session's index can put it into an answer of their own. The
+// next packet in that session says nothing about the answer: only the first
+// packet of a session can have waited for one.
+func TestAForgedAnswerThatNamesASessionInUseHoldsNothing(t *testing.T) {
+	const inUse, real = 5, 88
+	elsewhere := netip.MustParseAddrPort("127.0.0.1:9")
+	t.Run("from the probed address", func(t *testing.T) {
+		p := newProbed(t)
+		p.answer(p.direct, inUse)
+		p.sends(data(inUse, 41), data(inUse, 42))
+		if at := p.heldTo(1); at.IsValid() {
+			t.Fatalf("held to %v", at)
+		}
+	})
+	t.Run("from elsewhere", func(t *testing.T) {
+		p := newProbed(t)
+		p.answer(elsewhere, inUse)
+		p.sends(data(inUse, 41))
+		p.sends(data(inUse, 0))
+		if at := p.heldTo(1); at.IsValid() {
+			t.Fatalf("held to %v", at)
+		}
+	})
+	t.Run("a copy after the real one", func(t *testing.T) {
+		p := newProbed(t)
+		p.answer(p.direct, real)
+		p.answer(elsewhere, real)
+		p.sends(data(inUse, 41), data(real, 0)) // anywhere in a batch
+		if at := p.heldTo(1); at != p.direct {
+			t.Fatalf("held to %v, the peer answered from %v", at, p.direct)
+		}
+	})
+	// This device sends nothing in a session the peer opened until the peer
+	// has, so its first packet there may be yet to come.
+	for _, first := range []string{"named before this device answers", "named after"} {
+		t.Run("a session the peer opened, "+first, func(t *testing.T) {
+			p := newProbed(t)
+			answered := func() { p.sends(message(device.MessageResponseType, device.MessageResponseSize, 6, inUse)) }
+			if first == "named after" {
+				answered()
+				p.answer(p.direct, inUse)
+			} else {
+				p.answer(p.direct, inUse)
+				answered()
+			}
+			p.sends(data(inUse, 0))
+			if at := p.heldTo(1); at.IsValid() {
+				t.Fatalf("held to %v", at)
+			}
+		})
+	}
+}
+
+func TestMadeUpAnswersTakeNoMemory(t *testing.T) {
+	p := newProbed(t)
+	const real = 1 << 30
+	p.answer(p.direct, real)
+	for i := uint32(1); i <= 20000; i++ {
+		p.answer(p.direct, i)
+	}
+	if n := len(p.answers); n > 16 {
+		t.Fatalf("%d answers to one probe are remembered", n)
+	}
+	p.sends(data(real, 0))
+	if at := p.heldTo(1); at != p.direct {
+		t.Fatalf("the answer that came first no longer counts: held to %v", at)
+	}
+	if n := len(p.answers); n != 0 {
+		t.Fatalf("%d answers are remembered after one was taken", n)
+	}
+}
+
+// A peer that starts again behind the relay handshakes there and then sends
+// data in the session that opened. Its old direct address is gone. A handshake
+// that was on the relay when the peer answered the probe opens no session, and
+// the data around it is as old as the handshake.
+func TestAPeerThatStartsAgainOverTheRelayIsHeldNoLonger(t *testing.T) {
+	p := newProbed(t)
+	const old, theirs, opened = 1, 9, 10
+	p.answer(p.direct, 88)
+	p.sends(data(88, 0))
+	if ep := p.overRelay(relayPacket{data: message(device.MessageInitiationType, device.MessageInitiationSize, theirs, 0), ep: p.peer}); ep != conn.Endpoint(p.peer) {
+		t.Fatalf("the peer's handshake over the relay is answered at %v", ep.DstToString())
+	}
+	p.sends(message(device.MessageResponseType, device.MessageResponseSize, opened, theirs))
+	if at := p.heldTo(old); at != p.direct {
+		t.Fatal("a handshake that was still on the relay ended the hold")
+	}
+	if at := p.heldTo(opened); at.IsValid() {
+		t.Fatalf("a peer that came back over the relay is held to %v, where it was before", at)
+	}
+	if at := p.heldTo(old); at.IsValid() {
+		t.Fatalf("held again to %v", at)
 	}
 }

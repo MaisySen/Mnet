@@ -60,9 +60,13 @@ type Bind struct {
 	closed bool
 	port   uint16
 	// Probes of direct addresses (probe.go), by peer, and the answers to them
-	// that WireGuard has yet to take, by session index.
+	// that WireGuard has yet to accept, by session index.
 	paths   map[string]*directPath
-	answers map[uint32]probeAnswer
+	answers map[uint32]*directPath
+	// The newest sessions that peers opened, by their index: no answer to a
+	// probe names one of these.
+	theirs     [32]uint32
+	nextTheirs int
 	// Where initiations came from that WireGuard has yet to answer.
 	questions map[uint32]question
 }
