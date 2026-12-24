@@ -307,14 +307,16 @@ json.load(opener.open(req,timeout=3))
                    and p[0].get('endpoint', '').startswith('198.18.10.') for p in snapshots.values()):
                 return True
             return False
-        try:
-            wait_for(both_direct, 'verified direct UDP paths', timeout=40)
-        except RuntimeError:
-            snapshot = json.loads((tmp / 'control.json').read_text())
-            print('candidate diagnostics: ' + json.dumps([{k: n.get(k) for k in ['name', 'ipv4', 'endpoints']} for n in snapshot['nodes'].values()]), flush=True)
-            for x in 'ab':
-                print('path diagnostics ' + x + ': ' + json.dumps(local_api(states[x]).get('peers', [])), flush=True)
-            raise
+        def wait_direct(label):
+            try:
+                wait_for(both_direct, label, timeout=40)
+            except RuntimeError:
+                snapshot = json.loads((tmp / 'control.json').read_text())
+                print('candidate diagnostics: ' + json.dumps([{k: n.get(k) for k in ['name', 'ipv4', 'endpoints']} for n in snapshot['nodes'].values()]), flush=True)
+                for x in 'ab':
+                    print('path diagnostics ' + x + ': ' + json.dumps(local_api(states[x]).get('peers', [])), flush=True)
+                raise
+        wait_direct('verified direct UDP paths')
         identities = {x: {k: json.loads((states[x] / 'state.json').read_text()).get(k)
                           for k in ['node_id', 'public_key', 'ipv4']} for x in 'ab'}
         for cycle in range(2):
@@ -338,7 +340,7 @@ json.load(opener.open(req,timeout=3))
                 identity = json.loads((states[x] / 'state.json').read_text())
                 if any(identity.get(k) != v for k, v in identities[x].items()):
                     raise RuntimeError('saved node identity changed after restart')
-            wait_for(both_direct, 'direct paths after saved-state restart', timeout=40)
+            wait_direct('direct paths after saved-state restart')
             wait_for(subnet_ready, 'subnet route after saved-state restart')
             wait_for(lan_reachable, 'LAN forwarding after route restoration', timeout=30)
             serving_state(True)
@@ -356,7 +358,7 @@ json.load(opener.open(req,timeout=3))
         restarted_identity = json.loads((states['b'] / 'state.json').read_text())
         if any(restarted_identity.get(k) != v for k, v in identities['b'].items()):
             raise RuntimeError('fresh daemon startup changed saved identity')
-        wait_for(both_direct, 'direct path after daemon process restart', timeout=40)
+        wait_direct('direct path after daemon process restart')
         wait_for(lan_reachable, 'LAN reachability after daemon process restart', timeout=30)
         serving_state(True)
         print('PASS fresh daemon -up uses saved identity and restores direct VPN/LAN after graceful process restart', flush=True)
@@ -388,7 +390,7 @@ json.load(opener.open(req,timeout=3))
 
             def check_service_vpn():
                 wait_for(service_ready, 'systemd saved-state VPN Up', timeout=40)
-                wait_for(both_direct, 'systemd restored direct VPN', timeout=40)
+                wait_direct('systemd restored direct VPN')
                 wait_for(subnet_ready, 'systemd restored subnet client route')
                 wait_for(lan_reachable, 'systemd restored LAN traffic')
                 if run('systemctl', 'show', '-p', 'UMask', '--value', systemd_unit.name).strip() != '0077':
@@ -476,7 +478,7 @@ else:
         third.terminate(); third.wait(timeout=10)
         run(*ns('c', sys.executable, acl_script, tmp / 'control.json', 'remove-third'))
         wait_for(lambda: all(len(local_api(state).get('peers', [])) == 1 for state in states.values()), 'third device removal preserves original mesh')
-        wait_for(both_direct, 'original direct paths after third-device removal', timeout=40)
+        wait_direct('original direct paths after third-device removal')
         # The same control service must not turn two networks into one
         # trust boundary. Use a fresh identity on the third device namespace.
         isolated_key = json.loads(run(*ns('c', sys.executable, acl_script, tmp / 'control.json', 'isolated-network')))['key']
@@ -535,7 +537,7 @@ else:
         run(*ns('c', sys.executable, acl_script, tmp / 'control.json', 'approve'))
         wait_for(lambda: local_api(states['b'])['status'] == 'up' and not local_api(states['b']).get('approval_url'), 'reapproved identity restores up status without stale approval link')
         wait_for(subnet_ready, 'approved identity restores owned subnet route')
-        wait_for(both_direct, 'direct paths after expiry and reapproval', timeout=40)
+        wait_direct('direct paths after expiry and reapproval')
         wait_for(lan_reachable, 'LAN forwarding after route restoration', timeout=30)
         print('PASS admin expiry removes peer/subnet route and blocks reachability until reapproval', flush=True)
         # Directly exercise a received 403 on a real running kernel VPN.
@@ -583,7 +585,7 @@ jar.save(ignore_discard=True);os.chmod(jar.filename,0o600)
 ''')
         run(*ns('c', sys.executable, reapprove, denied_node['id']))
         wait_for(lambda: local_api(states['b'])['status'] == 'up', 'approved map restores denied kernel device')
-        wait_for(both_direct, 'direct path after received denial and approval', timeout=40)
+        wait_direct('direct path after received denial and approval')
         wait_for(lan_reachable, 'LAN forwarding after received denial and approval', timeout=30)
         for x in 'ab':
             saved = json.loads((states[x] / 'state.json').read_text())
