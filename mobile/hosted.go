@@ -88,6 +88,7 @@ type hostedSession struct {
 	control    sync.Once   // reported that it controlled
 	ended      sync.Once   // its end was told
 	started    atomic.Bool // its start was reported
+	noVideo    atomic.Bool // its video could not be shown: later connections get pictures
 	doubt      daemon.Doubt
 
 	// Guarded by sessMu. Times are by uptime.

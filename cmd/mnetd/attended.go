@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"log"
 	"net"
 	"strings"
 	"sync"
@@ -11,12 +13,19 @@ import (
 	"time"
 	"unicode"
 
+	"fintex.au/mnet/internal/bootclock"
 	"fintex.au/mnet/internal/session"
 )
 
 // The UI is local-only. A peer can request a prompt, never answer one.
 // Each Ask owns and joins its process; cancellation means denial/end.
-type attendedPrompt struct{ Kind, Peer, Scope string }
+type attendedPrompt struct {
+	Kind, Peer, Scope string
+	Stop              string // the shortcut that ends the session
+	Reason            string // why it was refused, without a question
+	TooSoon           bool   // the last Allow was
+}
+
 type attendedUI interface {
 	Ask(context.Context, attendedPrompt) (string, error)
 }
@@ -61,6 +70,8 @@ type attendedInput struct {
 	fail            func()
 	failed          bool
 	live            func() bool
+	size            func() (int, int) // of the picture the viewer sees
+	hand            *hand             // the viewer's, while its grant is a whole one
 	backendRetired  chan struct{}
 	backendWatchers sync.WaitGroup
 }
@@ -71,19 +82,22 @@ func (i *attendedInput) Inject(ev session.InputEvent) error {
 	if i.backend == nil || (i.live != nil && !i.live()) || !i.gate.InputAllowed(ev) {
 		return nil
 	}
+	allowed := func() bool { return (i.live == nil || i.live()) && i.gate.InputAllowed(ev) }
+	inject := injectWhile(i.backend, allowed)
 	var err error
-	if checked, ok := i.backend.(interface {
-		InjectAuthorized(session.InputEvent, func() bool) error
-	}); ok {
-		err = checked.InjectAuthorized(ev, func() bool { return (i.live == nil || i.live()) && i.gate.InputAllowed(ev) })
+	if i.hand != nil {
+		err = i.hand.use(ev, bootclock.Running(), allowed, inject)
 	} else {
-		err = i.backend.Inject(ev)
+		err = inject(ev)
+	}
+	if i.hand != nil && errors.Is(err, session.ErrInputRefused) {
+		return err // nothing is held for it. A grant of the pointer alone ends.
 	}
 	if err != nil {
 		// A revoked in-flight event is not a device failure. It may already have
 		// completed in the child, so do not report success or send another event.
 		// Retire and join this owner first; Close failure still ends the session.
-		if errors.Is(err, errAttendedInputRetired) && ((i.live != nil && !i.live()) || !i.gate.InputAllowed(ev)) {
+		if errors.Is(err, errAttendedInputRetired) && !allowed() {
 			i.closeLocked()
 			return err
 		}
@@ -104,6 +118,10 @@ func (i *attendedInput) closeLocked() {
 		}
 	}
 	i.backend = nil
+	if i.hand != nil {
+		i.hand = nil
+		i.gate.SetInputs(nil)
+	}
 	if i.failed {
 		i.gate.End()
 		if i.fail != nil {
@@ -122,36 +140,49 @@ func (i *attendedInput) Close() error {
 
 // A termination report belongs to exactly this backend lifetime. Retire the
 // watcher before normal Close so old-process exit cannot end a resumed grant.
+// It also lets go for a viewer that holds something and has gone silent.
 func (i *attendedInput) watchLocked(backend session.Injector) {
-	lifetime, ok := backend.(interface{ Stopped() <-chan struct{} })
-	if !ok {
-		return
+	var stopped <-chan struct{}
+	if lifetime, ok := backend.(interface{ Stopped() <-chan struct{} }); ok {
+		stopped = lifetime.Stopped()
 	}
 	retired := make(chan struct{})
 	i.backendRetired = retired
 	i.backendWatchers.Add(1)
 	go func() {
 		defer i.backendWatchers.Done()
-		select {
-		case <-retired:
-			return
-		case <-lifetime.Stopped():
+		tick := time.NewTicker(handTick)
+		defer tick.Stop()
+		for over := false; !over; {
+			select {
+			case <-retired:
+				return
+			case <-stopped:
+				over = true
+			case <-tick.C:
+			}
+			i.mu.Lock()
+			if i.backendRetired != retired {
+				i.mu.Unlock()
+				return
+			}
+			if !over && i.hand != nil {
+				over = i.hand.tick(bootclock.Running()) != nil
+			}
+			if over {
+				i.failed = true
+				i.gate.End()
+				i.closeLocked()
+			}
+			i.mu.Unlock()
 		}
-		i.mu.Lock()
-		defer i.mu.Unlock()
-		if i.backendRetired != retired {
-			return
-		}
-		i.failed = true
-		i.gate.End()
-		i.closeLocked()
 	}()
 }
 func (i *attendedInput) decide(s session.ControlStatus, allow bool) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	current := i.gate.Snapshot()
-	if i.failed || (i.live != nil && !i.live()) || current != s || (s.State != "pending" && s.State != "paused") {
+	if i.failed || (i.live != nil && !i.live()) || !current.Same(s) || (s.State != "pending" && s.State != "paused") {
 		return errors.New("retired local decision")
 	}
 	i.closeLocked()
@@ -171,14 +202,23 @@ func (i *attendedInput) decide(s session.ControlStatus, allow bool) error {
 				}
 			}
 			_ = i.gate.Decide(s.Session, s.Request, false)
-			return errors.New("local input unavailable")
+			if err == nil {
+				err = errors.New("none was made")
+			}
+			return fmt.Errorf("local input unavailable: %w", err)
 		}
 		i.backend = backend
+		if live, ok := backend.(liveInjector); ok && s.Scope == "" {
+			i.hand = newHand(i.size, live.ReleaseAll)
+		}
 		i.watchLocked(backend)
 	}
 	if i.live != nil && !i.live() {
 		i.closeLocked()
 		return errors.New("retired local owner")
+	}
+	if i.hand != nil {
+		i.gate.SetInputs(liveInputs) // goes out with the grant
 	}
 	if err := i.gate.Decide(s.Session, s.Request, allow); err != nil {
 		i.closeLocked()
@@ -186,52 +226,69 @@ func (i *attendedInput) decide(s session.ControlStatus, allow bool) error {
 	}
 	return nil
 }
-func (i *attendedInput) pause() (session.ControlStatus, error) {
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	s := i.gate.Snapshot()
-	err := i.gate.Pause(s.Session, s.Request)
-	if err != nil {
-		return s, err
+
+// pause and revoke close the gate first. Inject holds the lock for as long as
+// a text is typed, and gives it up once the gate says no.
+func (i *attendedInput) pause() {
+	if i.pauseGate() != nil { // the grant may be starting, which holds the lock
+		i.mu.Lock()
+		_ = i.pauseGate() // refused: there is no grant to pause
+		i.mu.Unlock()
 	}
-	i.closeLocked()
-	return i.gate.Snapshot(), nil
+	i.retire()
+}
+func (i *attendedInput) pauseGate() error {
+	s := i.gate.Snapshot()
+	return i.gate.Pause(s.Session, s.Request)
 }
 func (i *attendedInput) revoke() {
-	i.mu.Lock()
-	defer i.mu.Unlock()
+	// The viewer may ask again before its old input has ended. If the kinds of
+	// input went only then, that would undo the answer to its new request.
+	i.gate.SetInputs(nil)
 	s := i.gate.Snapshot()
 	_ = i.gate.Revoke(s.Session, s.Request)
-	i.closeLocked()
+	i.retire()
+}
+
+// retire closes the backend of a grant that is over. A new grant may be there
+// by the time the lock is; its decision has closed the old backend then.
+func (i *attendedInput) retire() {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.gate.Snapshot().State != "allowed" {
+		i.closeLocked()
+	}
+}
+
+// screenSize is the size of the screen that a capture shows, before it is
+// scaled down: screens of different sizes can make pictures of one size.
+func screenSize(capture session.Capturer) (int, int) {
+	if screen, ok := capture.(interface{ ScreenSize() (int, int) }); ok {
+		return screen.ScreenSize()
+	}
+	return capture.Geometry()
 }
 
 // Serve only after view approval and a fresh authorization check at admission.
 // No file destination/approval or recording is configured in this mode.
-func serveAttendedSession(parent context.Context, m *session.Mux, peer string, negotiate bool, ui attendedUI, capture session.Capturer, createInput func() (session.Injector, error), authorized func() bool) (*session.Host, <-chan struct{}) {
+func serveAttendedSession(parent context.Context, m *session.Mux, peer string, negotiate bool, ui attendedUI, capture session.Capturer, createInput func() (session.Injector, error), authorized func() bool, screenRate func() int) (*session.Host, <-chan struct{}) {
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
-	requests := make(chan session.ControlStatus, 1)
-	var offerMu sync.Mutex
-	offer := func(s session.ControlStatus) {
-		offerMu.Lock()
-		defer offerMu.Unlock()
+	// changed says that the person may have to be asked about control. What
+	// about is in the gate's status, which more than one side changes.
+	changed := make(chan struct{}, 1)
+	offer := func() {
 		select {
-		case <-requests:
-		default:
-		}
-		select {
-		case requests <- s:
+		case changed <- struct{}{}:
 		default:
 		}
 	}
 	var input *attendedInput
 	gate := session.NewHostControlWithPointerScope(func(s session.ControlStatus) {
 		if s.State == "pending" {
-			offer(s)
+			offer()
 		} else {
-			input.mu.Lock()
-			input.closeLocked()
-			input.mu.Unlock()
+			input.retire()
 		}
 	})
 	live := func() bool {
@@ -251,18 +308,20 @@ func serveAttendedSession(parent context.Context, m *session.Mux, peer string, n
 			return backend, err
 		}
 		if geometry, ok := backend.(interface{ CheckCaptureGeometry(int, int) error }); ok {
-			w, h := capture.Geometry()
+			w, h := screenSize(capture)
 			if err = geometry.CheckCaptureGeometry(w, h); err != nil {
 				return backend, err // the grant owner joins/reports cleanup failure
 			}
 		}
+		useVideoSize(capture, backend)
 		return backend, nil
 	}
-	input = &attendedInput{gate: gate, create: createOwnedInput, live: live, fail: func() { m.Close() }}
-	h := session.ServeHostWithOptions(m, capture, input, 8, session.HostOptions{Control: gate, NegotiateControl: negotiate, Authorized: authorized})
+	input = &attendedInput{gate: gate, create: createOwnedInput, live: live, size: shownSize(capture), fail: func() { m.Close() }}
 	peer = attendedPeerLabel(peer)
 	var wg sync.WaitGroup
 	wg.Add(2)
+	// The window with End is there before the session starts, since video can
+	// take many seconds to. Control is asked about only after that.
 	go func() {
 		defer wg.Done()
 		for {
@@ -273,26 +332,26 @@ func serveAttendedSession(parent context.Context, m *session.Mux, peer string, n
 			}
 			switch action {
 			case "pause":
-				s, err := input.pause()
-				if err == nil {
-					offer(s)
-				}
+				input.pause()
 			case "revoke":
 				input.revoke()
 			default:
 				m.Close()
 				return
 			}
+			offer() // to resume, after a pause
 		}
 	}()
+	h := session.ServeHostWithOptions(m, capture, input, 8, session.HostOptions{Control: gate, NegotiateControl: negotiate, Authorized: authorized, ScreenBytesPerSecond: screenRate})
 	go func() {
 		defer wg.Done()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case s := <-requests:
-				if gate.Snapshot() != s {
+			case <-changed:
+				s := gate.Snapshot()
+				if s.State != "pending" && s.State != "paused" {
 					continue
 				}
 				decisionCtx, stop := context.WithTimeout(ctx, 30*time.Second)
@@ -306,7 +365,7 @@ func serveAttendedSession(parent context.Context, m *session.Mux, peer string, n
 						case <-decisionCtx.Done():
 							return
 						case <-tick.C:
-							if gate.Snapshot() != s {
+							if !gate.Snapshot().Same(s) {
 								stop()
 								return
 							}
@@ -317,7 +376,10 @@ func serveAttendedSession(parent context.Context, m *session.Mux, peer string, n
 				allow := err == nil && decisionCtx.Err() == nil && action == "allow"
 				stop()
 				<-watched
-				_ = input.decide(s, allow)
+				if err := input.decide(s, allow); err != nil && allow {
+					// The viewer hears no more than that it has no control.
+					log.Printf("mnetd: attended host: control was allowed here, but did not start: %v", err)
+				}
 			}
 		}
 	}()
@@ -334,6 +396,14 @@ func serveAttendedSession(parent context.Context, m *session.Mux, peer string, n
 		h.Stop()
 	}()
 	return h, done
+}
+
+// tellAttendedRefusal shows why a viewer was refused before any question: the
+// one who is here has to change something, and would never learn of it.
+func tellAttendedRefusal(ctx context.Context, ui attendedUI, peer string, reason error) {
+	bounded, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	_, _ = ui.Ask(bounded, attendedPrompt{Kind: "refused", Peer: attendedPeerLabel(peer), Reason: reason.Error()})
 }
 
 func approveAttendedView(ctx context.Context, ui attendedUI, peer string) bool {

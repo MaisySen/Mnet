@@ -13,6 +13,18 @@ import (
 type attendedSafety interface {
 	io.Closer
 	Stopped() <-chan struct{}
+	Shortcut() string // the name of the one that is reserved
+}
+
+// namesStop tells the window of a session which shortcut is reserved.
+type namesStop struct {
+	attendedUI
+	shortcut string
+}
+
+func (u namesStop) Ask(ctx context.Context, p attendedPrompt) (string, error) {
+	p.Stop = u.shortcut
+	return u.attendedUI.Ask(ctx, p)
 }
 
 func bindAttendedSafety(ctx context.Context, m *session.Mux, safety attendedSafety, sessionDone <-chan struct{}, failed func(error)) <-chan struct{} {

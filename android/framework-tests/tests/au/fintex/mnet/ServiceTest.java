@@ -71,13 +71,157 @@ public class ServiceTest{
    approveControl(service);
    String valid="{\"kind\":\"pointer\",\"action\":\"click\"}";
    service.inject(valid);assertEquals("Go omits zero coordinates",1,sink.injections);
-   for(String invalid:new String[]{null,"bad","{}",valid.replace("click","down"),valid.replace("click","up"),valid.replace("click","move"),valid.replace("pointer","key"),
+   for(String invalid:new String[]{null,"bad","{}",valid.replace("click","drag"),valid.replace("click",""),valid.replace("pointer","key"),valid.replace("pointer","nav"),valid.replace("pointer","mouse"),
     valid.replace("}",",\"x\":-1}"),valid.replace("}",",\"x\":"+metrics.widthPixels+"}"),valid.replace("}",",\"y\":"+metrics.heightPixels+"}"),
-    valid.replace("}",",\"x\":0.5}"),valid.replace("}",",\"x\":\"1\"}"),valid.replace("}",",\"x\":null}")}){
+    valid.replace("}",",\"x\":0.5}"),valid.replace("}",",\"x\":\"1\"}"),valid.replace("}",",\"x\":null}"),valid.replace("}",",\"id\":-1}"),valid.replace("}",",\"id\":0.5}"),
+    valid.replace("}",",\"fw\":100}"),valid.replace("}",",\"fw\":-1,\"fh\":-1}"),valid.replace("}",",\"fw\":\"1\",\"fh\":1}")}){
     service.inject(invalid);assertEquals("invalid input forwarded: "+invalid,1,sink.injections);
    }
    service.inject(valid.replace("click","scroll"));assertEquals(2,sink.injections);
   } finally {controller.destroy();MnetAccessibilityService.current=null;}
+ }
+ // A live finger: down, move and up go on with their id. A move or up past the picture's edge (a
+ // finger dragged off it) stays on the edge, and one that cannot be read lets the finger go, so a
+ // finger is never left down by a check.
+ @Test public void liveTouchIsCheckedAndNeverLeftDown() throws Exception {
+  ServiceController<HostSessionService> controller=Robolectric.buildService(HostSessionService.class).create();
+  MnetAccessibilityService sink=new MnetAccessibilityService();MnetAccessibilityService.current=sink;
+  try {
+   HostSessionService service=controller.get();android.util.DisplayMetrics metrics=new android.util.DisplayMetrics();
+   android.view.Display display=((android.view.WindowManager)service.getSystemService(Context.WINDOW_SERVICE)).getDefaultDisplay();display.getRealMetrics(metrics);
+   int w=metrics.widthPixels,h=metrics.heightPixels;
+   setField(service,"running",true);setField(service,"frameW",w);setField(service,"frameH",h);
+   setField(service,"captureDisplayW",w);setField(service,"captureDisplayH",h);setField(service,"captureRotation",display.getRotation());
+   String down="{\"kind\":\"pointer\",\"action\":\"down\",\"id\":2,\"x\":10,\"y\":20}";
+   service.inject(down);assertEquals("input before control was allowed",0,sink.injections);
+   approveControl(service);
+   service.inject(down);assertEquals(1,sink.injections);
+   org.json.JSONObject sent=new org.json.JSONObject(sink.lastJson);
+   assertEquals("down",sent.getString("action"));assertEquals(2,sent.getInt("id"));assertEquals(10,sent.getDouble("x")*sink.lastScale,0.5);assertEquals(20,sent.getDouble("y")*sink.lastScale,0.5);
+   service.inject("{\"kind\":\"pointer\",\"action\":\"down\",\"x\":-1}");assertEquals("a down outside the picture",1,sink.injections);
+   service.inject("{\"kind\":\"pointer\",\"action\":\"move\",\"id\":2,\"x\":"+(w+50)+",\"y\":-7}");assertEquals(2,sink.injections);
+   sent=new org.json.JSONObject(sink.lastJson);assertEquals("move",sent.getString("action"));
+   assertEquals(w-1,sent.getDouble("x")*sink.lastScale,1.0);assertEquals(0,sent.getDouble("y"),0.0);
+   service.inject("{\"kind\":\"pointer\",\"action\":\"up\",\"id\":2,\"x\":3,\"y\":"+(h+1)+"}");assertEquals(3,sink.injections);
+   sent=new org.json.JSONObject(sink.lastJson);assertEquals("up",sent.getString("action"));assertEquals(h-1,sent.getDouble("y")*sink.lastScale,1.0);
+   for(String unreadable:new String[]{"{\"kind\":\"pointer\",\"action\":\"move\",\"id\":5,\"x\":0.5}","{\"kind\":\"pointer\",\"action\":\"up\",\"id\":5,\"y\":\"1\"}"}){
+    int before=sink.injections;service.inject(unreadable);assertEquals(unreadable,before+1,sink.injections);
+    sent=new org.json.JSONObject(sink.lastJson);
+    assertEquals("an unreadable move must let its finger go","cancel",sent.getString("action"));assertEquals(5,sent.getInt("id"));
+   }
+  } finally {controller.destroy();MnetAccessibilityService.current=null;}
+ }
+ // Go lets go of every finger a viewer holds when control ends (session.InputEvent cancel). The
+ // cancel comes after this phone has ended control itself, and must still reach the finger: it only
+ // ends input. Nothing else does then.
+ @Test public void aFingerIsLetGoAfterControlEnded() throws Exception {
+  ServiceController<HostSessionService> controller=Robolectric.buildService(HostSessionService.class).create();
+  MnetAccessibilityService sink=new MnetAccessibilityService();MnetAccessibilityService.current=sink;
+  try {
+   HostSessionService service=controller.get();android.util.DisplayMetrics metrics=new android.util.DisplayMetrics();
+   android.view.Display display=((android.view.WindowManager)service.getSystemService(Context.WINDOW_SERVICE)).getDefaultDisplay();display.getRealMetrics(metrics);
+   setField(service,"running",true);setField(service,"frameW",metrics.widthPixels);setField(service,"frameH",metrics.heightPixels);
+   setField(service,"captureDisplayW",metrics.widthPixels);setField(service,"captureDisplayH",metrics.heightPixels);setField(service,"captureRotation",display.getRotation());
+   approveControl(service);
+   service.inject("{\"kind\":\"pointer\",\"action\":\"down\",\"id\":3,\"x\":10,\"y\":10,\"fw\":100,\"fh\":200}");assertEquals(1,sink.injections);
+   HostSessionService.controlUnavailable();settle();
+   assertFalse(HostSessionService.controlAllowed());assertFalse(MnetAccessibilityService.hosting);
+   service.inject("{\"kind\":\"pointer\",\"action\":\"move\",\"id\":3,\"x\":20,\"y\":20}");assertEquals("a move after control ended",1,sink.injections);
+   // As Go sends it: the held down, as a cancel, with its old picture size.
+   service.inject("{\"kind\":\"pointer\",\"action\":\"cancel\",\"id\":3,\"x\":10,\"y\":10,\"fw\":100,\"fh\":200}");
+   assertEquals("the finger was left down",2,sink.injections);
+   org.json.JSONObject sent=new org.json.JSONObject(sink.lastJson);assertEquals("cancel",sent.getString("action"));assertEquals(3,sent.getInt("id"));
+   service.inject("{\"kind\":\"pointer\",\"action\":\"cancel\"}");assertEquals("id 0 is absent in Go's JSON",3,sink.injections);
+   assertEquals(0,new org.json.JSONObject(sink.lastJson).getInt("id"));
+   service.inject("{\"kind\":\"pointer\",\"action\":\"cancel\",\"id\":\"3\"}");assertEquals(3,sink.injections);
+   service.inject("{\"kind\":\"nav\",\"key\":\"home\"}");service.inject("{\"kind\":\"key\",\"text\":\"hi\"}");
+   assertEquals("Back, Home, Recents, Notifications or typing after control ended",0,sink.navigations+sink.typed);
+  } finally {controller.destroy();MnetAccessibilityService.current=null;}
+ }
+ // Back, Home, Recents and Notifications go to Android's own actions; typing goes from Android 13
+ // on, and is never sent to an older phone. Each only while control is allowed.
+ @Test public void navigationAndTypingWhileControlIsAllowed() throws Exception {
+  ServiceController<HostSessionService> controller=Robolectric.buildService(HostSessionService.class).create();
+  MnetAccessibilityService sink=new MnetAccessibilityService();MnetAccessibilityService.current=sink;
+  try {
+   HostSessionService service=controller.get();android.util.DisplayMetrics metrics=new android.util.DisplayMetrics();
+   android.view.Display display=((android.view.WindowManager)service.getSystemService(Context.WINDOW_SERVICE)).getDefaultDisplay();display.getRealMetrics(metrics);
+   setField(service,"running",true);setField(service,"frameW",metrics.widthPixels);setField(service,"frameH",metrics.heightPixels);
+   setField(service,"captureDisplayW",metrics.widthPixels);setField(service,"captureDisplayH",metrics.heightPixels);setField(service,"captureRotation",display.getRotation());
+   service.inject("{\"kind\":\"nav\",\"key\":\"back\"}");assertEquals("Back before control was allowed",0,sink.navigations);
+   approveControl(service);
+   for(String key:new String[]{"back","home","recents","notifications"}){service.inject("{\"kind\":\"nav\",\"key\":\""+key+"\"}");assertEquals(key,sink.lastKey);}
+   assertEquals(4,sink.navigations);
+   for(String wrong:new String[]{"{\"kind\":\"nav\"}","{\"kind\":\"nav\",\"key\":\"power\"}","{\"kind\":\"nav\",\"key\":1}","{\"kind\":\"nav\",\"text\":\"back\"}"}){
+    service.inject(wrong);assertEquals(wrong,4,sink.navigations);
+   }
+   boolean typing=android.os.Build.VERSION.SDK_INT>=33;
+   service.inject("{\"kind\":\"key\",\"text\":\"h\u00e9llo\"}");
+   assertEquals(typing?1:0,sink.typed);if(typing){assertEquals("h\u00e9llo",sink.lastText);assertNull(sink.lastKey);}
+   service.inject("{\"kind\":\"key\",\"key\":\"enter\"}");service.inject("{\"kind\":\"key\",\"key\":\"backspace\"}");
+   assertEquals(typing?3:0,sink.typed);if(typing){assertEquals("backspace",sink.lastKey);assertNull(sink.lastText);}
+   StringBuilder tooLong=new StringBuilder();for(int i=0;i<=RemoteKeys.MAX_TEXT;i++)tooLong.append('a');
+   for(String wrong:new String[]{"{\"kind\":\"key\"}","{\"kind\":\"key\",\"text\":\"\"}","{\"kind\":\"key\",\"key\":\"tab\"}","{\"kind\":\"key\",\"text\":5}",
+     "{\"kind\":\"key\",\"text\":\"a\",\"key\":\"enter\"}","{\"kind\":\"key\",\"text\":\""+tooLong+"\"}"}){
+    service.inject(wrong);assertEquals(wrong,typing?3:0,sink.typed);
+   }
+   assertEquals("typing or Back reached the screen as a gesture",0,sink.injections);
+  } finally {controller.destroy();MnetAccessibilityService.current=null;}
+ }
+ // What the phone takes can change between the engine's word of a request and this phone reading
+ // the request back (RefreshControlInputs moves the revision on). The request is still the one to
+ // ask about: it is matched by its session and request, and what the engine says of it now is used.
+ @Test public void aRequestStillOpensItsQuestionWhenTheRevisionMovedOn()throws Exception{
+  ServiceController<HostSessionService> controller=Robolectric.buildService(HostSessionService.class).create();
+  try{
+   HostSessionService service=controller.get();Engine engine=new Engine();
+   setField(service,"running",true);setField(service,"autoAccept",true);setField(service,"hostStarted",true);
+   assertTrue(service.acceptSession("viewer"));setField(service,"node",engine);
+   engine.wireRequest=java.util.UUID.randomUUID().toString();engine.wireState="pending";engine.wireRevision++;
+   String told=engine.sessionControlStatus();
+   engine.wireRevision++;
+   Thread report=new Thread(()->service.onControl(told),"fake-engine");report.start();report.join(5000);settle();
+   assertTrue("the request was dropped for a revision that moved on",HostSessionService.controlAsked());
+   // A status about a request that is no longer the one held is still dropped.
+   String old=engine.sessionControlStatus();
+   engine.wireRequest=java.util.UUID.randomUUID().toString();engine.wireState="declined";engine.wireRevision++;
+   Thread late=new Thread(()->service.onControl(old),"fake-engine");late.start();late.join(5000);settle();
+   assertTrue(HostSessionService.controlAsked());
+  }finally{controller.destroy();}
+ }
+ // What this phone tells a viewer it takes (Task 4): touch and Back, Home, Recents and
+ // Notifications while Mnet's Accessibility service is connected; typing too from Android 13, with its input method there.
+ @Test public void nothingAdvertisedWithoutService(){
+  ServiceController<HostSessionService> controller=Robolectric.buildService(HostSessionService.class).create();
+  try{MnetAccessibilityService.current=null;assertEquals("",controller.get().controlInputs());}
+  finally{controller.destroy();}
+ }
+ @Test public void touchAndNavAdvertisedWithService(){
+  ServiceController<HostSessionService> controller=Robolectric.buildService(HostSessionService.class).create();
+  try{
+   MnetAccessibilityService.current=new MnetAccessibilityService();
+   assertTrue(controller.get().controlInputs(),controller.get().controlInputs().startsWith("touch,nav"));
+   MnetAccessibilityService.typing=false;assertEquals("touch,nav",controller.get().controlInputs());
+  }finally{controller.destroy();MnetAccessibilityService.current=null;MnetAccessibilityService.typing=true;}
+ }
+ @Test public void textNotAdvertisedBelow33(){
+  ServiceController<HostSessionService> controller=Robolectric.buildService(HostSessionService.class).create();
+  try{
+   MnetAccessibilityService.current=new MnetAccessibilityService();
+   assertEquals(android.os.Build.VERSION.SDK_INT>=33?"touch,nav,text":"touch,nav",controller.get().controlInputs());
+  }finally{controller.destroy();MnetAccessibilityService.current=null;}
+ }
+ // Mnet's Accessibility service connecting or going changes what this phone takes: the engine is
+ // asked to tell the viewer, on its worker, never on the main thread. Without sharing, nothing.
+ @Test public void aChangeInWhatThePhoneTakesReachesTheEngine()throws Exception{
+  ServiceController<HostSessionService> controller=Robolectric.buildService(HostSessionService.class).create();
+  try{
+   HostSessionService service=controller.get();Engine engine=new Engine();setField(service,"node",engine);
+   HostSessionService.inputsChanged();settle();assertEquals("asked while not sharing",0,engine.count("inputs"));
+   setField(service,"running",true);
+   HostSessionService.inputsChanged();settle();
+   assertEquals(1,engine.count("inputs"));assertEquals("engine called on the main thread",java.util.Collections.emptyList(),engine.onMain);
+  }finally{controller.destroy();}
  }
  @Test public void notificationAndPrivateReceiver(){
   android.app.Application app=RuntimeEnvironment.getApplication();
@@ -186,7 +330,7 @@ public class ServiceTest{
    assertFalse(MnetAccessibilityService.hosting);
   } finally {worker.shutdownNow();c.destroy();}
  }
- private static void approveControl(HostSessionService service)throws Exception{
+ static void approveControl(HostSessionService service)throws Exception{
   setField(service,"autoAccept",true);assertTrue(service.acceptSession("fixture-peer"));
   assertFalse(HostSessionService.controlAllowed());
   requestControl(service);
@@ -229,6 +373,7 @@ public class ServiceTest{
   @Override public void revokeSessionControl(String session,String request){note("revoke");super.revokeSessionControl(session,request);}
   @Override public void refuseSessionControlForSetting(String session,String request){note("refuse");super.refuseSessionControlForSetting(session,request);}
   @Override public void stopSessionHost(){note("stop");super.stopSessionHost();}
+  @Override public void refreshControlInputs(){note("inputs");super.refreshControlInputs();}
   @Override public void startSessionHostWithControl(mobile.HostCallbacks host,mobile.ControlCallbacks control){note("start");}
   int count(String call){int n=0;for(String made:calls)if(made.equals(call))n++;return n;}
  }
@@ -370,7 +515,7 @@ public class ServiceTest{
    assertNull(HostSessionService.controlSession());assertFalse(MnetAccessibilityService.hosting);
   }finally{controller.destroy();MnetAccessibilityService.current=null;}
  }
- private static void setField(HostSessionService service,String field,Object value) throws Exception {
+ static void setField(HostSessionService service,String field,Object value) throws Exception {
   java.lang.reflect.Field f=HostSessionService.class.getDeclaredField(field);f.setAccessible(true);f.set(service,value);
  }
  private static String awaitRequest(int earlier) throws Exception {
@@ -526,6 +671,15 @@ public class ServiceTest{
    try{CaptureEncoder.jpeg(java.nio.ByteBuffer.allocate(1024),layout[0],layout[1],layout[2],layout[3]);fail("invalid layout accepted");}catch(IllegalArgumentException expected){}
   }
   try{CaptureEncoder.jpeg(java.nio.ByteBuffer.allocate(4),16,8,4,64);fail("short frame accepted");}catch(RuntimeException expected){}
+ }
+ @Test public void captureQualityFollowsTheEngineWithinJpegLimits() {
+  assertEquals(20,CaptureEncoder.quality(5));assertEquals(90,CaptureEncoder.quality(200));
+  assertEquals(55,CaptureEncoder.quality(55));assertEquals(70,CaptureEncoder.DEFAULT_QUALITY);
+  int width=16,height=8;java.nio.ByteBuffer pixels=java.nio.ByteBuffer.allocate(width*4*height);
+  while(pixels.hasRemaining())pixels.put((byte)0x40);pixels.rewind();
+  byte[] encoded=CaptureEncoder.jpeg(pixels,width,height,4,width*4,35);
+  android.graphics.Bitmap decoded=android.graphics.BitmapFactory.decodeByteArray(encoded,0,encoded.length);
+  assertNotNull(decoded);assertEquals(width,decoded.getWidth());decoded.recycle();
  }
  @Test public void stopAndProcessRestartStayNonSticky(){
   ServiceController<HostSessionService> c=Robolectric.buildService(HostSessionService.class).create();HostSessionService s=c.get();

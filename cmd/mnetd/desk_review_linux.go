@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -18,10 +17,7 @@ import (
 type deskReviewUI interface {
 	Review(context.Context, string, string) error
 }
-type deskZenityReview struct {
-	path    string
-	display string
-}
+type deskZenityReview struct{ path, display string }
 
 func newDeskReviewUI() (deskReviewUI, error) {
 	if onWayland() || os.Getenv("DISPLAY") == "" {
@@ -31,7 +27,7 @@ func newDeskReviewUI() (deskReviewUI, error) {
 	if err != nil {
 		return nil, errors.New("desk review requires Zenity; no automatic fallback")
 	}
-	return deskZenityReview{path: path}, nil
+	return deskZenityReview{path, os.Getenv("DISPLAY")}, nil
 }
 func deskReviewText(role string, binding desk.Binding, layout *desk.Compiled) (string, string, error) {
 	if err := binding.Validate(layout); err != nil {
@@ -58,14 +54,9 @@ func deskReviewText(role string, binding desk.Binding, layout *desk.Compiled) (s
 	return "Mnet Shared Desk: review " + role, text, nil
 }
 func (z deskZenityReview) Review(ctx context.Context, title, text string) error {
-	command := exec.CommandContext(ctx, z.path, "--question", "--no-markup", "--default-cancel", "--width=720", "--title="+title, "--text="+text, "--ok-label=_Allow this run", "--cancel-label=Decline")
-	if z.display != "" {
-		command.Env = append(os.Environ(), "DISPLAY="+z.display)
-	}
-	command.WaitDelay = time.Second
+	command := zenityOn(ctx, z.path, z.display, "--question", "--no-markup", "--default-cancel", "--width=720", "--title="+title, "--text="+text, "--ok-label=_Allow this run", "--cancel-label=Decline")
 	var result dialogResult
 	command.Stdout = &result
-	command.Stderr = io.Discard
 	if err := command.Run(); err != nil || ctx.Err() != nil || result.text != "" {
 		return errors.New("desk local review declined, closed or unavailable")
 	}

@@ -2,10 +2,12 @@ package daemon
 
 import (
 	"encoding/json"
+	"fintex.au/mnet/internal/bootclock"
 	"fintex.au/mnet/internal/localapi"
 	"fintex.au/mnet/internal/netmap"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -120,5 +122,29 @@ func TestSessionEvidenceLocalCapabilityAndCurrentExpiry(t *testing.T) {
 	var peers []SessionPeer
 	if json.Unmarshal(rec.Body.Bytes(), &peers) != nil || len(peers) != 0 {
 		t.Fatal("denied self exposed session authority")
+	}
+}
+
+func TestSessionPeersSayHowLongTheServerWasSilent(t *testing.T) {
+	d := &Daemon{status: "up", lastMap: &netmap.Map{Self: netmap.Node{Approved: true}}}
+	get := func() (string, bool) {
+		rec := httptest.NewRecorder()
+		d.serveSessionPeers(rec, httptest.NewRequest(http.MethodGet, "http://mnetd/localapi/session-peers", nil))
+		if body := strings.TrimSpace(rec.Body.String()); body != "null" {
+			t.Fatalf("body %q changed", body)
+		}
+		v, ok := rec.Header()[http.CanonicalHeaderKey(ConfirmedForHeader)]
+		if !ok {
+			return "", false
+		}
+		return v[0], true
+	}
+	if v, ok := get(); ok {
+		t.Fatalf("said %q though the server never answered", v)
+	}
+	// Whole seconds, rounded up: never younger than it is.
+	d.noteAnswered(bootclock.Running() - 90*time.Second - time.Millisecond)
+	if v, ok := get(); !ok || v != "91" {
+		t.Fatalf("said %q, want 91", v)
 	}
 }

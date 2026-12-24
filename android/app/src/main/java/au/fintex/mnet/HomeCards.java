@@ -203,6 +203,50 @@ final class HomeCards {
         }
     }
 
+    // Whether to say, once, that Always allow with Control now covers more than
+    // when it was given: DUE until the person closes the card, then DONE.
+    static final String CONTROL_NOTICE_KEY = "control_notice";
+    private static final String DUE = "due", DONE = "done";
+
+    /**
+     * Decided once, at the first view this version reads: every Always allow
+     * there was given by an earlier one, when Control meant tap and scroll.
+     * A new install has none then, and one given later was given with the new
+     * words (AlwaysActivity), so neither is told.
+     */
+    static void controlNoticeFor(android.content.Context c, SharingView v) {
+        android.content.SharedPreferences prefs = c.getSharedPreferences("mnet", Activity.MODE_PRIVATE);
+        if (!v.known() || prefs.contains(CONTROL_NOTICE_KEY)) return;
+        prefs.edit().putString(CONTROL_NOTICE_KEY, alwaysControls(v) ? DUE : DONE).apply();
+    }
+
+    private static boolean alwaysControls(SharingView v) {
+        for (SharingView.Always e : v.always) if ("control".equals(e.level)) return true;
+        return false;
+    }
+
+    static boolean controlNoticeDue(Activity a) {
+        return DUE.equals(a.getSharedPreferences("mnet", Activity.MODE_PRIVATE).getString(CONTROL_NOTICE_KEY, ""));
+    }
+
+    /** What control now includes, for a phone that was already always allowing it. Redraw runs once it is closed. */
+    static void controlNotice(Activity a, LinearLayout into, SharingView v, Runnable redraw) {
+        if (!controlNoticeDue(a) || !alwaysControls(v)) return;
+        Runnable told = () -> {
+            a.getSharedPreferences("mnet", Activity.MODE_PRIVATE).edit().putString(CONTROL_NOTICE_KEY, DONE).apply();
+            redraw.run();
+        };
+        LinearLayout c = card(into, iconMark(a, R.drawable.ic_lock, false), "Control now includes more",
+                "Anyone you always allow to control this phone can now " + HostSessionService.CONTROL_INCLUDES
+                        + ", even when nobody is there. You can change this on this phone's page.", false, told);
+        c.setTag("notice-control");
+        Button page = cardButton(c, "See who can use this phone", AppUi.SECONDARY);
+        page.setOnClickListener(x -> {
+            told.run();
+            a.startActivity(new Intent(a, DeviceActivity.class));
+        });
+    }
+
     interface Listener {
         // A dialog these cards opened, for the page to show again after a rotation.
         void track(AlertDialog dialog, String kind);

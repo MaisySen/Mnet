@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Mnet</title>
+<link rel="stylesheet" href="viewer.css">
+<script type="module" src="viewer.js"></script>
+</head>
+<body>
+<header>
+<h1 id="who">Mnet</h1>
+<p id="status" role="status"></p>
+<div id="actions">
+<button id="control" type="button" class="main" hidden>Ask for control</button>
+<button id="menu" type="button" aria-expanded="false" aria-controls="more" hidden>Keys</button>
+<div id="more" role="group" aria-label="Keys to send" hidden>
+<button type="button" data-key="escape">Esc</button>
+<button type="button" data-key="tab">Tab</button>
+<button type="button" data-key="tab" data-mods="alt">Alt+Tab</button>
+<button type="button" data-key="meta">Windows key</button>
+<button type="button" data-key="w" data-mods="ctrl">Ctrl+W</button>
+<button type="button" data-key="t" data-mods="ctrl">Ctrl+T</button>
+<button type="button" data-key="n" data-mods="ctrl">Ctrl+N</button>
+<button type="button" data-key="f4" data-mods="alt">Alt+F4</button>
+<button type="button" data-key="printscreen">Print Screen</button>
+</div>
+<button id="full" type="button" hidden>Full screen</button>
+<button id="end" type="button" class="stop" hidden>End</button>
+</div>
+</header>
+<main id="stage">
+<canvas id="picture" width="1" height="1" aria-hidden="true"></canvas>
+<textarea id="keys" aria-label="Screen of the other device" aria-describedby="hint" readonly tabindex="-1" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+<p id="notice" role="status"></p>
+</main>
+<footer id="foot">
+<nav id="nav" aria-label="Buttons of the other device" hidden>
+<button type="button" data-nav="back">Back</button>
+<button type="button" data-nav="home">Home</button>
+<button type="button" data-nav="recents">Recents</button>
+<button type="button" data-nav="notifications">Notifications</button>
+</nav>
+<p id="hint"></p>
+</footer>
+<noscript><p class="noscript">This page needs JavaScript to show the screen.</p></noscript>
+</body>
+</html>

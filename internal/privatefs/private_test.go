@@ -132,3 +132,55 @@ func TestNewPrivateFileHasOneWinnerAmongConcurrentCreators(t *testing.T) {
 		t.Fatalf("temporary files leaked: %v %v", entries, err)
 	}
 }
+
+// A file readable by the person's session is written like a private one:
+// complete or not at all, never through a link, and on Unix owner-only.
+func TestInteractiveReadableWritesLikePrivateState(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "state")
+	target := filepath.Join(dir, "shared")
+	if err := WriteNewInteractiveReadable(target, []byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteNewInteractiveReadable(target, []byte("second")); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("exclusive write over an existing file: %v", err)
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != "first" {
+		t.Fatalf("exclusive write changed the file: %q %v", got, err)
+	}
+	if err := WriteInteractiveReadable(target, []byte("replaced")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != "replaced" {
+		t.Fatalf("replacement: %q %v", got, err)
+	}
+	if err := ProtectInteractiveReadable(target); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		if info, err := os.Stat(target); err != nil || info.Mode().Perm() != 0600 {
+			t.Fatal("not owner-only on Unix", err)
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("temporary files leaked: %v %v", entries, err)
+	}
+	outside := filepath.Join(root, "outside")
+	if err := os.WriteFile(outside, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlink creation not available: %v", err)
+	}
+	if err := WriteInteractiveReadable(link, []byte("overwrite")); err == nil {
+		t.Fatal("followed a link")
+	}
+	if err := ProtectInteractiveReadable(link); err == nil {
+		t.Fatal("protected a link target")
+	}
+	if got, _ := os.ReadFile(outside); string(got) != "keep" {
+		t.Fatal("outside file modified")
+	}
+}

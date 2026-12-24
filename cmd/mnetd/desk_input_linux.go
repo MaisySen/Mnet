@@ -242,8 +242,12 @@ func (n *deskNativeInput) Release() error {
 	return n.err
 }
 
+// deskStop is the one shortcut of a Shared Desk: both computers name it before
+// either knows the other's keyboard.
+var deskStop = attendedStops[0]
+
 func newDeskSafety(keyboard string) (attendedSafety, error) {
-	return newNativeInputSafety(func(c *xgb.Conn) bool {
+	return newNativeInputSafety([]stopShortcut{deskStop}, func(c *xgb.Conn) bool {
 		actual, err := deskKeyboardFingerprint(c)
 		return err == nil && keyboard != "" && actual == keyboard
 	})

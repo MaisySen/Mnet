@@ -607,7 +607,7 @@ func deskTwoDisplayCaptureFixture(t *testing.T, mode string) {
 	}
 	// Explicit local stop releases capture before joined remote cleanup.
 	if mode == "stop-chord" {
-		for _, symbol := range []xproto.Keysym{0xffe3, 0xffe9, 0xffe1, attendedStopKeysym} {
+		for _, symbol := range []xproto.Keysym{0xffe3, 0xffe9, 0xffe1, deskStop.sym} {
 			code := keycodeFor(source, symbol)
 			press(xproto.KeyPress, code)
 			defer func(code byte) {

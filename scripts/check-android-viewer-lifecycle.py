@@ -57,10 +57,25 @@ assert 'taps.move(ev.getX(), ev.getY(), slop)' in text and 'ev.getPointerCount()
 assert '"down".equals(action)' not in text
 print('PASS viewer completed-tap/move/cancel/multitouch wiring source checks; no MotionEvent/device execution')
 
+# Live touch only for a phone that says it takes it, while control is allowed and
+# a picture maps it; anything else keeps the completed-tap path above. A finger on
+# the picture keeps the page from scrolling under it. Input goes out in order on
+# one thread, and nothing is taken once the page has gone. TouchForwarderTest runs these.
+assert 'if (liveTouch()) return forward(v, ev);' in text
+assert 'return controlAllowed && takesTouch && viewers.current() != null && frameW > 0 && frameH > 0;' in text
+assert 'v.getParent().requestDisallowInterceptTouchEvent(true);' in text
+assert 'viewer.controlInputs()' in text and 'new Thread(() -> {\n                try {\n                    viewer.sendInputJSON(json);' not in text
+assert 'reconnects.removeCallbacks(fingerTick);' in text and 'input.shutdown();' in text
+assert text.index('input.shutdown();') > text.index('stopViewing();\n        }', text.index('protected void onDestroy()'))
+assert 'protected void onPause() {\n        letGo();' in text
+print('PASS viewer live touch, ordered sending and letting go source wiring; no MotionEvent/device execution')
+
 assert 'private volatile int frameW, frameH;' in text
 assert 'viewer == null || frameW <= 0 || frameH <= 0' in text
 assert 'frameW = frameH = 0;' in text and 'screen.setImageDrawable(null)' in text
-assert 'if (frameW != bmp.getWidth() || frameH != bmp.getHeight()) taps.cancel();' in text
+# A resized picture ends a pending tap and lets go of every finger (letGo cancels both).
+assert 'if (frameW != bmp.getWidth() || frameH != bmp.getHeight()) letGo();' in text
+assert 'private void letGo() {\n        taps.cancel();\n        fingers.cancel(' in text
 print('PASS frame-readiness/reset/resize-cancellation source wiring; no physical frame/input proof')
 
 assert 'inputGeometryInvalid || frameW <= 0 || frameH <= 0' in host
@@ -71,12 +86,22 @@ assert 'dm.widthPixels != captureDisplayW || dm.heightPixels != captureDisplayH'
 assert 'wm.getDefaultDisplay().getRotation() != captureRotation' in host
 print('PASS host capture/display mismatch refusal/reset source wiring; no physical rotation/input proof')
 
-assert 'if (!supportedPointer(evJson)) return;' in host
-assert 'value >= limit || value != Math.floor(value)' in host
+# Live touch: letting go comes before every gate (Go lets go of each finger after
+# control ended), anything else waits for control, coordinates are whole pixels
+# in the picture the viewer saw, a turned picture is dropped, and a finger whose
+# move or up cannot be used lets go. StrokeEngineTest and ServiceTest run these.
+inject = host[host.index('    public void inject(String evJson) {'):host.index('    // A whole number in the event')]
+assert inject.index('"cancel".equals(action)') < inject.index('if (!running || !control.allowed() || inputGeometryInvalid || frameW <= 0 || frameH <= 0) return;')
+assert 'value != Math.floor(value)' in host
+assert 'if ((w > h) != (frameW > frameH)) {' in host and 'if (held) letGo(finger);' in host
+assert 'if (Build.VERSION.SDK_INT < 33) return;' in host and 'RemoteKeys.valid(typed, named)' in host
 accessibility = (Path(__file__).resolve().parents[1] / 'android/app/src/main/java/au/fintex/mnet/MnetAccessibilityService.java').read_text()
-assert 'case "down":' not in accessibility and 'case "up":' not in accessibility
+assert accessibility.index('if ("cancel".equals(action)) {') < accessibility.index('if (!hosting || !(scale > 0) || Float.isInfinite(scale)) return;')
 assert 'Float.isNaN(x)' in accessibility and 'Float.isInfinite(scale)' in accessibility
-print('PASS host pointer boundary/endpoint source checks; real accessibility dispatch not executed')
+# Control ending lets every finger go; a refused gesture ends control off the engine's lock.
+assert 'if (fingers != null) fingers.setEnabled(v);' in accessibility
+assert 'MAIN.post(HostSessionService::controlUnavailable);' in accessibility
+print('PASS host input boundary and finger release source checks; real accessibility dispatch not executed')
 
 assert 'node.newSessionConnect()' in text
 # A dial says "user verified" only as Verified decides, at each dial (60 seconds after a real confirmation).

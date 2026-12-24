@@ -269,6 +269,7 @@ func runDaemon(o options, stop <-chan struct{}) error {
 		o.ready <- nil
 	}
 
+	stopHosting := func() {}
 	if o.sessHost {
 		allow := map[string]bool{}
 		for _, n := range strings.Split(o.sessAllow, ",") {
@@ -282,7 +283,8 @@ func runDaemon(o options, stop <-chan struct{}) error {
 			defer close(hostDone)
 			runSessionHostWithUI(owner, d, o.stateDir, o.sessAuto, allow, o.sessRec, attended)
 		}()
-		defer func() { owner.Close(); <-hostDone }()
+		stopHosting = func() { owner.Close(); <-hostDone }
+		defer stopHosting()
 	}
 	log.Printf("mnetd %s ready (state: %s)", version.Version, o.stateDir)
 
@@ -306,6 +308,7 @@ func runDaemon(o options, stop <-chan struct{}) error {
 		}
 	}
 	log.Printf("mnetd: shutting down")
+	stopHosting() // first: viewers may hold buttons and keys of this desktop
 	cancelAPI()
 	d.Close()
 	// Do not exit the process before the API goroutine has closed/unlinked

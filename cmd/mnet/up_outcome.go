@@ -141,10 +141,14 @@ func (w *upWatch) failure(reason string) string {
 }
 
 func connectedLine(st *daemon.Status) string {
+	line := fmt.Sprintf("Connected to %s as %s (%s)", st.Network, st.NodeName, st.IPv4)
 	if st.NodeName == "" {
-		return fmt.Sprintf("Connected to %s (%s)", st.Network, st.IPv4)
+		line = fmt.Sprintf("Connected to %s (%s)", st.Network, st.IPv4)
 	}
-	return fmt.Sprintf("Connected to %s as %s (%s)", st.Network, st.NodeName, st.IPv4)
+	if st.Warning != "" {
+		line += "\nWarning: " + st.Warning
+	}
+	return line
 }
 
 // upWatchTime bounds how long `mnet up` follows its request before it

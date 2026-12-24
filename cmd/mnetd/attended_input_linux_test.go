@@ -199,10 +199,10 @@ func TestAttendedX11PointerBoundsAndGeometry(t *testing.T) {
 	checked := input.(*attendedX11Injector)
 	defer checked.Close()
 	w, h := checked.host.Geometry()
-	if err = checked.CheckCaptureGeometry(w, h); err != nil {
+	if err = checked.CheckCaptureGeometry(checked.host.w, checked.host.h); err != nil {
 		t.Fatal(err)
 	}
-	if err = checked.CheckCaptureGeometry(w+1, h); err == nil {
+	if err = checked.CheckCaptureGeometry(checked.host.w+1, checked.host.h); err == nil {
 		t.Fatal("mismatched capture/input geometry accepted")
 	}
 	before, err := xproto.QueryPointer(c, root).Reply()

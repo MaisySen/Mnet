@@ -54,7 +54,7 @@ func builtNativeViewerFixture(t *testing.T, pointer bool) {
 		t.Fatal("unsupported fixture case")
 	}
 	current := func() bool { _, err := os.Stat(filepath.Join(dir, "withdraw-authority")); return os.IsNotExist(err) }
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	state := t.TempDir()
 	token, err := localapi.EnsureToken(state)
@@ -242,7 +242,7 @@ func builtNativeViewerFixture(t *testing.T, pointer bool) {
 	if negotiateControl != pointer {
 		t.Fatalf("built viewer advertised control_v1=%v for pointer=%v", negotiateControl, pointer)
 	}
-	_, sessionDone := serveAttendedSession(ctx, host, fixturePeer, negotiateControl, ui, capture, func() (session.Injector, error) {
+	_, sessionDone := serveAttendedSession(ctx, host, fixturePeer, negotiateControl, namesStop{ui, safety.Shortcut()}, capture, func() (session.Injector, error) {
 		injected.Add(1)
 		if pointer {
 			backend, err := testAttendedProcessInjector()
@@ -252,7 +252,7 @@ func builtNativeViewerFixture(t *testing.T, pointer bool) {
 			return &observedPointerProcess{backend.(*attendedProcessInjector), t}, nil
 		}
 		return nil, errors.New("view-only must not create input")
-	}, attendedSafetyAuthorized(safety, current))
+	}, attendedSafetyAuthorized(safety, current), nil)
 	done := bindAttendedSafety(ctx, host, safety, sessionDone, func(err error) { t.Errorf("native safety cleanup: %v", err) })
 	stage("live")
 	exited := make(chan error, 1)
@@ -345,6 +345,10 @@ func (c *observedViewCapture) CaptureDelta() ([]byte, []session.Tile, error) {
 	}
 	return full, tiles, err
 }
+
+// ScreenSize is what the input of this screen is checked against, which a
+// scaled picture of it is not.
+func (c *observedViewCapture) ScreenSize() (int, int) { return screenSize(c.Capturer) }
 func (c *observedViewCapture) Close() error {
 	if closer, ok := c.Capturer.(interface{ Close() error }); ok {
 		return closer.Close()

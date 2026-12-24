@@ -8,9 +8,11 @@ import (
 
 type noViewer struct{}
 
-func (noViewer) OnFrame([]byte) {}
-func (noViewer) OnChat(string)  {}
-func (noViewer) OnClosed()      {}
+func (noViewer) OnFrame([]byte)       {}
+func (noViewer) OnChat(string)        {}
+func (noViewer) OnClosed()            {}
+func (noViewer) VideoCodecs() string  { return "" }
+func (noViewer) OnVideo([]byte, bool) {}
 
 const oneMap = `{"up":true,"self":{"Name":"phone","IPv4":"100.64.0.1","PublicKey":"a"},"peers":[{"Name":"desk","IPv4":"100.64.0.2","PublicKey":"b"}]}`
 

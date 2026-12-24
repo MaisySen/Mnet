@@ -1,4 +1,4 @@
-// Package compat0100 holds the network map and the session hello exactly as
+// Package compat0100 holds the network map and session messages exactly as
 // the released apps (version 0.10.0, commit f4e3892) decode them. Tests decode
 // what the server and the engine send now with these types. Never change them.
 package compat0100
@@ -90,4 +90,31 @@ type HelloReply struct {
 	NodeName     string `json:"nodeName"`
 	Accepted     bool   `json:"accepted"`
 	Reason       string `json:"reason,omitempty"`
+}
+
+// InputEvent is one viewer-to-host input message. Version 0.11.0 has the same.
+type InputEvent struct {
+	ControlSession string `json:"control_session,omitempty"`
+	ControlRequest string `json:"control_request,omitempty"`
+	Kind           string `json:"kind"` // "pointer" or "key"
+	X              int    `json:"x,omitempty"`
+	Y              int    `json:"y,omitempty"`
+	Button         string `json:"button,omitempty"` // "left", "right", "middle"
+	Action         string `json:"action,omitempty"` // "down", "up", "move", "click", "scroll"
+	DX             int    `json:"dx,omitempty"`     // scroll delta
+	DY             int    `json:"dy,omitempty"`
+	Text           string `json:"text,omitempty"` // for kind=key
+}
+
+// ControlMessage is one message of the control channel. Version 0.11.0 has
+// Granted besides.
+type ControlMessage struct {
+	Scope     string `json:"scope,omitempty"`
+	PointerV1 bool   `json:"pointer_v1,omitempty"`
+	Kind      string `json:"kind"`
+	Session   string `json:"session"`
+	Request   string `json:"request,omitempty"`
+	Revision  uint64 `json:"revision,omitempty"`
+	State     string `json:"state,omitempty"`
+	Reason    string `json:"reason,omitempty"`
 }

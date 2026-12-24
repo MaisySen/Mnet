@@ -1,5 +1,138 @@
 # Mnet project status
 
+## Computers share their screen, and a viewer in the browser, 23 December 2026
+
+Source on `claude/realtime-computers` ([pull request 19](https://github.com/MaisySen/Mnet/pull/19), built on `claude/realtime-control`), not released. To try it, build `mnet` and `mnetd` from this source; a new phone app is needed for touch and typing. The steps are in [operations](operations.md#trying-the-windows-host-step-by-step).
+
+**Changed.**
+- **Windows computers can share their screen.** `mnet session host` runs in the signed-in person's session, asks there before a device sees the screen, and again before it uses the mouse and keyboard. Cancel is the default, and an OK in the first second does not count.
+- **A browser can be the viewer.** `mnet session web <peer>` shows a phone's or a computer's screen in a page that is served to this computer only, and sends the mouse and the keyboard back.
+- **Computers send H.264 video** at up to 60 pictures a second, from an installed ffmpeg, on Windows and on Linux X11. Without ffmpeg the screen goes as pictures, as before.
+- **Computers take a phone's touch and typing.** Tap, double tap, drag, long press for a right click, and two fingers to scroll, on Windows and on Linux X11, in both Linux host modes.
+- **Computers take the whole mouse and keyboard:** every named key, shortcuts with letters and signs, and Ctrl, Alt and Shift with a click, a drag and the wheel. From the browser that works on a Windows host and on a Linux X11 host, with or without a person there.
+- On an attended Linux host an Allow in the first second of a question does not count either.
+- Every viewer tells its decoder that no picture is reordered. A decoder that was not told held about four pictures back.
+- Programs of a signed-in Windows person can read the daemon's status and device list without an elevated window, through a second, read-only capability.
+- Details are in the [session layer](session-layer.md#computers-as-hosts-and-the-browser-viewer-23-december-2026).
+
+**Fixed.** The checks of the whole host and the reviews that followed found these:
+- **Large transfers between two Windows computers could stall.** The Mnet adapter there took packets of up to 65535 bytes, and Mnet carries 1280. Windows is now told so for IPv4. If it refuses, `mnet status` and `mnet up` show a warning.
+- **Private DNS on Windows did not start** when Windows had not finished setting up the address, and was never tried again, so a device's name could not be looked up through it. It is now tried until it works, and `mnet status` says when it does not.
+- **A question could open behind another window,** where nobody saw it. It now stays above ordinary windows, and no OK counts while something covers it.
+- **After an answer the keyboard went to another window** than the one the person had been typing in. It now goes back there.
+- **A session could end soon after a phone or a computer woke from sleep,** without the server having been asked whether it may go on: when the device slept at an unlucky moment, or when its network came back a moment after it woke. This is older than this work, so the released versions have it. It concerns phones and Linux computers that share their screen. A session of the Windows host is not meant to outlast a sleep of that computer: the viewer asks again.
+- **Two devices could stay on the relay although a direct path was there,** on every platform. When a direct address answered, data still on its way over the relay arrived afterwards and moved the pair back. The devices then took themselves for direct and waited up to 90 seconds before the next try. More traffic and a slower relay made it more frequent, so a shared screen over the relay was a bad case. This is older than this work, so the released versions have it.
+  - Now data from the relay does not move the pair for five seconds after an answer that WireGuard has accepted. After a restart a device chooses its paths anew, and devices look at their paths at varying intervals. By design only one of the two needs the new version; that was not tried with a released one.
+  - In a simulation 73 of 200 pairs were direct 3 seconds after one answered probe before, and 200 of 200 are now. With whole daemons on one Linux machine, added delays (15 ms direct, 60 ms over the relay) and traffic like that of a screen, 14 of 21 runs were not direct within 40 seconds before. Now 24 of 24 were, after 4.2 to 5.9 seconds.
+- **On an attended Linux computer** the viewer's first key after somebody had typed there ended the session.
+- **The stop shortcut of an attended Linux host did not work** where Alt+Shift, Ctrl+Shift or Ctrl+Alt changes the keyboard layout, nor with a key that changes it alone, such as the left Alt. This is older than this work, so the released versions have it. The host now reserves the first of four shortcuts that works, and the session's window names it. When none works, nobody is asked: a window on that computer says why. Details are in [attended host](desktop-attended-host.md).
+- **The video of a Windows host could stop for about 0.1 s each second,** on a large screen, while the host looked for a prompt or the lock screen. It now looks without taking a picture. Measured with stand-ins for screen and video only.
+- **One missed answer of the computer's own `mnetd` ended a session,** at the Windows host and at every `mnet session` viewer. The question is now asked again, at the host for up to a second and at a viewer for up to 3 seconds after the last answer. A no still ends the session at once.
+- **Where an encoder can run only once at a time,** each change of the bitrate stops the video while the encoder starts again. Such changes are now rare. This was tried with a stand-in encoder; no real one that does this is known.
+
+**Tested.**
+- **On GitHub's runners** all five jobs pass at `40e4763c`: [run 51433641267](https://github.com/MaisySen/Mnet/actions/runs/51433641267), with Go, Windows, macOS, the kernel VPN and the sessions on Linux. The figures of the Windows host below are from it. Since then macOS is two jobs, and all six jobs pass at `e9a9a9f8`, which has the fix for the direct path: [run 51478006724](https://github.com/MaisySen/Mnet/actions/runs/51478006724). Corrections from the review of that fix came after that commit; the checks on the pull request cover them.
+- **The whole Windows host, in the first of these runs:** one computer with a 1024x768 screen and no graphics card. A test followed the [steps in operations](operations.md#trying-the-windows-host-step-by-step) and took the place of the person and of the viewer.
+  - `mnetd` ran as the service with a new Wintun adapter, joined with an invite. Without the documented firewall rule no device got in; with it one did.
+  - A second device, which was Mnet's engine in a process of its own on the same computer, connected over Mnet. `mnet session host` ran with the rights of an ordinary person, and both of its questions were answered.
+  - H.264 video, a tap, mouse clicks, a drag, text and Ctrl+S arrived. So did a second session. Ctrl+C in the middle of a drag, with an arrow key down too, left nothing pressed. Then the service, the adapter, the rule and the folders were removed.
+  - The service was up 3.0 s after its start, and the host Ready 0.8 s after its own. The first picture came 301 ms after OK, in the second session 285 ms, and control 41 and 42 ms after OK. The video ran at 23.4 pictures a second over 5 seconds, with 448 kbit/s. A press reached the window after 0.9 ms (the middle of 11, from 0.8 to 2.6 ms). No real network is in these times.
+- **The parts of that host by themselves, in the same run:** capture; video with `gdigrab` and `libx264`, by itself at 32 to 33 pictures a second; mouse, wheel, drags and Unicode text; a phone's tap, long press and two-finger scroll, sent as events; every named key, shortcuts, Ctrl+click, Shift+drag and signs; letting go; and the question, answered with mouse and keyboard.
+- **The Linux hosts:** the job for sessions in the same run drives both of them on private X servers that show nothing, and answers the real question windows (Zenity). In WSL, at `973f9f73`, the `cmd/mnetd` suite has 217 tests passed and 48 skipped, with no race found, and 27 of the X server tests that only run when switched on pass too. The stop shortcuts were tried with the keyboard data of Ubuntu 22.04, 24.04 and 26.04 and of the newest Debian package (2.48).
+- **Video under Xvfb in WSL**, ffmpeg 4.4.2 with `libx264`, a moving rectangle, one run each over loopback: 60 pictures a second at 1920x1080 and at 2560x1440 (sent at 1920 wide), the first about 0.1 s after the session starts, the longest gap 30 ms. With the path marked as relayed the rate went down to 975 and 1011 kbit/s, and the pictures stayed at 60 a second.
+- **The browser page in headless Chrome 159** on a Windows PC, against a stand-in host on the same PC with video encoded beforehand, 1920x1080: about 60 pictures a second, drawn 2 to 17 ms (median) after the host handed them over. That leaves out encoding, the network and the display. With the PC under load it was 37 to 54 a second. Before the reordering change the median was 72 to 84 ms.
+- **One Windows 11 PC with an Intel graphics card**, ffmpeg 8.1, capture and encoding only, with no session: `ddagrab` with `h264_qsv` gave 60 pictures a second, the first after 2 to 3 seconds.
+- **On Windows**, `go test ./...` passes at `182ff894` but for one test that fails there without this work too: `TestEndpointChangesFromOneDeviceAreRateLimited`. The page's own rules pass in Node.
+
+**Not established.**
+- **No real phone, no second computer and no person has driven any of this**, and nothing ran on a real Linux desktop. How the finger rules feel is open.
+- **The Windows host with the browser page or the phone app as its viewer:** the viewer was a test.
+- **On Windows:** UAC prompts and the lock screen, several monitors, scaled displays, and two people signed in to one computer.
+- **Encoders:** NVIDIA's and AMD's have not run. Intel's ran on the one PC above.
+- **The browser:** Safari and Firefox, and Chrome on macOS and Linux.
+- **Typing:** input methods for Chinese, Japanese and Korean, and real keyboards of other layouts.
+- **The network:** the live relay, and any path that is not on one computer.
+- **The fix for the direct path:** whether that fault was the cause in the two hosted runs, on Linux and on macOS, in which devices stayed on the relay, and how much lag the fix takes away between real devices on different networks.
+- **Wayland** has not been tried with the new viewers. It takes no control from them.
+
+**Known limits.**
+- From the browser, an attended Linux host with Mnet 0.11 gets only clicks, moves and the wheel: no typing, dragging or shortcuts. The phone apps have no keys but Enter and Backspace.
+- A modifier that is pressed or let go in the middle of a drag is not passed on.
+- On Linux a held key arrives as repeated presses, which a game notices.
+- **While the window of a program that runs as Administrator is in front,** Windows refuses all input of the host, not only for that window. The viewer sees the screen, nothing it does arrives, and it is not told why. On GitHub's runner none of 3 pointer moves of a program with the host's rights arrived then, and all 3 with an ordinary window in front.
+- Shared Desk keeps Ctrl+Alt+Shift+F12 as its only stop shortcut, and does not start with keyboard layouts that change by Alt+Shift, Ctrl+Shift or Ctrl+Alt.
+- A restart of `mnetd` often still ends a session: until it is on its network again it knows no devices, and that counts as a no.
+- One viewer at a time on Windows, and the primary monitor only. When the screen changes size, the viewer has to ask again.
+- There is no sound, no shared clipboard, and macOS shares no screen. The Windows host is a command, without an installer or a start at sign-in, and keeps no audit log.
+
+## Full control of a shared phone, 22 December 2026
+
+Source on `claude/realtime-control` (built on pull requests 15 and 16), not released. New Android and TestFlight builds are needed to try it.
+
+**Changed.**
+- A viewer with control of an Android phone now touches it live: fingers go down, move and lift as they do on the viewer, up to ten at once. On Android 7 the phone plays the whole gesture after the last finger lifts.
+- Both viewers have Back, Home, Recents and Notifications buttons, and a keyboard when the phone is on Android 13 or later.
+- A phone says what it takes (`touch`, `nav`, `text`). A host that says nothing gets taps as before, and older viewers keep their tap and scroll.
+- Held fingers let go without a tap when control ends, the viewer goes away, the picture turns or nothing is heard from them.
+- The question that allows control now says what it allows: tap, swipe, type and use Back, Home, Recents and the notification shade. Always allow says the same when Control is chosen.
+- An Always allow with Control given before this version covers all of that without a new question. A phone that has one says so once on Home after the update, with a way to its page, until the card is closed.
+- Details are in the [session layer](session-layer.md#input-v2-full-control-of-a-shared-phone-22-december-2026).
+
+**Tested.**
+- Go: unit and end-to-end tests, also under the race detector on Linux.
+- Android: the framework suite (1112 cases) passes, and the APK builds.
+- iPhone: the hosted workflow compiled the app, ran its touch tests, signed the build and took simulator pictures.
+
+**Not established.**
+- No real phone has been driven by this. That covers live strokes and multi-finger gestures from both viewers, whether SwiftUI's own gestures leave a live swipe alone, real soft keyboards, composition for Chinese, Japanese and Korean typing, VoiceOver and TalkBack, and the live relay.
+- The Android layout pictures were not rendered locally.
+
+## Screen video from the phone's hardware encoder, 19 December 2026
+
+Source on `claude/realtime-video` (built on `claude/realtime-screen`, pull request 15), not released. A new Android build and a new TestFlight build are needed to try it; the 0.11.0 apps keep getting JPEG pictures.
+
+**Changed.**
+- An Android phone sharing its screen sends H.264 from its hardware encoder, at the screen's shape in multiples of 16, to a viewer that lists `h264` in its hello. The Android viewer decodes it with MediaCodec into a SurfaceView, the iPhone viewer with VideoToolbox through `AVSampleBufferDisplayLayer`. Older apps and sessions with a recorder keep JPEG. Computers did too then; since 23 December they send video as well ([above](#computers-share-their-screen-and-a-viewer-in-the-browser-23-december-2026)).
+- The bitrate follows the viewer's acknowledgements (2 Mbit/s at most to start, 150 kbit/s to 12 Mbit/s, never above 85% of the relay's allowance). When acknowledgements fall behind, the host drops video, waits until the link has caught up, and resumes from one keyframe, so lag does not build up.
+- A viewer whose decoder falls behind or fails asks the phone for a keyframe. The phone sends a "screen is off" notice as a still and a keyframe when the screen is back.
+- The picture turns with the phone and control keeps working; a phone that runs one encoder at a time releases the old one before starting the new, and ends the session for a resume only if that also fails.
+- Ways back to pictures: video that never starts (no keyframe within 3 seconds) ends the screen and the session comes back as pictures; an Android viewer that cannot decode a device's video three times in a session asks it for pictures; and Settings, Advanced, Send screen as video, on the sharing phone, turns video off.
+- The final whole-branch review's findings are fixed: a paused viewer no longer makes the sharing phone spin, an older connection's late stop no longer ends a newer session's video, the iPhone's video queue is bounded, periodic keyframes no longer cut the bitrate, and a broken frame asks for a keyframe.
+- Details are in the [session layer](session-layer.md#screen-video-h264-19-december-2026).
+
+**Tested.**
+- Go: unit and end-to-end tests for negotiation, the wire flags, bitrate, drop mode, the access and pause guard, the encoder's one owner, the ways back to pictures and the keyframe request. `go test ./internal/session` and `go test ./mobile` pass, and both pass under the race detector on Linux.
+- Android: the framework suite (1007 cases, with a fake MediaCodec) passes locally, and `android/build.sh` builds the APK.
+
+**Not established.**
+- Any phone: no real encoder or decoder has run, so vendor codec quirks, 120 Hz panels, a display that refuses the switch to the encoder's surface, and two encoders at once are open.
+- The live relay: the bitrate rules ran against a simulated link only.
+- The iPhone app and its Swift tests compile only in hosted CI; there is no Swift compiler here. They are unproven until CI and a TestFlight build.
+- An iPhone viewer has no fallback of its own for a stream it cannot decode: the sharing phone's Send screen as video covers it. A tap sent just before a turn may land in the old orientation. Sound is not part of this.
+
+## Screen pictures that keep up with the link, 18 December 2026
+
+Source on `claude/realtime-screen`, not released. The owner viewed and controlled the Android phone from the iPhone on separate networks and found it slow and far from HD. Read from the source, three things stacked up:
+- the session went through the free relay in Singapore, where pictures are held to about 1 Mbit/s, so each whole-screen JPEG (sent as base64 inside JSON) took about a second;
+- a host made pictures at its own pace and queued up to 16 MiB of them, so on any slow link the viewer saw pictures seconds old;
+- the phone sent at most 12 pictures a second and accepted only taps and scrolls.
+
+**Changed (phase 1 of the plan).**
+- Viewers say `screen_v2` in their hello. A host that hears it sends binary frames and makes a new picture only while few enough are unacknowledged ([session layer](session-layer.md#screen-v2-binary-frames-and-acknowledgements-18-december-2026)).
+- The viewer passes a phone's JPEG to the app without decoding it in Go.
+- JPEG quality follows how often pictures are held back.
+- A phone sends up to 20 pictures a second and encodes only when its last picture was taken.
+- Every five seconds the phone logs one `screen:` line with the rate, quality, path and delays.
+- Older apps keep JSON frames in both directions.
+
+**Tested.**
+- On a simulated 300 KB/s link with a 512 KB buffer, pictures arrived about 2.15 s old before and about 0.31 s old after, with more per second.
+- Go: unit and compatibility tests (an older viewer gets JSON; a new viewer opens no acknowledgement channel to an older host), fuzzing of the frame reader, and every Go package under the race detector on Linux (WSL). On Windows, `cmd/mnetd`'s `TestInviteCannotBeWrittenIntoAServiceDefinition` fails as it does on `main`.
+- The Android app built with the new engine (`android/build.sh`).
+- Robolectric test for the encoder quality, not yet run.
+
+**Not established.** Any phone or the live relay; the iPhone needs a new build to send `screen_v2`. The relay will still hold pictures to about 1 Mbit/s: smaller JPEGs get through more often, but HD at full frame rate through the free relay needs hardware video (phase 3) and, above all, a direct path between the devices (phase 2: IPv6, coordinated hole punching, router port mapping). Control beyond taps and scrolls, and Windows hosting, are later phases.
+
 ## Release 0.11.0: live, 18 December 2026
 
 **Live.** The control server runs this release (merged in #10 and #11). Multies runs device permissions (multies #128) and the public privacy policy at https://multies.si/mnet/privacy (multies #129). The Android app 0.11.0 (version code 20) is installed on the test phone; the iPhone app 0.11.0 (build 20) is in TestFlight for the internal testers.

@@ -117,7 +117,7 @@ func newDeskPrimaryCapture(board *desk.Switchboard, keyboard string, live func()
 		var sequence uint64 = 1
 		x, y := board.Position()
 		var held [256]bool
-		stopKey := xproto.Keycode(attendedStopKey(conn))
+		stopKey, _ := deskStop.keyOn(conn)
 		for {
 			event, err := conn.WaitForEvent()
 			if err != nil || event == nil {
@@ -129,7 +129,7 @@ func newDeskPrimaryCapture(board *desk.Switchboard, keyboard string, live func()
 			var input desk.Input
 			switch e := event.(type) {
 			case xproto.KeyPressEvent:
-				if e.Detail == stopKey && e.State&attendedStopModifiers == attendedStopModifiers {
+				if byte(e.Detail) == stopKey && e.State&deskStop.modifiers == deskStop.modifiers {
 					return
 				}
 				action := "down"

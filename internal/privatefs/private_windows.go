@@ -43,6 +43,47 @@ func protect(path string, dir bool) error {
 	return nil
 }
 
+// protectReadable sets the private DACL plus read, and nothing more, for
+// INTERACTIVE (S-1-5-4): every program running in a signed-in person's
+// session, never a service or a network logon. The grant is explicit and
+// not inheritable, and the directory is left as it is.
+func protectReadable(path string) error {
+	current, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return fmt.Errorf("read private state owner: %w", err)
+	}
+	if current == nil {
+		return fmt.Errorf("private state has no security descriptor")
+	}
+	owner, _, err := current.Owner()
+	if err != nil || owner == nil {
+		return fmt.Errorf("private state has no owner")
+	}
+	sd, err := readableDescriptor(owner)
+	if err != nil {
+		return err
+	}
+	acl, _, err := sd.DACL()
+	if err != nil || acl == nil {
+		return fmt.Errorf("build readable state DACL")
+	}
+	if err = windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil); err != nil {
+		return fmt.Errorf("protect readable state DACL: %w", err)
+	}
+	return nil
+}
+
+// readableDescriptor grants full access to the owner, SYSTEM and
+// Administrators, each once (a service's files are owned by SYSTEM, an
+// elevated console's by Administrators), and read to INTERACTIVE.
+func readableDescriptor(owner *windows.SID) (*windows.SECURITY_DESCRIPTOR, error) {
+	sddl := "D:P"
+	if !owner.IsWellKnown(windows.WinLocalSystemSid) && !owner.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
+		sddl += "(A;;FA;;;" + owner.String() + ")"
+	}
+	return windows.SecurityDescriptorFromString(sddl + "(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;IU)")
+}
+
 func privateDescriptor(user *windows.SID, dir bool) (*windows.SECURITY_DESCRIPTOR, error) {
 	inherit := ""
 	if dir {

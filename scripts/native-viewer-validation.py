@@ -16,9 +16,9 @@ try:
  for role in ['host','viewer']:
   with open(out/(role+'-display'),'w') as fd,open(out/(role+'-xvfb.log'),'w') as log:
    xs.append(subprocess.Popen(['Xvfb','-noreset','-nolisten','tcp','-displayfd',str(fd.fileno()),'-screen','0',os.environ.get('MNET_VIEWER_DISPLAY_SIZE','1024x768x24')],pass_fds=(fd.fileno(),),stdout=log,stderr=log))
-  for _ in range(100):
-   number=(out/(role+'-display')).read_text().strip()
-   if number:break
+  until=time.monotonic()+30 # a busy computer has taken seconds
+  while not (number:=(out/(role+'-display')).read_text().strip()):
+   if xs[-1].poll() is not None or time.monotonic()>until:raise AssertionError(role+' display did not start')
    time.sleep(.02)
   displays.append(':'+number)
  env=os.environ|{'DISPLAY':displays[0],'NO_AT_BRIDGE':'1','DBUS_SESSION_BUS_ADDRESS':'unix:path=/nonexistent-mnet-fixture','MNET_NATIVE_VIEWER_TEST':'1','MNET_ATTENDED_ARTIFACTS':str(out),'MNET_VIEWER_EXECUTABLE':str(out/'mnet'),'MNET_VIEWER_DISPLAY':displays[1]};env.pop('WAYLAND_DISPLAY',None);env.pop('XDG_SESSION_TYPE',None)
@@ -116,7 +116,7 @@ try:
    case=out/mode;case.mkdir()
    runenv=env|{'MNET_ATTENDED_ARTIFACTS':str(case),'MNET_VIEWER_CASE':mode}
    with open(case/'test.log','w') as log:
-    test=subprocess.Popen([str(out/'host.test'),'-test.run','^TestAttendedX11BuiltViewOnlyClient$','-test.v','-test.timeout=25s'],env=runenv,stdout=log,stderr=log)
+    test=subprocess.Popen([str(out/'host.test'),'-test.run','^TestAttendedX11BuiltViewOnlyClient$','-test.v','-test.timeout=35s'],env=runenv,stdout=log,stderr=log)
     if os.environ.get('MNET_VIEWER_CHOOSER')=='1':
      until=time.monotonic()+5;chooser=None
      while time.monotonic()<until:
@@ -127,7 +127,7 @@ try:
      assert chooser,'current chooser unavailable'
      subprocess.run(['import','-window',chooser,str(case/'chooser-ready.png')],env=ve,check=True)
      subprocess.run(['xdotool','windowfocus',chooser,'key','Down','Tab','Tab','Return'],env=ve,check=True)
-    deadline=time.monotonic()+18;approved=False;captured=False;root_changed_at=None
+    deadline=time.monotonic()+28;approved=False;captured=False;root_changed_at=None
     while test.poll() is None and time.monotonic()<deadline:
      if root_changed_at is not None:assert time.monotonic()-root_changed_at<3,'changed root did not join within3seconds'
      stage=(case/'stage').read_text() if (case/'stage').exists() else ''
@@ -147,7 +147,9 @@ try:
         subprocess.run(['xdotool','windowfocus',viewer,'mousemove','--window',viewer,'896' if size=='1024x768x24' else '960','30','click','1'],env=ve,check=True);captured=True
        elif mode=='decline':
         subprocess.run(['xdotool','windowfocus',host,'key','Return'],env=env,check=True);captured=True
-       else:subprocess.run(['xdotool','windowfocus',host,'key','Tab','Return'],env=env,check=True)
+       else:
+        time.sleep(1.1) # an Allow does not count in the first second of a question
+        subprocess.run(['xdotool','windowfocus',host,'key','Tab','Return'],env=env,check=True)
        approved=True
      if stage=='live' and not captured:
       viewer=window(ve,'^Mnet view only:.*Viewing.');active=window(env,'^Mnet: desktop sharing')

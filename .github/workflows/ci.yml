@@ -170,7 +170,37 @@ jobs:
         with:
           go-version-file: go.mod
       - name: install isolated X11 proof dependencies
-        run: sudo apt-get update && sudo apt-get install -y xvfb xfonts-base x11-xserver-utils x11-utils zenity xdotool imagemagick python3-pil python3-gi gir1.2-glib-2.0 desktop-file-utils
+        run: sudo apt-get update && sudo apt-get install -y xvfb xserver-xephyr x11-xkb-utils ffmpeg xfonts-base x11-xserver-utils x11-utils zenity xdotool imagemagick python3-pil python3-gi gir1.2-glib-2.0 desktop-file-utils
+      - name: H.264 video, keys and mouse of an X11 screen with the real ffmpeg (disposable X11, no skips)
+        timeout-minutes: 12
+        run: |
+          log="$RUNNER_TEMP/mnet-x11.log"
+          # Those left out need the one display that session-validation.sh gives them.
+          go test -race -count=1 -v -timeout=10m ./cmd/mnetd -run '^TestX11|^TestVideoIsOff|^TestAttendedDropsTheRelease' \
+            -skip '^TestX11Cleanup|^TestX11Headless(Text|Pointer|Injector|StopHarness)' 2>&1 | tee "$log"
+          if grep -e '--- SKIP' "$log"; then echo 'an X11 test was skipped'; exit 1; fi
+          for part in TestX11VideoFallsBackWithoutFFmpeg TestX11VideoProbesAgainAfterAFailure TestX11VideoOff \
+            TestX11VideoProbeDoesNotDelayASession TestX11VideoStopsWithItsSessionAndItsHost \
+            TestX11VideoEndsWhenTheViewerLeaves TestX11VideoEndToEnd TestX11PointerMapsFromTheVideoSize \
+            TestX11AttendedPointerMapsFromTheVideoSize TestX11SessionThatEndsWhileVideoStarts \
+            TestVideoIsOffWhenAskedOrRecording TestAttendedDropsTheReleaseOfADroppedPress \
+            TestX11EveryKeyOfTheProtocol TestX11HeldKeyRepeatsWhenTheViewerSaysSo TestX11ShortcutsFollowTheLayout \
+            TestX11ShortcutNeedsAKeyOfItsOwn TestX11ShortcutsKeepOffTheNumberPad TestX11ModifiersAroundTheMouse \
+            TestX11LeavesThePersonsKeysAlone TestX11LeavesThePersonsOtherCtrlAlone TestX11LeavesTheConsoleAlone \
+            TestX11KeyboardWithoutAModifier TestX11InputChecksEachEventItself TestX11InputEndsWithItsControl \
+            TestX11PartThatFailsHoldsNothing TestX11NothingStaysHeld TestX11BrowserViewersMouse \
+            TestX11ProgramSeesAPhonesFingers TestX11HeadlessStopLeavesNoButtonDown \
+            TestX11QuestionsOpenOnTheSharedScreen TestX11SafetyOutlivesASwitchOfKeyboards TestX11SafetyEndsWithItsShortcut \
+            TestX11KeysGoByTheLayoutOfXTEST TestX11ModifiersAreThoseOfXTEST TestX11KeyboardOfXTESTIsFound TestX11TextBorrowsNoKeyOfThePerson \
+            TestX11SafetyLooksAtOneKeyboardAtATime TestX11SafetyNeedsItsShortcutOnEveryKeyboard \
+            TestX11SafetyTakesAShortcutThatWorks TestX11SafetyWorksBesideAnOverviewKey TestX11SafetyKeepsToItsShortcut \
+            TestX11SessionNamesTheShortcutThatStopsIt TestX11NoStopShortcutNoQuestion TestX11StopShortcutGoesWithItsQuestion \
+            TestX11RefusalIsNotRepeated \
+            TestX11TextGivesUpAKeyThatALayoutTakes TestX11TextIsReadAfterTheNextOne TestX11TextLeavesALostKeyUntilItIsRead \
+            TestX11SafetySkipsAKeyboardOutOfUse \
+            TestX11MetaIsWhicheverSuperThereIs TestX11TextThatIsNotPastedIsTyped; do
+            grep -q -e "^--- PASS: $part " "$log" || { echo "$part did not run"; exit 1; }
+          done
       - name: actual readable-font prerequisite and home refusal
         run: python3 scripts/home-font-validation.py
       - name: live session proof against a local control plane
@@ -278,7 +308,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-26-intel]
+        # macOS runs as two jobs at the same time, since one took too long.
+        # `packages` has the Go package checks and the iOS source typecheck,
+        # `system` the iOS link and what installs or starts something on the Mac.
+        # After checkout and setup-go every macOS step names its part, and
+        # scripts/test-workflows.py fails when one runs in both or in neither.
+        include:
+          - os: windows-latest
+          - os: macos-26-intel
+            part: packages
+          - os: macos-26-intel
+            part: system
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     # Steps that also run on Windows use PowerShell, where only the last
@@ -289,72 +329,171 @@ jobs:
         with:
           go-version-file: go.mod
       - name: native build
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go build ./...
+      # The Windows desktop comes first, since it takes the longest to put right.
+      # The whole host is also tried when the desktop checks failed, and the CLI
+      # package when either did; the job is red all the same.
+      - name: ffmpeg for the real Windows desktop checks
+        if: runner.os == 'Windows'
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          if ! command -v ffmpeg; then
+            choco install ffmpeg --version=8.1.2 --yes --no-progress || choco install ffmpeg --version=8.1.2 --yes --no-progress
+          fi
+          ffmpeg -hide_banner -version
+      # These take over the runner's own screen, mouse and keyboard. They skip
+      # anywhere else, so a skip here means that nothing was checked.
+      - name: real Windows desktop of this runner (consent box, capture, video, input)
+        if: runner.os == 'Windows'
+        timeout-minutes: 12
+        shell: bash
+        env:
+          MNET_REAL_DESKTOP: '1'
+          MNET_REAL_DESKTOP_PICTURES: ${{ runner.temp }}/mnet-real-desktop
+        run: |
+          log="$RUNNER_TEMP/mnet-real-desktop.log"
+          trap 'echo "Parts that ran:"; grep -E "^ *--- (PASS|FAIL|SKIP)" "$log"' EXIT
+          # One package at a time (-p=1): there is only one screen.
+          go test -race -count=1 -v -p=1 -timeout=5m ./cmd/mnet ./internal/winscreen ./internal/ffvideo -run '^TestRealDesktop' 2>&1 | tee "$log"
+          if grep -q -e '--- SKIP' "$log"; then echo 'a real desktop check was skipped'; exit 1; fi
+          for part in ConsentShowsAndClosesWhenItIsOver ConsentCancelRefuses ConsentTimeoutRefuses \
+            ConsentOKAfterAQuietSecondAllows ConsentOKTooSoonAsksAgain ConsentGivesTheKeyboardBack ConsentComesBackOnTop ConsentIsReadAgainOnceItIsBack ConsentOfAProgramInTheBackground ConsentTypedYAllowsNothing \
+            CaptureShowsAWindowAtItsPixels VideoBeginsWithAKeyThatShowsTheScreen InputReachesAWindow \
+            KeysAndShortcutsReachAWindow CaptureProducesJPEG CaptureLeavesNoGDIObjects FFmpeg; do
+            grep -q -e "^--- PASS: TestRealDesktop$part " "$log" || { echo "TestRealDesktop$part did not run"; exit 1; }
+          done
+      # What the owner puts into C:\Mnet, and a control server.
+      - name: programs and Wintun for the whole Windows host
+        id: whole-host-files
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          files="$RUNNER_TEMP/mnet-whole-host"
+          mkdir -p "$files" "$RUNNER_TEMP/mnet-wintun"
+          go build -o "$files/mnet.exe" ./cmd/mnet
+          go build -o "$files/mnetd.exe" ./cmd/mnetd
+          go build -o "$files/mnet-control.exe" ./cmd/mnet-control
+          cd "$RUNNER_TEMP/mnet-wintun"
+          curl --fail --silent --show-error --location --proto '=https' --retry 3 --max-time 60 -o wintun.zip https://www.wintun.net/builds/wintun-0.14.1.zip
+          echo '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51 *wintun.zip' | sha256sum --check --strict
+          # Windows' own tar, which also reads zip. Git Bash has no unzip.
+          "$SYSTEMROOT/System32/tar.exe" -xf wintun.zip -C "$files" --strip-components=3 wintun/bin/amd64/wintun.dll
+          for name in mnet.exe mnetd.exe mnet-control.exe wintun.dll; do
+            test -s "$files/$name" || { echo "$name is missing"; exit 1; }
+          done
+      # Installs the service, the adapter and a firewall rule on this runner, as
+      # docs/operations.md tells the owner to, and shares its screen.
+      - name: whole session host of this Windows runner, viewed over Mnet
+        if: ${{ !cancelled() && steps.whole-host-files.outcome == 'success' }}
+        timeout-minutes: 8
+        shell: bash
+        env:
+          MNET_REAL_DESKTOP: '1'
+          MNET_REAL_DESKTOP_PICTURES: ${{ runner.temp }}/mnet-real-desktop
+          MNET_WHOLE_HOST: ${{ runner.temp }}/mnet-whole-host
+        run: |
+          log="$RUNNER_TEMP/mnet-whole-host.log"
+          go test -count=1 -v -timeout=6m ./cmd/mnet -run '^TestWholeHost$' 2>&1 | tee "$log"
+          grep -q -e '^--- PASS: TestWholeHost ' "$log" || { echo 'TestWholeHost did not run'; exit 1; }
+      - name: remove what the whole Windows host left, also after a failure
+        if: always() && runner.os == 'Windows'
+        timeout-minutes: 3
+        shell: pwsh
+        env:
+          MNET_REAL_DESKTOP: '1'
+        run: ./scripts/windows-whole-host-cleanup.ps1
+      - name: retain pictures of the runner's own desktop
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-real-desktop
+          retention-days: 7
+          if-no-files-found: ignore
+          path: ${{ runner.temp }}/mnet-real-desktop/*.jpg
       - name: native private state and local API lifecycle
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=1 -timeout=5m ./internal/privatefs ./internal/localapi
       - name: native CLI package (three repetitions)
+        if: ${{ !cancelled() && (runner.os == 'Windows' || matrix.part == 'packages') }}
         run: go test -race -count=3 -timeout=5m ./cmd/mnet
       - name: native invite link rules
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=3 -timeout=3m ./internal/invite
       - name: native CLI bounded readiness wait and owned EOF cancellation (30 repetitions)
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=30 -timeout=3m ./cmd/mnet -run '^TestCLIRun'
       - name: native account-session scope and revocation boundary
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=3 -timeout=5m ./internal/control -run 'TestAccountSession|TestAccountHTTP|TestAccountLoginState|TestAdminMembership|TestAccountLogout|TestAccountNewLogin|TestAccountCallbackSession|TestOIDCProviderReplacementRetires|TestOIDCApprovalRequires|TestOIDCStateBounds'
       - name: native exact local Up request and lifecycle admission
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=3 -timeout=3m ./internal/daemon -run '^TestLocalUp|^TestLocalAPI'
       - name: native DNS resolver and fixtures (loopback only)
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=3 -timeout=3m ./internal/dns
       - name: native control-client credential redirect refusal
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=3 -timeout=5m ./internal/controlclient
       - name: native control-state private file and shape checks
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=3 -timeout=5m ./internal/control -run 'TestControlState|TestPersistencePrivateAtomicFile|TestStoreRejectsNullShape|TestOldObjectState|TestACLRequest|TestACLPolicy|TestJoinKeyEncoding|TestRejoinRequiresSavedNodeCredential|TestExpiredRejoinNeedsFreshEnrollmentAuthorization'
       - name: native identity persistence and in-memory WireGuard IPC
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=1 -timeout=5m ./internal/daemon -run 'TestPrivateStateAtomicRoundTrip|TestStateRefusesLinkedIdentity|TestStateRejectsBrokenIdentity|TestStateRejectsIncompleteEnrollment|TestStateGeneratedIdentityReload|TestIdentityGenerationFailedSave|TestRoutingFailedSave|TestStartupConfigFailedSave|TestPendingApprovalURLNotLogged|TestJoinIncompleteCredential|TestJoinAcceptedCredential|TestEnrolledJoinTarget|TestFreshJoinTarget|TestStatsReadsActualDeviceIPC|TestParseWireGuardPeerStats|TestEndpointRouteFilter|TestCandidatesCannotRecurseIntoMeshOrAdvertisedRoutes'
       - name: native local key expiry and daemon restart
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=3 -timeout=5m ./internal/daemon -run 'TestMapAuthorizationDenialWithdrawsAndRecovers|TestApplyMapRejectsExpiredAuthorization|TestLocalExpiryWithoutControlResponse|TestExpiryGuardRenewsAndWakesFromNoDeadline|TestExpiryEqualityAndNoDeadlineCompatibility|TestDaemonExpiryWithBlockedControlAndRestart|TestStatusWaitsForMapApplicationBeforeSnapshot|TestReapprovedMapRestoresRunningStatus|TestSuccessfulRetryClearsPreviousError|TestUnsupportedRoutingFailsBeforeControlOrDevice|TestPrepareSerializesIdentityAndPublishesStatus|TestDownCancelsBlockedPrepare'
       - name: native permanent node disposal and startup cancellation
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=10 -timeout=3m ./internal/daemon -run '^TestClosedNode|^TestClose|^TestPendingTunnel|^TestDownReleasesPending'
       - name: native OS TCP session and file transfer
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=3 -timeout=5m ./internal/session -run 'TestImageToRGBA|TestKeepalive|TestViewerControlCallback|TestSessionOverTCP|TestQueuedFileSeesStartupOptions|TestRepeatedFileTransfersReleaseStreams|TestFrameTraceBoundedMetadataOnly|TestTrace|TestOwnedFile|TestSendFileSource|TestSafeFileReception|TestFileExportStagingBudgetAndReleaseRealMux|TestPathReceiveTransactionKeepsPrivateNoOverwriteAndAbort|TestRecorderKeyframesAndDeltas'
       - name: native session receiver, mux close and terminal ownership (30 repetitions)
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=30 -timeout=3m ./internal/session -run '^TestFileReceiverClosed|^TestFileReceiverCloseAt|^TestRecv|^TestMuxClose|^TestHostTerminal|^TestMuxInbound|^TestOpenPreflight'
       - name: native mobile session ownership (loopback only)
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=30 -timeout=3m ./mobile -run '^TestSession'
-      - name: native headless session host ownership (loopback only)
-        run: go test -race -count=30 -timeout=3m ./cmd/mnetd -run '^TestSessionHostOwner'
+      - name: native headless session host ownership and invites (loopback only)
+        if: runner.os == 'Windows' || matrix.part == 'packages'
+        run: go test -race -count=30 -timeout=3m ./cmd/mnetd -run '^TestSessionHostOwner|^TestInvite'
       - name: native macOS read-only launchd plist generation and syntax
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.part == 'system'
         run: |
           go test -race -count=10 -timeout=3m ./internal/daemon -run 'TestKernelInterfaceName|TestActualInterfaceStatus|TestStartDeviceFailureClearsInterfaceStatus|TestManagedDarwinInterfaceValidation|TestDarwinInvalidManagedInterfaceBeforeState'
           go test -race -count=10 -timeout=3m ./cmd/mnetd -run '^TestDarwinServicePlist'
           go build -o "$RUNNER_TEMP/mnetd-plist" ./cmd/mnetd
           python3 scripts/check-darwin-plist.py "$RUNNER_TEMP/mnetd-plist"
       - name: iOS app manager policy and SDK source typecheck (no signing or runtime)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.part == 'packages'
         run: sh scripts/test-ios-source.sh
       - name: unsigned iOS simulator app and embedded tunnel Go linkage (no launch/signing)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.part == 'system'
         run: sh scripts/test-ios-linked-build.sh
       - name: native macOS state ownership and actual-process duplicate/crash release
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.part == 'system'
         run: |
           go test -race -count=30 -timeout=3m ./cmd/mnetd -run '^TestUnixDaemonState'
           python3 scripts/check-daemon-ownership.py "$RUNNER_TEMP/mnetd-plist"
       - name: native macOS actual launchd offline lifecycle (disposable runner)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.part == 'system'
         run: sudo env GITHUB_ACTIONS=true python3 scripts/darwin-launchd-validation.py "$RUNNER_TEMP/mnetd-plist"
       - name: native macOS actual kernel utun saved-state setup and cleanup
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.part == 'system'
         run: |
           go build -o "$RUNNER_TEMP/mnet-control-native" ./cmd/mnet-control
           go build -o "$RUNNER_TEMP/mnet-cli-native" ./cmd/mnet
           go test -c -o "$RUNNER_TEMP/mnet-native-peer" ./cmd/mnetd
           sudo env GITHUB_ACTIONS=true python3 scripts/darwin-tun-validation.py "$RUNNER_TEMP/mnetd-plist" "$RUNNER_TEMP/mnet-control-native" "$RUNNER_TEMP/mnet-native-peer" "$RUNNER_TEMP/mnet-cli-native"
       - name: native macOS automatic default utun kernel lifecycle
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.part == 'system'
         run: sudo env GITHUB_ACTIONS=true MNET_AUTO_UTUN=1 python3 scripts/darwin-tun-validation.py "$RUNNER_TEMP/mnetd-plist" "$RUNNER_TEMP/mnet-control-native" "$RUNNER_TEMP/mnet-native-peer" "$RUNNER_TEMP/mnet-cli-native"
       - name: native macOS daemon clean-stop listener teardown (30 repetitions)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.part == 'system'
         run: go test -race -count=30 -timeout=3m ./cmd/mnetd -run '^TestDaemonCleanStopWaitsForLocalAPITeardown$'
       - name: native Windows SCM lifecycle (offline fixture, no Wintun)
         if: runner.os == 'Windows'

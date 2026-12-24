@@ -15,11 +15,10 @@ try:
  for role in ('source','target'):
   with open(out/(role+'-display'),'w') as fd,open(out/(role+'-xvfb.log'),'w') as log:
    xs.append(subprocess.Popen(['Xvfb','-noreset','-nolisten','tcp','-displayfd',str(fd.fileno()),'-screen','0',target_size if role=='target' else '1024x768x24'],pass_fds=(fd.fileno(),),stdout=log,stderr=log))
-  for _ in range(100):
-   number=(out/(role+'-display')).read_text().strip()
-   if number:break
+  until=time.monotonic()+30 # a busy computer has taken seconds
+  while not (number:=(out/(role+'-display')).read_text().strip()):
+   if xs[-1].poll() is not None or time.monotonic()>until:raise AssertionError(role+' display did not start')
    time.sleep(.02)
-  if not number:raise AssertionError('disposable X display unavailable')
   displays.append(':'+number)
  env=os.environ|{'DISPLAY':displays[0],'MNET_DESK_NATIVE_TEST':'1','MNET_DESK_TARGET_DISPLAY':displays[1],'MNET_DESK_ARTIFACTS':str(out),'NO_AT_BRIDGE':'1','DBUS_SESSION_BUS_ADDRESS':'unix:path=/nonexistent-mnet-fixture'}
  env.pop('WAYLAND_DISPLAY',None);env.pop('XDG_SESSION_TYPE',None)

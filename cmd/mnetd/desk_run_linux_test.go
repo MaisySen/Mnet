@@ -198,7 +198,8 @@ func TestDeskX11SafetyStopSurvivesHandoffRace(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := xproto.Setup(c).DefaultScreen(c).Root
-	codes := []byte{keycodeFor(c, 0xffe3), keycodeFor(c, 0xffe9), keycodeFor(c, 0xffe1), attendedStopKey(c)}
+	stopKey, _ := deskStop.keyOn(c)
+	codes := []byte{keycodeFor(c, 0xffe3), keycodeFor(c, 0xffe9), keycodeFor(c, 0xffe1), stopKey}
 	for _, code := range codes {
 		if code == 0 {
 			t.Fatal("fixture stop key unavailable")

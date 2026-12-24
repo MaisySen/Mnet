@@ -24,6 +24,34 @@ const ControlReasonHostSetting = "host-setting"
 
 func knownControlReason(reason string) bool { return reason == ControlReasonHostSetting }
 
+// The kinds of input a host can say it takes: live touch, navigation
+// (Back, Home, Recents, Notifications) and typed text. ControlInputKeys is a
+// whole keyboard. A host that says nothing takes whatever older viewers send.
+const (
+	ControlInputTouch = "touch"
+	ControlInputNav   = "nav"
+	ControlInputText  = "text"
+)
+
+// cleanInputs keeps the known input names, in order and without repeats. It
+// returns nil when none is left.
+func cleanInputs(in []string) []string {
+	var out []string
+	for _, name := range in {
+		if name != ControlInputTouch && name != ControlInputNav && name != ControlInputText && name != ControlInputKeys {
+			continue
+		}
+		dup := false
+		for _, have := range out {
+			dup = dup || have == name
+		}
+		if !dup {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 type ControlStatus struct {
 	Scope     string `json:"scope,omitempty"`
 	PointerV1 bool   `json:"pointer_v1,omitempty"`
@@ -32,19 +60,46 @@ type ControlStatus struct {
 	Revision  uint64 `json:"revision"`
 	State     string `json:"state"`
 	Reason    string `json:"reason,omitempty"`
+	// Inputs are the kinds of input the host takes (see ControlInput*). Absent
+	// from an older host.
+	Inputs []string `json:"inputs,omitempty"`
 }
+
+// Same reports whether two statuses are identical, Inputs included.
+func (s ControlStatus) Same(o ControlStatus) bool {
+	if len(s.Inputs) != len(o.Inputs) {
+		return false
+	}
+	for i := range s.Inputs {
+		if s.Inputs[i] != o.Inputs[i] {
+			return false
+		}
+	}
+	return s.Scope == o.Scope && s.PointerV1 == o.PointerV1 && s.Session == o.Session && s.Request == o.Request && s.Revision == o.Revision && s.State == o.State && s.Reason == o.Reason
+}
+
+// copied returns the status with its own Inputs slice.
+func (s ControlStatus) copied() ControlStatus {
+	s.Inputs = append([]string(nil), s.Inputs...)
+	if len(s.Inputs) == 0 {
+		s.Inputs = nil
+	}
+	return s
+}
+
 type controlMessage struct {
 	// Granted is sent once, when the host opens the channel: it will allow a
 	// request without asking anyone. The viewer then makes one by itself.
-	Granted   bool   `json:"granted,omitempty"`
-	Scope     string `json:"scope,omitempty"`
-	PointerV1 bool   `json:"pointer_v1,omitempty"`
-	Kind      string `json:"kind"`
-	Session   string `json:"session"`
-	Request   string `json:"request,omitempty"`
-	Revision  uint64 `json:"revision,omitempty"`
-	State     string `json:"state,omitempty"`
-	Reason    string `json:"reason,omitempty"`
+	Granted   bool     `json:"granted,omitempty"`
+	Scope     string   `json:"scope,omitempty"`
+	PointerV1 bool     `json:"pointer_v1,omitempty"`
+	Kind      string   `json:"kind"`
+	Session   string   `json:"session"`
+	Request   string   `json:"request,omitempty"`
+	Revision  uint64   `json:"revision,omitempty"`
+	State     string   `json:"state,omitempty"`
+	Reason    string   `json:"reason,omitempty"`
+	Inputs    []string `json:"inputs,omitempty"`
 }
 
 func controlToken() string {
@@ -115,7 +170,30 @@ func NewHostControlWithPointerScope(onRequest func(ControlStatus)) *HostControl 
 func newHostControl(onRequest func(ControlStatus), pointer bool) *HostControl {
 	return &HostControl{status: ControlStatus{Session: controlToken(), State: "unavailable", PointerV1: pointer}, onRequest: onRequest, seen: make(map[string]bool)}
 }
-func (c *HostControl) Snapshot() ControlStatus { c.mu.Lock(); defer c.mu.Unlock(); return c.status }
+func (c *HostControl) Snapshot() ControlStatus {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.status.copied()
+}
+
+// SetInputs says which kinds of input this host takes (touch, nav, text,
+// keys); unknown names are dropped. It may be called before or after the channel
+// starts. When the set changes on a running channel the current status is
+// sent again, so a viewer already connected hears it. That raises the
+// revision: viewers bind their grant again to the new one, so do not call it
+// in the middle of a gesture.
+func (c *HostControl) SetInputs(inputs []string) {
+	inputs = cleanInputs(inputs)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ended || (ControlStatus{Inputs: inputs}).Same(ControlStatus{Inputs: c.status.Inputs}) {
+		return
+	}
+	c.status.Inputs = inputs
+	if c.mux != nil {
+		_ = c.emitLocked()
+	}
+}
 func (c *HostControl) InputAllowed(ev InputEvent) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -124,7 +202,7 @@ func (c *HostControl) InputAllowed(ev InputEvent) bool {
 	}
 	switch c.status.Scope {
 	case "":
-		return true
+		return takesInput(c.status.Inputs, ev)
 	case ControlScopePointer:
 		return pointerScopeInput(ev)
 	default:
@@ -134,7 +212,7 @@ func (c *HostControl) InputAllowed(ev InputEvent) bool {
 
 // Reject mixed payloads too. Pointer scope has no remote held state to retire.
 func pointerScopeInput(ev InputEvent) bool {
-	if ev.Kind != "pointer" || ev.Text != "" || ev.X < 0 || ev.Y < 0 {
+	if ev.Kind != "pointer" || ev.Text != "" || ev.ID != 0 || ev.Key != "" || ev.Mods != 0 || ev.FW != 0 || ev.FH != 0 || ev.X < 0 || ev.Y < 0 {
 		return false
 	}
 	switch ev.Action {
@@ -153,7 +231,7 @@ func (c *HostControl) emitLocked() error {
 	if c.mux == nil {
 		return errors.New("control unavailable")
 	}
-	err := c.mux.controlJSON(c.stream, controlMessage{Kind: controlKind, Session: c.status.Session, Request: c.status.Request, State: c.status.State, Revision: c.status.Revision, Scope: c.status.Scope, PointerV1: c.status.PointerV1, Reason: c.status.Reason})
+	err := c.mux.controlJSON(c.stream, controlMessage{Kind: controlKind, Session: c.status.Session, Request: c.status.Request, State: c.status.State, Revision: c.status.Revision, Scope: c.status.Scope, PointerV1: c.status.PointerV1, Reason: c.status.Reason, Inputs: c.status.Inputs})
 	if err != nil {
 		if !c.ended {
 			c.last = c.status.State
@@ -344,7 +422,11 @@ type ViewerControl struct {
 func NewViewerControl(callback func(ControlStatus)) *ViewerControl {
 	return &ViewerControl{status: ControlStatus{State: "unavailable"}, onStatus: callback}
 }
-func (c *ViewerControl) Snapshot() ControlStatus { c.mu.Lock(); defer c.mu.Unlock(); return c.status }
+func (c *ViewerControl) Snapshot() ControlStatus {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.status.copied()
+}
 func (c *ViewerControl) notify() {
 	c.notifyMu.Lock()
 	c.notifyPending = true
@@ -420,6 +502,7 @@ func (c *ViewerControl) Handle(s Stream) {
 		}
 		c.status.State = msg.State
 		c.status.Revision = msg.Revision
+		c.status.Inputs = cleanInputs(msg.Inputs)
 		c.status.Reason = ""
 		if (msg.State == "declined" || msg.State == "revoked") && knownControlReason(msg.Reason) {
 			c.status.Reason = msg.Reason
@@ -480,18 +563,26 @@ func (c *ViewerControl) Cancel() error {
 	}
 	return err
 }
+
+// bindLocked puts the grant on ev, unless the host would not take it.
+func (c *ViewerControl) bindLocked(ev *InputEvent) error {
+	if c.status.Scope == ControlScopePointer && !pointerScopeInput(*ev) {
+		return errors.New("input outside pointer-only permission")
+	}
+	if !takesInput(c.status.Inputs, *ev) {
+		return errors.New("the other device does not take this input")
+	}
+	ev.ControlSession = c.status.Session
+	ev.ControlRequest = c.status.Request
+	return nil
+}
 func (c *ViewerControl) BindInput(ev *InputEvent) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.status.State != "allowed" {
 		return errors.New("control is not granted")
 	}
-	if c.status.Scope == ControlScopePointer && !pointerScopeInput(*ev) {
-		return errors.New("input outside pointer-only permission")
-	}
-	ev.ControlSession = c.status.Session
-	ev.ControlRequest = c.status.Request
-	return nil
+	return c.bindLocked(ev)
 }
 func (c *ViewerControl) End() {
 	c.mu.Lock()
@@ -528,13 +619,8 @@ func (c *ViewerControl) Withdraw() error {
 func (c *ViewerControl) bindInputFor(expected ControlStatus, ev *InputEvent) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.ended || c.status.State != "allowed" || c.status != expected {
+	if c.ended || c.status.State != "allowed" || !c.status.Same(expected) {
 		return errors.New("exact control revision no longer granted")
 	}
-	if c.status.Scope == ControlScopePointer && !pointerScopeInput(*ev) {
-		return errors.New("input outside pointer-only permission")
-	}
-	ev.ControlSession = c.status.Session
-	ev.ControlRequest = c.status.Request
-	return nil
+	return c.bindLocked(ev)
 }

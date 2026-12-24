@@ -18,8 +18,11 @@ import (
 	"time"
 
 	"fintex.au/mnet/internal/desk"
+	"fintex.au/mnet/internal/ffvideo"
 	"fintex.au/mnet/internal/session"
+	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
+	"github.com/jezek/xgb/xtest"
 )
 
 const attendedProcessArg = "--mnet-private-attended-input-v1"
@@ -31,13 +34,25 @@ type attendedProcessCommand struct {
 	Kind      string
 	ID        uint64
 	Event     session.InputEvent
+	// The size of the video the event's position is in, 0 by 0 for pictures.
+	VideoW, VideoH int `json:",omitempty"`
 }
 type attendedProcessReply struct {
-	Kind          string
-	ID            uint64
-	OK            bool
-	Width, Height int
+	Kind string
+	ID   uint64
+	OK   bool
+	// Refused goes with OK false, and means what inputRefused does: the
+	// process goes on. Any other refusal ends it.
+	Refused       bool `json:",omitempty"`
+	Width, Height int  // of the screen, with "ready"
+	// What the process holds: after an event, and with "holding", which goes
+	// before each press. The X server keeps it if the process dies.
+	Buttons, Keys []byte `json:",omitempty"`
 }
+
+// errPreheld refuses a button that someone at the computer holds, and the
+// release that belongs to a press refused for that.
+const errPreheld = inputRefused("a button that is not this injector's to press or release")
 
 // Only fixed inherited descriptors cross this boundary. No TCP/socket path,
 // environment-selected executable, remote peer label or shell is involved.
@@ -57,6 +72,8 @@ func runAttendedProcess(in io.Reader, out io.Writer, lease time.Duration) (resul
 		return errors.New("local input unavailable")
 	}
 	input := backend.(*attendedX11Injector)
+	// Release only this injector's own ledger, never global pressed-state sweep.
+	// A release that fails is a failure however the process came to its end.
 	defer func() { result = errors.Join(result, input.Close()) }()
 	commands := make(chan attendedProcessCommand, 1)
 	pulse := make(chan struct{}, 1)
@@ -75,7 +92,7 @@ func runAttendedProcess(in io.Reader, out io.Writer, lease time.Duration) (resul
 				case pulse <- struct{}{}:
 				default:
 				}
-			case "input":
+			case "input", "release":
 				if c.ID == 0 || c.DeskInput != nil || c.Keyboard != "" {
 					return
 				}
@@ -113,34 +130,48 @@ func runAttendedProcess(in io.Reader, out io.Writer, lease time.Duration) (resul
 		}
 	}()
 	encoder := json.NewEncoder(out)
-	if encoder.Encode(attendedProcessReply{Kind: "ready", OK: true, Width: input.host.w / input.host.scale, Height: input.host.h / input.host.scale}) != nil {
+	if encoder.Encode(attendedProcessReply{Kind: "ready", OK: true, Width: input.host.w, Height: input.host.h}) != nil {
 		return errors.New("local input reply unavailable")
+	}
+	input.host.tell = func(buttons, keys []byte) error {
+		if encoder.Encode(attendedProcessReply{Kind: "holding", Buttons: buttons, Keys: keys}) != nil {
+			return errAttendedInputRetired // nobody is there to read it
+		}
+		return nil
 	}
 	var last uint64
 	for {
 		select {
 		case <-ctx.Done():
-			// Release only this injector's own ledger, never global pressed-state sweep.
-			if err = input.Close(); err != nil {
-				return errors.New("local input release failed")
-			}
 			return nil
 		case command := <-commands:
 			if command.ID <= last {
 				return errors.New("retired local input request")
 			}
 			last = command.ID
+			if command.VideoW != 0 || command.VideoH != 0 {
+				// The same check as CheckCaptureGeometry's: the video must be one
+				// of this injector's own screen.
+				if w, h := ffvideo.VideoSize(input.host.w, input.host.h); command.VideoW != w || command.VideoH != h {
+					return errors.New("attended input/video geometry differs")
+				}
+			}
+			input.host.SetVideoSize(func() (int, int) { return command.VideoW, command.VideoH })
 			live := func() bool { return ctx.Err() == nil }
 			ev := command.Event
-			if ev.Kind == "pointer" && (ev.Action == "down" || ev.Action == "click" || ev.Action == "up") {
+			if command.Kind == "release" {
+				err = input.host.ReleaseAll()
+			} else if ev.Kind == "pointer" && (ev.Action == "down" || ev.Action == "click" || ev.Action == "up") {
 				button := buttonCode(ev.Button)
 				// A release without a recorded press is never used to fix guessed state.
 				if ev.Action == "up" && !input.host.pressed[button] {
-					err = errors.New("unowned release")
+					err = errPreheld
 				} else if ev.Action != "up" {
 					p, e := xproto.QueryPointer(input.host.conn, input.host.root).Reply()
-					if e != nil || p.Mask&(uint16(1)<<uint(button+7)) != 0 {
-						err = errors.New("preheld input refused")
+					if e != nil {
+						err = errors.New("attended pointer state unavailable")
+					} else if p.Mask&(uint16(1)<<uint(button+7)) != 0 {
+						err = errPreheld
 					} else {
 						err = nil
 					}
@@ -150,14 +181,20 @@ func runAttendedProcess(in io.Reader, out io.Writer, lease time.Duration) (resul
 			} else {
 				err = nil
 			}
-			if err == nil {
+			if err == nil && command.Kind == "input" {
 				err = input.InjectAuthorized(ev, live)
 			}
+			if errors.Is(err, errAttendedInputRetired) {
+				return nil // the owner went in the middle of it, which is no failure
+			}
 			ok := err == nil
-			if encoder.Encode(attendedProcessReply{Kind: "input", ID: command.ID, OK: ok}) != nil {
+			// A press outside the picture was made for another screen than this
+			// process sees.
+			refused := errors.Is(err, session.ErrInputRefused) && !errors.Is(err, errOutsideFrame)
+			if encoder.Encode(attendedProcessReply{Kind: "input", ID: command.ID, OK: ok, Refused: refused, Buttons: input.host.heldButtons(), Keys: input.host.keys}) != nil {
 				return errors.New("local input reply unavailable")
 			}
-			if !ok {
+			if !ok && !refused {
 				return errors.New("local input refused")
 			}
 		}
@@ -190,6 +227,7 @@ func maybeRunAttendedProcess() bool {
 
 type attendedProcessInjector struct {
 	width, height int
+	videoSize     func() (int, int) // nil without video; under eventMu
 	writer        *os.File
 	replies       chan attendedProcessReply
 	exit          chan struct{}
@@ -200,6 +238,7 @@ type attendedProcessInjector struct {
 	terminal      chan struct{}
 	id            uint64
 	err           error
+	display       string // the X server's
 }
 
 func newAttendedProcessInjector(command *exec.Cmd) (*attendedProcessInjector, error) {
@@ -227,9 +266,21 @@ func newInputProcessWithInit(command *exec.Cmd, initial *attendedProcessCommand)
 	}
 	inRead.Close()
 	outWrite.Close()
-	p := &attendedProcessInjector{writer: inWrite, replies: make(chan attendedProcessReply, 2), exit: make(chan struct{}), terminal: make(chan struct{}), cmd: command}
-	go func() { p.err = command.Wait(); close(p.exit); p.retire() }()
+	p := &attendedProcessInjector{writer: inWrite, replies: make(chan attendedProcessReply, 2), exit: make(chan struct{}), terminal: make(chan struct{}), cmd: command, display: os.Getenv("DISPLAY")}
+	var holding attendedProcessReply // by its last word; for others once read is closed
+	gone, read := make(chan struct{}), make(chan struct{})
 	go func() {
+		p.err = command.Wait()
+		close(gone)
+		<-read
+		if p.err != nil {
+			p.err = errors.Join(p.err, liftHeldByDead(p.display, holding.Buttons, holding.Keys))
+		}
+		close(p.exit)
+		p.retire()
+	}()
+	go func() {
+		defer close(read)
 		defer outRead.Close()
 		scanner := bufio.NewScanner(outRead)
 		scanner.Buffer(make([]byte, 256), 1024)
@@ -238,10 +289,12 @@ func newInputProcessWithInit(command *exec.Cmd, initial *attendedProcessCommand)
 			if json.Unmarshal(scanner.Bytes(), &r) != nil {
 				return
 			}
+			if holding = r; r.Kind == "holding" {
+				continue
+			}
 			select {
 			case p.replies <- r:
-			case <-p.exit:
-				return
+			case <-gone:
 			}
 		}
 	}()
@@ -284,6 +337,35 @@ func newInputProcessWithInit(command *exec.Cmd, initial *attendedProcessCommand)
 	}()
 	return p, nil
 }
+
+// liftHeldByDead lets go of what an input process held that died before it
+// could do so itself. The X server keeps that down for ever.
+func liftHeldByDead(display string, buttons, keys []byte) error {
+	if len(buttons)+len(keys) == 0 {
+		return nil
+	}
+	done := make(chan error, 1)
+	go func() {
+		c, err := xgb.NewConnDisplay(display)
+		if err != nil {
+			done <- err
+			return
+		}
+		defer c.Close()
+		x := &x11Host{root: xproto.Setup(c).DefaultScreen(c).Root, keys: keys}
+		for _, btn := range buttons {
+			x.pressed[btn] = true
+		}
+		done <- errors.Join(xtest.Init(c), x.releaseOver(c))
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(2 * time.Second): // a server that stands still ends nothing here
+		return errors.New("input of a dead process not let go")
+	}
+}
+
 func (p *attendedProcessInjector) send(c attendedProcessCommand) error {
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
@@ -318,25 +400,44 @@ func (p *attendedProcessInjector) InjectAuthorized(ev session.InputEvent, live f
 	p.eventMu.Lock()
 	defer p.eventMu.Unlock()
 	if len(ev.Text) > 4096 {
-		p.retire()
-		return errors.New("local text command too large")
+		return inputRefused("local text command too large")
 	}
 	if live == nil || !live() {
 		p.retire()
 		return errAttendedInputRetired
 	}
+	return p.commandLocked(attendedProcessCommand{Kind: "input", Event: ev}, live)
+}
+
+// ReleaseAll has the child let go of what it holds, where the mouse is.
+func (p *attendedProcessInjector) ReleaseAll() error {
+	p.eventMu.Lock()
+	defer p.eventMu.Unlock()
+	return p.commandLocked(attendedProcessCommand{Kind: "release"}, func() bool { return true })
+}
+
+func (p *attendedProcessInjector) commandLocked(c attendedProcessCommand, live func() bool) error {
+	if p.videoSize != nil {
+		c.VideoW, c.VideoH = p.videoSize()
+	}
 	p.id++
-	if p.send(attendedProcessCommand{Kind: "input", ID: p.id, Event: ev}) != nil {
+	c.ID = p.id
+	if p.send(c) != nil {
 		p.retire()
 		return errors.New("local input command failed")
 	}
 	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()
-	timeout := time.NewTimer(2 * time.Second)
+	// A long text takes the child several exchanges with the X server for
+	// each character.
+	timeout := time.NewTimer(2*time.Second + time.Duration(len(c.Event.Text))*5*time.Millisecond)
 	defer timeout.Stop()
 	for {
 		select {
 		case r := <-p.replies:
+			if r.Kind == "input" && r.ID == p.id && r.Refused {
+				return inputRefused("local input refused")
+			}
 			if r.Kind != "input" || r.ID != p.id || !r.OK {
 				p.retire()
 				return errors.New("local input refused or retired")
@@ -356,6 +457,13 @@ func (p *attendedProcessInjector) InjectAuthorized(ev session.InputEvent, live f
 			return errors.New("local input command timed out")
 		}
 	}
+}
+
+// SetVideoSize has every event go with the size of the video its viewer sees.
+func (p *attendedProcessInjector) SetVideoSize(size func() (int, int)) {
+	p.eventMu.Lock()
+	defer p.eventMu.Unlock()
+	p.videoSize = size
 }
 
 func (p *attendedProcessInjector) CheckCaptureGeometry(width, height int) error {

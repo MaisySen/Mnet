@@ -59,6 +59,16 @@ type Bind struct {
 	done   chan struct{}
 	closed bool
 	port   uint16
+	// Probes of direct addresses (probe.go), by peer, and the answers to them
+	// that WireGuard has yet to accept, by session index.
+	paths   map[string]*directPath
+	answers map[uint32]*directPath
+	// The newest sessions that peers opened, by their index: no answer to a
+	// probe names one of these.
+	theirs     [32]uint32
+	nextTheirs int
+	// Where initiations came from that WireGuard has yet to answer.
+	questions map[uint32]question
 }
 
 type relayPacket struct {
@@ -134,13 +144,14 @@ func (b *Bind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 	done := make(chan struct{})
 	recv := make(chan relayPacket, 256)
 	b.closed, b.done, b.recv, b.udp = false, done, recv, u
+	b.paths, b.answers, b.questions = nil, nil, nil
 	b.port = uint16(u.LocalAddr().(*net.UDPAddr).Port)
 	return []conn.ReceiveFunc{
 		func(packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
 			return b.receiveUDP(u, done, packets, sizes, eps)
 		},
 		func(packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
-			return receiveRelay(recv, done, packets, sizes, eps)
+			return b.receiveRelay(recv, done, packets, sizes, eps)
 		},
 	}, b.port, nil
 }
@@ -209,12 +220,14 @@ func (b *Bind) receiveUDP(u *net.UDPConn, done <-chan struct{}, packets [][]byte
 			continue
 		}
 		sizes[0] = n
+		b.noteQuestion(src.AddrPort(), msg)
+		b.noteAnswer(src.AddrPort(), msg)
 		eps[0] = &conn.StdNetEndpoint{AddrPort: src.AddrPort()}
 		return 1, nil
 	}
 }
 
-func receiveRelay(recv <-chan relayPacket, done <-chan struct{}, packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
+func (b *Bind) receiveRelay(recv <-chan relayPacket, done <-chan struct{}, packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
 	select {
 	case <-done:
 		return 0, net.ErrClosed
@@ -233,7 +246,7 @@ func receiveRelay(recv <-chan relayPacket, done <-chan struct{}, packets [][]byt
 		}
 		n := copy(packets[0], p.data)
 		sizes[0] = n
-		eps[0] = p.ep
+		eps[0] = b.overRelay(p)
 		return 1, nil
 	case <-done:
 		return 0, net.ErrClosed
@@ -266,6 +279,8 @@ func (b *Bind) SetMark(mark uint32) error { return nil }
 
 // Send routes by endpoint type.
 func (b *Bind) Send(bufs [][]byte, ep conn.Endpoint) error {
+	b.noteSent(bufs)
+	ep = b.backTo(bufs, ep)
 	for _, buf := range bufs {
 		var err error
 		switch e := ep.(type) {

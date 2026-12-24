@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"fintex.au/mnet/internal/dns"
+	"fintex.au/mnet/internal/ifacectl"
 	"fintex.au/mnet/internal/netmap"
 )
 
@@ -82,6 +83,37 @@ func TestNewMeshAddressMovesInterfaceAndDNSListener(t *testing.T) {
 	d.applyMap(renewed)
 	if len(moves) != 2 || len(listens) != 1 {
 		t.Fatalf("settled address moved again: interface %v DNS %v", moves, listens)
+	}
+}
+
+// Without the packet size the computer has its new address, and says what is
+// missing.
+func TestNewMeshAddressWithoutThePacketSize(t *testing.T) {
+	d := testDaemon(t)
+	d.cfg.ManagedIface = true
+	d.interfaceName, d.meshAddr = "mnet-test", "100.64.0.2"
+	oldMove, oldListen := readdressInterface, listenMeshDNS
+	t.Cleanup(func() { readdressInterface, listenMeshDNS = oldMove, oldListen })
+	moves := 0
+	readdressInterface = func(ifname, from, to string, mtu int) error {
+		moves++
+		return &ifacectl.PacketSizeError{Ifname: ifname, MTU: mtu, Err: errors.New("fixture")}
+	}
+	listenMeshDNS = dns.New
+	m := &netmap.Map{Version: 2, Self: netmap.Node{Approved: true, IPv4: "100.64.0.5"}}
+	d.applyMap(m)
+	d.applyMap(m)
+	if moves != 1 || d.meshAddr != "100.64.0.5" || d.dns == nil {
+		t.Errorf("moved %d times to %q, DNS %v", moves, d.meshAddr, d.dns)
+	}
+	d.status = "up"
+	if st := d.Status(); !strings.Contains(st.Warning, "packet size (MTU 1280)") || st.LastError != "" {
+		t.Errorf("status warns %q, with the error %q", st.Warning, st.LastError)
+	}
+	readdressInterface = func(string, string, string, int) error { return nil }
+	d.applyMap(&netmap.Map{Version: 3, Self: netmap.Node{Approved: true, IPv4: "100.64.0.6"}})
+	if got := d.Status().Warning; got != "" {
+		t.Errorf("it still warns: %q", got)
 	}
 }
 

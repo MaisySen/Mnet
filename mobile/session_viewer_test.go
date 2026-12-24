@@ -10,9 +10,11 @@ import (
 
 type viewerChecks struct{ closed atomic.Int32 }
 
-func (*viewerChecks) OnFrame([]byte) {}
-func (*viewerChecks) OnChat(string)  {}
-func (v *viewerChecks) OnClosed()    { v.closed.Add(1) }
+func (*viewerChecks) OnFrame([]byte)         {}
+func (*viewerChecks) OnChat(string)          {}
+func (v *viewerChecks) OnClosed()            { v.closed.Add(1) }
+func (v *viewerChecks) VideoCodecs() string  { return "" }
+func (v *viewerChecks) OnVideo([]byte, bool) {}
 
 func TestSessionViewerReplyTimeoutClosesTransport(t *testing.T) {
 	n := &Node{}

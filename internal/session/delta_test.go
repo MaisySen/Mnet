@@ -84,7 +84,7 @@ func TestViewerDeltaCompositing(t *testing.T) {
 	v := &Viewer{}
 	// A delta frame before any full frame is skipped.
 	fr := ScreenFrame{Seq: 1, Tiles: []Tile{{Rect: Rect{X: 0, Y: 0, W: 64, H: 64}, Image: []byte("x")}}}
-	if v.resolveFrame(&fr) {
+	if v.resolveFrame(&fr, false) {
 		t.Fatal("delta without base must be skipped")
 	}
 	// Full frame establishes the base.
@@ -94,7 +94,7 @@ func TestViewerDeltaCompositing(t *testing.T) {
 		t.Fatal(err)
 	}
 	fr2 := ScreenFrame{Seq: 2, Full: true, Image: buf.Bytes()}
-	if !v.resolveFrame(&fr2) {
+	if !v.resolveFrame(&fr2, false) {
 		t.Fatal("full frame rejected")
 	}
 	// Now a delta composits into a full JPEG.
@@ -110,7 +110,7 @@ func TestViewerDeltaCompositing(t *testing.T) {
 		t.Fatal(err)
 	}
 	fr3 := ScreenFrame{Seq: 3, Tiles: tiles}
-	if !v.resolveFrame(&fr3) {
+	if !v.resolveFrame(&fr3, false) {
 		t.Fatal("delta with base rejected")
 	}
 	if !fr3.Full || len(fr3.Image) == 0 || fr3.Tiles != nil {
@@ -126,7 +126,7 @@ func TestViewerRejectsBrokenKeyframeAndWaitsForRecovery(t *testing.T) {
 	for _, broken := range [][]byte{nil, []byte("not-jpeg")} {
 		v := &Viewer{base: solid(16, 16, color.RGBA{R: 99, A: 255})}
 		fr := ScreenFrame{Full: true, Image: broken}
-		if v.resolveFrame(&fr) {
+		if v.resolveFrame(&fr, false) {
 			t.Fatal("broken keyframe delivered")
 		}
 		if v.base != nil {
@@ -137,14 +137,14 @@ func TestViewerRejectsBrokenKeyframeAndWaitsForRecovery(t *testing.T) {
 			t.Fatal(err)
 		}
 		delta := ScreenFrame{Tiles: []Tile{{Rect: Rect{W: 16, H: 16}, Image: encoded.Bytes()}}}
-		if v.resolveFrame(&delta) {
+		if v.resolveFrame(&delta, false) {
 			t.Fatal("delta accepted after broken keyframe")
 		}
 		good := ScreenFrame{Full: true, Image: encoded.Bytes()}
-		if !v.resolveFrame(&good) {
+		if !v.resolveFrame(&good, false) {
 			t.Fatal("valid keyframe did not recover")
 		}
-		if !v.resolveFrame(&delta) {
+		if !v.resolveFrame(&delta, false) {
 			t.Fatal("valid delta after recovery rejected")
 		}
 	}
@@ -169,7 +169,7 @@ func TestCompositeRejectsInvalidTileGeometry(t *testing.T) {
 func TestViewerBrokenDeltaClearsChain(t *testing.T) {
 	v := &Viewer{base: solid(16, 16, color.RGBA{R: 99, A: 255})}
 	bad := ScreenFrame{Tiles: []Tile{{Rect: Rect{W: 8, H: 8}, Image: []byte("broken")}}}
-	if v.resolveFrame(&bad) || v.base != nil {
+	if v.resolveFrame(&bad, false) || v.base != nil {
 		t.Fatal("broken delta left a usable chain")
 	}
 	var encoded bytes.Buffer
@@ -177,7 +177,7 @@ func TestViewerBrokenDeltaClearsChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := ScreenFrame{Tiles: []Tile{{Rect: Rect{W: 8, H: 8}, Image: encoded.Bytes()}}}
-	if v.resolveFrame(&next) {
+	if v.resolveFrame(&next, false) {
 		t.Fatal("delta accepted without recovered keyframe")
 	}
 }
@@ -265,7 +265,7 @@ func TestViewerScreenExitReleasesFrameBase(t *testing.T) {
 				m.Close()
 			}
 			done := make(chan struct{})
-			go func() { defer close(done); v.screenLoop(Stream{Mux: m, ID: StreamScreen, in: in}) }()
+			go func() { defer close(done); v.screenLoop(Stream{Mux: m, ID: StreamScreen, in: in}, ScreenOpen{}) }()
 			select {
 			case <-done:
 			case <-time.After(time.Second):

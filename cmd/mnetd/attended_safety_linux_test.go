@@ -6,6 +6,7 @@ import (
 	"context"
 	"fintex.au/mnet/internal/session"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -82,15 +83,19 @@ func TestAttendedX11SafetyOwnerAndRelease(t *testing.T) {
 func TestAttendedX11SafetyGrabConflictRollsBack(t *testing.T) {
 	c := requireSafetyDisplay(t)
 	root := xproto.Setup(c).DefaultScreen(c).Root
-	key := xproto.Keycode(keycodeFor(c, attendedStopKeysym))
+	key := xproto.Keycode(keycodeFor(c, attendedStops[0].sym))
 	// Conflict late in modifier enumeration, proving partial grabs roll back too.
 	mods := uint16(255)
 	if e := xproto.GrabKeyChecked(c, false, root, mods, key, xproto.GrabModeAsync, xproto.GrabModeAsync).Check(); e != nil {
 		t.Fatal(e)
 	}
+	// No other shortcut takes its place: the person who knows the first one
+	// would press what another program has.
 	if s, e := newAttendedSafety(); e == nil {
 		s.Close()
 		t.Fatal("conflicting reserved shortcut accepted")
+	} else if !strings.Contains(e.Error(), "another program has the stop shortcut Ctrl+Alt+Shift+F12") {
+		t.Fatal("the refusal does not say what to change:", e)
 	}
 	// Reply round trip lets the failed connection's asynchronous close settle.
 	deadline := time.Now().Add(time.Second)
@@ -104,10 +109,10 @@ func TestAttendedX11SafetyGrabConflictRollsBack(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if e := xproto.GrabKeyChecked(c, false, root, attendedStopModifiers, key, xproto.GrabModeAsync, xproto.GrabModeAsync).Check(); e != nil {
+	if e := xproto.GrabKeyChecked(c, false, root, attendedStops[0].modifiers, key, xproto.GrabModeAsync, xproto.GrabModeAsync).Check(); e != nil {
 		t.Fatal("partial shortcut leaked", e)
 	}
-	xproto.UngrabKey(c, key, root, attendedStopModifiers)
+	xproto.UngrabKey(c, key, root, attendedStops[0].modifiers)
 	xproto.UngrabKey(c, key, root, mods)
 	c.Sync()
 	s, e := newAttendedSafety()
@@ -130,15 +135,18 @@ func TestAttendedX11SafetyOwnerLossAndMapChange(t *testing.T) {
 					t.Fatal(e)
 				}
 			} else {
-				setup := xproto.Setup(c)
-				key := setup.MinKeycode
+				key := xproto.Keycode(keycodeFor(c, attendedStops[0].sym))
 				mapping, e := xproto.GetKeyboardMapping(c, key, 1).Reply()
 				if e != nil {
 					t.Fatal(e)
 				}
-				if e := xproto.ChangeKeyboardMappingChecked(c, 1, key, mapping.KeysymsPerKeycode, mapping.Keysyms).Check(); e != nil {
+				other := make([]xproto.Keysym, len(mapping.Keysyms))
+				if e := xproto.ChangeKeyboardMappingChecked(c, 1, key, mapping.KeysymsPerKeycode, other).Check(); e != nil {
 					t.Fatal(e)
 				}
+				defer func() {
+					_ = xproto.ChangeKeyboardMappingChecked(c, 1, key, mapping.KeysymsPerKeycode, mapping.Keysyms).Check()
+				}()
 			}
 			waitSafetyStop(t, s)
 			if attendedSafetyAuthorized(s, func() bool { return true })() {
@@ -163,7 +171,7 @@ func TestAttendedX11SafetyStopsPendingRequest(t *testing.T) {
 	ui := &fixtureAttendedUI{make(chan localPromptCall, 8)}
 	capture := &attendedFixtureCapture{}
 	var creates atomic.Int32
-	_, sessionDone := serveAttendedSession(context.Background(), server, "fixture-peer", true, ui, capture, func() (session.Injector, error) { creates.Add(1); return &attendedFixtureInput{}, nil }, attendedSafetyAuthorized(s, func() bool { return true }))
+	_, sessionDone := serveAttendedSession(context.Background(), server, "fixture-peer", true, ui, capture, func() (session.Injector, error) { creates.Add(1); return &attendedFixtureInput{}, nil }, attendedSafetyAuthorized(s, func() bool { return true }), nil)
 	done := bindAttendedSafety(context.Background(), server, s, sessionDone, func(err error) { t.Errorf("safety cleanup: %v", err) })
 	_ = takePrompt(t, ui, "active")
 	waitAttended(t, vc, "available")
