@@ -107,6 +107,39 @@ func TestRelayRoamingDoesNotCountAsDirectProbeSuccess(t *testing.T) {
 	}
 }
 
+// A peer on a direct path that has gone quiet is tried at its addresses in
+// turn, its data with it, and goes to the relay when the window ends.
+func TestAQuietDirectPathIsTriedInTurnAndThenLeftForTheRelay(t *testing.T) {
+	now := time.Now()
+	key := pubKeyOf(t, 0x54)
+	st := &peerTrack{node: netmap.Node{PubKey: key, Endpoints: []string{"198.18.10.3:12345", "198.18.10.4:12345"}}}
+	d := &Daemon{peers: map[string]*peerTrack{key: st}}
+	stats := map[string]*peerStats{key: {endpoint: "198.18.10.3:12345", handshake: now.Add(-89 * time.Second).Unix()}}
+	if d.selectPaths(stats, now) || st.probe || st.onRelay {
+		t.Fatal("a direct path with a recent handshake was disturbed")
+	}
+	stats[key].handshake = now.Add(-91 * time.Second).Unix()
+	if !d.selectPaths(stats, now) || !st.probe || st.onRelay || st.cycle != 0 {
+		t.Fatal("the window did not open on the direct path")
+	}
+	st.probe = false
+	if d.selectPaths(stats, now.Add(time.Second)) || st.probe {
+		t.Fatal("unbounded probe rate")
+	}
+	for i := 1; i <= 6; i++ {
+		if !d.selectPaths(stats, now.Add(time.Duration(i)*5*time.Second)) || !st.probe || st.onRelay || st.cycle != i {
+			t.Fatalf("%d seconds into the window: %+v", i*5, *st)
+		}
+		st.probe = false
+	}
+	if !d.selectPaths(stats, now.Add(31*time.Second)) || !st.onRelay || st.probe {
+		t.Fatal("the window did not end on the relay")
+	}
+	if d.selectPaths(stats, now.Add(60*time.Second)) || st.probe || !st.onRelay {
+		t.Fatal("no rest after the window")
+	}
+}
+
 func TestCandidatesCannotRecurseIntoMeshOrAdvertisedRoutes(t *testing.T) {
 	nodes := []netmap.Node{{Routes: []string{"10.9.0.0/24"}}, {Routes: []string{"192.168.7.0/24"}}}
 	got := safePeerEndpoints([]string{"10.9.0.1:1234", "100.64.0.2:1234", "192.168.7.1:1234", "198.18.10.3:1234", "192.168.1.5:1234", "hostname:1234", "malformed"}, nodes)

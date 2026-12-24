@@ -207,9 +207,14 @@ func TestAProbeLeavesTheHandshakeOverTheRelayAlone(t *testing.T) {
 	joinByRelay(a, b)
 	time.Sleep(time.Until(started.Add(5*time.Second + 5*time.Millisecond)))
 	a.tickPaths(time.Now().Add(firstContactWait)) // as if up for longer
-	time.Sleep(200 * time.Millisecond)
-	if s := a.d.stats()[b.pub]; s == nil || s.handshake <= 0 {
-		t.Fatal("the probe spoiled the handshake over the relay, and was not answered itself")
+	// Spoiled, WireGuard tries again only after another five seconds.
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if s := a.d.stats()[b.pub]; s != nil && s.handshake > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the probe spoiled the handshake over the relay, and was not answered itself")
+		}
 	}
 	// WireGuard's own second try comes at a random moment, and just before the
 	// tick it leaves no room for a probe there. The next tick has it.
