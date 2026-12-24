@@ -83,8 +83,9 @@ func TestRelayRoamingDoesNotCountAsDirectProbeSuccess(t *testing.T) {
 	st := &peerTrack{node: netmap.Node{PubKey: key, Endpoints: []string{"198.18.10.3:12345", "198.18.10.4:12345"}}}
 	d := &Daemon{peers: map[string]*peerTrack{key: st}}
 	stats := map[string]*peerStats{key: {endpoint: bind.RelayPrefix + key, handshake: now.Unix()}}
-	if !d.selectPaths(stats, now) || !st.probe || st.onRelay {
-		t.Fatal("did not start authenticated direct probe")
+	// WireGuard has moved the peer to the relay, so its data stays there.
+	if !d.selectPaths(stats, now) || !st.probe || !st.onRelay {
+		t.Fatal("did not start authenticated direct probe from the relay")
 	}
 	st.probe = false
 	if d.selectPaths(stats, now.Add(time.Second)) {
@@ -93,8 +94,9 @@ func TestRelayRoamingDoesNotCountAsDirectProbeSuccess(t *testing.T) {
 	if !d.selectPaths(stats, now.Add(5*time.Second)) || !st.probe || st.cycle != 1 {
 		t.Fatal("relay roaming suppressed next direct candidate")
 	}
-	if !d.selectPaths(stats, now.Add(31*time.Second)) || !st.onRelay {
-		t.Fatal("failed direct probe window did not fall back")
+	st.probe = false
+	if d.selectPaths(stats, now.Add(31*time.Second)) || st.probe || !st.onRelay {
+		t.Fatal("failed direct probe window did not end on the relay")
 	}
 	if d.selectPaths(stats, now.Add(60*time.Second)) {
 		t.Fatal("no cooldown after failed window")

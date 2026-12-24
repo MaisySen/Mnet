@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/base64"
 	"encoding/binary"
 
 	"golang.org/x/crypto/blake2s"
@@ -31,15 +32,15 @@ func (d *Daemon) probeDirect(p directProbe) {
 	if peer == nil {
 		return
 	}
-	ep, err := d.bind.ParseEndpoint(p.to)
-	if err != nil {
+	// Looked at first: a new initiation ends the handshake before it.
+	if _, err := d.bind.ParseEndpoint(p.to); err != nil {
 		return
 	}
 	msg, err := d.dev.CreateMessageInitiation(peer)
 	if err != nil {
 		return
 	}
-	_ = d.bind.Send([][]byte{marshalInitiation(msg, p.key)}, ep)
+	_ = d.bind.Probe(base64.StdEncoding.EncodeToString(p.key[:]), marshalInitiation(msg, p.key), p.to)
 }
 
 // marshalInitiation lays an initiation out as WireGuard does and adds its
