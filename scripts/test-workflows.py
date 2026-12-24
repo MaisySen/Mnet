@@ -243,6 +243,171 @@ def _shell(workflow, job, step):
     return None
 
 
+def matrix_cells(job):
+    """The values of `matrix` in each job that a matrix makes."""
+    matrix = dict((job.get("strategy") or {}).get("matrix") or {})
+    include = matrix.pop("include", None)
+    if "exclude" in matrix or include is not None and matrix:
+        raise ValueError("a matrix is either lists or an include list here")
+    if include is not None:
+        return [dict(cell) for cell in include]
+    cells = [{}]
+    for key, values in matrix.items():
+        cells = [{**cell, key: value} for cell in cells for value in (values if isinstance(values, list) else [values])]
+    return cells
+
+
+_CONDITION_TOKEN = re.compile(r"\s*(==|!=|&&|\|\||[!()]|'(?:[^']|'')*'|[A-Za-z_][\w.-]*)")
+
+
+def condition_holds(condition, values):
+    """Evaluate a step's `if:` with values, a map of context names.
+
+    Handles the part of GitHub's expressions that the workflows use: names,
+    quoted strings, ==, !=, !, &&, ||, brackets and the status functions, for
+    a job in which nothing failed. Anything else is a ValueError, never a guess.
+    """
+    text = str(condition).strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2].strip()
+    tokens, position = [], 0
+    while position < len(text):
+        match = _CONDITION_TOKEN.match(text, position)
+        if not match:
+            raise ValueError("cannot read %r in %r" % (text[position:], condition))
+        tokens.append(match.group(1))
+        position = match.end()
+
+    def take(*expected):
+        if tokens and tokens[0] in expected:
+            return tokens.pop(0)
+        return None
+
+    def either():
+        value = both()
+        while take("||"):
+            other = both()
+            value = value or other
+        return value
+
+    def both():
+        value = compared()
+        while take("&&"):
+            other = compared()
+            value = value and other
+        return value
+
+    def compared():
+        value = single()
+        operator = take("==", "!=")
+        if operator is None:
+            return value
+        other = single()
+        # Strings compare without regard to case, and a missing value equals none.
+        same = [side.lower() if isinstance(side, str) else side for side in (value, other)]
+        return (same[0] == same[1]) == (operator == "==")
+
+    def single():
+        if take("!"):
+            return not single()
+        if take("("):
+            value = either()
+            if not take(")"):
+                raise ValueError("unbalanced brackets in %r" % condition)
+            return value
+        if not tokens or not re.match(r"['A-Za-z_]", tokens[0]):
+            raise ValueError("cannot read %r" % condition)
+        token = tokens.pop(0)
+        if token.startswith("'"):
+            return token[1:-1].replace("''", "'")
+        if take("("):
+            if token not in STATUS_FUNCTIONS or not take(")"):
+                raise ValueError("unknown function %s in %r" % (token, condition))
+            return STATUS_FUNCTIONS[token]
+        if token not in values and not token.startswith("matrix."):
+            raise ValueError("unknown name %s in %r" % (token, condition))
+        return values.get(token)
+
+    result = either()
+    if tokens:
+        raise ValueError("cannot read %r" % condition)
+    return bool(result)
+
+
+STATUS_FUNCTIONS = {"always": True, "success": True, "failure": False, "cancelled": False}
+
+
+def runner_os(label):
+    for prefix, system in (("windows", "Windows"), ("macos", "macOS"), ("ubuntu", "Linux")):
+        if label.startswith(prefix):
+            return system
+    raise ValueError("unknown runner %r" % label)
+
+
+def step_label(step):
+    return step.get("name") or step.get("uses") or step.get("run")
+
+
+def steps_that_run(job, cell):
+    """The steps of a matrix job that run in one cell when nothing fails."""
+    values = {"runner.os": runner_os(cell["os"])}
+    values.update(("matrix." + key, value) for key, value in cell.items())
+    chosen = []
+    for step in job["steps"]:
+        runs = condition_holds(step.get("if", "always()"), values)
+        if "id" in step:
+            values["steps.%s.outcome" % step["id"]] = "success" if runs else "skipped"
+        if runs:
+            chosen.append(step)
+    return chosen
+
+
+# Every job of a matrix needs these for itself.
+SETUP_ACTIONS = ("actions/checkout", "actions/setup-go")
+# The steps of native-platform that no Mac runs. A step that is not named here
+# has to run on one macOS half, so a slip in a condition cannot drop it.
+WINDOWS_ONLY_STEPS = {
+    "ffmpeg for the real Windows desktop checks",
+    "real Windows desktop of this runner (consent box, capture, video, input)",
+    "programs and Wintun for the whole Windows host",
+    "whole session host of this Windows runner, viewed over Mnet",
+    "remove what the whole Windows host left, also after a failure",
+    "retain pictures of the runner's own desktop",
+    "native Windows SCM lifecycle (offline fixture, no Wintun)",
+}
+
+
+def misplaced_steps(job):
+    """What is wrong with where the steps of native-platform run."""
+    cells = matrix_cells(job)
+    windows = [cell for cell in cells if runner_os(cell["os"]) == "Windows"]
+    macs = [cell for cell in cells if runner_os(cell["os"]) == "macOS"]
+    if len(windows) != 1 or len(macs) != 2 or len(cells) != 3:
+        return ["want one Windows job and two macOS halves, not %s" % cells]
+    on_windows = steps_that_run(job, windows[0])
+    halves = [steps_that_run(job, cell) for cell in macs]
+    problems = []
+    for step in job["steps"]:
+        label = step_label(step)
+        setup = str(step.get("uses", "")).split("@")[0] in SETUP_ACTIONS
+        want = 2 if setup else 0 if label in WINDOWS_ONLY_STEPS else 1
+        count = sum(any(step is ran for ran in half) for half in halves)
+        if count != want:
+            problems.append("runs on %d macOS halves, not %d: %s" % (count, want, label))
+        if (setup or label in WINDOWS_ONLY_STEPS) and not any(step is ran for ran in on_windows):
+            problems.append("does not run on Windows: " + label)
+    for half in halves:
+        # A file that one step leaves for another has to come from the same half.
+        made = set()
+        for step in half:
+            script = str(step.get("run", ""))
+            made.update(re.findall(r'-o "\$RUNNER_TEMP/([\w.-]+)"', script))
+            for name in re.findall(r'\$RUNNER_TEMP/([\w.-]+)', script):
+                if name not in made:
+                    problems.append("%s is not made in the same macOS half: %s" % (name, step_label(step)))
+    return problems
+
+
 POWERSHELL_STATUS_CHECK = re.compile(r"\$LASTEXITCODE\s+-ne\s+0.*\bexit\b")
 
 
@@ -256,8 +421,7 @@ def may_run_powershell(workflow, job, step):
     runs_on = str(job.get("runs-on", ""))
     targets = [runs_on]
     if "matrix." in runs_on:
-        matrix = (job.get("strategy") or {}).get("matrix") or {}
-        targets = [str(value) for values in matrix.values() if isinstance(values, list) for value in values]
+        targets = [str(value) for cell in matrix_cells(job) for value in cell.values()]
     if not any("windows" in target.lower() for target in targets):
         return False
     return re.search(r"runner\.os\s*==\s*'(?:macOS|Linux)'", str(step.get("if", ""))) is None
@@ -571,8 +735,40 @@ class ShellTextTests(unittest.TestCase):
         self.assertTrue(may_run_powershell({}, windows, {"run": "x"}))
         self.assertFalse(may_run_powershell({}, windows, {"run": "x", "if": "runner.os == 'macOS'"}))
         self.assertFalse(may_run_powershell({}, windows, {"run": "x", "shell": "bash"}))
+        listed = {"runs-on": "${{ matrix.os }}", "strategy": {"matrix": {"include": [{"os": "windows-latest"}, {"os": "macos-latest", "part": "a"}]}}}
+        self.assertTrue(may_run_powershell({}, listed, {"run": "x"}))
         self.assertFalse(may_run_powershell({}, {"runs-on": "ubuntu-latest"}, {"run": "x"}))
         self.assertTrue(may_run_powershell({}, {"runs-on": "ubuntu-latest"}, {"run": "x", "shell": "pwsh"}))
+
+    def test_conditions(self):
+        mac = {"runner.os": "macOS", "matrix.part": "one", "steps.files.outcome": "skipped"}
+        for condition, want in (
+            ("runner.os == 'macOS'", True),
+            ("runner.os == 'macos' && matrix.part == 'two'", False),
+            ("runner.os == 'Windows' || matrix.part == 'one'", True),
+            ("matrix.part != 'one'", False),
+            ("matrix.other == 'one'", False),
+            ("${{ !cancelled() && (runner.os == 'Windows' || matrix.part == 'one') }}", True),
+            ("${{ !cancelled() && steps.files.outcome == 'success' }}", False),
+            ("always() && runner.os == 'Windows'", False),
+            ("runner.os == 'Windows' && matrix.part == 'two' || always()", True),
+        ):
+            with self.subTest(condition=condition):
+                self.assertEqual(condition_holds(condition, mac), want)
+        for condition in ("runner.arch == 'X64'", "contains(matrix.part, 'o')", "matrix.part == 1", "(always()", "always() always()", ""):
+            with self.subTest(condition=condition):
+                with self.assertRaises(ValueError):
+                    condition_holds(condition, mac)
+
+    def test_matrix_cells(self):
+        def cells(matrix):
+            return matrix_cells({"strategy": {"matrix": matrix}})
+        self.assertEqual(matrix_cells({}), [{}])
+        self.assertEqual(cells({"api": [34, 36]}), [{"api": 34}, {"api": 36}])
+        self.assertEqual(len(cells({"api": [34, 36], "abi": ["x86", "arm"]})), 4)
+        self.assertEqual(cells({"include": [{"os": "a"}, {"os": "b", "part": "c"}]}), [{"os": "a"}, {"os": "b", "part": "c"}])
+        with self.assertRaises(ValueError):
+            cells({"api": [34], "include": [{"api": 36}]})
 
     def test_command_normalization(self):
         self.assertEqual(
@@ -633,11 +829,9 @@ class WorkflowTests(unittest.TestCase):
     def test_matrices_stay_small(self):
         def check(name, workflow):
             for job_name, job in workflow["jobs"].items():
-                matrix = (job.get("strategy") or {}).get("matrix") or {}
-                size = 1
-                for values in matrix.values():
-                    size *= len(values) if isinstance(values, list) else 1
-                self.assertLessEqual(size, 2, "%s matrix has %d cells" % (job_name, size))
+                size = len(matrix_cells(job))
+                most = 3 if job_name == "native-platform" else 2  # Windows and two macOS halves
+                self.assertLessEqual(size, most, "%s matrix has %d cells" % (job_name, size))
         self.check_each(check)
 
     def test_actions_are_pinned_to_commits(self):
@@ -723,8 +917,24 @@ class WorkflowTests(unittest.TestCase):
         # The same link must be read the same way on every system that can
         # run `mnet up LINK`; the Linux job covers it through ./...
         job = self.workflows["ci.yml"]["jobs"]["native-platform"]
-        runs = "\n".join(str(step.get("run", "")) for step in job["steps"])
-        self.assertRegex(runs, r"go test [^\n]*\./internal/invite\b")
+        systems = [runner_os(cell["os"]) for cell in matrix_cells(job) for step in steps_that_run(job, cell)
+                   if re.search(r"go test [^\n]*\./internal/invite\b", str(step.get("run", "")))]
+        self.assertEqual(sorted(systems), ["Windows", "macOS"])
+
+    def test_every_macos_step_runs_in_exactly_one_half(self):
+        job = self.workflows["ci.yml"]["jobs"]["native-platform"]
+        self.assertEqual(misplaced_steps(job), [])
+        # What the check has to find, tried on copies of the job.
+        def broken(name, condition):
+            changed = [{**step, "if": condition} if str(step_label(step)).startswith(name) else step for step in job["steps"]]
+            self.assertNotEqual(changed, job["steps"], name)
+            return "\n".join(misplaced_steps({**job, "steps": changed}))
+        self.assertIn("runs on 2 macOS halves, not 1: native build", broken("native build", "always()"))
+        self.assertIn("runs on 0 macOS halves, not 1: native invite", broken("native invite", "runner.os == 'Windows' || matrix.part == 'package'"))
+        self.assertIn("runs on 0 macOS halves, not 1: native macOS actual launchd", broken("native macOS actual launchd", "runner.os == 'Windows'"))
+        self.assertIn("runs on 1 macOS halves, not 2: actions/checkout", broken("actions/checkout", "matrix.part == 'system'"))
+        self.assertIn("does not run on Windows: native Windows SCM", broken("native Windows SCM", "runner.os == 'Linux'"))
+        self.assertIn("mnetd-plist is not made in the same macOS half", broken("native macOS actual launchd", "matrix.part == 'packages'"))
 
     def test_some_workflow_runs_every_platform_test(self):
         text, _ = reachable_text([run_text(workflow) for workflow in self.workflows.values()])

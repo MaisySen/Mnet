@@ -74,6 +74,18 @@ def api(path='status', body=None):
     finally:
         conn.close()
 
+# What the local API says of a peer's path. Chosen by name, so that nothing
+# else it may ever return gets into the log.
+PATH_FIELDS = ['relay', 'endpoint', 'online', 'last_handshake_ago_sec', 'handshake_state', 'rx_bytes', 'tx_bytes']
+
+def path_report():
+    try:
+        value = api()
+        return {'status': value.get('status'),
+                'peers': [{k: p.get(k) for k in PATH_FIELDS} for p in value.get('peers') or []]}
+    except Exception as err:
+        return {'local_api': type(err).__name__}
+
 def interfaces():
     return run('/sbin/ifconfig', '-l').split()
 
@@ -334,12 +346,19 @@ try:
     wait_for(lambda: urllib.request.urlopen(base + '/healthz', timeout=2).status == 200, 'known-expiry control health')
     run('/bin/launchctl', 'bootstrap', 'system', str(plist))
     wait_for(kernel_ready, 'fresh launchd Up consumes known future key expiry')
+    tried = {'attempts': 0, 'transfers': 0}
     def direct():
+        tried['attempts'] += 1
         transfer()
+        tried['transfers'] += 1
         peers = api().get('peers', [])
         return (len(peers) == 1 and peers[0].get('online') and not peers[0].get('relay')
                 and peers[0].get('endpoint') and not peers[0]['endpoint'].startswith('relay'))
-    wait_for(direct, 'actual native peer direct UDP path before stopping control/relay', 60)
+    try:
+        wait_for(direct, 'actual native peer direct UDP path before stopping control/relay', 60)
+    except RuntimeError:
+        print('no direct path: ' + json.dumps({**tried, **path_report()}), file=sys.stderr)
+        raise
     control.terminate()
     control.wait(timeout=10)
     # Fresh sockets after the process exits cannot use its WebSocket relay.

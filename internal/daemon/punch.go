@@ -117,11 +117,15 @@ func (d *Daemon) punchRound(peer string, key device.NoisePublicKey) bool {
 		to = slices.Clone(st.node.Endpoints)
 	}
 	d.peersMu.Unlock()
-	packet, b := d.initiation(key), d.bind
+	var packet []byte
+	if len(to) > 0 { // a new initiation ends the handshake before it
+		packet = d.initiation(key)
+	}
+	b := d.bind
 	d.deviceMu.RUnlock()
-	if packet == nil || len(to) == 0 {
+	if packet == nil {
 		return false
 	}
-	sendCopies(b, packet, to)
+	sendCopies(b, peer, packet, to)
 	return true
 }

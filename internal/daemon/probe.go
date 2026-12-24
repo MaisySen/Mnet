@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"net"
@@ -43,15 +44,18 @@ const probeSpacing = 25 * time.Millisecond
 // address for the send and back afterwards would undo an answer that came
 // first. The caller holds deviceMu for reading.
 func (d *Daemon) probeDirect(p directProbe) {
+	if len(p.to) == 0 {
+		return // looked at first: a new initiation ends the handshake before it
+	}
 	packet := d.initiation(p.key)
-	if packet == nil || len(p.to) == 0 {
+	if packet == nil {
 		return
 	}
 	b := d.bind
 	d.loops.Add(1)
 	go func() {
 		defer d.loops.Done()
-		sendCopies(b, packet, p.to)
+		sendCopies(b, base64.StdEncoding.EncodeToString(p.key[:]), packet, p.to)
 	}()
 }
 
@@ -72,18 +76,14 @@ func (d *Daemon) initiation(key device.NoisePublicKey) []byte {
 	return marshalInitiation(msg, key)
 }
 
-// sendCopies sends packet to each address, probeSpacing apart, until the
-// bind closes.
-func sendCopies(b *bind.Bind, packet []byte, to []string) {
+// sendCopies sends packet, an initiation for peer, to each address,
+// probeSpacing apart, until the bind closes.
+func sendCopies(b *bind.Bind, peer string, packet []byte, to []string) {
 	for i, addr := range to {
 		if i > 0 {
 			time.Sleep(probeSpacing)
 		}
-		ep, err := b.ParseEndpoint(addr)
-		if err != nil {
-			continue
-		}
-		if err := b.Send([][]byte{packet}, ep); errors.Is(err, net.ErrClosed) {
+		if err := b.Probe(peer, packet, addr); errors.Is(err, net.ErrClosed) {
 			return
 		}
 	}

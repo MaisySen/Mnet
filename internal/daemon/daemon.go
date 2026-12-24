@@ -923,6 +923,7 @@ func (d *Daemon) startDevice() error {
 	d.tun, d.bind, d.dev = t, b, dev
 	d.deviceMu.Unlock()
 	d.filter.Store(filter)
+	d.restartPaths()
 	// A workspace device is closed until its first map says who may come in.
 	d.guard(nil)
 

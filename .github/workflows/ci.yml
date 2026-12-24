@@ -308,7 +308,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-26-intel]
+        # macOS runs as two jobs at the same time, since one took too long.
+        # `packages` has the Go package checks and the iOS source typecheck,
+        # `system` the iOS link and what installs or starts something on the Mac.
+        # After checkout and setup-go every macOS step names its part, and
+        # scripts/test-workflows.py fails when one runs in both or in neither.
+        include:
+          - os: windows-latest
+          - os: macos-26-intel
+            part: packages
+          - os: macos-26-intel
+            part: system
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     # Steps that also run on Windows use PowerShell, where only the last
@@ -319,6 +329,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: native build
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go build ./...
       # The Windows desktop comes first, since it takes the longest to put right.
       # The whole host is also tried when the desktop checks failed, and the CLI
@@ -403,71 +414,86 @@ jobs:
           if-no-files-found: ignore
           path: ${{ runner.temp }}/mnet-real-desktop/*.jpg
       - name: native private state and local API lifecycle
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=1 -timeout=5m ./internal/privatefs ./internal/localapi
       - name: native CLI package (three repetitions)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (runner.os == 'Windows' || matrix.part == 'packages') }}
         run: go test -race -count=3 -timeout=5m ./cmd/mnet
       - name: native invite link rules
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=3 -timeout=3m ./internal/invite
       - name: native CLI bounded readiness wait and owned EOF cancellation (30 repetitions)
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=30 -timeout=3m ./cmd/mnet -run '^TestCLIRun'
       - name: native account-session scope and revocation boundary
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=3 -timeout=5m ./internal/control -run 'TestAccountSession|TestAccountHTTP|TestAccountLoginState|TestAdminMembership|TestAccountLogout|TestAccountNewLogin|TestAccountCallbackSession|TestOIDCProviderReplacementRetires|TestOIDCApprovalRequires|TestOIDCStateBounds'
       - name: native exact local Up request and lifecycle admission
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=3 -timeout=3m ./internal/daemon -run '^TestLocalUp|^TestLocalAPI'
       - name: native DNS resolver and fixtures (loopback only)
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=3 -timeout=3m ./internal/dns
       - name: native control-client credential redirect refusal
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=3 -timeout=5m ./internal/controlclient
       - name: native control-state private file and shape checks
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=3 -timeout=5m ./internal/control -run 'TestControlState|TestPersistencePrivateAtomicFile|TestStoreRejectsNullShape|TestOldObjectState|TestACLRequest|TestACLPolicy|TestJoinKeyEncoding|TestRejoinRequiresSavedNodeCredential|TestExpiredRejoinNeedsFreshEnrollmentAuthorization'
       - name: native identity persistence and in-memory WireGuard IPC
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=1 -timeout=5m ./internal/daemon -run 'TestPrivateStateAtomicRoundTrip|TestStateRefusesLinkedIdentity|TestStateRejectsBrokenIdentity|TestStateRejectsIncompleteEnrollment|TestStateGeneratedIdentityReload|TestIdentityGenerationFailedSave|TestRoutingFailedSave|TestStartupConfigFailedSave|TestPendingApprovalURLNotLogged|TestJoinIncompleteCredential|TestJoinAcceptedCredential|TestEnrolledJoinTarget|TestFreshJoinTarget|TestStatsReadsActualDeviceIPC|TestParseWireGuardPeerStats|TestEndpointRouteFilter|TestCandidatesCannotRecurseIntoMeshOrAdvertisedRoutes'
       - name: native local key expiry and daemon restart
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=3 -timeout=5m ./internal/daemon -run 'TestMapAuthorizationDenialWithdrawsAndRecovers|TestApplyMapRejectsExpiredAuthorization|TestLocalExpiryWithoutControlResponse|TestExpiryGuardRenewsAndWakesFromNoDeadline|TestExpiryEqualityAndNoDeadlineCompatibility|TestDaemonExpiryWithBlockedControlAndRestart|TestStatusWaitsForMapApplicationBeforeSnapshot|TestReapprovedMapRestoresRunningStatus|TestSuccessfulRetryClearsPreviousError|TestUnsupportedRoutingFailsBeforeControlOrDevice|TestPrepareSerializesIdentityAndPublishesStatus|TestDownCancelsBlockedPrepare'
       - name: native permanent node disposal and startup cancellation
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=10 -timeout=3m ./internal/daemon -run '^TestClosedNode|^TestClose|^TestPendingTunnel|^TestDownReleasesPending'
       - name: native OS TCP session and file transfer
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=3 -timeout=5m ./internal/session -run 'TestImageToRGBA|TestKeepalive|TestViewerControlCallback|TestSessionOverTCP|TestQueuedFileSeesStartupOptions|TestRepeatedFileTransfersReleaseStreams|TestFrameTraceBoundedMetadataOnly|TestTrace|TestOwnedFile|TestSendFileSource|TestSafeFileReception|TestFileExportStagingBudgetAndReleaseRealMux|TestPathReceiveTransactionKeepsPrivateNoOverwriteAndAbort|TestRecorderKeyframesAndDeltas'
       - name: native session receiver, mux close and terminal ownership (30 repetitions)
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=30 -timeout=3m ./internal/session -run '^TestFileReceiverClosed|^TestFileReceiverCloseAt|^TestRecv|^TestMuxClose|^TestHostTerminal|^TestMuxInbound|^TestOpenPreflight'
       - name: native mobile session ownership (loopback only)
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=30 -timeout=3m ./mobile -run '^TestSession'
       - name: native headless session host ownership and invites (loopback only)
+        if: runner.os == 'Windows' || matrix.part == 'packages'
         run: go test -race -count=30 -timeout=3m ./cmd/mnetd -run '^TestSessionHostOwner|^TestInvite'
       - name: native macOS read-only launchd plist generation and syntax
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.part == 'system'
         run: |
           go test -race -count=10 -timeout=3m ./internal/daemon -run 'TestKernelInterfaceName|TestActualInterfaceStatus|TestStartDeviceFailureClearsInterfaceStatus|TestManagedDarwinInterfaceValidation|TestDarwinInvalidManagedInterfaceBeforeState'
           go test -race -count=10 -timeout=3m ./cmd/mnetd -run '^TestDarwinServicePlist'
           go build -o "$RUNNER_TEMP/mnetd-plist" ./cmd/mnetd
           python3 scripts/check-darwin-plist.py "$RUNNER_TEMP/mnetd-plist"
       - name: iOS app manager policy and SDK source typecheck (no signing or runtime)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.part == 'packages'
         run: sh scripts/test-ios-source.sh
       - name: unsigned iOS simulator app and embedded tunnel Go linkage (no launch/signing)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.part == 'system'
         run: sh scripts/test-ios-linked-build.sh
       - name: native macOS state ownership and actual-process duplicate/crash release
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.part == 'system'
         run: |
           go test -race -count=30 -timeout=3m ./cmd/mnetd -run '^TestUnixDaemonState'
           python3 scripts/check-daemon-ownership.py "$RUNNER_TEMP/mnetd-plist"
       - name: native macOS actual launchd offline lifecycle (disposable runner)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.part == 'system'
         run: sudo env GITHUB_ACTIONS=true python3 scripts/darwin-launchd-validation.py "$RUNNER_TEMP/mnetd-plist"
       - name: native macOS actual kernel utun saved-state setup and cleanup
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.part == 'system'
         run: |
           go build -o "$RUNNER_TEMP/mnet-control-native" ./cmd/mnet-control
           go build -o "$RUNNER_TEMP/mnet-cli-native" ./cmd/mnet
           go test -c -o "$RUNNER_TEMP/mnet-native-peer" ./cmd/mnetd
           sudo env GITHUB_ACTIONS=true python3 scripts/darwin-tun-validation.py "$RUNNER_TEMP/mnetd-plist" "$RUNNER_TEMP/mnet-control-native" "$RUNNER_TEMP/mnet-native-peer" "$RUNNER_TEMP/mnet-cli-native"
       - name: native macOS automatic default utun kernel lifecycle
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.part == 'system'
         run: sudo env GITHUB_ACTIONS=true MNET_AUTO_UTUN=1 python3 scripts/darwin-tun-validation.py "$RUNNER_TEMP/mnetd-plist" "$RUNNER_TEMP/mnet-control-native" "$RUNNER_TEMP/mnet-native-peer" "$RUNNER_TEMP/mnet-cli-native"
       - name: native macOS daemon clean-stop listener teardown (30 repetitions)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.part == 'system'
         run: go test -race -count=30 -timeout=3m ./cmd/mnetd -run '^TestDaemonCleanStopWaitsForLocalAPITeardown$'
       - name: native Windows SCM lifecycle (offline fixture, no Wintun)
         if: runner.os == 'Windows'
