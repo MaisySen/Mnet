@@ -141,6 +141,9 @@ func TestAPunchOutlastsAPathThatDoesNotLast(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Only moveTo moves the peer: nothing more comes from b over the relay.
+	b.d.bind.SetRelaySender(func(string, []byte) error { return nil })
+	afterTheHandshake()
 	moveTo(deadAddress(t))
 	a.d.startPunches(context.Background(), []netmap.Punch{{Peer: b.pub, ID: 1}})
 	silent.SetReadDeadline(time.Now().Add(600 * time.Millisecond))
