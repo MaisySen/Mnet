@@ -47,10 +47,18 @@ func TestEndpointChangesFromOneDeviceAreRateLimited(t *testing.T) {
 	}
 
 	// Count state-file replacements: every save renames a new file into place.
+	// The file's identity is read from an open handle. On Windows, os.Stat
+	// reads it only when os.SameFile first asks, which may be after the
+	// next save has replaced the file.
 	saves, last := 0, os.FileInfo(nil)
 	saved := func() {
 		t.Helper()
-		info, err := os.Stat(st.Path())
+		file, err := os.Open(st.Path())
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := file.Stat()
+		file.Close()
 		if err != nil {
 			t.Fatal(err)
 		}
