@@ -409,3 +409,21 @@ func TestBothFamiliesHoldAPeerAndAnswerWhereItAsked(t *testing.T) {
 		})
 	}
 }
+
+// Whoever sits at a probed address knows the probe for good. An answer long
+// after it is not the peer's.
+func TestALateAnswerHoldsNothing(t *testing.T) {
+	p := newProbed(t)
+	p.paths[p.peer.Pubkey].at = time.Now().Add(-4 * time.Second)
+	p.answer(p.direct, 88)
+	p.sends(data(88, 0))
+	if at := p.heldTo(1); at.IsValid() {
+		t.Fatalf("held to %v by an answer four seconds after the probe", at)
+	}
+	p.paths[p.peer.Pubkey].at = time.Now().Add(-2 * time.Second)
+	p.answer(p.direct, 89)
+	p.sends(data(89, 0))
+	if at := p.heldTo(1); at != p.direct {
+		t.Fatalf("held to %v, though the peer answered in time", at)
+	}
+}

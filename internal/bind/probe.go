@@ -42,7 +42,8 @@ const directHold = 5 * time.Second
 
 // directPath is what the bind knows of the newest probe of one peer.
 type directPath struct {
-	sent uint32 // the sender index of the probe
+	sent uint32    // the sender index of the probe
+	at   time.Time // when it was made
 	// Where its copies go, at most maxAddresses, until WireGuard has accepted
 	// an answer.
 	to []netip.AddrPort
@@ -71,6 +72,10 @@ type question struct {
 }
 
 const (
+	// probeAnswerWithin is how long an answer to a probe counts, the way there
+	// and back and the time its copies take to leave. Without an end, whoever
+	// sits at a probed address could wait for a session worth naming.
+	probeAnswerWithin = 3 * time.Second
 	// answerWithin is how long WireGuard may take to answer an initiation.
 	answerWithin = time.Second
 	// maxQuestions bounds the memory that made-up initiations can take. Past
@@ -113,7 +118,7 @@ func (b *Bind) Expect(peer string, initiation []byte, to ...string) {
 		b.paths[peer] = path
 	}
 	b.forgetAnswers(path)
-	path.sent, path.to = binary.LittleEndian.Uint32(initiation[4:]), at
+	path.sent, path.to, path.at = binary.LittleEndian.Uint32(initiation[4:]), at, time.Now()
 }
 
 // forgetAnswers drops the answers to a probe that WireGuard has not accepted.
@@ -201,7 +206,7 @@ func (b *Bind) noteAnswer(src netip.AddrPort, msg []byte) {
 		return
 	}
 	for _, path := range b.paths {
-		if path.sent != sent || !slices.Contains(path.to, unmapped(src)) || len(path.sessions) >= maxAnswers {
+		if path.sent != sent || time.Since(path.at) > probeAnswerWithin || !slices.Contains(path.to, unmapped(src)) || len(path.sessions) >= maxAnswers {
 			continue
 		}
 		if b.answers == nil {
