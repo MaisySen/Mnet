@@ -311,10 +311,18 @@ json.load(opener.open(req,timeout=3))
             try:
                 wait_for(both_direct, label, timeout=40)
             except RuntimeError:
-                snapshot = json.loads((tmp / 'control.json').read_text())
-                print('candidate diagnostics: ' + json.dumps([{k: n.get(k) for k in ['name', 'ipv4', 'endpoints']} for n in snapshot['nodes'].values()]), flush=True)
-                for x in 'ab':
-                    print('path diagnostics ' + x + ': ' + json.dumps(local_api(states[x]).get('peers', [])), flush=True)
+                # A daemon that is down must hide neither the other's paths nor
+                # the timeout itself.
+                def candidates():
+                    nodes = json.loads((tmp / 'control.json').read_text())['nodes'].values()
+                    return [{k: n.get(k) for k in ['name', 'ipv4', 'endpoints']} for n in nodes]
+                for name, read in (('candidate diagnostics', candidates),
+                                   ('path diagnostics a', lambda: local_api(states['a']).get('peers', [])),
+                                   ('path diagnostics b', lambda: local_api(states['b']).get('peers', []))):
+                    try:
+                        print(name + ': ' + json.dumps(read()), flush=True)
+                    except Exception as e:
+                        print(name + ': not available: ' + repr(e), flush=True)
                 raise
         wait_direct('verified direct UDP paths')
         identities = {x: {k: json.loads((states[x] / 'state.json').read_text()).get(k)
