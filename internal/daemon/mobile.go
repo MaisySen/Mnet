@@ -83,7 +83,7 @@ func (d *Daemon) Prepare(server, network, nodeName, authKey string) (string, err
 			}
 		}()
 		if server != "" {
-			d.state.Server = server
+			d.state.Server = CurrentServer(server)
 		}
 		if network != "" {
 			d.state.Network = network

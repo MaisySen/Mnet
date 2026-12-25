@@ -10,6 +10,8 @@ Not released. The live control server still runs `78c965b` and the phone apps 0.
   - Until then that viewer sees the phone without asking, as before, but cannot control it in such a session.
   - Each entry records what Control included when it was given, so a later version that widens control can ask again the same way.
 
+- **The control server moves** from the free host, which was suspended on 25 December for using up its free hours, to a computer of the owner, at `mnet.multies.si`. Apps from 0.12.0 on follow by themselves. The kit and steps are in [operations](operations.md#state-held-by-multies). Prepared, not switched over.
+
 **Tested.** The sharing package's tests, with a list as 0.11.0 wrote it: lowered from the first map on, told to Multies, kept over restarts, and Control again once the owner gives it. The Android framework suite (1115 cases).
 
 **Not established.** Any phone, an update from the installed 0.11.0 included.

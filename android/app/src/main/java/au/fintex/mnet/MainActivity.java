@@ -136,6 +136,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        MultiesClient.followMovedServer(this);
         footer = AppUi.column(this);
         page = new PullScroll(this);
         body = AppUi.screen(this, footer, page);

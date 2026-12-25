@@ -81,6 +81,7 @@ func ParseState(b []byte) (*State, error) {
 	if err := s.validateIdentity(); err != nil {
 		return nil, err
 	}
+	s.Server = CurrentServer(s.Server)
 	return &s, nil
 }
 
@@ -178,8 +179,11 @@ func (s *State) validateJoinTarget(server, network string) error {
 // sameServer reports whether two control server addresses name the same
 // place. A trailing slash and the letter case of the scheme and host do not
 // matter: an invite always writes the host in lower case, a person typing
-// --server may not have. Everything else must match exactly.
-func sameServer(a, b string) bool {
+// --server may not have. Everything else must match exactly. A server that
+// moved is the same at its old and its new address.
+func sameServer(a, b string) bool { return sameAddress(CurrentServer(a), CurrentServer(b)) }
+
+func sameAddress(a, b string) bool {
 	a, b = strings.TrimRight(a, "/"), strings.TrimRight(b, "/")
 	if a == b {
 		return true

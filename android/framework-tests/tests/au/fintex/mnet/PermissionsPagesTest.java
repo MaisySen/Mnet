@@ -336,6 +336,16 @@ public class PermissionsPagesTest {
   assertEquals(AlwaysActivity.class.getName(),next.getComponent().getClassName());
   assertEquals("control",next.getStringExtra(AlwaysActivity.EXTRA_LEVEL));
  }
+ // The control server moved: a phone that joined at the old address shows the new one, any other keeps its own.
+ @Test public void aPhoneFollowsTheServerThatMoved()throws Exception{
+  android.content.SharedPreferences p=RuntimeEnvironment.getApplication().getSharedPreferences("mnet",android.content.Context.MODE_PRIVATE);
+  p.edit().putString("server","https://mnet-control.onrender.com/").commit();
+  MainActivity a=open(up("",""));
+  assertEquals(MultiesClient.control(a),p.getString("server",""));
+  p.edit().putString("server","https://control.example.test").commit();
+  reopen();
+  assertEquals("https://control.example.test",p.getString("server",""));
+ }
  @Test public void alwaysAllowForAnOwnDeviceCanRunUntilTurnedOff()throws Exception{
   mobile.Mobile.sharing.view=view("[]",false,"[]");SharingStore.refresh(RuntimeEnvironment.getApplication(),null);idle();
   ActivityController<AlwaysActivity> c=Robolectric.buildActivity(AlwaysActivity.class,new Intent()
