@@ -48,7 +48,10 @@ unzip -q -o "$AAR" -d "$OUT/aar"
 
 # Resources and manifest. This build is installed by hand, so it may install its
 # own updates (Updates.java). The Google Play build (build-aab.sh) may not.
-sed 's|^\([[:space:]]*\)<application$|\1<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n\1<uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />\n&|' \
+# The test builds write the manifest again in another layout (scripts/android_test_build.py),
+# so each line names its own namespace and only the start of the element is looked for.
+ns='xmlns:android="http://schemas.android.com/apk/res/android"'
+sed "s#<application\(\$\|[[:space:]]\)#<uses-permission $ns android:name=\"android.permission.REQUEST_INSTALL_PACKAGES\" /><uses-permission $ns android:name=\"android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION\" />&#" \
     "$APP/src/main/AndroidManifest.xml" > "$OUT/AndroidManifest.xml"
 grep -q REQUEST_INSTALL_PACKAGES "$OUT/AndroidManifest.xml"
 "$BT/aapt2" compile --dir "$APP/src/main/res" -o "$OUT/res.zip"
