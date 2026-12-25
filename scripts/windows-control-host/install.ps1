@@ -2,13 +2,14 @@
 # anyone signed in. Run in PowerShell as administrator:
 #
 #   install.ps1 -Exe path\to\mnet-control.exe     put the files in place
+#   install.ps1 -Import path\to\old-host.env       take the old host's settings from its .env export
 #   install.ps1 -Start                            after settings.env is filled in
 #   install.ps1 -Remove                           stop it and remove the start with Windows
 #
 # It runs as Windows' "Local Service", which may do little on this computer.
 # Only administrators, the system and that account can read the settings.
 #Requires -RunAsAdministrator
-param([string]$Exe, [switch]$Start, [switch]$Remove)
+param([string]$Exe, [string[]]$Import, [switch]$Start, [switch]$Remove)
 $ErrorActionPreference = 'Stop'
 $folder = Join-Path $env:ProgramData 'MnetControl'
 $task = 'Mnet control server'
@@ -49,6 +50,26 @@ if ($Exe) {
     $settings = Join-Path $folder 'settings.env'
     if (-not (Test-Path -LiteralPath $settings)) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'settings.env.example') $settings }
     "Files are in $folder. Fill in settings.env there, then run install.ps1 -Start."
+}
+
+if ($Import) {
+    # Only what has to stay the same is taken. Values are never shown.
+    $same = 'MNET_MULTIES_URL', 'MNET_MULTIES_SECRET', 'MNET_STATE_SCOPE', 'MNET_STATE_KEY', 'MNET_ADMIN_PASSWORD'
+    $settings = Join-Path $folder 'settings.env'
+    $lines = [Collections.Generic.List[string]][IO.File]::ReadAllLines($settings)
+    $taken = @()
+    foreach ($line in ($Import | ForEach-Object { [IO.File]::ReadAllLines((Resolve-Path -LiteralPath $_).Path) })) {
+        if ($line -notmatch '^\s*(?:export\s+)?([A-Z0-9_]+)\s*=\s*(.*?)\s*$') { continue }
+        $name = $Matches[1]; $value = $Matches[2]
+        if ($same -notcontains $name) { continue }
+        if ($value -match '^"(.*)"$' -or $value -match "^'(.*)'$") { $value = $Matches[1] }
+        if ($value -eq '') { continue }
+        $at = $lines.FindIndex([Predicate[string]] { param($l) $l.StartsWith("$name=") })
+        if ($at -ge 0) { $lines[$at] = "$name=$value" } else { $lines.Add("$name=$value") }
+        $taken += $name
+    }
+    [IO.File]::WriteAllLines($settings, $lines)
+    "Taken from the old host: $($taken -join ', ')"
 }
 
 if ($Start) {
