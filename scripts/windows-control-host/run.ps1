@@ -41,6 +41,8 @@ foreach ($name in $values.Keys) { [Environment]::SetEnvironmentVariable($name, $
 # The devices are kept in Multies, sealed, exactly as on the old host.
 $env:MNET_STATE_STORE = 'multies'
 $env:MNET_TRUSTED_PROXIES = '127.0.0.1/32'
+# The app updates offered to phones: updates.json and the Android app it names.
+$env:MNET_APP_DIR = Join-Path $Folder 'app'
 $log = Join-Path $data 'server.log'
 
 while ($true) {

@@ -28,6 +28,7 @@ import (
 
 // Server is the control plane HTTP server.
 type Server struct {
+	updates    *appUpdates
 	store      *Store
 	hub        *relay.Hub
 	publicBase string
@@ -100,6 +101,9 @@ type ServerOptions struct {
 	// logged or shown.
 	MultiesURL    string
 	MultiesSecret string
+	// AppDir is the folder with updates.json and the Android app it names.
+	// Empty offers no updates.
+	AppDir string
 }
 
 // NewServer builds a server with no trusted forwarding proxies.
@@ -147,6 +151,7 @@ func NewServerWithOptions(store *Store, hub *relay.Hub, publicBase, adminPasswor
 		adminPassword = generated
 	}
 	s := &Server{
+		updates:    &appUpdates{dir: opts.AppDir},
 		publicBase: publicBase,
 		origin:     origin,
 		store:      store,
@@ -233,6 +238,8 @@ func (s *Server) RelayURL() string { return s.relayURL }
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.handleHealthz)
+	mux.HandleFunc("/api/app/latest", s.handleAppLatest)
+	mux.HandleFunc("/app/", s.handleAppFile)
 	mux.HandleFunc("/account/", s.handleAccountPage)
 	mux.HandleFunc("/account/api/login", s.startLim.limit(s.handleAccountLogin))
 	mux.HandleFunc("/account/oidc/callback", s.handleAccountCallback)

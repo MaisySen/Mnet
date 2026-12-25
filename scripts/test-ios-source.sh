@@ -45,7 +45,7 @@ xcrun swiftc -swift-version 5 -typecheck -parse-as-library -module-name MnetApp 
     -I "$OUT/objc/src/gobind" "$ROOT/ios/MnetApp.swift" "$ROOT/ios/Mesh.swift" "$ROOT/ios/Team.swift" "$ROOT/ios/Pages.swift" \
     "$ROOT/ios/Viewer.swift" "$ROOT/ios/ViewerFlow.swift" "$ROOT/ios/Access.swift" "$ROOT/ios/SharingView.swift" \
     "$ROOT/ios/SharingStore.swift" "$ROOT/ios/SharingPages.swift" "$ROOT/ios/Pictures.swift" \
-    "$ROOT/ios/Style.swift" "$ROOT/ios/Invite.swift" "$ROOT/ios/TunnelManagerPolicy.swift" \
+    "$ROOT/ios/Style.swift" "$ROOT/ios/Updates.swift" "$ROOT/ios/Invite.swift" "$ROOT/ios/TunnelManagerPolicy.swift" \
     "$ROOT/ios/VideoRenderer.swift" "$ROOT/ios/H264Stream.swift" "$ROOT/ios/TouchForwarder.swift" "$ROOT/ios/ControlOverlay.swift"
 printf '%s\n' 'PASS actual iOS app source typecheck against the generated engine API; no signature or runtime acceptance'
 # Again as a debug build, with the code for the simulator pictures (Pictures.swift).

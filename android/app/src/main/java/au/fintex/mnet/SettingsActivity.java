@@ -133,6 +133,17 @@ public class SettingsActivity extends Activity {
         privacyRow.view.setContentDescription("Privacy and support");
         AppUi.clickable(privacyRow.view, this::showPrivacySupport);
 
+        if (Updates.here(this)) {
+            updateRow = AppUi.listRow(more, R.drawable.ic_refresh, "Updates", Updates.settingsText(this), false);
+            AppUi.clickable(updateRow.view, () -> {
+                Updates.Offer offer = Updates.offer(this);
+                if (offer != null) Updates.install(this, offer, this::showUpdate);
+                else Updates.check(this, true, this::showUpdate);
+                showUpdate();
+            });
+            showUpdate();
+        }
+
         signOutGroup = AppUi.group(mainPage);
         ((LinearLayout.LayoutParams) signOutGroup.getLayoutParams()).topMargin = dp(12);
         AppUi.Row out = AppUi.listRow(signOutGroup, R.drawable.ic_signout, "Sign out", null, false);
@@ -219,6 +230,15 @@ public class SettingsActivity extends Activity {
             return;
         }
         super.onBackPressed();
+    }
+
+    private AppUi.Row updateRow;
+
+    private void showUpdate() {
+        if (updateRow == null) return;
+        String text = Updates.settingsText(this);
+        updateRow.sub.setText(text);
+        updateRow.view.setContentDescription("Updates. " + text);
     }
 
     private String versionText() {

@@ -5,12 +5,13 @@
 Not released. The live control server still runs `78c965b` and the phone apps 0.11.0, so nothing from the entries of 18 to 23 December below is live.
 
 **Changed.**
-- The Android app is 0.12.0 (version code 21) and the iPhone app 0.12.0. The iPhone build number is given when the workflow is started.
+- The Android app is 0.13.0 (version code 22) and the iPhone app 0.13.0. The iPhone build number is given when the workflow is started.
 - **Always allow with Control is asked for again.** Control given by 0.11.0 or older meant tap and scroll, and now also means typing, Back, Home, Recents and the notification shade. On the update the engine keeps such an entry at View, from its first start and before the app is opened. Home names each one, with a button to the page that says what control includes and asks for the fingerprint, face or PIN. This replaces the one-time notice described in the entry of 22 December.
   - Until then that viewer sees the phone without asking, as before, but cannot control it in such a session.
   - Each entry records what Control included when it was given, so a later version that widens control can ask again the same way.
 
-- **The control server moves** from the free host, which was suspended on 25 December for using up its free hours, to a computer of the owner, at `mnet.multies.si`. Apps from 0.12.0 on follow by themselves. The kit and steps are in [operations](operations.md#state-held-by-multies). Prepared, not switched over.
+- **The control server moves** from the free host, which was suspended on 25 December for using up its free hours, to a computer of the owner, at `mnet.multies.si`. Apps from 0.12.0 on follow by themselves. The kit and steps are in [operations](operations.md#state-held-by-multies). Switched over on 25 December 2026.
+- **App updates (0.13.0).** The apps say when a newer version is ready. Android installs it after a tap, the iPhone opens TestFlight. See **App updates** in [operations](operations.md#state-held-by-multies). Not yet tried on a real phone.
 
 **Tested.** The sharing package's tests, with a list as 0.11.0 wrote it: lowered from the first map on, told to Multies, kept over restarts, and Control again once the owner gives it. The Android framework suite (1115 cases).
 

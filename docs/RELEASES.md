@@ -1,8 +1,15 @@
 # Releases
 
+## 0.13.0, build 22 on Android: app updates
+
+In preparation, not released.
+
+- The apps say when a newer version is ready. On Android, Update downloads and installs it; on an iPhone it opens TestFlight. An Android app from Google Play is updated by Google Play and shows no card.
+- The control server needs this release and a folder with the newest apps (**App updates** in [operations](operations.md#state-held-by-multies)).
+
 ## 0.12.0, build 21 on Android: video, full control, direct connections, computers
 
-In preparation, not released. Merged as #15 to #19 and #21, and the release changes after them.
+Merged as #15 to #19 and #21 to #23. The control server moved to https://mnet.multies.si on 25 December 2026; apps before this version stay at the old address until they are updated.
 
 - A shared Android phone sends its screen as H.264 video that follows the link, and lag no longer builds up. Older apps keep getting pictures.
 - Control of an Android phone is live touch with several fingers, Back, Home, Recents and the notification shade, and typing on Android 13 or later.

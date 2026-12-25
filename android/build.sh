@@ -31,6 +31,10 @@ apksigner() {
 }
 
 AAR=${1:-$ROOT/mobile/mnet.aar}
+# An engine older than its source is built again: a reused one would ship old code.
+if [ -z "${1:-}" ] && [ -f "$AAR" ] && [ -n "$(find "$ROOT/mobile" "$ROOT/internal" "$ROOT/go.mod" "$ROOT/go.sum" \( -name '*.go' -o -name 'go.*' \) -newer "$AAR" | head -1)" ]; then
+    rm -f "$AAR"
+fi
 if [ ! -f "$AAR" ]; then
     echo "building mnet.aar with gomobile"
     (cd "$ROOT" && CGO_LDFLAGS="${CGO_LDFLAGS:-} -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" gomobile bind -target android -androidapi 24 -o mobile/mnet.aar fintex.au/mnet/mobile)
@@ -42,12 +46,16 @@ rm -rf "$OUT"
 mkdir -p "$OUT/aar" "$OUT/classes" "$OUT/dex"
 unzip -q -o "$AAR" -d "$OUT/aar"
 
-# Resources and manifest.
+# Resources and manifest. This build is installed by hand, so it may install its
+# own updates (Updates.java). The Google Play build (build-aab.sh) may not.
+sed 's|^\([[:space:]]*\)<application$|\1<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n\1<uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />\n&|' \
+    "$APP/src/main/AndroidManifest.xml" > "$OUT/AndroidManifest.xml"
+grep -q REQUEST_INSTALL_PACKAGES "$OUT/AndroidManifest.xml"
 "$BT/aapt2" compile --dir "$APP/src/main/res" -o "$OUT/res.zip"
 "$BT/aapt2" link \
     -o "$OUT/mnet-base.apk" \
     -I "$AJAR" \
-    --manifest "$APP/src/main/AndroidManifest.xml" \
+    --manifest "$OUT/AndroidManifest.xml" \
     --java "$OUT/gen" \
     "$OUT/res.zip"
 

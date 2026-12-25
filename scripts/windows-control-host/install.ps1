@@ -3,13 +3,14 @@
 #
 #   install.ps1 -Exe path\to\mnet-control.exe     put the files in place
 #   install.ps1 -Import path\to\old-host.env       take the old host's settings from its .env export
+#   install.ps1 -App path\to\folder                offer the updates.json and Android app in that folder to phones
 #   install.ps1 -Start                            after settings.env is filled in
 #   install.ps1 -Remove                           stop it and remove the start with Windows
 #
 # It runs as Windows' "Local Service", which may do little on this computer.
 # Only administrators, the system and that account can read the settings.
 #Requires -RunAsAdministrator
-param([string]$Exe, [string[]]$Import, [switch]$Start, [switch]$Remove)
+param([string]$Exe, [string[]]$Import, [string]$App, [switch]$Start, [switch]$Remove)
 $ErrorActionPreference = 'Stop'
 $folder = Join-Path $env:ProgramData 'MnetControl'
 $task = 'Mnet control server'
@@ -70,6 +71,18 @@ if ($Import) {
     }
     [IO.File]::WriteAllLines($settings, $lines)
     "Taken from the old host: $($taken -join ', ')"
+}
+
+if ($App) {
+    $new = Get-Content -Raw -LiteralPath (Join-Path $App 'updates.json') | ConvertFrom-Json
+    $to = Join-Path $folder 'app'
+    New-Item -ItemType Directory -Force $to | Out-Null
+    # The app first, then the file that offers it. Replaced as a whole, so a phone never reads half of it.
+    if ($new.android) { Copy-Item -Force -LiteralPath (Join-Path $App $new.android.file) $to }
+    Copy-Item -Force -LiteralPath (Join-Path $App 'updates.json') (Join-Path $to 'updates.new')
+    Move-Item -Force -LiteralPath (Join-Path $to 'updates.new') (Join-Path $to 'updates.json')
+    Get-ChildItem -LiteralPath $to -Filter 'mnet-*.apk' | Where-Object { -not $new.android -or $_.Name -ne $new.android.file } | Remove-Item -Force
+    "Offered now: Android $($new.android.version), iPhone $($new.ios.version)"
 }
 
 if ($Start) {

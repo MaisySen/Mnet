@@ -712,11 +712,12 @@ public class MainActivity extends Activity {
         if (cards == null) return;
         boolean shown = mode() == HOME && MultiesClient.enrolled(this);
         String signature = shown ? SharingStore.raw() + '|' + HostSessionService.isHosting() + '|' + canWiden() + '|' + (MnetVpnService.currentNode() != null)
-                + '|' + HomeCards.controlNoticesClosed(this) : "";
+                + '|' + HomeCards.controlNoticesClosed(this) + '|' + Updates.signature(this) : "";
         if (signature.equals(cardsShown)) return;
         cardsShown = signature;
         cards.removeAllViews();
         if (!shown) return;
+        Updates.card(this, cards, this::showCards);
         SharingView v = SharingStore.view();
         if (!v.known()) return;
         HomeCards.guard(this, cards, v, canWiden());
@@ -2333,6 +2334,8 @@ public class MainActivity extends Activity {
         // A request for control that came while this page was away.
         if (HostSessionService.controlAsked()) startActivity(new Intent(this, HostingActivity.class).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
         network.start(this);
+        Updates.check(this, false, this::showCards);
+        showCards(); // Android's question about an update may have been answered
         // Nothing is delivered while this page is paused behind another app or a
         // system prompt. Re-read the service's latest status instead of keeping
         // an earlier "Connected" or "Connecting" on screen.
