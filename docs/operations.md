@@ -180,7 +180,7 @@ A sealed blob over 900,000 characters is not sent to grow the registry; the chan
 1. Build `mnet-control.exe` from the commit to release: `go build -trimpath -ldflags "-s -w -X fintex.au/mnet/internal/version.Revision=<commit>" ./cmd/mnet-control`.
 2. In PowerShell as administrator: `install.ps1 -Exe mnet-control.exe`. It makes the folder `MnetControl` in the computer's ProgramData, which only administrators, the system and Local Service can read.
 3. Fill in `settings.env` there. `MNET_STATE_SCOPE`, `MNET_STATE_KEY`, `MNET_MULTIES_URL`, `MNET_MULTIES_SECRET` and the admin password are the old host's, unchanged.
-4. Make a tunnel with the public name (`mnet.multies.si`) that leads to `http://127.0.0.1:18100`. The name must not be behind a bot check or a login page: the apps cannot answer one.
+4. Make a tunnel with the public name (`mnet.multies.si`) that leads to `http://127.0.0.1:18100`. With Cloudflare: `cloudflared tunnel login`, `tunnel create mnet-control` and `tunnel route dns mnet-control mnet.multies.si`, then `tunnel.ps1` as administrator, which runs the tunnel as a Windows service under Local Service. The name must not be behind a bot check or a login page: the apps cannot answer one.
 5. **Stop the old host for good first** (suspend it by hand). Two running servers take the stored state from each other. A host that was stopped for using up its free hours starts again by itself when the month changes, so it has to be suspended by hand as well.
 6. `install.ps1 -Start`, then check `/healthz` at the public name: `X-Mnet-State` says `ready`. The log is `data\server.log`.
 7. Set `MNET_CONTROL_URL` in Multies to the new address.
