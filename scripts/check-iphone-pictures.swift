@@ -48,7 +48,14 @@ for path in CommandLine.arguments.dropFirst() {
     }
     let main = counts.max { $0.value < $1.value }?.key ?? 0
     func far(_ a: UInt32, _ b: UInt32) -> Bool {
-        [16, 8, 0].contains { shift in abs(Int((a >> UInt32(shift)) & 255) - Int((b >> UInt32(shift)) & 255)) > 24 }
+        // In small steps: the Swift of an older Xcode gives up on this in one line.
+        let shifts: [UInt32] = [16, 8, 0]
+        for shift in shifts {
+            let one = Int((a >> shift) & 255)
+            let other = Int((b >> shift) & 255)
+            if abs(one - other) > 24 { return true }
+        }
+        return false
     }
     let share = Double(colours.filter { far($0, main) }.count) / Double(max(colours.count, 1))
     let name = URL(fileURLWithPath: path).lastPathComponent
