@@ -2,8 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
     package="au.fintex.mnet"
-    android:versionCode="21"
-    android:versionName="0.12.0">
+    android:versionCode="22"
+    android:versionName="0.13.0">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36" />
 
@@ -84,6 +84,11 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- What became of an update the person asked for (Updates.java). -->
+        <receiver
+            android:name=".Updates$InstallReceiver"
+            android:exported="false" />
 
         <service
             android:name=".MnetVpnService"

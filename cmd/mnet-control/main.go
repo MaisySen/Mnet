@@ -41,6 +41,7 @@ func main() {
 		maxPending   = flag.Int("max-pending-per-network", control.DefaultMaxPendingPerNetwork, "never-approved join requests one network keeps before it refuses further joins without an auth key; 0 for no limit")
 		auditMax     = flag.Int64("audit-max-bytes", control.DefaultAuditMaxBytes, "size in bytes the audit log may reach before it is renamed to <log>.1 (replacing the one kept before) and started again; 0 for no limit")
 		appURL       = flag.String("app-url", "", "https address where people get the Mnet app, for example https://example.com/mnet; shown as \"Get the app\" on the invite page and the dashboard")
+		appDir       = flag.String("app-dir", os.Getenv("MNET_APP_DIR"), "folder with updates.json and the Android app it names, offered to the apps as an update (or MNET_APP_DIR); empty offers none")
 		pendingAge   = flag.Duration("pending-max-age", control.DefaultPendingMaxAge, "remove a join request nobody approved after this long and release its mesh address; 0 to keep requests until approved or denied")
 		multiesURL   = flag.String("multies-url", os.Getenv("MNET_MULTIES_URL"), "Multies address, for example https://multies.example, for joining devices through Multies (or MNET_MULTIES_URL); needs -multies-secret too")
 		// No environment default here: usage output prints defaults.
@@ -131,7 +132,7 @@ func main() {
 		proxyCIDRs = strings.Split(*proxies, ",")
 	}
 	multiesOn := strings.TrimSpace(*multiesURL) != "" && *multiesSecret != ""
-	opts := control.ServerOptions{TrustedProxyCIDRs: proxyCIDRs, AuditMaxBytes: *auditMax, AppURL: *appURL}
+	opts := control.ServerOptions{TrustedProxyCIDRs: proxyCIDRs, AuditMaxBytes: *auditMax, AppURL: *appURL, AppDir: strings.TrimSpace(*appDir)}
 	if multiesOn {
 		opts.MultiesURL, opts.MultiesSecret = strings.TrimSpace(*multiesURL), *multiesSecret
 	}

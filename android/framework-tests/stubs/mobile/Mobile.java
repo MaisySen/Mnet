@@ -13,7 +13,10 @@ public class Mobile {
  public static void reset(){calls.clear();sharing=new Sharing();config="{\"enabled\":true,\"multies_url\":\"https://multies.example\"}";configError=null;
   beginLink="https://multies.example/mnet/authorize?redirectUri=mnet%3A%2F%2Fmulties%2Fcallback&state=fixture-state";beginError=null;
   result="{\"server\":\"https://control.example\",\"network\":\"net_fixture\",\"name\":\"fixture-phone\",\"device_name\":\"Fixture Phone\",\"workspace_name\":\"Fintex\",\"owner_name\":\"Priya\"}";
-  enrollError=null;pending=false;}
+  enrollError=null;pending=false;update="";updateError=null;downloadError=null;}
+ public static volatile String update,updateError,downloadError;
+ public static String checkForUpdate(String control,String platform,long build)throws Exception{calls.add("update "+control+" "+platform+" "+build);if(updateError!=null)throw new Exception(updateError);return update;}
+ public static void downloadUpdate(String control,String update,String path)throws Exception{calls.add("download "+update);if(downloadError!=null)throw new Exception(downloadError);java.nio.file.Files.write(java.nio.file.Paths.get(path),new byte[]{1,2,3});}
  public static String multiesConfig(String control)throws Exception{calls.add("config");if(configError!=null)throw new Exception(configError);return config;}
  public static String multiesBeginSignIn(String dir,String control,String multies,String label)throws Exception{calls.add("begin "+multies+" "+label);if(beginError!=null)throw new Exception(beginError);pending=true;return beginLink;}
  public static boolean multiesPendingSignIn(String dir){return pending;}

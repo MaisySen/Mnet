@@ -187,6 +187,13 @@ A sealed blob over 900,000 characters is not sent to grow the registry; the chan
 
 Mnet is down while that computer is off, restarting or offline. To go back, run `install.ps1 -Remove`, point the public name at another host and start the server there.
 
+**App updates.** `-app-dir` (or `MNET_APP_DIR`) names a folder with the newest apps. The Windows kit uses `MnetControl\\app`; `install.ps1 -App <folder>` fills it, without a restart. The folder holds the signed Android app and `updates.json`:
+
+    {"android": {"build": 22, "version": "0.13.0", "file": "mnet-0.13.0.apk", "notes": "What is new, in a sentence."},
+     "ios": {"build": 24, "version": "0.13.0", "url": "https://testflight.apple.com/join/...", "notes": "..."}}
+
+`build` is Android's version code and the iPhone's build number. The server answers `/api/app/latest` with these and the size and SHA-256 of the Android file, and serves only that file under `/app/`. From 0.13.0 the apps ask at most every six hours while in use and show a card with **Update**. Android downloads the file from its own control server only, checks the sum, and hands it to Android, which refuses an app not signed with the same key and asks the person. When Mnet installed the version before it as well, Android 12 and later may skip its own question. The iPhone opens TestFlight or the App Store. The build for Google Play (`build-aab.sh`) has no permission to install and shows no card; `build.sh` adds that permission. Offer a version only after it was tried on a real phone.
+
 **A new address for the same server.** The old address is built into apps already installed. `internal/daemon/moved.go` lists servers that moved. An app with the entry takes a joined device to the new address without joining again, and only an address built in there counts. An app without it stays at the old address until it is updated.
 
 **Testing with Multies on one computer.** `scripts/multies-rig` runs the real Multies server, the real `mnet-control` and the app's Go layer (package `mobile`) together on one computer, with every server listening on 127.0.0.1 and the phones' public STUN lookups turned off, and checks the joining, removal, state and outage behaviour above end to end. It needs a Multies checkout with its dependencies installed, Node.js, Go, and about 30 minutes. It is not part of the normal test run:

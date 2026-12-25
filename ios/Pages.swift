@@ -173,6 +173,8 @@ private struct ExplainPage: View {
 struct HomePage: View {
     @EnvironmentObject private var mesh: Mesh
     @EnvironmentObject private var sharing: SharingStore
+    @StateObject private var updates = Updates()
+    @Environment(\.scenePhase) private var phase
     @State private var query = ""
     @State private var picked: TeamDevice? = nil
     @State private var viewing: TeamDevice? = nil
@@ -205,6 +207,7 @@ struct HomePage: View {
                     if mesh.joined { await sharing.refresh(force: true) }
                 }
                 .task { if mesh.joined { await sharing.refresh(force: false) } }
+                .task(id: phase) { if phase == .active { await updates.check() } }
                 .overlay(alignment: .bottom) { ToastView(text: sharing.toast) }
         }
         .sheet(isPresented: $settings) { SettingsPage() }
@@ -229,6 +232,9 @@ struct HomePage: View {
     private var rows: some View {
         List {
             Section { connection }
+            if query.isEmpty, let update = updates.card {
+                Section { UpdateCard(offer: update) { updates.close() } }
+            }
             if query.isEmpty && !mesh.removed {
                 ForEach(sharing.view.notices) { notice in
                     Section { NoticeCard(notice: notice) }
