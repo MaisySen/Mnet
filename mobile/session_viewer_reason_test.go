@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"fintex.au/mnet/internal/bootclock"
 	"fintex.au/mnet/internal/daemon"
 	"fintex.au/mnet/internal/session"
 )
@@ -140,5 +141,64 @@ func TestADialRefusedByTheHostsDeviceMeansItStoppedSharing(t *testing.T) {
 	timeout := &net.OpError{Op: "dial", Net: "tcp", Err: context.DeadlineExceeded}
 	if errors.Is(sessionDialError(timeout), errNotSharing) {
 		t.Fatal("a dial that timed out was taken for a host that stopped sharing")
+	}
+}
+
+// After a no, or a request taken back before it was answered, the viewer's
+// next request is declined without anyone at the phone being asked. A yes
+// ends that.
+func TestAViewerCannotAskForControlOverAndOver(t *testing.T) {
+	owner, v, _, hostEvents := hostAndViewer(t)
+	quietly := func(after string) {
+		t.Helper()
+		if owner.controlRest.Left(fixturePeerKey, bootclock.Running()) == 0 {
+			t.Fatalf("no wait after %s", after)
+		}
+		if err := v.RequestControl(); err != nil {
+			t.Fatal(err)
+		}
+		waitMobileControl(t, v, "declined")
+		for {
+			select {
+			case st := <-hostEvents.events:
+				if st.State == "pending" {
+					t.Fatalf("asked again after %s", after)
+				}
+				continue
+			case <-time.After(50 * time.Millisecond):
+			}
+			break
+		}
+		owner.controlRest.Cleared(fixturePeerKey)
+	}
+	request := askedControl(t, v, hostEvents)
+	if err := owner.DecideSessionControl(request.Session, request.Request, false); err != nil {
+		t.Fatal(err)
+	}
+	waitMobileControl(t, v, "declined")
+	quietly("a no")
+
+	askedControl(t, v, hostEvents)
+	if err := v.CancelControlRequest(); err != nil {
+		t.Fatal(err)
+	}
+	select { // the host's word of it, told after the wait began
+	case <-hostEvents.events:
+	case <-time.After(time.Second):
+		t.Fatal("the host never heard that the request was taken back")
+	}
+	quietly("a request taken back")
+
+	request = askedControl(t, v, hostEvents)
+	if err := owner.DecideSessionControl(request.Session, request.Request, true); err != nil {
+		t.Fatal(err)
+	}
+	waitMobileControl(t, v, "allowed")
+	if err := v.control.Withdraw(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if owner.controlRest.Left(fixturePeerKey, bootclock.Running()) != 0 {
+		t.Fatal("giving control back counts as a no")
 	}
 }

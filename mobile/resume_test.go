@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"fintex.au/mnet/internal/bootclock"
+	"fintex.au/mnet/internal/cooldown"
 	"fintex.au/mnet/internal/session"
 )
 
@@ -440,6 +441,7 @@ func TestNoWayBackPastAnotherViewer(t *testing.T) {
 	}
 	r.lose(v)
 	r.app.with(func() { r.app.answer = true })
+	r.host.viewRest = cooldown.Cooldown{} // the wait after the no is over
 	if _, _, err := r.from(maya, session.Hello{}); err != nil {
 		t.Fatal(err)
 	}

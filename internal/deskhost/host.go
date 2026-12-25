@@ -30,6 +30,7 @@ import (
 
 	"fintex.au/mnet/internal/access"
 	"fintex.au/mnet/internal/bootclock"
+	"fintex.au/mnet/internal/cooldown"
 	"fintex.au/mnet/internal/daemon"
 	"fintex.au/mnet/internal/netmap"
 	"fintex.au/mnet/internal/session"
@@ -252,7 +253,7 @@ type server struct {
 	source evidenceSource
 	hands  *hands // nil without an injector
 	// Rests after a question that got no yes.
-	viewRest, controlRest *cooldown
+	viewRest, controlRest *cooldown.Cooldown
 
 	mu           sync.Mutex
 	opening      map[string]int // connections not yet answered, by source
@@ -618,7 +619,7 @@ func (s *server) admit(ctx context.Context, conn net.Conn, h session.Hello, from
 		return nil, reasonBusy
 	}
 	// Looked at with the slot held: a no is noted before the slot is free.
-	if left := s.viewRest.left(key, s.now()); left > 0 {
+	if left := s.viewRest.Left(key, s.now()); left > 0 {
 		s.free(a.id)
 		s.logf("refused %s (%s): not asking about it for another %s", a.label, a.sourceLabel, left.Round(time.Second))
 		return nil, reasonResting
@@ -637,7 +638,7 @@ func (s *server) admit(ctx context.Context, conn net.Conn, h session.Hello, from
 	// slot is free, unless it is the host that ended it.
 	declined := func() {
 		if ctx.Err() == nil {
-			s.viewRest.declined(key, s.now())
+			s.viewRest.Declined(key, s.now())
 		}
 	}
 	if !s.askView(ctx, conn, a) {
@@ -660,7 +661,7 @@ func (s *server) admit(ctx context.Context, conn net.Conn, h session.Hello, from
 		s.free(a.id)
 		return nil, reasonStopped
 	}
-	s.viewRest.cleared(key)
+	s.viewRest.Cleared(key)
 	return a, ""
 }
 

@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -36,7 +37,8 @@ var (
 	errAlwaysPast   = errors.New("That time has already passed.")
 	errAlwaysOff    = errors.New("Always allow is turned off for this workspace.")
 	errAlwaysLevel  = errors.New("Allow this first, then turn on Always allow.")
-	errAlwaysNobody = errors.New("There is no device to allow yet. Open Mnet on it, then try again.")
+	errAlwaysDevice = errors.New("That device is not connected to Mnet yet. Open Mnet on it, then try again.")
+	errAlwaysNobody = errors.New("This person has no device connected to Mnet yet. Ask them to open Mnet on theirs, then try again.")
 	errAlwaysMany   = errors.New("Always allow is on for too many already. Turn one off first.")
 )
 
@@ -301,6 +303,8 @@ func (h *Host) SetAlways(ctx context.Context, kind, id, level string, untilMS in
 		}
 	}
 	if err != nil {
+		// Why, for the device's own log: the person only sees one sentence.
+		log.Printf("mnet: Always allow for a %s was not turned on: %v", kind, err)
 		return err
 	}
 
@@ -380,6 +384,9 @@ func (h *Host) prepare(e *entry, want access.Level, m *netmap.Map) error {
 	}
 	if target(self, e.Kind, e.ID, h.limitLocked(s.Grants)) < want {
 		return errAlwaysLevel
+	}
+	if len(keys) == 0 && e.Kind == access.KindDevice {
+		return errAlwaysDevice
 	}
 	if len(keys) == 0 {
 		return errAlwaysNobody
