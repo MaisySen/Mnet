@@ -1,5 +1,16 @@
 # Releases
 
+## 0.12.0, build 21 on Android: video, full control, direct connections, computers
+
+In preparation, not released. Merged as #15 to #19 and #21, and the release changes after them.
+
+- A shared Android phone sends its screen as H.264 video that follows the link, and lag no longer builds up. Older apps keep getting pictures.
+- Control of an Android phone is live touch with several fingers, Back, Home, Recents and the notification shade, and typing on Android 13 or later.
+- An Always allow with Control from before is View until its owner allows control again at the phone.
+- Devices on different networks try a direct connection: IPv6, tries at the same moment from both sides, and a port opened on the home router. This needs the control server of this release as well.
+- Windows and Linux computers share their screen from the command line, and a browser can be the viewer. This is not part of the phone apps and is not offered yet.
+- Release order: the privacy policy at https://multies.si/mnet/privacy, the control server, then the apps.
+
 ## 0.11.0, build 20 (Android and iPhone): device permissions, coming back to a session, Portal logo
 
 18 December 2026. Merged as #10.

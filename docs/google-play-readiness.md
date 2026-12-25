@@ -4,11 +4,11 @@ Updated 2026-12-16 (version 17 section); the rest as of 2026-11-17. This is an e
 
 ## Full remote control: what changes in the Play answers
 
-Added 19 December 2026 for the release that brings full remote control of a shared phone. Enter these with that release, not before: earlier builds only tap and scroll.
+Added 19 December 2026 for the release that brings full remote control of a shared phone, which is version 21 (0.12.0). Enter these with that release, not before: earlier builds only tap and scroll.
 
 - **Accessibility declaration:** the description to enter changes (see [Accessibility API declaration](#accessibility-api-declaration) below). A viewer with control can now tap, swipe, long-press and pinch with two fingers (live from Android 8; on Android 7 a gesture plays once the viewer lifts, at most two seconds of it), use Back, Home, Recents and the notification shade, and on Android 13 and later type into the text field that is open. The service gains `flagInputMethodEditor` (Android's input method for accessibility services, used only to type) and keeps `canRetrieveWindowContent="false"`: it does not read window content, receive accessibility events or read what a field holds.
 - **Prominent disclosure and consent:** the in-app disclosure, the control question and its notification say what control now includes, in one sentence: "NAME will be able to tap, swipe, type and use Back, Home, Recents and the notification shade on this phone for this session. You can stop at any time. Viewing continues if you decline." The notification shade is named because opening it shows the person's notifications to the viewer.
-- **Privacy policy:** the remote-control sentence of the published policy (source `docs/index.html`) still says the service does not type text. Update it, as the [archived review draft](android-privacy-notice-draft.md) now says, before this release reaches testers.
+- **Privacy policy:** the published policy at https://multies.si/mnet/privacy has its source in the Multies repository (`src/shared/legal-mnet-privacy.ts`). Until it is updated it says that the service only taps and scrolls and does not type text. The updated page has to be live before this release reaches testers. `docs/index.html` here is an earlier draft that is not published.
 - **Data safety:** no new data type. What a viewer types goes from their device to the shared phone over the team's network and into the open field; Mnet does not keep it.
 - **Demonstration video:** add a drag, a long-press, Back and Home, and typing into a field, after Allow control.
 

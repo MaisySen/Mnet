@@ -45,6 +45,12 @@ const (
 	// sharing that says more: longer than the minute check, so an older
 	// answer on its way cannot raise it again for a moment.
 	loweredFor = 2 * time.Minute
+
+	// controlNow is what Control includes in this version: live touch, typing,
+	// Back, Home, Recents and the notification shade. Lists written before
+	// that say nothing (0): control was tap and scroll. Raise it when Control
+	// comes to include more, and what was given before is asked for again.
+	controlNow = 2
 )
 
 // Credential is what the device proves itself with to the control server.
@@ -67,6 +73,11 @@ type entry struct {
 	Until *int64   `json:"until"` // Unix milliseconds, null for no end
 	Keys  []string `json:"keys"`  // the devices it covers
 	Seen  int64    `json:"seen"`  // the latest time known, Unix milliseconds
+	// Includes is the controlNow of the version that gave Control.
+	Includes int `json:"includes,omitempty"`
+	// Again: Control was given when it included less, so this is View until
+	// the owner gives it again.
+	Again bool `json:"control_again,omitempty"`
 
 	// While running: the time when this entry was loaded or made, and how
 	// long the process had been running then. Time moves on from there
@@ -184,6 +195,11 @@ func newHost(dir string, credentials func() (Credential, bool), wall func() time
 	for _, e := range h.state.Entries {
 		if !e.wellFormed() {
 			continue
+		}
+		if access.Parse(e.Level) >= access.Control && e.Includes < controlNow {
+			// Nobody agreed to what Control is now. Here and not in the app,
+			// because a viewer may come before the app is opened.
+			e.Level, e.Again = access.View.String(), true
 		}
 		e.base, e.at, e.back = max(now, e.Seen), at, now+clockSlack.Milliseconds() < e.Seen
 		kept = append(kept, e)
@@ -577,13 +593,17 @@ func (h *Host) fitLocked() bool {
 			continue
 		}
 		if h.known != nil {
-			level := min(access.Parse(e.Level), h.targetLocked(e.Kind, e.ID))
+			given := h.targetLocked(e.Kind, e.ID)
+			level := min(access.Parse(e.Level), given)
 			if level < access.View {
 				dirty = true
 				continue
 			}
 			if level.String() != e.Level {
 				e.Level, dirty = level.String(), true
+			}
+			if e.Again && given < access.Control {
+				e.Again, dirty = false, true // Control is not shared any more
 			}
 		}
 		kept = append(kept, e)

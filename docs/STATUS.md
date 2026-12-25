@@ -1,5 +1,19 @@
 # Mnet project status
 
+## Release 0.12.0 in preparation, 25 December 2026
+
+Not released. The live control server still runs `78c965b` and the phone apps 0.11.0, so nothing from the entries of 18 to 23 December below is live.
+
+**Changed.**
+- The Android app is 0.12.0 (version code 21) and the iPhone app 0.12.0. The iPhone build number is given when the workflow is started.
+- **Always allow with Control is asked for again.** Control given by 0.11.0 or older meant tap and scroll, and now also means typing, Back, Home, Recents and the notification shade. On the update the engine keeps such an entry at View, from its first start and before the app is opened. Home names each one, with a button to the page that says what control includes and asks for the fingerprint, face or PIN. This replaces the one-time notice described in the entry of 22 December.
+  - Until then that viewer sees the phone without asking, as before, but cannot control it in such a session.
+  - Each entry records what Control included when it was given, so a later version that widens control can ask again the same way.
+
+**Tested.** The sharing package's tests, with a list as 0.11.0 wrote it: lowered from the first map on, told to Multies, kept over restarts, and Control again once the owner gives it. The Android framework suite (1115 cases).
+
+**Not established.** Any phone, an update from the installed 0.11.0 included.
+
 ## Computers share their screen, and a viewer in the browser, 23 December 2026
 
 Source on `claude/realtime-computers` ([pull request 19](https://github.com/MaisySen/Mnet/pull/19), built on `claude/realtime-control`), not released. To try it, build `mnet` and `mnetd` from this source; a new phone app is needed for touch and typing. The steps are in [operations](operations.md#trying-the-windows-host-step-by-step).
@@ -75,7 +89,7 @@ Source on `claude/realtime-control` (built on pull requests 15 and 16), not rele
 - A phone says what it takes (`touch`, `nav`, `text`). A host that says nothing gets taps as before, and older viewers keep their tap and scroll.
 - Held fingers let go without a tap when control ends, the viewer goes away, the picture turns or nothing is heard from them.
 - The question that allows control now says what it allows: tap, swipe, type and use Back, Home, Recents and the notification shade. Always allow says the same when Control is chosen.
-- An Always allow with Control given before this version covers all of that without a new question. A phone that has one says so once on Home after the update, with a way to its page, until the card is closed.
+- An Always allow with Control given before this version is asked for again ([above](#release-0120-in-preparation-25-december-2026)). As first built it covered all of that without a new question.
 - Details are in the [session layer](session-layer.md#input-v2-full-control-of-a-shared-phone-22-december-2026).
 
 **Tested.**

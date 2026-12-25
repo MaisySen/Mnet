@@ -999,3 +999,97 @@ func TestANewEnrollmentStartsClean(t *testing.T) {
 		}
 	}
 }
+
+// older rewrites the list as a version from before control included typing
+// and the phone's buttons wrote it: without what control included.
+func (r *rig) older() {
+	r.t.Helper()
+	r.h.Close()
+	path := filepath.Join(r.dir, alwaysFile)
+	var saved map[string]any
+	b, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(b, &saved) != nil {
+		r.t.Fatalf("the list cannot be read: %v", err)
+	}
+	for _, e := range saved["entries"].([]any) {
+		delete(e.(map[string]any), "includes")
+	}
+	if b, err = json.Marshal(saved); err == nil {
+		err = os.WriteFile(path, b, 0o600)
+	}
+	if err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *rig) again() (out []string) {
+	r.t.Helper()
+	var v struct {
+		Always []struct {
+			ID    string `json:"id"`
+			Level string `json:"level"`
+			Again bool   `json:"control_again"`
+		} `json:"always"`
+	}
+	if err := json.Unmarshal([]byte(r.h.View()), &v); err != nil {
+		r.t.Fatal(err)
+	}
+	for _, a := range v.Always {
+		if a.Again {
+			out = append(out, a.ID+" "+a.Level)
+		}
+	}
+	return out
+}
+
+func TestControlGivenBeforeItIncludedTypingIsAskedForAgain(t *testing.T) {
+	r := newRig(t)
+	r.both()
+	r.older()
+	r.start()
+	// Nobody has to see anything first: it counts from the first map on.
+	r.word(1, both, true, 0)
+	r.want("after the update", tablet, "view")
+	r.want("after the update", sams, "view")
+	if got := strings.Join(r.again(), ","); got != "enr_tab view" {
+		t.Fatalf("to be asked again: %q, want the tablet only", got)
+	}
+	eventually(t, "Multies was not told of the lower level", func() bool {
+		for _, op := range r.s.sent("always") {
+			for _, a := range *op.Always {
+				if a.TargetID == "enr_tab" && a.Level == "view" {
+					return true
+				}
+			}
+		}
+		return false
+	})
+	// It stays so, and is still said, after a save and another start.
+	r.word(2, both, true, 0)
+	r.start()
+	r.word(2, both, true, 0)
+	r.want("one start later", tablet, "view")
+	if got := strings.Join(r.again(), ","); got != "enr_tab view" {
+		t.Fatalf("one start later, to be asked again: %q", got)
+	}
+	// Given again by the owner it is control, and stays that.
+	r.always("device", "enr_tab", "control", 0)
+	r.start()
+	r.word(2, both, true, 0)
+	r.want("given again", tablet, "control")
+	if got := r.again(); len(got) != 0 {
+		t.Fatalf("given again, and still to be asked: %v", got)
+	}
+}
+
+func TestControlThatIsNoLongerSharedIsNotAskedForAgain(t *testing.T) {
+	r := newRig(t)
+	r.both()
+	r.older()
+	r.start()
+	r.word(2, []access.Grant{{Kind: "mine", Level: "view"}, both[1]}, true, 0)
+	r.want("shared to view only", tablet, "view")
+	if got := r.again(); len(got) != 0 {
+		t.Fatalf("asked for control the owner does not share: %v", got)
+	}
+}
