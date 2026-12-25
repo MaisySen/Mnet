@@ -127,7 +127,7 @@ func (v *viewerSession) End() {
 		if v.ctx.Err() == nil {
 			// Noted before the slot is free, so the viewer cannot ask again
 			// at once.
-			v.srv.viewRest.declined(v.a.key, v.srv.now())
+			v.srv.viewRest.Declined(v.a.key, v.srv.now())
 		}
 	})
 	v.mux.Close()
@@ -146,7 +146,7 @@ func (v *viewerSession) RevokeControl() {
 		}
 		if st.State != "pending" {
 			// The open question notes its own no.
-			v.srv.controlRest.declined(v.a.key, v.srv.now())
+			v.srv.controlRest.Declined(v.a.key, v.srv.now())
 		}
 		break
 	}
@@ -361,7 +361,7 @@ func (v *viewerSession) askLoop() {
 func (v *viewerSession) decide(st session.ControlStatus) bool {
 	s, key := v.srv, v.a.key
 	current := func() bool { return v.gate.Snapshot().Same(st) && v.mayControl() }
-	if left := s.controlRest.left(key, s.now()); left > 0 {
+	if left := s.controlRest.Left(key, s.now()); left > 0 {
 		s.logf("control declined for %s: not asking about it for another %s", v.a.label, left.Round(time.Second))
 		return false
 	}
@@ -376,14 +376,14 @@ func (v *viewerSession) decide(st session.ControlStatus) bool {
 	// The answer may have outlived the request, or a change of the viewer's
 	// access. RevokeControl may come the moment control is given, and its no
 	// then stands.
-	if before := s.controlRest.last(key); counts && v.check(true) && v.mayControl() && v.gate.Decide(st.Session, st.Request, true) == nil {
-		s.controlRest.clearedSince(key, before)
+	if before := s.controlRest.Last(key); counts && v.check(true) && v.mayControl() && v.gate.Decide(st.Session, st.Request, true) == nil {
+		s.controlRest.ClearedSince(key, before)
 		s.logf("%s controls the mouse and keyboard", v.a.label)
 		return true
 	}
 	if v.host.Err() == nil && v.media.failure() == nil {
 		// Not when it is the host, or its screen, that ended the question.
-		s.controlRest.declined(key, s.now())
+		s.controlRest.Declined(key, s.now())
 	}
 	s.logf("control not allowed for %s", v.a.label)
 	return false

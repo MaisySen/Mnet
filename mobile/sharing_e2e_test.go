@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"fintex.au/mnet/internal/control"
+	"fintex.au/mnet/internal/cooldown"
 	"fintex.au/mnet/internal/daemon"
 	"fintex.au/mnet/internal/proofnet"
 	"fintex.au/mnet/internal/relay"
@@ -606,6 +607,7 @@ func TestAlwaysAllowEndToEnd(t *testing.T) {
 	if took := time.Since(began); took > 2*time.Second {
 		t.Fatalf("Stop took %s", took)
 	}
+	r.host.viewRest = cooldown.Cooldown{} // the wait after the no is over
 	if _, _, err := r.connect(true); err == nil || r.app.count(&r.app.asked) != 3 {
 		t.Fatalf("after Stop: %v, asked %d times", err, r.app.count(&r.app.asked))
 	}

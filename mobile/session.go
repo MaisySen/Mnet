@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"fintex.au/mnet/internal/access"
+	"fintex.au/mnet/internal/bootclock"
 	"fintex.au/mnet/internal/daemon"
 	"fintex.au/mnet/internal/netmap"
 	"fintex.au/mnet/internal/session"
@@ -283,9 +284,6 @@ func (n *Node) DecideSessionControl(sessionID, request string, allow bool) error
 	if err != nil {
 		return err
 	}
-	if !allow {
-		return c.Decide(sessionID, request, false)
-	}
 	sessMu.Lock()
 	r := hosting
 	var hosted *hostedSession
@@ -293,6 +291,13 @@ func (n *Node) DecideSessionControl(sessionID, request string, allow bool) error
 		hosted = r.session
 	}
 	sessMu.Unlock()
+	if !allow {
+		// Noted first: the viewer asks again as soon as it hears the no.
+		if hosted != nil && hosted.asked.Swap(false) {
+			n.controlRest.Declined(hosted.peer.PublicKey, bootclock.Running())
+		}
+		return c.Decide(sessionID, request, false)
+	}
 	if hosted == nil || hosted.may(peerWithKey(r.peerLookup(), hosted.peer.PublicKey)) < access.Control {
 		_ = c.Decide(sessionID, request, false)
 		return errors.New("This device is shared for viewing only.")
@@ -306,6 +311,8 @@ func (n *Node) DecideSessionControl(sessionID, request string, allow bool) error
 	if err := c.Decide(sessionID, request, true); err != nil {
 		return err
 	}
+	hosted.asked.Store(false)
+	n.controlRest.Cleared(hosted.peer.PublicKey)
 	hosted.controls()
 	return nil
 }
@@ -352,6 +359,12 @@ func (n *Node) RefuseSessionControlForSetting(sessionID, request string) error {
 	if err != nil {
 		return n.controlOff(err)
 	}
+	// Not a no: the owner turns the setting on, and the viewer asks again.
+	sessMu.Lock()
+	if r := hosting; r != nil && r.owner == n && r.control == c && r.session != nil {
+		r.session.asked.Store(false)
+	}
+	sessMu.Unlock()
 	return c.Refuse(sessionID, request, session.ControlReasonHostSetting)
 }
 

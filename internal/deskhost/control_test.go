@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"fintex.au/mnet/internal/cooldown"
 	"fintex.au/mnet/internal/daemon"
 	"fintex.au/mnet/internal/ffvideo"
 	"fintex.au/mnet/internal/session"
@@ -480,28 +481,28 @@ func TestDeclinedPeerHasToWait(t *testing.T) {
 		r.grantControl(t, vw)
 	})
 	t.Run("doubling and bound", func(t *testing.T) {
-		c := newCooldown()
+		c := &cooldown.Cooldown{}
 		now, wants := time.Duration(0), []time.Duration{5, 10, 20, 40, 80, 160, 300, 300}
 		for _, want := range wants {
-			c.declined("a", now)
-			if got := c.left("a", now); got != want*time.Second {
+			c.Declined("a", now)
+			if got := c.Left("a", now); got != want*time.Second {
 				t.Fatalf("rest %v, want %v s", got, want)
 			}
 			now += want * time.Second
 		}
-		if c.left("a", now) != 0 {
+		if c.Left("a", now) != 0 {
 			t.Fatal("rest did not end")
 		}
-		c.cleared("a")
-		c.declined("a", now)
-		if got := c.left("a", now); got != 5*time.Second {
+		c.Cleared("a")
+		c.Declined("a", now)
+		if got := c.Left("a", now); got != 5*time.Second {
 			t.Fatalf("rest %v after a yes", got)
 		}
-		for i := range 5 * maxResting {
-			c.declined(fmt.Sprint(i), now+time.Duration(i))
+		for i := range 5 * cooldown.MaxResting {
+			c.Declined(fmt.Sprint(i), now+time.Duration(i))
 		}
-		if len(c.m) > maxResting {
-			t.Fatalf("%d remembered", len(c.m))
+		if c.Len() > cooldown.MaxResting {
+			t.Fatalf("%d remembered", c.Len())
 		}
 	})
 }
@@ -850,7 +851,7 @@ func TestYesToARequestThatIsGoneIsADecline(t *testing.T) {
 	vw := r.admit(t, "viewer", "127.0.0.1")
 	host := <-sessions
 	waitControlState(t, vw, "available")
-	left := func() time.Duration { return r.srv.controlRest.left(viewerKey, clock.now()) }
+	left := func() time.Duration { return r.srv.controlRest.Left(viewerKey, clock.now()) }
 	ask := func() {
 		t.Helper()
 		if err := vw.ctl.Request(); err != nil {
@@ -881,22 +882,22 @@ func TestYesToARequestThatIsGoneIsADecline(t *testing.T) {
 	ask()
 	ap.controlYes <- true
 	waitControlState(t, vw, "allowed")
-	waitFor(t, "the clean slate", func() bool { return r.srv.controlRest.last(viewerKey) == rest{} })
+	waitFor(t, "the clean slate", func() bool { return r.srv.controlRest.Last(viewerKey) == cooldown.Rest{} })
 }
 
 // Control taken back in the moment after it was given still makes the viewer
 // wait: the yes does not clear a no that came after it.
 func TestYesDoesNotClearALaterNo(t *testing.T) {
-	c := newCooldown()
-	c.declined("a", 0)
-	before := c.last("a")
-	c.declined("a", 5*time.Second)
-	c.clearedSince("a", before)
-	if got := c.left("a", 5*time.Second); got != 10*time.Second {
+	c := &cooldown.Cooldown{}
+	c.Declined("a", 0)
+	before := c.Last("a")
+	c.Declined("a", 5*time.Second)
+	c.ClearedSince("a", before)
+	if got := c.Left("a", 5*time.Second); got != 10*time.Second {
 		t.Fatalf("rests %v, want 10s", got)
 	}
-	c.clearedSince("a", c.last("a"))
-	if got := c.left("a", 5*time.Second); got != 0 {
+	c.ClearedSince("a", c.Last("a"))
+	if got := c.Left("a", 5*time.Second); got != 0 {
 		t.Fatalf("rests %v after a yes", got)
 	}
 }
@@ -1011,7 +1012,7 @@ func TestWaitsOutliveARestart(t *testing.T) {
 	r = start(&fakeCapturer{})
 	r.refusedFor(t, "viewer", "127.0.0.1", "try again")
 	r.ap.noQuestion(t, 50*time.Millisecond)
-	if left := rests.control.left(viewerKey, clock.now()); left != 5*time.Second {
+	if left := rests.control.Left(viewerKey, clock.now()); left != 5*time.Second {
 		t.Fatalf("the wait for control is %v", left)
 	}
 	clock.advance(5 * time.Second)
@@ -1045,9 +1046,9 @@ func TestInterruptedQuestionIsNoRefusal(t *testing.T) {
 					r.waitServe(t)
 				}
 			}
-			for name, c := range map[string]*cooldown{"view": rests.view, "control": rests.control} {
-				if got := c.last(viewerKey); got != (rest{}) {
-					t.Errorf("%s: has to wait %v", name, got.wait)
+			for name, c := range map[string]*cooldown.Cooldown{"view": rests.view, "control": rests.control} {
+				if got := c.Last(viewerKey); got != (cooldown.Rest{}) {
+					t.Errorf("%s: has to wait %v", name, got.Wait)
 				}
 			}
 		})
@@ -1073,15 +1074,15 @@ func TestViewYesClearsOnlyWhenItCounts(t *testing.T) {
 	clock.advance(5 * time.Second)
 	ap.beforeViewAnswer = func() { peers.set(workspacePeer("see")) }
 	ask(true)
-	if got := rests.view.last(viewerKey).wait; got != 10*time.Second {
+	if got := rests.view.Last(viewerKey).Wait; got != 10*time.Second {
 		t.Fatalf("a yes that let nobody in leaves a wait of %v, want 10s", got)
 	}
 	ap.beforeViewAnswer = nil
 	peers.set(workspacePeer("control"))
 	clock.advance(10 * time.Second)
 	r.admit(t, "viewer", "127.0.0.1")
-	if got := rests.view.last(viewerKey); got != (rest{}) {
-		t.Fatalf("a yes that counted leaves a wait of %v", got.wait)
+	if got := rests.view.Last(viewerKey); got != (cooldown.Rest{}) {
+		t.Fatalf("a yes that counted leaves a wait of %v", got.Wait)
 	}
 }
 

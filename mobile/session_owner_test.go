@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"errors"
 	"fintex.au/mnet/internal/daemon"
 	"fintex.au/mnet/internal/session"
 	"fmt"
@@ -235,6 +236,21 @@ func TestSessionHostSurvivesRefusedAndMalformedPeer(t *testing.T) {
 	if err != nil {
 		t.Fatal("refusal killed hosting:", err)
 	}
+	// Asked again at once, nobody here is bothered.
+	c, err = net.DialTimeout("tcp", ln.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetDeadline(time.Now().Add(time.Second))
+	var no *session.RefusedError
+	if _, err := session.Dial(c, "viewer"); !errors.As(err, &no) || no.Reason != "refused" { // what the apps take for a no
+		t.Fatalf("a viewer that was just refused was told %v", err)
+	}
+	c.Close()
+	if n := cb.decisions.Load(); n != 1 {
+		t.Fatalf("a viewer that was just refused had %d questions asked", n)
+	}
+	owner.viewRest.Cleared(fixturePeerKey) // the wait is over
 	malformed.Write([]byte("invalid peer"))
 	malformed.Close()
 	c, err = net.DialTimeout("tcp", ln.Addr().String(), time.Second)
