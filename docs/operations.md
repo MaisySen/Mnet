@@ -175,6 +175,20 @@ A sealed blob over 900,000 characters is not sent to grow the registry; the chan
 
 **Going back to a kept state.** Multies keeps the newest 5 stored generations and the newest of each of the last 7 UTC days. To go back, stop the control server, then in Multies copy the kept row as a new newest generation with the epoch raised by one and a fresh write id. Because a blob opens only as the generation it was sealed for, start the server once with `MNET_STATE_ACCEPT_GENERATION` set to the generation of the row you copied (the generation sealed inside it). The server loads it, says so in its log, and stores it again at once as the newest generation; remove the setting after that start. The Multies runbook describes the steps; Multies must never delete the newest row.
 
+**Running it on a computer of your own (Windows).** `scripts/windows-control-host` runs the server on a Windows computer that stays on, behind a tunnel such as Cloudflare Tunnel, so no port is opened on the router or in the firewall. The server listens on 127.0.0.1 only and runs as Local Service, without anyone signed in. `X-Forwarded-For` is trusted from 127.0.0.1 only. The devices stay in Multies, sealed, so nothing is copied from the old host except its settings.
+
+1. Build `mnet-control.exe` from the commit to release: `go build -trimpath -ldflags "-s -w -X fintex.au/mnet/internal/version.Revision=<commit>" ./cmd/mnet-control`.
+2. In PowerShell as administrator: `install.ps1 -Exe mnet-control.exe`. It makes the folder `MnetControl` in the computer's ProgramData, which only administrators, the system and Local Service can read.
+3. Fill in `settings.env` there. `MNET_STATE_SCOPE`, `MNET_STATE_KEY`, `MNET_MULTIES_URL`, `MNET_MULTIES_SECRET` and the admin password are the old host's, unchanged.
+4. Make a tunnel with the public name (`mnet.multies.si`) that leads to `http://127.0.0.1:18100`. The name must not be behind a bot check or a login page: the apps cannot answer one.
+5. **Stop the old host for good first** (suspend it by hand). Two running servers take the stored state from each other. A host that was stopped for using up its free hours starts again by itself when the month changes, so it has to be suspended by hand as well.
+6. `install.ps1 -Start`, then check `/healthz` at the public name: `X-Mnet-State` says `ready`. The log is `data\server.log`.
+7. Set `MNET_CONTROL_URL` in Multies to the new address.
+
+Mnet is down while that computer is off, restarting or offline. To go back, run `install.ps1 -Remove`, point the public name at another host and start the server there.
+
+**A new address for the same server.** The old address is built into apps already installed. `internal/daemon/moved.go` lists servers that moved. An app with the entry takes a joined device to the new address without joining again, and only an address built in there counts. An app without it stays at the old address until it is updated.
+
 **Testing with Multies on one computer.** `scripts/multies-rig` runs the real Multies server, the real `mnet-control` and the app's Go layer (package `mobile`) together on one computer, with every server listening on 127.0.0.1 and the phones' public STUN lookups turned off, and checks the joining, removal, state and outage behaviour above end to end. It needs a Multies checkout with its dependencies installed, Node.js, Go, and about 30 minutes. It is not part of the normal test run:
 
 ```

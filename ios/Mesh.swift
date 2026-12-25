@@ -10,7 +10,7 @@ import SwiftUI
 // here logs, and no code, key or credential reaches a screen or UserDefaults.
 @MainActor
 final class Mesh: NSObject, ObservableObject {
-    static let control = "https://mnet-control.onrender.com"
+    static let control = "https://mnet.multies.si"
     // Keys of what the pages show. None of it is secret.
     private enum Saved { static let workspace = "workspace", device = "device_label", off = "switched_off", explained = "vpn_explained" }
 

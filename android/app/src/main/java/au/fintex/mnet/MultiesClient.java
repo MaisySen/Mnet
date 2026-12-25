@@ -53,6 +53,16 @@ final class MultiesClient {
         return c.getFilesDir() + "/mnet";
     }
 
+    // Where the control server was up to 0.11.0. The engine takes a joined phone to
+    // the new address by itself (package daemon, moved.go); this keeps what the app
+    // shows and compares, the saved "server", the same.
+    private static final String MOVED_FROM = "https://mnet-control.onrender.com";
+
+    static void followMovedServer(Context c) {
+        android.content.SharedPreferences p = c.getSharedPreferences("mnet", Context.MODE_PRIVATE);
+        if (p.getString("server", "").trim().replaceAll("/+$", "").equalsIgnoreCase(MOVED_FROM)) p.edit().putString("server", control(c)).apply();
+    }
+
     // The control server this app joins Multies workspaces through.
     static String control(Context c) {
         return c.getString(R.string.server_default);

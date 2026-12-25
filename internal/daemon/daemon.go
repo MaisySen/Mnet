@@ -373,7 +373,7 @@ func (d *Daemon) upLocked(server, network, nodeName, authKey string, generation 
 			}
 		}()
 		if server != "" {
-			d.state.Server = server
+			d.state.Server = CurrentServer(server)
 		}
 		if network != "" {
 			d.state.Network = network

@@ -4,7 +4,7 @@
     <string name="connect">Connect</string>
     <string name="disconnect">Disconnect</string>
     <string name="server_hint">Control server URL</string>
-    <string name="server_default">https://mnet-control.onrender.com</string>
+    <string name="server_default">https://mnet.multies.si</string>
     <string name="network_hint">Network name</string>
     <string name="authkey_hint">Key from your network administrator</string>
     <string name="name_hint">This device name</string>
