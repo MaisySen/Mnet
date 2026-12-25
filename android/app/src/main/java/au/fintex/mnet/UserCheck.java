@@ -23,6 +23,7 @@ final class UserCheck {
     private UserCheck() {}
 
     static final String NO_LOCK = "This phone has no screen lock, so Mnet cannot check it is you. Set a PIN, pattern or password in Android Settings, then try again.";
+    static final String NOT_CONFIRMED = "Not confirmed, so nothing changed";
     static final int REQUEST = 7301;
 
     interface Then { void confirmed(); }
@@ -67,7 +68,9 @@ final class UserCheck {
                     succeeded(page);
                 }
                 @Override public void onAuthenticationError(int code, CharSequence message) {
-                    if (asker == page) forget();
+                    if (asker != page) return; // the page closed it
+                    forget();
+                    HomeCards.toast(page, NOT_CONFIRMED);
                 }
             });
             return;
@@ -86,7 +89,7 @@ final class UserCheck {
     static boolean onResult(Activity page, int request, int result) {
         if (request != REQUEST) return false;
         if (result == Activity.RESULT_OK) succeeded(page);
-        else if (asker == page) forget();
+        else if (asker == page) { forget(); HomeCards.toast(page, NOT_CONFIRMED); }
         return true;
     }
 

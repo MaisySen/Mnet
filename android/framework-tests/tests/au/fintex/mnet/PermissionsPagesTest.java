@@ -360,4 +360,33 @@ public class PermissionsPagesTest {
    assertFalse("My devices already allow Control: no extra grant",mobile.Mobile.sharing.calls.toString().contains("grant device"));
   }finally{c.pause().stop().destroy();}
  }
+
+ // Turning on can take seconds. Meanwhile the page says so and asks nothing again, so that a second
+ // question cannot cover the answer; and what went wrong is said on the page that asked.
+ @Test public void turningOnShowsItIsWorkingAndThenWhatWentWrong()throws Exception{
+  mobile.Mobile.sharing.view=view("[]",false,"[]");SharingStore.refresh(RuntimeEnvironment.getApplication(),null);idle();
+  ActivityController<AlwaysActivity> c=Robolectric.buildActivity(AlwaysActivity.class,new Intent()
+   .putExtra(AlwaysActivity.EXTRA_KIND,"device").putExtra(AlwaysActivity.EXTRA_ID,"enr_pc").putExtra(AlwaysActivity.EXTRA_NAME,"Bidur's PC").putExtra(AlwaysActivity.EXTRA_LEVEL,"control")).create().start().resume();idle();
+  AlwaysActivity a=c.get();
+  java.util.List<Runnable> waiting=new java.util.ArrayList<>();java.util.concurrent.Executor before=SharingStore.worker;
+  try{
+   SharingStore.worker=waiting::add;
+   a.findViewById(R.id.always_turn_on).performClick();idle();
+   org.robolectric.shadows.ShadowActivity.IntentForResult prompt=Shadows.shadowOf(a).getNextStartedActivityForResult();
+   Shadows.shadowOf(a).receiveResult(prompt.intent,android.app.Activity.RESULT_OK,new Intent());
+   Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   Button on=a.findViewById(R.id.always_turn_on);
+   assertFalse("Turn on can be tapped again while it works",on.isEnabled());
+   assertEquals("Turning on\u2026",on.getText().toString());
+   c.pause().resume();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+   assertFalse("coming back to the page let it be tapped again",a.findViewById(R.id.always_turn_on).isEnabled());
+   assertEquals(1,asked.size());
+   mobile.Mobile.sharing.error="Allow this first, then turn on Always allow.";
+   for(Runnable r:new java.util.ArrayList<>(waiting))r.run();idle();
+   assertEquals("Allow this first, then turn on Always allow.",message(latestDialog()));
+   on=a.findViewById(R.id.always_turn_on);
+   assertTrue("it cannot be tried again",on.isEnabled());assertEquals("Turn on",on.getText().toString());
+   assertFalse(a.isFinishing());
+  }finally{SharingStore.worker=before;mobile.Mobile.sharing.error=null;c.pause().stop().destroy();}
+ }
 }
