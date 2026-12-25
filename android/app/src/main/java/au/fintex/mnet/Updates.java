@@ -40,6 +40,10 @@ final class Updates {
     enum State { IDLE, CHECKING, DOWNLOADING, INSTALLING }
     private static volatile State state = State.IDLE;
     private static volatile String failure = "";
+    // The page in front, drawn again when Android answers. Set and used on the main thread.
+    private static Runnable watcher;
+
+    static void watch(Runnable redraw) { watcher = redraw; }
 
     // Its own worker: a download must not hold up a sign-in. Tests run it inline.
     static volatile java.util.concurrent.Executor worker = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
@@ -142,7 +146,7 @@ final class Updates {
         boolean busy = state == State.DOWNLOADING || state == State.INSTALLING;
         String text = !failure.isEmpty() ? failure
                 : state == State.DOWNLOADING ? "Downloading…"
-                : state == State.INSTALLING ? "Installing. Mnet closes for a moment and connects again."
+                : state == State.INSTALLING ? "Installing. Mnet closes now and connects again by itself."
                 : o.notes.isEmpty() ? "It takes about a minute. Mnet connects again by itself." : o.notes;
         LinearLayout c = HomeCards.card(into, HomeCards.iconMark(a, R.drawable.ic_refresh, false), "Mnet " + o.version + " is ready", text, false,
                 busy ? null : () -> {
@@ -225,11 +229,13 @@ final class Updates {
                     : status == PackageInstaller.STATUS_FAILURE_STORAGE ? "There is not enough free space on this phone."
                     : "Android could not install the update.";
             state = State.IDLE;
+            if (watcher != null) watcher.run();
         }
     }
 
     static void resetForTests() {
         state = State.IDLE;
         failure = "";
+        watcher = null;
     }
 }

@@ -79,12 +79,13 @@ public class UpdatesTest {
   assertEquals(1,c.getPackageManager().getPackageInstaller().getMySessions().size());
  }
  @Test public void androidsQuestionIsShownAndARefusalLeavesTheOffer(){
-  found();find(card(),"Update").performClick();idle();
+  found();find(card(),"Update").performClick();idle();redraws=0;Updates.watch(this::draw);
   new Updates.InstallReceiver().onReceive(c,new Intent().putExtra(PackageInstaller.EXTRA_STATUS,PackageInstaller.STATUS_PENDING_USER_ACTION).putExtra(Intent.EXTRA_INTENT,new Intent("ask.the.person")));
   assertEquals("ask.the.person",Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedActivity().getAction());
   new Updates.InstallReceiver().onReceive(c,new Intent().putExtra(PackageInstaller.EXTRA_STATUS,PackageInstaller.STATUS_FAILURE_ABORTED));
   assertNotNull(find(card(),"Update"));
   new Updates.InstallReceiver().onReceive(c,new Intent().putExtra(PackageInstaller.EXTRA_STATUS,PackageInstaller.STATUS_FAILURE_CONFLICT));
+  assertEquals("the page in front is drawn again",2,redraws);
   assertTrue(says(card(),"Android could not install the update."));
  }
  @Test public void onlyACheckThePersonAskedForSaysItFailed(){

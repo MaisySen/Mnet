@@ -2334,6 +2334,7 @@ public class MainActivity extends Activity {
         // A request for control that came while this page was away.
         if (HostSessionService.controlAsked()) startActivity(new Intent(this, HostingActivity.class).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
         network.start(this);
+        Updates.watch(this::showCards);
         Updates.check(this, false, this::showCards);
         showCards(); // Android's question about an update may have been answered
         // Nothing is delivered while this page is paused behind another app or a
@@ -2360,6 +2361,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        Updates.watch(null);
         unregisterReceiver(statusReceiver);
         unregisterReceiver(hostReceiver);
         network.stop(this);

@@ -11,7 +11,7 @@ Not released. The live control server still runs `78c965b` and the phone apps 0.
   - Each entry records what Control included when it was given, so a later version that widens control can ask again the same way.
 
 - **The control server moves** from the free host, which was suspended on 25 December for using up its free hours, to a computer of the owner, at `mnet.multies.si`. Apps from 0.12.0 on follow by themselves. The kit and steps are in [operations](operations.md#state-held-by-multies). Switched over on 25 December 2026.
-- **App updates (0.13.0).** The apps say when a newer version is ready. Android installs it after a tap, the iPhone opens TestFlight. See **App updates** in [operations](operations.md#state-held-by-multies). Not yet tried on a real phone.
+- **App updates (0.13.0).** The apps say when a newer version is ready. Android installs it after a tap, the iPhone opens TestFlight. See **App updates** in [operations](operations.md#state-held-by-multies). Tried on an Android 14 emulator with a real server: the update installs, one signed with another key is refused and said so. Not yet tried on a real phone.
 
 **Tested.** The sharing package's tests, with a list as 0.11.0 wrote it: lowered from the first map on, told to Multies, kept over restarts, and Control again once the owner gives it. The Android framework suite (1115 cases).
 

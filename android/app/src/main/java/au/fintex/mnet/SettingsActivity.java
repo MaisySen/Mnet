@@ -849,12 +849,15 @@ public class SettingsActivity extends Activity {
         super.onResume();
         VpnPlatform.registerPrivateReceiver(this, statusReceiver, new IntentFilter(MnetVpnService.ACTION_STATUS));
         alwaysOn = MnetVpnService.lastAlwaysOn();
+        Updates.watch(this::showUpdate);
+        showUpdate();
         LeaveNetwork.listen(this::onLeaveEnded);
         refresh();
     }
 
     @Override
     protected void onPause() {
+        Updates.watch(null);
         unregisterReceiver(statusReceiver);
         LeaveNetwork.listen(null);
         super.onPause();
