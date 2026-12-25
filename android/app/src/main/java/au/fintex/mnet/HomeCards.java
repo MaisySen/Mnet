@@ -203,48 +203,42 @@ final class HomeCards {
         }
     }
 
-    // Whether to say, once, that Always allow with Control now covers more than
-    // when it was given: DUE until the person closes the card, then DONE.
-    static final String CONTROL_NOTICE_KEY = "control_notice";
-    private static final String DUE = "due", DONE = "done";
+    // The entries whose card below the person has closed.
+    static final String CONTROL_NOTICE_KEY = "control_notice_closed";
+
+    static java.util.Set<String> controlNoticesClosed(Activity a) {
+        return new java.util.TreeSet<>(a.getSharedPreferences("mnet", Activity.MODE_PRIVATE)
+                .getStringSet(CONTROL_NOTICE_KEY, java.util.Collections.emptySet()));
+    }
 
     /**
-     * Decided once, at the first view this version reads: every Always allow
-     * there was given by an earlier one, when Control meant tap and scroll.
-     * A new install has none then, and one given later was given with the new
-     * words (AlwaysActivity), so neither is told.
+     * Always allow with Control, given when that meant tap and scroll, is view
+     * only since the update (package sharing sees to that). Each one is said
+     * here, with the way to allow control again, until that is done or the
+     * person closes the card.
      */
-    static void controlNoticeFor(android.content.Context c, SharingView v) {
-        android.content.SharedPreferences prefs = c.getSharedPreferences("mnet", Activity.MODE_PRIVATE);
-        if (!v.known() || prefs.contains(CONTROL_NOTICE_KEY)) return;
-        prefs.edit().putString(CONTROL_NOTICE_KEY, alwaysControls(v) ? DUE : DONE).apply();
-    }
-
-    private static boolean alwaysControls(SharingView v) {
-        for (SharingView.Always e : v.always) if ("control".equals(e.level)) return true;
-        return false;
-    }
-
-    static boolean controlNoticeDue(Activity a) {
-        return DUE.equals(a.getSharedPreferences("mnet", Activity.MODE_PRIVATE).getString(CONTROL_NOTICE_KEY, ""));
-    }
-
-    /** What control now includes, for a phone that was already always allowing it. Redraw runs once it is closed. */
-    static void controlNotice(Activity a, LinearLayout into, SharingView v, Runnable redraw) {
-        if (!controlNoticeDue(a) || !alwaysControls(v)) return;
-        Runnable told = () -> {
-            a.getSharedPreferences("mnet", Activity.MODE_PRIVATE).edit().putString(CONTROL_NOTICE_KEY, DONE).apply();
-            redraw.run();
-        };
-        LinearLayout c = card(into, iconMark(a, R.drawable.ic_lock, false), "Control now includes more",
-                "Anyone you always allow to control this phone can now " + HostSessionService.CONTROL_INCLUDES
-                        + ", even when nobody is there. You can change this on this phone's page.", false, told);
-        c.setTag("notice-control");
-        Button page = cardButton(c, "See who can use this phone", AppUi.SECONDARY);
-        page.setOnClickListener(x -> {
-            told.run();
-            a.startActivity(new Intent(a, DeviceActivity.class));
-        });
+    static void controlNotices(Activity a, LinearLayout into, SharingView v, Runnable redraw) {
+        String workspace = a.getSharedPreferences("mnet", Activity.MODE_PRIVATE).getString(MultiesClient.WORKSPACE_KEY, "").trim();
+        java.util.Set<String> closed = controlNoticesClosed(a);
+        for (SharingView.Always e : v.always) {
+            String key = e.kind + ":" + e.id;
+            if (!e.controlAgain || closed.contains(key)) continue;
+            String name = v.targetName(e.kind, e.id, workspace);
+            LinearLayout c = card(into, iconMark(a, R.drawable.ic_lock, false), "Allow " + name + " to control again?",
+                    "Control now includes more: " + HostSessionService.CONTROL_INCLUDES + ". Until you allow it again, " + name
+                            + " can only view this phone when nobody is there.", false, () -> {
+                        java.util.Set<String> all = controlNoticesClosed(a);
+                        all.add(key);
+                        a.getSharedPreferences("mnet", Activity.MODE_PRIVATE).edit().putStringSet(CONTROL_NOTICE_KEY, all).apply();
+                        redraw.run();
+                    });
+            c.setTag("notice-control-" + e.id);
+            if (!v.alwaysAllowed || v.paused) continue; // nothing can be turned on now
+            Button again = cardButton(c, "Allow control", AppUi.SECONDARY);
+            again.setOnClickListener(x -> a.startActivity(new Intent(a, AlwaysActivity.class)
+                    .putExtra(AlwaysActivity.EXTRA_KIND, e.kind).putExtra(AlwaysActivity.EXTRA_ID, e.id)
+                    .putExtra(AlwaysActivity.EXTRA_NAME, name).putExtra(AlwaysActivity.EXTRA_LEVEL, "control")));
+        }
     }
 
     interface Listener {

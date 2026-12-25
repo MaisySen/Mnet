@@ -711,7 +711,7 @@ public class MainActivity extends Activity {
         if (cards == null) return;
         boolean shown = mode() == HOME && MultiesClient.enrolled(this);
         String signature = shown ? SharingStore.raw() + '|' + HostSessionService.isHosting() + '|' + canWiden() + '|' + (MnetVpnService.currentNode() != null)
-                + '|' + HomeCards.controlNoticeDue(this) : "";
+                + '|' + HomeCards.controlNoticesClosed(this) : "";
         if (signature.equals(cardsShown)) return;
         cardsShown = signature;
         cards.removeAllViews();
@@ -719,7 +719,7 @@ public class MainActivity extends Activity {
         SharingView v = SharingStore.view();
         if (!v.known()) return;
         HomeCards.guard(this, cards, v, canWiden());
-        HomeCards.controlNotice(this, cards, v, this::showCards);
+        HomeCards.controlNotices(this, cards, v, this::showCards);
         HomeCards.notices(this, cards, v, this::track);
     }
 

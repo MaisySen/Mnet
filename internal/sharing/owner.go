@@ -278,7 +278,7 @@ func (h *Host) SetAlways(ctx context.Context, kind, id, level string, untilMS in
 	if err != nil {
 		return err
 	}
-	e := entry{Kind: kind, ID: id, Level: level}
+	e := entry{Kind: kind, ID: id, Level: level, Includes: controlNow}
 	if untilMS != 0 {
 		e.Until = &untilMS
 	}
@@ -424,6 +424,9 @@ type alwaysView struct {
 	Until *int64 `json:"until"`
 	// NewDevice: this person has a device the entry does not cover.
 	NewDevice bool `json:"new_device"`
+	// ControlAgain: Control was given when it included less, and is View
+	// until the owner gives it again.
+	ControlAgain bool `json:"control_again,omitempty"`
 }
 
 // nameIn is the name the view has for the target of a grant, or "".
@@ -491,7 +494,7 @@ func (h *Host) View() string {
 		if h.expired(e) {
 			continue
 		}
-		a := alwaysView{Kind: e.Kind, ID: e.ID, Name: e.Name, Level: e.Level, Until: e.Until}
+		a := alwaysView{Kind: e.Kind, ID: e.ID, Name: e.Name, Level: e.Level, Until: e.Until, ControlAgain: e.Again}
 		for _, p := range h.peers {
 			if e.Kind == access.KindPerson && p.OwnerID == e.ID && !slices.Contains(e.Keys, p.Key) {
 				a.NewDevice = true

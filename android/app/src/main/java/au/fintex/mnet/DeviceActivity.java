@@ -241,8 +241,12 @@ public class DeviceActivity extends Activity implements SharingStore.Listener {
                     "Always allow doesn't cover it yet, so someone here has to tap Allow for it.", false, null);
             Button include = HomeCards.cardButton(c, "Include it", AppUi.SECONDARY);
             include.setEnabled(canWiden() && !v.paused);
-            include.setOnClickListener(x -> confirmThen("To let " + name + "'s new device in too",
-                    s -> s.setAlways(e.kind, e.id, e.level, e.until), "Always allow is on"));
+            include.setOnClickListener(x -> {
+                // Turned on again as it is now would settle at View what is still to be asked.
+                if (e.controlAgain) { openAlways(v, e.kind, e.id); return; }
+                confirmThen("To let " + name + "'s new device in too",
+                        s -> s.setAlways(e.kind, e.id, e.level, e.until), "Always allow is on");
+            });
         }
     }
 
@@ -375,7 +379,7 @@ public class DeviceActivity extends Activity implements SharingStore.Listener {
         if (!v.alwaysAllowed || v.paused) return;
         SharingView.Grant g = v.grant(kind, id);
         SharingView.Always now = v.always(kind, id);
-        String level = now != null ? now.level : g != null && !"see".equals(g.level) ? g.level : SharingView.DEVICE.equals(kind) ? "control" : "view";
+        String level = now != null ? (now.controlAgain ? "control" : now.level) : g != null && !"see".equals(g.level) ? g.level : SharingView.DEVICE.equals(kind) ? "control" : "view";
         startActivity(new Intent(this, AlwaysActivity.class)
                 .putExtra(AlwaysActivity.EXTRA_KIND, kind).putExtra(AlwaysActivity.EXTRA_ID, id)
                 .putExtra(AlwaysActivity.EXTRA_NAME, v.targetName(kind, id, workspace)).putExtra(AlwaysActivity.EXTRA_LEVEL, level));

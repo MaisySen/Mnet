@@ -49,8 +49,11 @@ final class SharingView {
         // Unix milliseconds, 0 for no end.
         final long until;
         final boolean newDevice;
-        Always(String kind, String id, String name, String level, long until, boolean newDevice) {
+        // Control was given when it included less: view only until it is given again.
+        final boolean controlAgain;
+        Always(String kind, String id, String name, String level, long until, boolean newDevice, boolean controlAgain) {
             this.kind = kind; this.id = id; this.name = name; this.level = level; this.until = until; this.newDevice = newDevice;
+            this.controlAgain = controlAgain;
         }
     }
 
@@ -136,7 +139,7 @@ final class SharingView {
             String kind = a.optString("kind"), id = a.optString("id"), level = level(a.optString("level"));
             long until = a.isNull("until") ? 0 : a.optLong("until", -1);
             if (!(PERSON.equals(kind) || DEVICE.equals(kind)) || id.isEmpty() || rank(level) < rank("view") || until < 0) continue;
-            v.always.add(new Always(kind, id, a.optString("name").trim(), level, until, a.optBoolean("new_device", false)));
+            v.always.add(new Always(kind, id, a.optString("name").trim(), level, until, a.optBoolean("new_device", false), a.optBoolean("control_again", false)));
         }
         v.paused = j.optBoolean("paused", false);
         v.stale = j.optBoolean("stale", true);
@@ -208,7 +211,7 @@ final class SharingView {
         if ("see".equals(g.level)) return "See only";
         Always a = always(g.kind, g.id);
         if (a == null) return levelWord(g.level) + " \u00b7 Ask me";
-        return levelWord(g.level) + " \u00b7 Always allow, " + (paused ? "paused" : suspended ? "on hold" : AlwaysUntil.text(a.until, now, tz, h24));
+        return levelWord(g.level) + " \u00b7 Always allow" + (a.controlAgain ? " to view" : "") + ", " + (paused ? "paused" : suspended ? "on hold" : AlwaysUntil.text(a.until, now, tz, h24));
     }
 
     /** One sentence for a level, said about whoever it is given to. */
