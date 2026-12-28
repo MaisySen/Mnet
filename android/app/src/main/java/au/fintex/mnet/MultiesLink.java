@@ -52,7 +52,10 @@ final class MultiesLink {
             }
             if (!seen.add(key) || !token(value, min, max)) return false;
         }
-        return seen.contains("state") && (seen.contains("error") || (seen.contains("code") && seen.contains("workspaceId")));
+        if (!seen.contains("state")) return false;
+        // A denial and a successful grant are mutually exclusive.
+        if (seen.contains("error")) return seen.size() == 2;
+        return seen.contains("code") && seen.contains("workspaceId");
     }
 
     /** The one-time code of an add link, or null when the link is not one. */

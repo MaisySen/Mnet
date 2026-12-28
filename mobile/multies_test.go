@@ -423,6 +423,11 @@ func TestGarbageCallbacksAreRefusedWithoutTouchingTheSignIn(t *testing.T) {
 		"mnet://multies/callback?state=" + s + "&workspaceId=ws_1&code=code-1&x=" + strings.Repeat("y", 5000),
 		"mnet://multies/callback?state=" + s + "&workspaceId=ws_1&code=%zz",
 		"mnet://multies/callback?state=" + s + "&workspaceId=ws_1",
+		callback(s, "code-1-0123456789") + "&error=access_denied",
+		callback(s, "code-1-0123456789") + "&error=",
+		callback(s, "code-1-0123456789") + "&other=value",
+		"mnet://multies/callback?state=" + s + "&error=access_denied&workspaceId=ws_1",
+		"mnet://multies/callback?state=" + s + "&error=access%20denied",
 	} {
 		_, err := MultiesCompleteSignIn(dir, link)
 		if kind(err) != MultiesBadLink {

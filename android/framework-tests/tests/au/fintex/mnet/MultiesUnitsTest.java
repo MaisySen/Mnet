@@ -16,6 +16,8 @@ public class MultiesUnitsTest {
  @Test public void onlyWellFormedMultiesLinksAreTaken(){
   assertEquals(MultiesLink.CALLBACK,MultiesLink.kind("mnet://multies/callback?state=s-1_~.0123456789abcd&workspaceId=ws_1&code=c-1-0123456789abcd"));
   assertEquals(MultiesLink.CALLBACK,MultiesLink.kind("mnet://multies/callback?state=s-0123456789abcdef&error=access_denied"));
+  for(String extra:new String[]{"&workspaceId=w","&code=c-0123456789abcdef","&workspaceId=w&code=c-0123456789abcdef"})
+   assertEquals(MultiesLink.NONE,MultiesLink.kind("mnet://multies/callback?state=s-0123456789abcdef&error=access_denied"+extra));
   assertEquals(MultiesLink.ADD,MultiesLink.kind("mnet://multies/add?c=ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"));
   assertEquals("ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",MultiesLink.addCode("mnet://multies/add?c=ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"));
   for(String bad:new String[]{"ADDCODE-1234567890","ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB",".DDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"+"="})

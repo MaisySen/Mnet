@@ -512,6 +512,15 @@ func MultiesCompleteSignIn(stateDir, callbackURL string) (string, error) {
 	if !ok1 || !ok2 || !ok3 || !ok4 || state == "" {
 		return "", failKind(MultiesBadLink)
 	}
+	// Mixed grant and denial fields must not clear the waiting sign-in.
+	// The issuer sends state with either an error or a code and workspace.
+	if q.Has("error") {
+		if len(q) != 2 || !token(problem, 1, 64) {
+			return "", failKind(MultiesBadLink)
+		}
+	} else if len(q) != 3 || !q.Has("code") || !q.Has("workspaceId") {
+		return "", failKind(MultiesBadLink)
+	}
 	a, err := loadAttempt(stateDir)
 	if err != nil {
 		return "", err
