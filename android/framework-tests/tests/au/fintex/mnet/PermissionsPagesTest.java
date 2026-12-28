@@ -389,4 +389,28 @@ public class PermissionsPagesTest {
    assertFalse(a.isFinishing());
   }finally{SharingStore.worker=before;mobile.Mobile.sharing.error=null;c.pause().stop().destroy();}
  }
+
+ // Denying either prompt and late delivery must not change Always allow.
+ @Test public void cancellingUserOrCaptureConsentDoesNotGrantAnything()throws Exception{
+  mobile.Mobile.sharing.view=view("[]",false,"[]");SharingStore.refresh(RuntimeEnvironment.getApplication(),null);idle();
+  ActivityController<AlwaysActivity> c=Robolectric.buildActivity(AlwaysActivity.class,new Intent()
+   .putExtra(AlwaysActivity.EXTRA_KIND,"device").putExtra(AlwaysActivity.EXTRA_ID,"enr_pc").putExtra(AlwaysActivity.EXTRA_NAME,"Test PC").putExtra(AlwaysActivity.EXTRA_LEVEL,"control")).create().start().resume();idle();
+  AlwaysActivity a=c.get();
+  try{
+   confirms=false;
+   a.findViewById(R.id.always_turn_on).performClick();idle();
+   assertTrue(UserCheck.onResult(a,UserCheck.REQUEST,android.app.Activity.RESULT_CANCELED));
+   assertTrue(UserCheck.onResult(a,UserCheck.REQUEST,android.app.Activity.RESULT_OK));idle();
+   assertNull(Shadows.shadowOf(a).getNextStartedActivityForResult());
+   confirms=true;
+   a.findViewById(R.id.always_turn_on).performClick();idle();
+   org.robolectric.shadows.ShadowActivity.IntentForResult prompt=Shadows.shadowOf(a).getNextStartedActivityForResult();
+   assertNotNull(prompt);
+   Shadows.shadowOf(a).receiveResult(prompt.intent,android.app.Activity.RESULT_CANCELED,null);idle();
+   a.onActivityResult(prompt.requestCode,android.app.Activity.RESULT_OK,new Intent());idle();
+   assertTrue(a.findViewById(R.id.always_turn_on).isEnabled());
+   assertEquals(2,asked.size());
+   for(String call:mobile.Mobile.sharing.calls)assertFalse(call,call.startsWith("grant ")||call.startsWith("always "));
+  }finally{c.pause().stop().destroy();}
+ }
 }

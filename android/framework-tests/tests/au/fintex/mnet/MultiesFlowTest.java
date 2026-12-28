@@ -36,7 +36,7 @@ public class MultiesFlowTest {
   ((BroadcastReceiver)field("statusReceiver")).onReceive(activity,new Intent(MnetVpnService.ACTION_STATUS).putExtra(MnetVpnService.EXTRA_STATUS,json));idle();
  }
  private static final String CALLBACK="mnet://multies/callback?state=fixture-state-0123456789&workspaceId=ws_1&code=fixture-code-0123456789";
- private static final String ADD="mnet://multies/add?c=ADDCODE-1234567890";
+ private static final String ADD="mnet://multies/add?c=ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
  // Continue with Multies, the browser, and the answer coming back.
  private void signIn(){
   tap(R.id.continue_multies_button);assertNotNull("no browser was opened",Shadows.shadowOf(activity).getNextStartedActivity());Shadows.shadowOf(activity).getNextStartedActivityForResult();
@@ -225,7 +225,7 @@ public class MultiesFlowTest {
   assertTrue(prefs().getBoolean(MultiesClient.MULTIES_KEY,false));assertEquals(MainActivity.EXPLAIN,activity.mode());
  }
  @Test public void aBrokenAddLinkIsRefusedAndAJoinedPhoneIsNotMoved()throws Exception{
-  for(String link:new String[]{"mnet://multies/add","mnet://multies/add?c=short","mnet://multies/add?c=ADDCODE-12345","mnet://multies/add?c=ADDCODE-1234567890&x=1","mnet://multies/add?c=%3Cscript%3E1234567890"}){
+  for(String link:new String[]{"mnet://multies/add","mnet://multies/add?c=short","mnet://multies/add?c=ADDCODE-12345","mnet://multies/add?c=ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&x=1","mnet://multies/add?c=%3Cscript%3E1234567890"}){
    android.app.AlertDialog before=latestDialog();
    controller.newIntent(opening(link));idle();
    android.app.AlertDialog told=latestDialog();assertNotSame(link,before,told);

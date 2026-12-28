@@ -596,8 +596,13 @@ func MultiesAddCode(link string) string {
 	if q == nil || len(q) != 1 {
 		return ""
 	}
-	code, ok := single(q, "c", 512)
-	if !ok || !token(code, 16, 512) {
+	code, ok := single(q, "c", 43)
+	// The QR issuer encodes exactly 32 bytes with unpadded base64url.
+	if !ok || len(code) != 43 || link != "mnet://multies/add?c="+code {
+		return ""
+	}
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(code)
+	if err != nil || len(raw) != 32 {
 		return ""
 	}
 	return code

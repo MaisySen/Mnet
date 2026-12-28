@@ -16,8 +16,10 @@ public class MultiesUnitsTest {
  @Test public void onlyWellFormedMultiesLinksAreTaken(){
   assertEquals(MultiesLink.CALLBACK,MultiesLink.kind("mnet://multies/callback?state=s-1_~.0123456789abcd&workspaceId=ws_1&code=c-1-0123456789abcd"));
   assertEquals(MultiesLink.CALLBACK,MultiesLink.kind("mnet://multies/callback?state=s-0123456789abcdef&error=access_denied"));
-  assertEquals(MultiesLink.ADD,MultiesLink.kind("mnet://multies/add?c=ADDCODE-1234567890"));
-  assertEquals("ADDCODE-1234567890",MultiesLink.addCode("mnet://multies/add?c=ADDCODE-1234567890"));
+  assertEquals(MultiesLink.ADD,MultiesLink.kind("mnet://multies/add?c=ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"));
+  assertEquals("ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",MultiesLink.addCode("mnet://multies/add?c=ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"));
+  for(String bad:new String[]{"ADDCODE-1234567890","ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB",".DDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"+"="})
+   assertNull(MultiesLink.addCode("mnet://multies/add?c="+bad));
   assertEquals("a code shorter than 16 characters",MultiesLink.NONE,MultiesLink.kind("mnet://multies/add?c=ADDCODE-12345"));
   assertEquals("a state shorter than 16 characters",MultiesLink.NONE,MultiesLink.kind("mnet://multies/callback?state=short&workspaceId=w&code=c-0123456789abcdef"));
   for(String bad:new String[]{null,"","mnet://multies/callback","mnet://multies/callback?state=s","mnet://multies/callback?state=s&workspaceId=w",
