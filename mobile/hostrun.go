@@ -261,11 +261,19 @@ func (r *sessionHostRun) ask(conn net.Conn, h session.Hello, from net.Addr, cb H
 		if conn.SetDeadline(time.Now().Add(70*time.Second)) != nil {
 			return refuse("host stopped")
 		}
+		// Looked at with the turn held: a no is noted before the turn is over.
+		// The same word as a no: the apps try again by themselves after any
+		// other that they do not know.
+		if r.owner.viewRest.Left(key, bootclock.Running()) > 0 {
+			return refuse("refused")
+		}
 		accepted := cb.AcceptSession(name)
 		if !r.running() {
 			return refuse("host stopped")
 		}
 		if !accepted {
+			// No, or no answer in time.
+			r.owner.viewRest.Declined(key, bootclock.Running())
 			return refuse("refused")
 		}
 		// Approval may outlive a map update. Resolve again before admission.
@@ -276,6 +284,7 @@ func (r *sessionHostRun) ask(conn net.Conn, h session.Hello, from net.Addr, cb H
 		if s.peer = peerWithKey(peers, key); s.peer.Theirs() < access.View {
 			return refuse("not allowed")
 		}
+		r.owner.viewRest.Cleared(key)
 	}
 	c := &hostConn{session: s, conn: conn, name: name, source: from, control: h.ControlV1, offers: h.ResumeV1 && r.sharing != nil, done: make(chan struct{})}
 	c.mayControl = s.unattended && s.level >= access.Control
@@ -404,7 +413,20 @@ func (r *sessionHostRun) connect(c *hostConn, m *session.Mux, name string, cb Ho
 				_ = control.Decide(status.Session, status.Request, false)
 				return
 			}
-			if status.State == "allowed" {
+			switch status.State {
+			case "pending":
+				if r.owner.controlRest.Left(key, bootclock.Running()) > 0 {
+					_ = control.Decide(status.Session, status.Request, false)
+					return
+				}
+				s.asked.Store(true)
+			case "declined":
+				// The viewer took its request back. Before it was answered that
+				// counts as a no, or asking and taking back would go on for ever.
+				if s.asked.Swap(false) {
+					r.owner.controlRest.Declined(key, bootclock.Running())
+				}
+			case "allowed":
 				s.controls()
 			}
 			inputs()
@@ -497,6 +519,11 @@ func (r *sessionHostRun) connect(c *hostConn, m *session.Mux, name string, cb Ho
 	case c.offers: // it says goodbye when it means it
 	case m.PeerEnded():
 		by = "viewer"
+	}
+	// A viewer that leaves its question about control and comes back would
+	// have it asked anew. Not when it is this device that ended the session.
+	if s.asked.Swap(false) && by != "permission" && r.running() {
+		r.owner.controlRest.Declined(key, bootclock.Running())
 	}
 	h.Stop()
 	guarded.release()

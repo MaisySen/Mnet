@@ -343,9 +343,9 @@ enum ViewerWords {
         return mine ? ("Asking \(label)…", "Someone there has to tap Allow.") : ("Asking \(who)…", label)
     }
 
-    // What makes a screen available: Show my screen now, on that device.
+    // What makes a screen available: Show my screen now and then Start sharing, on that device.
     static func notSharingHow(who: String, mine: Bool) -> String {
-        mine ? "Open Mnet on it and tap Show my screen now." : "\(who) has to open Mnet there and tap Show my screen now."
+        mine ? "Open Mnet on it, tap Show my screen now, then Start sharing." : "\(who) has to open Mnet there, tap Show my screen now, then Start sharing."
     }
 
     static func ending(_ why: ViewerEnding, who: String, label: String, mine: Bool) -> (title: String, detail: String, askAgain: Bool) {

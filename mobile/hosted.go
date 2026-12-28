@@ -90,6 +90,8 @@ type hostedSession struct {
 	started    atomic.Bool // its start was reported
 	noVideo    atomic.Bool // its video could not be shown: later connections get pictures
 	doubt      daemon.Doubt
+	// asked is whether the owner has a question about control to answer.
+	asked atomic.Bool
 
 	// Guarded by sessMu. Times are by uptime.
 	live      *hostConn // nil while nobody is connected

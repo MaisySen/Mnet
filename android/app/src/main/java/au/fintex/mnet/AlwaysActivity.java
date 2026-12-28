@@ -24,6 +24,8 @@ public class AlwaysActivity extends Activity {
     private LinearLayout content, footer;
     // The person confirmed it is them on this page, for this Turn on. Memory only.
     private boolean confirmed;
+    // Turning on is on its way, which can take seconds: the page says so and asks nothing again meanwhile.
+    private boolean working;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -186,10 +188,10 @@ public class AlwaysActivity extends Activity {
         } else if (!UserCheck.canConfirm(this)) {
             AppUi.text(footer, UserCheck.NO_LOCK, 14, AppUi.MUTED, false);
         }
-        Button on = AppUi.button(footer, "Turn on", AppUi.PRIMARY);
+        Button on = AppUi.button(footer, working ? "Turning on\u2026" : "Turn on", AppUi.PRIMARY);
         on.setId(R.id.always_turn_on);
         AppUi.leadIcon(on, R.drawable.ic_fingerprint);
-        on.setEnabled(ok && UserCheck.canConfirm(this));
+        on.setEnabled(!working && ok && UserCheck.canConfirm(this));
         on.setFilterTouchesWhenObscured(true);
         on.setOnClickListener(x -> turnOn());
     }
@@ -237,7 +239,7 @@ public class AlwaysActivity extends Activity {
 
     // Turn on: the fingerprint, face or PIN, then screen sharing if it is off, then Multies.
     private void turnOn() {
-        if (!canWiden()) return;
+        if (working || !canWiden()) return;
         if (!UserCheck.canConfirm(this)) { HomeCards.tell(this, UserCheck.NO_LOCK); return; }
         // Without notifications nothing tells the person when someone opens this phone. Asked once.
         if (android.os.Build.VERSION.SDK_INT >= 33
@@ -296,13 +298,16 @@ public class AlwaysActivity extends Activity {
         String want = level;
         SharingView v = SharingStore.view();
         boolean raise = SharingView.rank(DeviceActivity.effective(v, kind, id)) < SharingView.rank(want);
+        working = true;
+        draw();
         SharingStore.run(this, s -> {
             // Always allow is never above what the person or device may do: give that first.
             if (raise) s.setGrant(kind, id, want);
             s.setAlways(kind, id, want, until);
         }, error -> {
+            working = false;
             if (isFinishing() || isDestroyed()) return;
-            if (error != null) { HomeCards.tell(this, error); return; }
+            if (error != null) { draw(); HomeCards.tell(this, error); return; }
             HomeCards.toast(this, "Always allow is on");
             finish();
         });

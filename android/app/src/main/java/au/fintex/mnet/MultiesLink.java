@@ -52,7 +52,10 @@ final class MultiesLink {
             }
             if (!seen.add(key) || !token(value, min, max)) return false;
         }
-        return seen.contains("state") && (seen.contains("error") || (seen.contains("code") && seen.contains("workspaceId")));
+        if (!seen.contains("state")) return false;
+        // A denial and a successful grant are mutually exclusive.
+        if (seen.contains("error")) return seen.size() == 2;
+        return seen.contains("code") && seen.contains("workspaceId");
     }
 
     /** The one-time code of an add link, or null when the link is not one. */
@@ -61,7 +64,10 @@ final class MultiesLink {
         String q = query(link, "mnet://multies/add?");
         if (q == null || !q.startsWith("c=") || q.indexOf('&') >= 0) return null;
         String code = q.substring(2);
-        return token(code, 16, 512) ? code : null;
+        // The issuer encodes exactly 32 bytes with unpadded base64url.
+        // Its last character has two zero padding bits.
+        if (code.length() != 43 || "AEIMQUYcgkosw048".indexOf(code.charAt(42)) < 0) return null;
+        return token(code, 43, 43) && code.indexOf('.') < 0 && code.indexOf('~') < 0 ? code : null;
     }
 
     static boolean token(String s, int min, int max) {

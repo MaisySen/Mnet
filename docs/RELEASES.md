@@ -1,5 +1,12 @@
 # Releases
 
+## 0.13.1, build 23 on Android: Always allow says why, a pause after a no
+
+In preparation, not released.
+
+- Always allow shows that it is working, and says what stopped it.
+- A viewer that was not allowed waits before it can ask a phone again: 5 seconds, doubling to 5 minutes, as on computers. A yes ends that.
+
 ## 0.13.0, build 22 on Android: app updates
 
 In preparation, not released.

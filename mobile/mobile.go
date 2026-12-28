@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 
+	"fintex.au/mnet/internal/cooldown"
 	"fintex.au/mnet/internal/daemon"
 )
 
@@ -32,6 +33,9 @@ type Node struct {
 	// meshView is set only on the node inside a MeshViewer, which has no
 	// engine of its own (d is nil) and is told about the network instead.
 	meshView *meshView
+	// How long viewers have to wait after a no before anyone here is asked
+	// about them again. They outlast one stretch of sharing.
+	viewRest, controlRest cooldown.Cooldown
 }
 
 // NewNode makes a node that stores keys and join state in stateDir.

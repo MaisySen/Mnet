@@ -254,12 +254,18 @@ func TestOwnersLimits(t *testing.T) {
 		{"before 1970", "device", "enr_tab", "view", -5, errAlwaysPast},
 		{"someone with nothing", "person", "usr_maya", "view", r.now() + day, errAlwaysLevel},
 		{"oneself as a person", "person", "usr_bidur", "view", r.now() + day, errAlwaysLevel},
-		{"a device that is not there", "device", "enr_gone", "view", 0, errAlwaysNobody},
+		{"a device that is not there", "device", "enr_gone", "view", 0, errAlwaysDevice},
 	} {
 		if err := r.h.SetAlways(context.Background(), c.kind, c.id, c.level, c.until); err != c.want {
 			t.Errorf("%s: %v, want %v", c.name, err, c.want)
 		}
 	}
+	// A person who may view, with no device here yet.
+	r.word(1, both, true, 0, tablet)
+	if err := r.h.SetAlways(context.Background(), "person", "usr_sam", "view", r.now()+day); err != errAlwaysNobody {
+		t.Errorf("someone without a device: %v", err)
+	}
+	r.word(1, both, true, 0)
 	r.always("person", "usr_sam", "view", r.now()+90*day)
 	r.always("device", "enr_tab", "view", r.now()+200*day)
 

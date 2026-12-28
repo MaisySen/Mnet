@@ -297,7 +297,7 @@ public class LayoutRenderTest {
             assertFalse(a.getSharedPreferences("mnet",0).contains("network"));
         }
         // The question a Multies QR code opens.
-        try(var c=Robolectric.buildActivity(MainActivity.class,new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("mnet://multies/add?c=ADDCODE-1234567890"))).setup()){
+        try(var c=Robolectric.buildActivity(MainActivity.class,new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("mnet://multies/add?c=ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"))).setup()){
             android.app.AlertDialog asked=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
             assertEquals("Add",asked.getButton(android.app.AlertDialog.BUTTON_POSITIVE).getText().toString());
             captureDialog(asked,prefix+"-add-question",width,height);
@@ -343,7 +343,7 @@ public class LayoutRenderTest {
     // The packaged manifest, as Android reads it to decide what a tapped link opens.
     @Test public void onlyMnetInviteAndMultiesLinksOpenTheHomePage()throws Exception{
         android.content.pm.PackageManager packages=RuntimeEnvironment.getApplication().getPackageManager();
-        for(String link:new String[]{"mnet://invite?s=https%3A%2F%2Fcontrol.example.com&n=home&k=fixture","mnet://multies/callback?state=s&workspaceId=w&code=c","mnet://multies/add?c=ADDCODE-1234567890"}){
+        for(String link:new String[]{"mnet://invite?s=https%3A%2F%2Fcontrol.example.com&n=home&k=fixture","mnet://multies/callback?state=s&workspaceId=w&code=c","mnet://multies/add?c=ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}){
             java.util.List<android.content.pm.ResolveInfo> opens=packages.queryIntentActivities(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(link)).addCategory(Intent.CATEGORY_BROWSABLE),0);
             assertEquals(link,1,opens.size());assertEquals(MainActivity.class.getName(),opens.get(0).activityInfo.name);
         }

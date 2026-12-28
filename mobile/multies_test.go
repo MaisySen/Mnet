@@ -51,7 +51,7 @@ type fakeControl struct {
 
 func newFakeControl(t *testing.T) *fakeControl {
 	f := &fakeControl{t: t, enabled: true, multiesURL: "https://multies.example", begun: map[string][2][]byte{},
-		codes: map[string]bool{"code-1-0123456789": true}, addCodes: map[string]bool{"ADDCODE-1234567890": true}}
+		codes: map[string]bool{"code-1-0123456789": true}, addCodes: map[string]bool{"ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA": true}}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.srv.Close)
 	saved := multiesHTTP
@@ -423,6 +423,11 @@ func TestGarbageCallbacksAreRefusedWithoutTouchingTheSignIn(t *testing.T) {
 		"mnet://multies/callback?state=" + s + "&workspaceId=ws_1&code=code-1&x=" + strings.Repeat("y", 5000),
 		"mnet://multies/callback?state=" + s + "&workspaceId=ws_1&code=%zz",
 		"mnet://multies/callback?state=" + s + "&workspaceId=ws_1",
+		callback(s, "code-1-0123456789") + "&error=access_denied",
+		callback(s, "code-1-0123456789") + "&error=",
+		callback(s, "code-1-0123456789") + "&other=value",
+		"mnet://multies/callback?state=" + s + "&error=access_denied&workspaceId=ws_1",
+		"mnet://multies/callback?state=" + s + "&error=access%20denied",
 	} {
 		_, err := MultiesCompleteSignIn(dir, link)
 		if kind(err) != MultiesBadLink {
@@ -529,9 +534,9 @@ func TestSignInForAKeyThePhoneNoLongerHoldsIsDropped(t *testing.T) {
 
 func TestAddLinkEnrollsOnceWithItsCode(t *testing.T) {
 	f := newFakeControl(t)
-	for _, bad := range []string{"", "mnet://multies/add", "mnet://multies/add?c=short", "mnet://multies/add?c=ADDCODE-123456789067890&c=ADDCODE-1234567890",
-		"mnet://multies/add?c=ADDCODE-123456789067890&x=1", "mnet://multies/callback?c=ADDCODE-1234567890", "https://multies.example/mnet/add?c=ADDCODE-1234567890",
-		"mnet://multies/add?c=ADD%20CODE-12345", "mnet://multies/add?c=ADDCODE-1234567890#f"} {
+	for _, bad := range []string{"", "mnet://multies/add", "mnet://multies/add?c=short", "mnet://multies/add?c=ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA67890&c=ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+		"mnet://multies/add?c=ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA67890&x=1", "mnet://multies/callback?c=ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "https://multies.example/mnet/add?c=ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+		"mnet://multies/add?c=ADD%20CODE-12345", "mnet://multies/add?c=ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA#f"} {
 		if MultiesAddCode(bad) != "" {
 			t.Errorf("add link %q was accepted", bad)
 		}
@@ -542,8 +547,8 @@ func TestAddLinkEnrollsOnceWithItsCode(t *testing.T) {
 	if len(f.enrolled) != 0 {
 		t.Fatal("a bad add link reached the server")
 	}
-	link := "mnet://multies/add?c=ADDCODE-1234567890"
-	if MultiesAddCode(link) != "ADDCODE-1234567890" {
+	link := "mnet://multies/add?c=ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	if MultiesAddCode(link) != "ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" {
 		t.Fatal("a good add link was refused")
 	}
 	dir := t.TempDir()
@@ -556,7 +561,7 @@ func TestAddLinkEnrollsOnceWithItsCode(t *testing.T) {
 		t.Fatalf("add result = %s", out)
 	}
 	sent := f.enrolled[0]
-	if sent["add_code"] != "ADDCODE-1234567890" || sent["handoff"] != nil || sent["device_name"] != "Sam's Pixel" || sent["name"] != "sam-s-pixel" {
+	if sent["add_code"] != "ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" || sent["handoff"] != nil || sent["device_name"] != "Sam's Pixel" || sent["name"] != "sam-s-pixel" {
 		t.Fatalf("add body = %v", sent)
 	}
 	st, _ := daemon.LoadState(dir)
@@ -572,8 +577,8 @@ func TestAddLinkEnrollsOnceWithItsCode(t *testing.T) {
 		t.Fatal("the code is in the error")
 	}
 	// And a phone already on a network does not use one.
-	f.addCodes["ADDCODE-6789012345"] = true
-	if _, err = MultiesAddDevice(dir, f.srv.URL, "mnet://multies/add?c=ADDCODE-6789012345", "x"); kind(err) != MultiesAlreadyJoined {
+	f.addCodes["ADDCODE-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA"] = true
+	if _, err = MultiesAddDevice(dir, f.srv.URL, "mnet://multies/add?c=ADDCODE-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA", "x"); kind(err) != MultiesAlreadyJoined {
 		t.Fatalf("add on a joined phone err = %v", err)
 	}
 }
@@ -717,12 +722,20 @@ func TestTheFirstCallWaitsOnceForASleepingServer(t *testing.T) {
 	}
 	// Sign-in switched off meanwhile: the enrollment stops before the challenge.
 	f.enabled = false
-	if _, err := MultiesAddDevice(t.TempDir(), f.srv.URL, "mnet://multies/add?c=ADDCODE-1234567890", "x"); kind(err) != MultiesOff {
+	if _, err := MultiesAddDevice(t.TempDir(), f.srv.URL, "mnet://multies/add?c=ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "x"); kind(err) != MultiesOff {
 		t.Fatalf("enroll with sign-in off err = %v", err)
 	}
 }
 
 // Codes and states shorter than the server takes are refused here first.
+func TestNonCanonicalAddCodesAreRefusedBeforeTheServer(t *testing.T) {
+	for _, code := range []string{"ADDCODE-1234567890", "ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB", ".DDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="} {
+		if MultiesAddCode("mnet://multies/add?c="+code) != "" {
+			t.Error("accepted a non-canonical add code")
+		}
+	}
+}
+
 func TestShortCodesAreRefusedBeforeTheServer(t *testing.T) {
 	f := newFakeControl(t)
 	dir := t.TempDir()
@@ -741,7 +754,7 @@ func TestAnIssuedCredentialIsKeptWhenTheFirstMapFails(t *testing.T) {
 	f := newFakeControl(t)
 	f.mapFails = 10
 	dir := t.TempDir()
-	out, err := MultiesAddDevice(dir, f.srv.URL, "mnet://multies/add?c=ADDCODE-1234567890", "Phone")
+	out, err := MultiesAddDevice(dir, f.srv.URL, "mnet://multies/add?c=ADDCODE-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "Phone")
 	if err != nil {
 		t.Fatalf("add with no map: %v", err)
 	}
